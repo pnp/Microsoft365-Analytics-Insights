@@ -104,13 +104,17 @@ export function sameSite(first: string, second: string): boolean {
   return !!a && !!b && a.origin === b.origin && a.path === b.path;
 }
 
-export function contextForVisit(visit: INavigationVisit, context: PageContext, freshEvent: boolean): IModernPageContext | undefined {
+export function contextForVisit(visit: INavigationVisit, context: PageContext, freshEvent: boolean, welcomeUrl?: string): IModernPageContext | undefined {
   const webUrl = context.web.absoluteUrl;
   const page = address(visit.url), site = address(visit.site), web = address(webUrl);
   if (!site || !web || !page || !sameSite(visit.site, context.site.absoluteUrl) ||
       !containsPage(site, web) || !containsPage(web, page)) return undefined;
   try {
     const visible = new URL(visit.url);
+    // Native search retains the content page's request/list context. A fresh event proves only the collection.
+    if (freshEvent && /^\/_layouts\/(?:15\/)?search\.aspx(?:\/(?:siteall|all))?$/.test(page.path.slice(web.path.length))) {
+      return { url: visit.url, siteUrl: visit.site, binding: 'event' };
+    }
     const item = context.listItem?.id;
     const form = /\/(?:lists\/[^/]+|forms)\/(?:dispform|editform)\.aspx$|\/_layouts\/(?:15\/)?listform\.aspx$/.test(page.path);
     const welcomePage = page.path === web.path;
@@ -139,7 +143,10 @@ export function contextForVisit(visit: INavigationVisit, context: PageContext, f
     // Subscribing can synchronously replay an old event; that is no stronger than onInit.
     if (!requestPath) return freshEvent ? { url: visit.url, siteUrl: visit.site, binding: 'event' } : undefined;
     const request = new URL(requestPath, visible.origin);
-    if (request.origin !== visible.origin || decodeURI(request.pathname).toLowerCase() !== decodeURI(visible.pathname).toLowerCase() ||
+    const welcome = welcomeUrl ? address(welcomeUrl) : undefined;
+    const verifiedWelcome = welcomeUrl !== undefined && welcome !== undefined &&
+      welcomePage && containsPage(web, welcome) && sameSite(request.href, welcomeUrl);
+    if (request.origin !== visible.origin || (!verifiedWelcome && decodeURI(request.pathname).toLowerCase() !== decodeURI(visible.pathname).toLowerCase()) ||
         (request.search !== visible.search && (!!request.search || (!freshEvent && !(namesItem && onlyItemKeys))))) return undefined;
     const snapshot: IModernPageContext = { url: visit.url, siteUrl: visit.site, binding: 'request', webUrl, webTitle: context.web.title };
     // A welcome URL names the web, not its underlying file in the pages library.

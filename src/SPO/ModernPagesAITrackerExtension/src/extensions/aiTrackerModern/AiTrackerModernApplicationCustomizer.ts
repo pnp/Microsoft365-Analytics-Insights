@@ -3,13 +3,14 @@ import { Guid, SPEventArgs } from '@microsoft/sp-core-library';
 import { SPComponentLoader } from '@microsoft/sp-loader';
 import { IAiTrackerModernApplicationCustomizerProperties, SitesTrackedByExtension, SpPageContextInfo } from './definitions';
 import { Logger } from './Logger';
-import { contextForVisit, INavigationVisit, NavigationVisits, sameSite } from './NavigationVisits';
+import { contextForVisit, IModernPageContext, INavigationVisit, NavigationVisits, sameSite } from './NavigationVisits';
 import { loadTrackerUnlessRunning, trackerAlreadyRunning } from './TrackerPresence';
+import { WelcomePages } from './WelcomePages';
 
 // AITracker.js function. That's where we drive the AppInsights telemetry.
 declare function modernPageNav(webUrl: string, webTitle: string, siteUrl: string, listTitle?: string, listItemId?: number): boolean | void;
 
-const AITRACKER_MODERN_VERSION: string = "1.0.1.69";     // Keep in step with the version in config/package-solution.json
+const AITRACKER_MODERN_VERSION: string = "1.0.1.72";     // Keep in step with the version in config/package-solution.json
 const NAV_EVENT_DELAY_MS: number = 2000;
 
 declare global {
@@ -26,13 +27,15 @@ export default class AiTrackerModernApplicationCustomizer
   private readonly runtimeId: Guid = Guid.newGuid();
   private visits?: NavigationVisits;
   private contextVisit?: INavigationVisit;
+  private contextRevision: number = 0;
+  private readonly welcomePages = new WelcomePages();
   private pending?: { visit: INavigationVisit; timer: number };
   private aiTrackerLoaded: boolean = false;
   private registeredSite: string | undefined = undefined;    // This instance's entry in _o365AnalyticsInfo.siteUrls
   private disposed: boolean = false;
 
   // Debug URLs: use "gulp serve" with serve.json properties
-  public override async onInit(): Promise<void> {
+  public override onInit(): Promise<void> {
 
     // The installer enables this extension per site collection, giving it its settings. An instance without them, such as
     // one from the tenant-wide extensions list, has nothing to track - and must not register the site below either, or the
@@ -44,13 +47,13 @@ export default class AiTrackerModernApplicationCustomizer
       else {
         Logger.verbose(`[${this.runtimeId}]: version ${AITRACKER_MODERN_VERSION}: no settings, so this instance isn't tracking the site.`);
       }
-      return;
+      return Promise.resolve();
     }
     try {
       atob(this.properties.appInsightsConnectionStringHash); // Validate base64 encoding
     } catch {
       Logger.error(`[${this.runtimeId}]: appInsightsConnectionStringHash is not valid base64. Aborting init.`);
-      return;
+      return Promise.resolve();
     }
 
     Logger.info(`[${this.runtimeId}]: SPFx solution init.`);
@@ -71,7 +74,7 @@ export default class AiTrackerModernApplicationCustomizer
       Logger.warn(`[${this.runtimeId}]: Already loaded SPFx extension for site ${site} with another instance. Extension installed twice?`);
 
       // OnInit seems to fire twice, or maybe the extension is installed more than once. Make sure we continue only once.
-      return;
+      return Promise.resolve();
     }
 
     Logger.info(`[${this.runtimeId}]: version ${AITRACKER_MODERN_VERSION} tracking page.`);
@@ -106,10 +109,16 @@ export default class AiTrackerModernApplicationCustomizer
       Logger.verbose(`[${this.runtimeId}]: No insightsWebRootUrlHash found.`);
     }
 
-    // Load AITracker script via SPComponentLoader (CSP-safe), unless a copy is already tracking this page. SharePoint navigates
-    // between site collections without reloading, and each has its own copy: use the one that's running, or on its way.
-    try {
-      const runningTracker = await loadTrackerUnlessRunning(window, () => SPComponentLoader.loadScript(aiTrackerUrl, { globalExportsName: 'modernPageNav' }));
+    // SharePoint cannot dispose an instance until onInit finishes. The shared download must outlive a departing instance.
+    this.loadTracker(aiTrackerUrl);
+    return Promise.resolve();
+  }
+
+  private loadTracker(aiTrackerUrl: string): void {
+    loadTrackerUnlessRunning(window, () => this.disposed
+      ? Promise.resolve()
+      : SPComponentLoader.loadScript(aiTrackerUrl, { globalExportsName: 'modernPageNav' })).then(runningTracker => {
+      if (this.disposed) return;
       this.aiTrackerLoaded = true;
       if (runningTracker) {
         Logger.verbose(`[${this.runtimeId}]: AITracker ${runningTracker} is already tracking this page, so this site's copy isn't loaded.`);
@@ -117,20 +126,46 @@ export default class AiTrackerModernApplicationCustomizer
       else {
         Logger.verbose(`[${this.runtimeId}]: AITracker.js loaded successfully.`);
       }
-    } catch (e) {
-      Logger.error(`[${this.runtimeId}]: Failed to load AITracker.js from ${aiTrackerUrl}: ${(e as Error).message}`);
-    }
+    }).catch((e: Error) => {
+      if (!this.disposed) Logger.error(`[${this.runtimeId}]: Failed to load AITracker.js from ${aiTrackerUrl}: ${e.message}`);
+    });
   }
 
   private capturePageContext(visit: INavigationVisit, freshEvent: boolean): void {
+    this.contextRevision++;
     const page = this.context.pageContext;
     const snapshot = visit.pageContext = contextForVisit(visit, page, freshEvent);
     this.contextVisit = visit;
+    this.updateLegacyContext(snapshot, page.legacyPageContext);
+  }
+
+  private updateLegacyContext(snapshot: IModernPageContext | undefined, legacy: SpPageContextInfo): void {
     if (snapshot?.binding === 'request') {
       // Older trackers also read these fields from the global. Do not restore the raw list from a previous visit.
-      window._spPageContextInfo = { ...page.legacyPageContext, siteAbsoluteUrl: snapshot.siteUrl, webAbsoluteUrl: snapshot.webUrl,
+      window._spPageContextInfo = { ...legacy, siteAbsoluteUrl: snapshot.siteUrl, webAbsoluteUrl: snapshot.webUrl,
         webTitle: snapshot.webTitle, listTitle: snapshot.listTitle, pageItemId: snapshot.listItemId };
     }
+  }
+
+  private captureWelcomePage(visit: INavigationVisit, freshEvent: boolean): void {
+    if (!freshEvent) return;
+    const page = this.context.pageContext;
+    if (!page.site.serverRequestPath) return;
+    let requestUrl: string;
+    try { requestUrl = new URL(page.site.serverRequestPath, window.location.origin).href; }
+    catch { return; }
+    // Keep this event's candidate private until the web confirms its welcome-file alias.
+    const snapshot = contextForVisit(visit, page, true, requestUrl);
+    if (!snapshot?.webUrl) return;
+    const revision = this.contextRevision;
+    const legacy = { ...page.legacyPageContext };
+    this.welcomePages.get(snapshot.webUrl).then(welcomePage => {
+      if (!welcomePage || !sameSite(welcomePage, requestUrl) || this.disposed || revision !== this.contextRevision ||
+          !this.visits?.isCurrent(visit, this.context.pageContext.site.absoluteUrl)) return;
+      visit.pageContext = snapshot;
+      this.updateLegacyContext(snapshot, legacy);
+      this.scheduleReport(visit);
+    }).catch(() => Logger.warn('Unable to verify the welcome-page navigation.'));
   }
 
   private logNavigatedEvent(_args: SPEventArgs): void {
@@ -142,8 +177,13 @@ export default class AiTrackerModernApplicationCustomizer
     this.capturePageContext(visit, this.subscribed);
     if (!visit.pageContext) {
       this.cancelPendingReport();
+      this.captureWelcomePage(visit, this.subscribed);
       return;
     }
+    this.scheduleReport(visit);
+  }
+
+  private scheduleReport(visit: INavigationVisit): void {
     // Revalidate duplicates too: keep the original deadline, but only deliver the current evidence.
     if (this.pending?.visit === visit) return;
     this.cancelPendingReport();
