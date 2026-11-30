@@ -207,7 +207,11 @@ export class PageViewTracker {
             const url = this.visibleVisit === accepted ? document.URL : this._ai._lastTrackedUrl!;
             const secondsOnPage = accepted.activeMs / 1000;
             debug(`Saving page exit stats with ${secondsOnPage} seconds spent on ${url} to cookie SPOInsightsLastPageStats.`);
-            SetLastPageStatsVal({ pageRequestId: this._ai._pageRequestId, secondsOnPage, url: encodeURI(url) });
+            if (!SetLastPageStatsVal({ pageRequestId: this._ai._pageRequestId, secondsOnPage, url: encodeURI(url) })) {
+                // The pagehide handoff runs before the SDK's unload flush.
+                warn("Page exit cookie was not stored; sending the timing event directly.");
+                this._ai.trackTimingEvent(url, secondsOnPage, this._ai._pageRequestId);
+            }
         }
         if (persisted) {
             // The document may resume with the same request ID. Keep its cumulative time, not

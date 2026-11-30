@@ -16,7 +16,7 @@ export class SpoPagePropertyManager extends PagePropertyManager {
     // REST URL for a list item in the page's own web
     listItemApiUrl(webUrl: string, listTitle: string, pageItemId: number): string {
         return webUrl.replace(/\/+$/, '') +
-            "/_api/web/lists/getbytitle('" + encodeURIComponent(listTitle) + "')/items(" + pageItemId + ")";
+            "/_api/web/lists/getbytitle('" + encodeURIComponent(listTitle.replace(/'/g, "''")) + "')/items(" + pageItemId + ")";
     }
 
     loadLikes(webUrl: string, listTitle: string, pageItemId: number, url: string): Promise<LikesUserEntity[]> {

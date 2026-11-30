@@ -9,6 +9,7 @@ import { InMemoryPageStateManager } from '../src/PageProps/PageState';
 import { spPageContextInfo } from '../src/Definitions';
 import { TestPagePropertyManager, TestPageDataService } from './MockLoaders';
 import Cookies from 'js-cookie';
+import TimeMe from 'timeme.js';
 
 function createMockAI(): TrackerTelemetry {
     return {
@@ -48,6 +49,7 @@ describe('PageViewTracker', () => {
     beforeEach(() => {
         // Clear all cookies
         Object.keys(Cookies.get()).forEach(name => Cookies.remove(name));
+        (TimeMe.getTimeOnCurrentPageInMilliseconds as jest.Mock).mockReturnValue(10000);
 
         mockAppInsights = createMockAI();
         wrapper = new AppInsightsWrapper(mockAppInsights, 'session-123');
@@ -178,11 +180,55 @@ describe('PageViewTracker', () => {
             const parsed = JSON.parse(stats!);
             expect(parsed.pageRequestId).toBeTruthy();
             expect(parsed.url).toBeDefined();
+            expect((mockAppInsights.trackEvent as jest.Mock).mock.calls
+                .filter(call => call[0].name === 'PAGE_EXIT')).toHaveLength(0);
         });
 
         test('does not save when no page request ID', () => {
             tracker.savePageExitToCookie();
             expect(Cookies.get('SPOInsightsLastPageStats')).toBeUndefined();
+        });
+
+        test.each([false, true])('sends an exit rejected by the browser cookie-size limit without retaining an older snapshot (persisted: %s)', persisted => {
+            const path = '/sites/test/SitePages/' + Array(4).fill('\u754c'.repeat(50)).join('/') + '/Home.aspx';
+            const url = new URL(path, context.webAbsoluteUrl).href;
+            Object.defineProperty(document, 'URL', { value: url, writable: true, configurable: true });
+            tracker = new PageViewTracker(wrapper, context, pagePropManager);
+            tracker.trackCurrentPageViewAndLastPageExit(url, 'Site Pages', 1);
+            const requestId = wrapper._pageRequestId;
+            const previousUrl = context.webAbsoluteUrl + '/SitePages/Other.aspx';
+            Cookies.set('SPOInsightsLastPageStats', JSON.stringify({
+                pageRequestId: 'other-visit', secondsOnPage: 5, url: encodeURI(previousUrl)
+            }));
+            const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie')!;
+            const writes: string[] = [];
+            const setter = jest.spyOn(document, 'cookie', 'set').mockImplementation(value => {
+                writes.push(value);
+                if (value.split(';')[0].length <= 4096) cookie.set!.call(document, value);
+            });
+            try {
+                tracker.savePageExitToCookie(persisted);
+
+                expect(writes.some(value => value.split(';')[0].length > 4096)).toBe(true);
+                expect(Cookies.get('SPOInsightsLastPageStats')).toBeUndefined();
+                const exits = () => (mockAppInsights.trackEvent as jest.Mock).mock.calls
+                    .map(call => call[0]).filter(event => event.name === 'PAGE_EXIT');
+                expect(exits().map(event => event.properties)).toEqual([
+                    expect.objectContaining({ pageRequestId: 'other-visit', url: previousUrl, activeTime: 5 }),
+                    expect.objectContaining({ pageRequestId: requestId, url, activeTime: 10 })
+                ]);
+                if (persisted) {
+                    (TimeMe.getTimeOnCurrentPageInMilliseconds as jest.Mock).mockReturnValue(15000);
+                    tracker.resumeFromCache();
+                    (TimeMe.getTimeOnCurrentPageInMilliseconds as jest.Mock).mockReturnValue(20000);
+                    tracker.savePageExitToCookie();
+                    expect(exits().map(event => event.properties.activeTime)).toEqual([5, 10, 15]);
+                    expect(exits().slice(1).every(event => event.properties.pageRequestId === requestId && event.properties.url === url)).toBe(true);
+                    expect(Cookies.get('SPOInsightsLastPageStats')).toBeUndefined();
+                }
+            } finally {
+                setter.mockRestore();
+            }
         });
     });
 
