@@ -1,9 +1,14 @@
 extern alias AnalyticsWeb;
 
+using ActivityImporter.Engine.ActivityAPI.Copilot;
 using Common.Entities;
+using Common.Entities.Copilot;
 using Common.Entities.Entities.AuditLog;
 using Common.Entities.UserFilters;
+using DataUtils.Sql;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
@@ -14,6 +19,9 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using UnitTests.FakeLoaderClasses;
+using WebJob.Office365ActivityImporter.Engine.ActivityAPI.Dlp;
+using WebJob.Office365ActivityImporter.Engine.Entities.Serialisation;
 using Configuration = Common.Entities.Migrations.Configuration;
 using DlpAPIController = AnalyticsWeb::Web.AnalyticsWeb.Controllers.DlpAPIController;
 using DlpImpactRow = AnalyticsWeb::Web.AnalyticsWeb.Models.Dlp.DlpImpactRow;
@@ -91,6 +99,275 @@ namespace Tests.UnitTests
 
         private static DlpAPIController NewController() =>
             new DlpAPIController(new ConnectionStringAnalyticsDbContextFactory(_connectionString));
+
+        [TestMethod]
+        public async Task CopilotDlpMerge_LongUnicodeNamesResolveLikeTheResourceMerge_AndReplayChangesNothing()
+        {
+            var longName = "Contoso Καλημέρα 世界 \U0001F600 " + new string('Κ', 900);
+            var boundaryName = new string('界', 850);
+            var record = NewDlpReplayRecord(
+                DlpResource(longName), DlpResource(boundaryName),
+                DlpResource("Καλημέρα κόσμε.docx"), DlpResource(null));
+
+            await ReplayDlp(record);
+            var first = DlpRows(record);
+
+            CollectionAssert.AreEquivalent(new[] { longName.Substring(0, 850), boundaryName, "Καλημέρα κόσμε.docx", null },
+                first.Select(r => r.Name).ToArray(),
+                "The DLP and accessed-resource merges must resolve the same Unicode dimension keys.");
+            Assert.AreEqual(4, first.Length);
+            Assert.IsTrue(first.All(r => r.Blocked));
+            await ReplayDlp(record);
+            CollectionAssert.AreEqual(first.Select(r => r.Id).ToArray(), DlpRows(record).Select(r => r.Id).ToArray(),
+                "An unchanged replay must not insert, delete or move any match.");
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task CopilotDlpMerge_LegacyNullName_ReconcilesOnlyReplayedLongNameTuples(bool hasUnknownResource)
+        {
+            var resources = new List<AccessedResource>
+            {
+                DlpResource(new string('Κ', 900)),
+                DlpResource(new string('界', 900)),
+                DlpResource("Contoso short.docx"),
+                DlpResource(new string('Κ', 900), policy: "other-policy"),
+                DlpResource(new string('Κ', 900), rule: "other-rule"),
+                DlpResource(new string('Κ', 900), action: "NotifyUser", blocked: false),
+                DlpResource(new string('Κ', 900), type: "xlsx"),
+                DlpResource(new string('Κ', 900), label: "other-label"),
+                DlpResource(new string('Κ', 900), blocked: false)
+            };
+            if (hasUnknownResource) resources.Add(DlpResource(null));
+            var record = NewDlpReplayRecord(resources.ToArray());
+            var unrelated = NewDlpReplayRecord(DlpResource(new string('Κ', 900)));
+            await ReplayDlp(record, unrelated);
+
+            // Recreate what the previous production SQL stored: distinct long resources collapsed into
+            // one NULL-name match per remaining tuple. No raw resource identity survives in those rows.
+            Execute(_connectionString, $@"
+UPDATE dbo.copilot_dlp_events SET resource_name_id = NULL
+WHERE copilot_chat_id IN ('{record.Audit.Id}', '{unrelated.Audit.Id}')
+  AND resource_name_id IN (SELECT id FROM dbo.copilot_event_accessed_resource_names WHERE LEN([name]) = 850);
+WITH copies AS (
+    SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY copilot_chat_id, dlp_policy_id, dlp_rule_id, dlp_action_id,
+                     resource_name_id, resource_type_id, sensitivity_label_id, is_blocked ORDER BY id) AS n
+    FROM dbo.copilot_dlp_events WHERE copilot_chat_id = '{record.Audit.Id}'
+)
+DELETE FROM copies WHERE n > 1;
+INSERT dbo.copilot_dlp_events (copilot_chat_id, is_blocked) VALUES ('{record.Audit.Id}', 0);");
+            var unrelatedId = DlpRows(unrelated).Single().Id;
+            var shortId = DlpRows(record).Single(r => r.Name == "Contoso short.docx").Id;
+            var otherUnknownId = DlpRows(record).Last().Id;
+
+            await ReplayDlp(record);
+            var repaired = DlpRows(record);
+            Assert.AreEqual(resources.Count + 1, repaired.Length, "Replayed source evidence restores each distinct match, not a second legacy copy.");
+            Assert.AreEqual(hasUnknownResource ? 2 : 1, repaired.Count(r => r.Name == null),
+                "A genuinely unnamed resource stays unknown; NULL is not a wildcard for an overlong name.");
+            Assert.AreEqual(7, repaired.Count(r => r.Name == new string('Κ', 850)),
+                "Policy, rule, action, type, label and block verdict remain part of match identity.");
+            Assert.AreEqual(1, repaired.Count(r => r.Name == new string('界', 850)));
+            Assert.AreEqual(shortId, repaired.Single(r => r.Name == "Contoso short.docx").Id);
+            Assert.IsTrue(repaired.Any(r => r.Id == otherUnknownId && r.Name == null),
+                "A historical NULL row with a different match tuple must not be reattributed or removed.");
+            Assert.AreEqual(unrelatedId, DlpRows(unrelated).Single().Id);
+            Assert.IsNull(DlpRows(unrelated).Single().Name, "No attribution is guessed for an event whose payload was not replayed.");
+
+            await ReplayDlp(record);
+            CollectionAssert.AreEqual(repaired.Select(r => r.Id).ToArray(), DlpRows(record).Select(r => r.Id).ToArray());
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task CopilotDlpMerge_PairedLegacyReplay_KeepsDistinctAndUnknownMatches_AndOneCountedTurn(bool hasUnknownResource)
+        {
+            var shared = new string('Κ', 900);
+            var common = new List<AccessedResource> { DlpResource(shared) };
+            if (hasUnknownResource) common.Add(DlpResource(null));
+            var runtime = NewDlpReplayRecord(common.Concat(new[] { DlpResource("Contoso runtime-only.docx") }).ToArray());
+            var client = NewDlpReplayRecord(common.ToArray());
+            await ReplayDlp(runtime, client);
+            Execute(_connectionString, $@"
+INSERT dbo.copilot_chat_duplicates (event_id, time_stamp, counted_event_id, reason)
+SELECT event_id, time_stamp, '{client.Audit.Id}', 1 FROM dbo.copilot_chats WHERE event_id = '{runtime.Audit.Id}';
+UPDATE dbo.copilot_dlp_events SET resource_name_id = NULL
+WHERE copilot_chat_id = '{runtime.Audit.Id}' AND resource_name_id IN
+    (SELECT id FROM dbo.copilot_event_accessed_resource_names WHERE [name] = REPLICATE(N'Κ', 850));
+DELETE FROM dbo.copilot_dlp_events WHERE copilot_chat_id = '{client.Audit.Id}';
+WITH copies AS (
+    SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY resource_name_id ORDER BY id) AS n
+    FROM dbo.copilot_dlp_events WHERE copilot_chat_id = '{runtime.Audit.Id}'
+)
+DELETE FROM copies WHERE n > 1;");
+
+            await ReplayDlp(runtime, client);
+            var rows = DlpRows(runtime, client);
+            Assert.AreEqual(hasUnknownResource ? 3 : 2, rows.Length, "Shared long/unknown matches count once, and runtime-only evidence survives.");
+            Assert.AreEqual(1, rows.Count(r => r.Name == new string('Κ', 850)));
+            Assert.AreEqual(hasUnknownResource ? 1 : 0, rows.Count(r => r.Name == null));
+            Assert.AreEqual(1, rows.Count(r => r.Name == "Contoso runtime-only.docx"));
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+                Assert.AreEqual(1, db.Database.SqlQuery<int>($@"
+SELECT COUNT(*) FROM dbo.copilot_chats c
+WHERE c.event_id IN ('{runtime.Audit.Id}', '{client.Audit.Id}') AND {CopilotTurnSql.CountedTurn("c")}").Single());
+
+            await ReplayDlp(runtime);
+            await ReplayDlp(client);
+            CollectionAssert.AreEqual(rows.Select(r => r.Id).ToArray(), DlpRows(runtime, client).Select(r => r.Id).ToArray(),
+                "Replaying either constituent must not multiply shared matches or move unrelated evidence.");
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task CopilotDlpMerge_NonReplayedMateStaysUnknown_UntilItsOwnPayloadDisambiguatesIt(bool mateWasUnnamed)
+        {
+            var shared = new string('Κ', 900);
+            var runtime = NewDlpReplayRecord(DlpResource(shared));
+            var client = NewDlpReplayRecord(DlpResource(mateWasUnnamed ? null : shared));
+            await ReplayDlp(runtime, client);
+            Execute(_connectionString, $@"
+INSERT dbo.copilot_chat_duplicates (event_id, time_stamp, counted_event_id, reason)
+SELECT event_id, time_stamp, '{client.Audit.Id}', 1 FROM dbo.copilot_chats WHERE event_id = '{runtime.Audit.Id}';
+UPDATE dbo.copilot_dlp_events SET resource_name_id = NULL WHERE copilot_chat_id = '{client.Audit.Id}';
+DELETE FROM dbo.copilot_dlp_events WHERE copilot_chat_id = '{runtime.Audit.Id}';");
+            var legacyId = DlpRows(client).Single().Id;
+
+            await ReplayDlp(runtime);
+            var partial = DlpRows(runtime, client);
+            Assert.AreEqual(2, partial.Length, "The non-replayed mate's NULL is not proof of this named resource.");
+            Assert.IsTrue(partial.Any(r => r.Id == legacyId && r.Name == null));
+            await ReplayDlp(runtime);
+            CollectionAssert.AreEqual(partial.Select(r => r.Id).ToArray(), DlpRows(runtime, client).Select(r => r.Id).ToArray());
+
+            await ReplayDlp(client);
+            var complete = DlpRows(runtime, client);
+            Assert.AreEqual(mateWasUnnamed ? 2 : 1, complete.Length,
+                "Only the mate's own source can distinguish an unknown resource from an old copy of the named one.");
+            Assert.AreEqual(mateWasUnnamed ? 1 : 0, complete.Count(r => r.Name == null));
+            Assert.AreEqual(1, complete.Count(r => r.Name == new string('Κ', 850)));
+            await ReplayDlp(runtime, client);
+            CollectionAssert.AreEqual(complete.Select(r => r.Id).ToArray(), DlpRows(runtime, client).Select(r => r.Id).ToArray());
+        }
+
+        [TestMethod]
+        public async Task CopilotDlpMerge_FailedLegacyReplacement_RollsBackBeforeRetry()
+        {
+            var record = NewDlpReplayRecord(DlpResource(new string('Κ', 900)));
+            await ReplayDlp(record);
+            Execute(_connectionString, $"UPDATE dbo.copilot_dlp_events SET resource_name_id = NULL WHERE copilot_chat_id = '{record.Audit.Id}';");
+            var legacyId = DlpRows(record).Single().Id;
+            Execute(_connectionString, $@"
+CREATE TRIGGER dbo.contoso_dlp_insert_failure ON dbo.copilot_dlp_events AFTER INSERT AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM inserted WHERE copilot_chat_id = '{record.Audit.Id}')
+        THROW 50010, N'Synthetic DLP insert failure', 1;
+END;");
+            try
+            {
+                await Assert.ThrowsExceptionAsync<BatchSaveException>(() => ReplayDlp(record));
+                Assert.AreEqual(legacyId, DlpRows(record).Single().Id);
+                Assert.IsNull(DlpRows(record).Single().Name, "A failed replacement must not discard the old policy evidence.");
+            }
+            finally
+            {
+                Execute(_connectionString, "DROP TRIGGER dbo.contoso_dlp_insert_failure;");
+            }
+            await ReplayDlp(record);
+            Assert.AreEqual(new string('Κ', 850), DlpRows(record).Single().Name);
+        }
+
+        private sealed class DlpReplayRecord
+        {
+            public CommonAuditEvent Audit { get; set; }
+            public CopilotAuditLogContent Content { get; set; }
+        }
+
+        private sealed class DlpReplayRow
+        {
+            public int Id { get; set; }
+            public string Name { get; set; }
+            public bool Blocked { get; set; }
+        }
+
+        private static AccessedResource DlpResource(string name, string policy = "long-name-policy", string rule = "long-name-rule",
+            string action = "BlockAccess", string type = "docx", string label = "long-name-label", bool blocked = true) =>
+            new AccessedResource
+            {
+                Name = name, Type = type, SensitivityLabelId = label,
+                PolicyDetails = new List<AccessedResourcePolicyDetail>
+                {
+                    new AccessedResourcePolicyDetail
+                    {
+                        PolicyId = policy, PolicyName = "Contoso policy",
+                        Rules = new List<AccessedResourcePolicyRule>
+                        {
+                            new AccessedResourcePolicyRule
+                            {
+                                RuleId = rule, RuleName = "Contoso rule", RuleMode = blocked ? "Enforce" : "Audit only",
+                                Actions = new List<string> { action }
+                            }
+                        }
+                    }
+                }
+            };
+
+        private static DlpReplayRecord NewDlpReplayRecord(params AccessedResource[] resources)
+        {
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var audit = new CommonAuditEvent
+                {
+                    Id = Guid.NewGuid(), TimeStamp = new DateTime(2000, 1, 1),
+                    User = new User { UserPrincipalName = $"dlp-replay-{Guid.NewGuid():N}@contoso.com" },
+                    Operation = db.event_operations.SingleOrDefault(o => o.Name == "Contoso DLP replay")
+                        ?? new EventOperation { Name = "Contoso DLP replay" }
+                };
+                db.AuditEventsCommon.Add(audit);
+                db.SaveChanges();
+                return new DlpReplayRecord
+                {
+                    Audit = audit,
+                    Content = CopilotAuditLogContent.FromJson(JsonConvert.SerializeObject(new
+                    {
+                        Workload = "Copilot", Operation = "CopilotInteraction",
+                        CopilotEventData = new { AppHost = "Word", AccessedResources = resources }
+                    }))
+                };
+            }
+        }
+
+        private static async Task ReplayDlp(params DlpReplayRecord[] records)
+        {
+            using (var copilot = new CopilotAuditEventManager(_connectionString, new FakeCopilotMetadataLoader(),
+                NullLogger.Instance, resolveResourceMetadata: false))
+            using (var dlp = new DlpAuditEventManager(_connectionString, NullLogger.Instance))
+            {
+                foreach (var record in records)
+                {
+                    await copilot.SaveSingleCopilotEventToSqlStaging(record.Content, record.Audit);
+                    await dlp.SaveCopilotDlpMatchesToSqlStaging(record.Content, record.Audit);
+                }
+                await copilot.CommitAllChanges();
+                await dlp.CommitAllChanges();
+            }
+        }
+
+        private static DlpReplayRow[] DlpRows(params DlpReplayRecord[] records)
+        {
+            var ids = string.Join(",", records.Select(r => $"'{r.Audit.Id}'"));
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+                return db.Database.SqlQuery<DlpReplayRow>($@"
+SELECT x.id AS Id, n.[name] AS Name, x.is_blocked AS Blocked
+FROM dbo.copilot_dlp_events x
+LEFT JOIN dbo.copilot_event_accessed_resource_names n ON n.id = x.resource_name_id
+WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
+        }
 
         /// <summary>
         /// Every aggregate in one pass, against seeded data whose expected answers are known.
