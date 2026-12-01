@@ -1191,10 +1191,21 @@ INSERT #Coverage
 )
 SELECT {0}, '{2}', @status{0}, 'microsoftGraphUsageReport',
        N'{3}', 'weeklySupportingSnapshot',
-       CASE @status{0}
-           WHEN 'available' THEN N'Every day of every week in the period was imported from Microsoft''s published reports. Someone counts as active in a week if Microsoft recorded activity for them in that week. Because those reports list only the people who were active, a fully measured week with nothing recorded for someone means they did nothing - not that they could not be measured. The published counts are averaged across the weeks, never added up and never presented as a daily total.'
-           WHEN 'partial' THEN N'At least one week in the period is missing a day of Microsoft''s reports. Those weeks cannot prove either activity or inactivity, so activity levels stay Unknown and nobody is listed as least active for this service.'
-           WHEN 'notImported' THEN N'Collection is switched on for this service, but no report has arrived yet.'
+       CASE
+           WHEN @status{0} = 'available' THEN N'Every day of every week in the period was imported from Microsoft''s published reports. Someone counts as active in a week if Microsoft recorded activity for them in that week. Because those reports list only the people who were active, a fully measured week with nothing recorded for someone means they did nothing - not that they could not be measured. The published counts are averaged across the weeks, never added up and never presented as a daily total.'
+           WHEN @status{0} = 'notImported' THEN N'Collection is switched on for this service, but no report has arrived yet.'
+           -- The clamped end date follows the existing settlement gate, not the calendar Sunday.
+           -- Reuse the day probes to distinguish a report already due from a week merely not used yet.
+           WHEN @to > @settled THEN
+               CASE WHEN EXISTS
+               (
+                   SELECT 1 FROM #CoverageDays
+                   WHERE workload = {0} AND day <= @settled AND has_row = 0
+               )
+               THEN N'At least one report day outside the reporting-settlement delay is missing, and the end of the selected period is still within that delay. Incomplete or unsettled weeks cannot establish activity levels for the whole period, so activity levels stay Unknown and nobody is listed as least active for this service.'
+               ELSE N'The end of the selected period is still within the reporting-settlement delay. Weeks ending in that delay are not used yet, even if all their daily reports have arrived. This does not indicate an import failure. Activity levels stay Unknown and nobody is listed as least active for this service.'
+               END
+           WHEN @status{0} = 'partial' THEN N'At least one week in the period is missing a day of Microsoft''s reports. Those weeks cannot prove either activity or inactivity, so activity levels stay Unknown and nobody is listed as least active for this service.'
            ELSE N'No week in the dates you selected was imported in full.'
        END,
        MIN(CAST(CASE WHEN sampled_week.week_start < @from
