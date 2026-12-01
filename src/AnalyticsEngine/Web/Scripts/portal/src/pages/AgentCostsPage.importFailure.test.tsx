@@ -41,6 +41,16 @@ describe('ImportFailureBar', () => {
     expect(await screen.findByText(/Cost Management returned 429 Too Many Requests\./)).toBeInTheDocument();
     expect(screen.queryByText(/import is failing/)).not.toBeInTheDocument();
   });
+
+  it('translates the rejected Azure scope configuration and gives a correction', async () => {
+    await loadCatalog('es');
+    const { container } = renderWithProvider(
+      <ImportFailureBar kind="azure" error="agentCosts.import.overlappingAzureScopes" />,
+      { language: 'es' },
+    );
+    expect(container.textContent).toContain('Configure suscripciones o grupos de recursos sin solapamientos');
+    expect(container.textContent).not.toContain('agentCosts.import.overlappingAzureScopes');
+  });
 });
 
 describe('CapacityUsedHint', () => {

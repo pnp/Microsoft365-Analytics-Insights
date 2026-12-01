@@ -20,6 +20,7 @@ import { ArrowClockwise16Regular, ArrowDownload16Regular } from '@fluentui/react
 
 import { plural, useT, useTNode, type TFunction, type TranslationKey } from '../i18n';
 import {
+  AgentCostsApiError,
   fetchAllDetailRows,
   fetchAvailability,
   fetchAzureBreakdown,
@@ -89,7 +90,7 @@ const PAGE_SIZE = 50;
  * scope's figures under the new selector, and a failed read must never be drawn as zero spend or as an
  * import that is switched off.
  */
-type Loaded<T> = { key: string; ok: true; value: T } | { key: string; ok: false };
+type Loaded<T> = { key: string; ok: true; value: T } | { key: string; ok: false; code?: string };
 
 /** The result for `key`, or undefined while the request for it is still running. */
 function forKey<T>(state: Loaded<T> | null, key: string): Loaded<T> | undefined {
@@ -182,6 +183,7 @@ export function importFailureDetail(t: TFunction, error: string): string {
   if (error === 'agentCosts.import.routeRefused') return t('agentCosts.import.routeRefused');
   if (error === 'agentCosts.import.tokenUnavailable') return t('agentCosts.import.tokenUnavailable');
   if (error === 'agentCosts.import.connectionRequired') return t('agentCosts.import.connectionRequired');
+  if (error === 'agentCosts.import.overlappingAzureScopes') return t('agentCosts.import.overlappingAzureScopes');
   return error;
 }
 
@@ -239,7 +241,7 @@ function availabilityMessages(availability: AgentCostAvailability, t: TFunction)
 
   if (availability.azureCostsEnabled && !availability.hasAzureCostData) {
     if (availability.azureCostsLastError) {
-      messages.push(t('agentCosts.availability.message.azureImportFailing', { error: availability.azureCostsLastError }));
+      messages.push(t('agentCosts.availability.message.azureImportFailing', { error: importFailureDetail(t, availability.azureCostsLastError) }));
     } else if (availability.azureCostsHaveRunCleanly) {
       messages.push(t('agentCosts.availability.message.azureNoSpend'));
     } else {
@@ -493,8 +495,9 @@ export default function AgentCostsPage() {
         }
       } catch (ex) {
         if (cancelled || controller.signal.aborted) return;
-        setAzureState({ key, ok: false });
-        setError(t(AZURE_ERROR));
+        const code = ex instanceof AgentCostsApiError ? ex.code : undefined;
+        setAzureState({ key, ok: false, code });
+        if (code !== 'azureCostScopesOverlap') setError(t(AZURE_ERROR));
       }
     })();
 
@@ -518,6 +521,7 @@ export default function AgentCostsPage() {
   const breakdown = breakdownResult?.ok ? breakdownResult.value : null;
   const detail = detailResult?.ok ? detailResult.value : null;
   const azure = azureResult?.ok ? azureResult.value : null;
+  const azureWithheld = summary?.azureCostsWithheld || (azureResult?.ok === false && azureResult.code === 'azureCostScopesOverlap');
 
   // SortableTh works out the direction: the opposite one for the column already sorted by, otherwise
   // descending, which is the most useful first answer for every column here.
@@ -1201,7 +1205,11 @@ export default function AgentCostsPage() {
               </Select>
             </div>
 
-            {!azure ? (
+            {azureWithheld ? (
+              <MessageBar intent="warning" role="alert">
+                <MessageBarBody>{t('agentCosts.azureSpend.scopesWithheld')}</MessageBarBody>
+              </MessageBar>
+            ) : !azure ? (
               <FiguresPending result={azureResult} />
             ) : azure.length === 0 ? (
               <div className={styles.empty}>

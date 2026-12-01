@@ -36,6 +36,7 @@ namespace Tests.UnitTests
     {
         private static ScratchDatabase _database;
         private static int _rows;
+        private static int _azureDays;
 
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
@@ -85,6 +86,97 @@ namespace Tests.UnitTests
                 DimensionHash = "contoso-" + Interlocked.Increment(ref _rows),
                 ImportedUtc = DateTime.UtcNow,
             };
+
+        [TestMethod]
+        public async Task Azure_OverlappingHistoricalScopes_WithholdTotalsAndBreakdownsWithoutDeletingRows()
+        {
+            var day = new DateTime(2032, 1, 5);
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
+            {
+                db.AzureCostDaily.AddRange(new[]
+                {
+                    AzureRow(day, "/subscriptions/contoso", 10m),
+                    AzureRow(day, "/subscriptions/contoso/resourceGroups/finance", 10m),
+                });
+                db.SaveChanges();
+            }
+            Seed(Row(day, "agent-contoso", "Contoso assistant", 7m));
+
+            var summary = await NewStore().GetSummaryAsync(new AgentCostQuery { FromUtc = day, ToUtc = day });
+            Assert.AreEqual(7m, summary.BilledCredits, "Copilot Studio is independent of Azure scope ambiguity.");
+            Assert.IsTrue(JObject.FromObject(summary)["azureCostsWithheld"]?.Value<bool>() == true);
+            Assert.AreEqual(0, summary.AzureCost.Count, "An ambiguous total must never be shown as a measured number.");
+
+            using (var host = AgentCostsHost(PortalRoles.SeePii))
+            {
+                var response = await host.Client.GetAsync("api/AgentCosts/azure?from=2032-01-05&to=2032-01-05");
+                Assert.AreEqual(HttpStatusCode.Conflict, response.StatusCode);
+                var body = JObject.Parse(await response.Content.ReadAsStringAsync());
+                Assert.AreEqual("azureCostScopesOverlap", (string)body["code"]);
+            }
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
+            {
+                Assert.AreEqual(2, db.AzureCostDaily.Count(r => r.UsageDate == day), "Reporting must preserve historical billing evidence.");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("/subscriptions/contoso", "/SUBSCRIPTIONS/CONTOSO", true)]
+        [DataRow("/subscriptions/contoso", "/subscriptions/contoso/", true)]
+        [DataRow("/subscriptions/contoso", "/subscriptions/contoso ", true)]
+        [DataRow("/providers/Microsoft.Management/managementGroups/contoso", "/subscriptions/contoso", true)]
+        [DataRow("/subscriptions/contoso/resourceGroups/finance", "/subscriptions/contoso/resourceGroups/operations", false)]
+        [DataRow("/subscriptions/contoso", "/subscriptions/contoso-other", false)]
+        [DataRow("/subscriptions/contoso", "/subscriptions/contoso", false)]
+        public async Task Azure_HistoricalScopeAliasesAreNotCollapsedBySqlCollation(string first, string second, bool ambiguous)
+        {
+            var day = new DateTime(2032, 2, 1).AddDays(Interlocked.Increment(ref _azureDays));
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
+            {
+                db.AzureCostDaily.AddRange(new[] { AzureRow(day, first, 10m), AzureRow(day, second, 20m) });
+                db.SaveChanges();
+            }
+
+            var summary = await NewStore().GetSummaryAsync(new AgentCostQuery { FromUtc = day, ToUtc = day });
+            Assert.AreEqual(ambiguous, summary.AzureCostsWithheld);
+            Assert.AreEqual(ambiguous ? 0 : 30m, summary.AzureCost.Sum(r => r.Cost));
+            if (!ambiguous)
+            {
+                var breakdown = await NewStore().GetAzureBreakdownAsync(
+                    new AgentCostQuery { FromUtc = day, ToUtc = day }, AzureCostDimensions.Meter, 20);
+                Assert.AreEqual(30m, breakdown.Sum(r => r.Cost));
+            }
+        }
+
+        [TestMethod]
+        public async Task Azure_AChangeOfScopeOnDifferentUsageDays_IsNotDoubleCounting()
+        {
+            var day = new DateTime(2032, 3, 1);
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
+            {
+                db.AzureCostDaily.AddRange(new[]
+                {
+                    AzureRow(day, "/subscriptions/contoso", 10m),
+                    AzureRow(day.AddDays(1), "/subscriptions/contoso/resourceGroups/finance", 20m),
+                });
+                db.SaveChanges();
+            }
+
+            var summary = await NewStore().GetSummaryAsync(new AgentCostQuery { FromUtc = day, ToUtc = day.AddDays(1) });
+            Assert.IsFalse(summary.AzureCostsWithheld);
+            Assert.AreEqual(30m, summary.AzureCost.Single().Cost);
+        }
+
+        private static AzureCostDaily AzureRow(DateTime day, string scope, decimal cost) => new AzureCostDaily
+        {
+            UsageDate = day,
+            Scope = scope,
+            Cost = cost,
+            Currency = "GBP",
+            MeterName = "Contoso meter",
+            RowHash = "contoso-azure-" + Interlocked.Increment(ref _rows),
+            ImportedUtc = day,
+        };
 
         [TestMethod]
         public async Task Summary_DistinctCounts_DoNotCountAMissingAgentOrEnvironmentAsOneMore()

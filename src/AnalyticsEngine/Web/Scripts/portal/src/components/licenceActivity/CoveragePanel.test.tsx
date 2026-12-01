@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { screen } from '@testing-library/react';
 import { renderWithProvider } from '../../test/renderWithProvider';
+import { loadCatalog } from '../../i18n';
 import CoveragePanel from './CoveragePanel';
 import type { LicenceActivityCoverage } from '../../types/licenceActivity';
 
@@ -28,6 +29,40 @@ function cov(over: Partial<LicenceActivityCoverage> = {}): LicenceActivityCovera
 const NOW = new Date('2026-05-20T12:00:00Z');
 
 describe('CoveragePanel', () => {
+  it.each(['en', 'es'] as const)('explains unsettled periods separately from real report gaps in %s', async (language) => {
+    await loadCatalog(language);
+    renderWithProvider(
+      <CoveragePanel
+        generatedUtc="2026-05-20T10:00:00Z"
+        expiresUtc="2026-05-20T10:05:00Z"
+        now={NOW}
+        coverage={[
+          cov({
+            status: 'partial',
+            messageKey: 'm365.unsettled',
+            message: 'The end of the selected period is still within the reporting-settlement delay. Weeks ending in that delay are not used yet, even if all their daily reports have arrived. This does not indicate an import failure. Activity levels stay Unknown and nobody is listed as least active for this service.',
+          }),
+          cov({
+            workload: 'outlook',
+            status: 'partial',
+            messageKey: 'm365.partialUnsettled',
+            message: 'At least one report day outside the reporting-settlement delay is missing, and the end of the selected period is still within that delay. Incomplete or unsettled weeks cannot establish activity levels for the whole period, so activity levels stay Unknown and nobody is listed as least active for this service.',
+          }),
+        ]}
+      />,
+      { language },
+    );
+    if (language === 'en') {
+      expect(screen.getByText(/This does not indicate an import failure/)).toBeInTheDocument();
+      expect(screen.getByText(/At least one report day outside the reporting-settlement delay is missing/)).toBeInTheDocument();
+    } else {
+      expect(screen.getByText(/Esto no indica un error de importación/)).toBeInTheDocument();
+      expect(screen.getByText(/Falta al menos un día de informes fuera del plazo de consolidación/)).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain('reporting-settlement delay');
+    }
+    expect(document.body.textContent).not.toContain('missing a day of Microsoft');
+  });
+
   it('renders each backend status with a friendly label and shows how long the figures last', () => {
     renderWithProvider(
       <CoveragePanel

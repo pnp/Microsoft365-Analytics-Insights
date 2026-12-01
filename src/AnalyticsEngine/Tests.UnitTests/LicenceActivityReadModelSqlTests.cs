@@ -91,6 +91,81 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow("2000-06-19", "2000-07-02", null, false, "m365.unsettled", "partial", 2, 1)]
+        [DataRow("2000-06-12", "2000-06-25", "2000-06-20", false, "m365.partial", "partial", 2, 1)]
+        [DataRow("2000-06-12", "2000-07-02", "2000-06-20", false, "m365.partialUnsettled", "partial", 3, 1)]
+        [DataRow("2000-06-19", "2000-07-02", "2000-06-29", false, "m365.partialUnsettled", "partial", 2, 1)]
+        [DataRow("2000-06-12", "2000-06-25", null, false, "m365.available", "available", 2, 2)]
+        [DataRow("2000-06-12", "2000-06-25", null, true, "m365.notImported", "notImported", 2, 0)]
+        [DataRow("2000-06-21", "2000-06-30", null, false, "m365.available", "available", 2, 2)]
+        [DataRow("2000-06-21", "2000-07-03", null, false, "m365.unsettled", "partial", 3, 1)]
+        [DataRow("2000-06-26", "2000-07-02", null, false, "m365.unsettled", "missingCoverage", 1, 0)]
+        [DataRow("2000-06-19", "2000-07-02", "2000-07-02", false, "m365.unsettled", "partial", 2, 1)]
+        public async Task CoverageExplanationSeparatesReportGapsFromSettlementWithoutChangingEvidence(
+            string from, string to, string missingDay, bool empty,
+            string messageKey, string status, int expectedWeeks, int observedWeeks)
+        {
+            using (var fixture = LicenceActivitySqlFixture.Create("LicenceSettlement"))
+            {
+                LicenceActivitySqlTests.SeedDirectory(fixture);
+                var workloads = new[] { "teams", "outlook", "onedrive", "sharepoint" };
+                if (!empty)
+                    foreach (var workload in workloads)
+                    {
+                        var table = workload + "_user_activity_log";
+                        LicenceActivitySqlTests.SeedOneUsageTable(fixture, table,
+                            new[] { "2000-06-18", "2000-06-25", "2000-07-02", "2000-07-03" });
+                        // Daily reports are positive-only: a person absent on every day is a measured
+                        // zero only when all selected weeks are both complete and settled.
+                        fixture.Execute($"DELETE dbo.{table} WHERE user_id = 5;");
+                        if (missingDay != null)
+                            fixture.Execute($"DELETE dbo.{table} WHERE [date] = '{missingDay}';");
+                    }
+
+                var query = LicenceActivityQuery.Create(from, to, Now);
+                var sources = Sources();
+                var sql = fixture.Store();
+                var direct = await sql.LoadOverviewAsync(query, sources, null, CancellationToken.None);
+                var model = await sql.LoadReadModelAsync(query, sources, null, CancellationToken.None);
+                var cached = model.BuildOverview(query, CancellationToken.None);
+                Assert.AreEqual(OverviewShape(direct), OverviewShape(cached));
+                foreach (var overview in new[] { direct, cached })
+                    foreach (var workload in workloads)
+                    {
+                        var coverage = overview.Coverage.Single(c => c.Workload == workload);
+                        Assert.AreEqual(messageKey, coverage.MessageKey, workload);
+                        Assert.AreEqual(status, coverage.Status, workload);
+                        Assert.AreEqual(expectedWeeks, coverage.ExpectedSamples, workload);
+                        Assert.AreEqual(observedWeeks, coverage.ObservedSamples, workload);
+                        if (messageKey == "m365.unsettled")
+                        {
+                            StringAssert.Contains(coverage.Message, "This does not indicate an import failure.");
+                            Assert.IsFalse(coverage.Message.Contains("missing a day"));
+                            Assert.IsFalse(coverage.Message.Contains("imported in full"));
+                        }
+                        var distribution = overview.Licences.Single(l => l.LicenceTypeId == 1)
+                            .Workloads.Single(w => w.Workload == workload);
+                        Assert.AreEqual(status == "available" ? 0 : 5, distribution.Unknown, workload);
+                        var userQuery = query.ForUsers(1, workload, null, "activity", "asc", 10, 1, 100, Now);
+                        var users = overview == direct
+                            ? await sql.LoadUsersAsync(overview, userQuery, sources, null, CancellationToken.None)
+                            : model.BuildUsers(overview, userQuery, CancellationToken.None);
+                        var quietPerson = users.Users.Single(u => u.UserId == 5)
+                            .Workloads.Single(w => w.Workload == workload);
+                        Assert.AreEqual(status == "available" ? "zero" : "unknown", quietPerson.Band, workload);
+                        if (status == "available")
+                            Assert.IsTrue(users.LeastActive.Any(u => u.UserId == 5), workload);
+                        else
+                        {
+                            Assert.AreEqual(0, users.LeastActive.Count, workload);
+                            Assert.IsTrue(users.Users.All(u =>
+                                u.Workloads.Single(w => w.Workload == workload).Band == "unknown"), workload);
+                        }
+                    }
+            }
+        }
+
         [TestMethod]
         public async Task CachedReadModelMatchesSqlAcrossSkuWorkloadSearchSortAndPageShapes()
         {

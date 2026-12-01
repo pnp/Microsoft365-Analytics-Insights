@@ -2953,6 +2953,8 @@ namespace Tests.UnitTests
                     Now,
                     options));
             }
+            analysis.AgentPeriodUsage = new AgentPeriodUsage
+                { ActiveAgents = 2, AgentUsers = 8, LicensedAgentUsers = 5, Interactions = 120 };
 
             summary.UsageByApp.Add(new AdoptionCategory { Label = "Teams", Value = 1988 });
             summary.UsageByApp.Add(new AdoptionCategory { Label = AmpersandDepartment, Value = 534 });

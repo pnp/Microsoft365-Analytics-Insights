@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from './http';
-import { fetchSummary } from './agentCostsApi';
+import { fetchAzureBreakdown, fetchSummary } from './agentCostsApi';
 import { loadCatalog } from '../i18n';
 import { setActiveLanguage } from '../i18n/runtime';
 
@@ -18,6 +18,16 @@ beforeEach(() => {
 });
 
 describe('agentCostsApi errors', () => {
+  it('translates an ambiguous Azure history response instead of reporting zero spend', async () => {
+    await loadCatalog('es');
+    setActiveLanguage('es');
+    mockedFetch.mockResolvedValue(jsonResponse({ code: 'azureCostScopesOverlap', message: 'Server English.' }, 409));
+
+    await expect(fetchAzureBreakdown({ from: '2026-09-01', to: '2026-09-25' }, 'meter')).rejects.toThrow(
+      'Los costes de Azure se ocultan porque los ámbitos de facturación podrían solaparse.',
+    );
+  });
+
   it('uses catalogued text for the known server-side load failure', async () => {
     await loadCatalog('es');
     setActiveLanguage('es');

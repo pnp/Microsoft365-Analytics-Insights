@@ -81,6 +81,8 @@ export interface AgentCostSummary {
   withheld: boolean;
   capacity: CopilotCapacitySnapshot | null;
   azureCost: AzureCostByCurrency[];
+  /** Absent on older servers; true means stored Azure billing scopes may overlap, not zero spend. */
+  azureCostsWithheld?: boolean;
 }
 
 export interface AgentCostDailyPoint {
