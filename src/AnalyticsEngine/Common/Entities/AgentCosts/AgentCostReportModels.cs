@@ -297,6 +297,10 @@ namespace Common.Entities.AgentCosts
         /// <summary>Azure spend in the window, one entry per billing currency - never summed across them.</summary>
         [JsonProperty("azureCost")]
         public List<AzureCostByCurrency> AzureCost { get; set; } = new List<AzureCostByCurrency>();
+
+        /// <summary>Azure figures cannot safely be totalled; their stored scope coverage may overlap.</summary>
+        [JsonProperty("azureCostsWithheld")]
+        public bool AzureCostsWithheld { get; set; }
     }
 
     public class AzureCostByCurrency

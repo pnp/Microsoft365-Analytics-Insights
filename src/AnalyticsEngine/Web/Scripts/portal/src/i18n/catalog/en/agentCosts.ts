@@ -62,6 +62,7 @@ export const agentCosts = {
   'agentCosts.import.routeRefused': 'The billing administrator is still signed in, but Microsoft refused the Copilot Studio usage request (HTTP 403). Either the account has lost the Power Platform Administrator role, or Microsoft has restricted the per-user consumption routes it has marked as deprecated. Reconnecting alone won’t fix this. Copilot Credits capacity and Azure costs are unaffected.',
   'agentCosts.import.tokenUnavailable': 'Microsoft sign-in was temporarily unavailable, so Copilot Studio usage couldn’t be read. It will be tried again at the next scheduled run; the connection is kept.',
   'agentCosts.import.connectionRequired': 'Copilot Studio usage isn’t being imported because no billing administrator is connected. Connect one in Administration > Copilot Studio billing connection. Capacity figures are unaffected.',
+  'agentCosts.import.overlappingAzureScopes': 'Azure costs were not imported because AzureCostScopes overlap or cannot be proven disjoint. Configure non-overlapping subscription or resource-group scopes, or one billing or management-group scope. No billing data was changed.',
 
   // Server-authored availability messages
 
@@ -105,6 +106,7 @@ export const agentCosts = {
   'agentCosts.capacity.payAsYouGo': 'Pay-as-you-go credits',
   'agentCosts.capacity.payAsYouGo.hint': 'Billed on top of pre-purchased capacity',
   'agentCosts.azureSpend.title': 'Azure spend',
+  'agentCosts.azureSpend.scopesWithheld': 'Azure costs are withheld because billing scopes may overlap. An administrator must review AzureCostScopes and the stored billing history. No stored billing data has been deleted. Copilot Studio figures are unaffected.',
   'agentCosts.azureSpend.dimension.ariaLabel': 'Break Azure spend down by',
   'agentCosts.azureSpend.meteredUnitsBilled': '{quantity} metered units billed',
   'agentCosts.azureSpend.includesEstimates': 'Includes estimates that can still change',

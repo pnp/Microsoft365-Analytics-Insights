@@ -1684,6 +1684,44 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task AzureImporter_OverlappingScopes_AreRejectedBeforeAnyBillingReadOrWrite()
+        {
+            var store = new RecordingAgentCostStore();
+            var settings = new AzureCostImportSettings
+            {
+                Scopes = new[] { "/subscriptions/contoso", "/SUBSCRIPTIONS/contoso/resourceGroups/finance/" },
+            };
+
+            var outcome = await new AzureCostImporter(Logger, new ThrowingAzureCostSource(), store, settings).ImportAsync();
+
+            Assert.IsTrue(outcome.IsConfigurationFailure, "A scope overlap needs a configuration correction, not a transient retry.");
+            Assert.AreEqual("agentCosts.import.overlappingAzureScopes", outcome.Log.Error);
+            Assert.AreEqual(0, store.AzureReplaceCalls.Count, "Reject the whole configuration before changing any scope.");
+            Assert.AreEqual(0, store.Costs.Count);
+            Assert.AreEqual(1, store.Logs.Count);
+        }
+
+        [DataTestMethod]
+        [DataRow("/subscriptions/contoso", "/subscriptions/CONTOSO/", true)]
+        [DataRow("/subscriptions/contoso", "/subscriptions/contoso/resourceGroups/finance", true)]
+        [DataRow("/providers/Microsoft.Management/managementGroups/contoso", "/subscriptions/contoso", true)]
+        [DataRow("/providers/Microsoft.Billing/billingAccounts/contoso", "/providers/Microsoft.Billing/billingAccounts/fabrikam", true)]
+        [DataRow("/subscriptions/contoso/resourceGroups/finance", "/subscriptions/contoso/resourceGroups/operations", false)]
+        [DataRow("/subscriptions/contoso", "/subscriptions/contoso-other", false)]
+        public async Task AzureImporter_OnlyProvablyDisjointScopeSetsReachTheSource(string first, string second, bool ambiguous)
+        {
+            var source = new PerScopeAzureCostSource();
+            var store = new RecordingAgentCostStore();
+            var outcome = await new AzureCostImporter(Logger, source, store,
+                new AzureCostImportSettings { Scopes = new[] { first, second } }).ImportAsync();
+
+            Assert.AreEqual(ambiguous, outcome.IsConfigurationFailure);
+            Assert.AreEqual(!ambiguous, outcome.Succeeded);
+            Assert.AreEqual(ambiguous ? 0 : 2, source.Calls.Select(c => c.Item1).Distinct().Count());
+            Assert.AreEqual(ambiguous ? 0 : 2, store.AzureReplaceCalls.Select(c => c.Item1).Distinct().Count());
+        }
+
+        [TestMethod]
         public async Task AzureImporter_OneScopeRefusedAndAnotherTransient_IsNotTreatedAsRefused()
         {
             // Both scopes fail, so an "errors.Count == Scopes.Count" test would call the whole run refused
