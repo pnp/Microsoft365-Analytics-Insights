@@ -445,7 +445,7 @@ namespace Common.Entities.CopilotAdoption
             if (agentAuditAvailable)
             {
                 steps.Add(new AnalysisStep(CopilotAdoptionSteps.AgentEstate,
-                    output => BuildAgentEstateAsync(analysis, output, seatIds, windowStart, toExclusive, nowUtc, cancellationToken)));
+                    output => BuildAgentEstateAsync(analysis, output, seatIds, windowStart, toExclusive, nowUtc, useLicenceHistory, licenceHistoryStartUtc, cancellationToken)));
             }
 
             // Authoring has its own feed; growth has its own fixed history range. A quiet selected
@@ -721,6 +721,8 @@ namespace Common.Entities.CopilotAdoption
             DateTime windowStart,
             DateTime toExclusive,
             DateTime nowUtc,
+            bool useLicenceHistory,
+            DateTime? licenceHistoryStartUtc,
             CancellationToken cancellationToken)
         {
             var summary = analysis.Summary;
@@ -754,39 +756,28 @@ namespace Common.Entities.CopilotAdoption
                 output,
                 "Copilot agent usage", cancellationToken);
 
-            // A past range: the inventory above reads up to now, so its window figures are the latest weeks',
-            // while the agent users they are divided by are the period's. The period's own agent use is read
-            // with the same query over the period, so both sides of the headline figures describe it. Only
-            // where the audit log holds the period: otherwise there is nothing to read, and FinaliseAgents
-            // leaves the period's figures blank rather than borrowing today's.
-            var inventoryIsThePeriod = agentWindowStart == windowStart && agentToExclusive == toExclusive;
-            if (!inventoryIsThePeriod && summary.DataSources.AuditAvailable)
+            // Neither capped inventory rows nor seat-decision lists define the estate's population.
+            // Read a single aggregate for the selected period, even when the inventory read failed.
+            if (summary.DataSources.AuditAvailable)
             {
+                var periodSql = CopilotAdoptionSql.AgentPeriodUsageSql(seatIds, useLicenceHistory);
                 var periodParameters = new Dictionary<string, object>
                 {
                     { "@from", windowStart },
                     { "@toExclusive", toExclusive },
-                    { "@historyFrom", windowStart },
-                    { "@maxRows", _options.MaxAgents },
                 };
-                output.Sql["agentsInPeriod"] = CopilotAdoptionSql.ForDisplay(sql, periodParameters);
+                if (useLicenceHistory) periodParameters["@historyStart"] = licenceHistoryStartUtc.Value;
+                output.Sql["agentsInPeriod"] = CopilotAdoptionSql.ForDisplay(periodSql, periodParameters);
 
                 var periodRows = await SafeAsync(
-                    () => QueryAsync<AgentUsageQueryRow>(sql, cancellationToken, ToSqlParameters(periodParameters)),
+                    () => QueryAsync<AgentPeriodUsage>(periodSql, cancellationToken, ToSqlParameters(periodParameters)),
                     CopilotAdoptionSteps.AgentEstate,
                     CopilotAdoptionQueries.AgentPeriodUsage,
                     output,
                     "Copilot agent usage in the reporting period", cancellationToken);
 
-                analysis.AgentPeriodUsage = AgentPeriodUsage.From(periodRows);
-                if (periodRows != null
-                    && periodRows.Count >= _options.MaxAgents
-                    && (rows == null || rows.Count < _options.MaxAgents))
-                {
-                    output.AddWarning(
-                        CopilotAdoptionWarningKeys.AgentInventoryCapped,
-                        new Dictionary<string, object> { { "maxAgents", _options.MaxAgents } });
-                }
+                analysis.AgentPeriodUsage = periodRows?.SingleOrDefault();
+                if (analysis.AgentPeriodUsage == null) output.MarkIncomplete("agent use in the reporting period");
             }
 
             if (rows == null) return;
@@ -2641,50 +2632,19 @@ namespace Common.Entities.CopilotAdoption
             estate.UnknownOriginAgents = agents.Count(a =>
                 a.Origin != CopilotAgentOriginKeys.CustomerBuilt && a.Origin != CopilotAgentOriginKeys.Microsoft);
 
-            var activeInWindow = agents
-                .Where(a => a.LastUsedUtc.HasValue && a.LastUsedUtc.Value >= summary.FromUtc)
-                .ToList();
-
-            if (!_options.UsesExplicitDates)
-            {
-                estate.ActiveAgents = activeInWindow.Count;
-                // Window-scoped, to match the window-scoped user count it is divided by. Using the
-                // history-wide interaction total here inflated the KPI by the ratio of the two windows.
-                estate.AgentInteractions = activeInWindow.Sum(a => a.WindowInteractions);
-            }
-            else if (analysis.AgentPeriodUsage != null)
-            {
-                // A past range: the inventory reads up to now, so its window figures are the latest weeks'.
-                // The period's own read is what the period's agent users can be divided by.
-                estate.ActiveAgents = analysis.AgentPeriodUsage.ActiveAgents;
-                estate.AgentInteractions = analysis.AgentPeriodUsage.Interactions;
-            }
-            else
-            {
-                // Not measured for this period - never the inventory's figures under the period's heading.
-                estate.ActiveAgents = null;
-                estate.AgentInteractions = null;
-                if (!(summary.DataSources?.AuditAvailable ?? false) && agents.Count > 0)
-                {
-                    CopilotAdoptionWarnings.Add(summary, CopilotAdoptionWarningKeys.AgentPeriodFiguresUnavailable);
-                }
-            }
-
-            // Agent users cannot be summed across agents without double-counting anyone who uses two,
-            // so the figure comes from the per-user rows instead: licensed users carry AgentsUsed, and
-            // the unlicensed rows carry the same. Reported as a floor when either set was capped.
-            var licensedAgentUsers = (analysis.LicensedUsers ?? new List<LicensedUserAdoptionRow>())
-                .Count(u => u.AgentsUsed > 0);
-            var unlicensedAgentUsers = (analysis.UnlicensedUsers ?? new List<UnlicensedUsageQueryRow>())
-                .Count(u => u.AgentsUsed > 0);
-
-            estate.LicensedAgentUsers = licensedAgentUsers;
-            estate.AgentUsers = licensedAgentUsers + unlicensedAgentUsers;
-            estate.InteractionsPerAgentUser = !estate.AgentInteractions.HasValue
+            var period = analysis.AgentPeriodUsage;
+            estate.ActiveAgents = period?.ActiveAgents;
+            estate.AgentInteractions = period?.Interactions;
+            estate.AgentUsers = period?.AgentUsers;
+            estate.LicensedAgentUsers = period?.LicensedAgentUsers;
+            estate.InteractionsPerAgentUser = period == null || period.AgentUsers == 0
                 ? (double?)null
-                : estate.AgentUsers == 0
-                    ? 0
-                    : Math.Round(estate.AgentInteractions.Value / (double)estate.AgentUsers, 1, MidpointRounding.AwayFromZero);
+                : Math.Round(period.Interactions / (double)period.AgentUsers, 1, MidpointRounding.AwayFromZero);
+            if (period == null && _options.UsesExplicitDates
+                && !(summary.DataSources?.AuditAvailable ?? false) && agents.Count > 0)
+            {
+                CopilotAdoptionWarnings.Add(summary, CopilotAdoptionWarningKeys.AgentPeriodFiguresUnavailable);
+            }
 
             estate.MostPopularAgent = agents
                 .OrderByDescending(a => a.Users)

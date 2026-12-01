@@ -331,6 +331,229 @@ namespace Tests.UnitTests
             public AnalyticsEntitiesContext Create() => new AgentInventoryQueryContext(_connectionString);
         }
 
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(false, true)]
+        [DataRow(true, false)]
+        [DataRow(true, true)]
+        public async Task AgentIntensity_UsesUncappedAttributablePeopleIncludingGuests(bool historical, bool capped)
+        {
+            using (var db = ScratchDatabase.Create("CopilotAgentIntensity"))
+            {
+                CreateUserTables(db);
+                CreateCopilotTables(db);
+                db.Execute(@"INSERT dbo.license_types (id,name,sku_id)
+                        VALUES (1,N'Contoso Copilot',N'Microsoft_365_Copilot');
+                    INSERT dbo.users (id,user_name,account_enabled) VALUES
+                        (1,'member@contoso.com',1),(2,'chat@contoso.com',1),
+                        (3,'visitor_contoso.com#EXT#@contoso.onmicrosoft.com',1),
+                        (4,'unused@contoso.com',1),(5,'echo@contoso.com',1),(6,'maker@contoso.com',1),
+                        (7,'another.member@contoso.com',1);
+                    INSERT dbo.user_license_type_lookups (id,user_id,license_type_id) VALUES (1,1,1),(2,4,1),(3,7,1);
+                    INSERT dbo.copilot_agents (id,name,agent_id,is_custom_agent) VALUES
+                        (1,N'Contoso helper',N'contoso.helper',1),
+                        (2,N'Contoso assistant',N'contoso.assistant',1),
+                        (3,N'Contoso unattributed agent',N'contoso.unattributed',1),
+                        (4,N'Contoso test agent',N'contoso.test',1);");
+                var today = DateTime.UtcNow.Date;
+                var day = today.AddDays(historical ? -75 : -3);
+                var counted = SeedCopilotInteractionAtReturningId(db, 1, day, "Office", agentId: 1);
+                SeedCopilotInteractionAt(db, 1, day.AddHours(1), "Office", agentId: 2);
+                SeedCopilotInteractionAt(db, 2, day.AddHours(2), "Office", agentId: 2);
+                SeedCopilotInteractionAt(db, 3, day.AddHours(3), "Office", agentId: 1);
+                SeedCopilotInteractionAt(db, 7, day.AddHours(3), "Office", agentId: 1);
+                var unattributed = SeedCopilotInteractionAtReturningId(db, 2, day.AddHours(4), "Office", agentId: 3);
+                db.Execute($"UPDATE dbo.copilot_chats SET user_id = NULL WHERE event_id = '{unattributed}';");
+                var echo = SeedCopilotInteractionAtReturningId(db, 5, day.AddSeconds(5), "m365copilot", agentId: 1);
+                db.Execute($@"INSERT dbo.copilot_chat_duplicates (event_id,time_stamp,counted_event_id,reason)
+                    SELECT event_id,time_stamp,'{counted}',1 FROM dbo.copilot_chats WHERE event_id = '{echo}';");
+                SeedCopilotInteractionAt(db, 6, day.AddHours(5), "Copilot Studio", agentId: 4);
+                SeedCopilotInteractionAt(db, 4, day.AddDays(-40), "Office", agentId: 1);
+                // Plain Copilot activity is not agent use. Today's inventory must not replace a past period either.
+                SeedCopilotInteractionAt(db, 4, day.AddHours(6), "Office");
+                if (historical) SeedCopilotInteractionAt(db, 4, today.AddDays(-1), "Office", agentId: 4);
+                var options = CopilotAdoptionOptions.Default;
+                options.MaxAgents = capped ? 1 : 100;
+                options.MaxLicensedUsersScored = capped ? 1 : 100;
+                options.MaxUnlicensedUsersScored = capped ? 1 : 100;
+                options.MaxAgentUsersScored = capped ? 1 : 100;
+                if (historical)
+                {
+                    options.UsesExplicitDates = true;
+                    options.FromUtc = today.AddDays(-90);
+                    options.ToUtc = today.AddDays(-63);
+                    options.ToExclusiveUtc = today.AddDays(-62);
+                }
+
+                var analysis = await new CopilotAdoptionService(options, new AgentInventoryContextFactory(db.ConnectionString))
+                    .AnalyseAsync();
+                var estate = analysis.Summary.Agents;
+
+                Assert.AreEqual(4, estate.AgentUsers, "Includes the guest, once per person, independently of ranking caps.");
+                Assert.AreEqual(2, estate.LicensedAgentUsers, "The active seat holder beyond the scoring cap still counts.");
+                Assert.AreEqual(5L, estate.AgentInteractions, "Only the counted, non-test turns of those same people.");
+                Assert.AreEqual(1.3, estate.InteractionsPerAgentUser.Value, 0.001);
+                Assert.AreEqual(3, estate.ActiveAgents, "Unattributed use remains evidence of an active inventory agent.");
+                Assert.IsFalse(analysis.UnlicensedUsers.Any(u => u.UserId == 3), "Seat-decision guest exclusions stay intact.");
+                if (capped)
+                {
+                    Assert.AreEqual(1, analysis.Agents.Count);
+                    Assert.AreEqual(1, analysis.AgentUsers.Count);
+                    Assert.IsTrue(analysis.AgentUsersCapped);
+                }
+                else if (!historical)
+                {
+                    Assert.AreEqual(6L, analysis.Agents.Sum(a => a.WindowInteractions),
+                        "The inventory retains unattributed activity, even though per-person intensity cannot use it.");
+                }
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void AgentIntensity_EmptyAndUnattributedOnlyHaveZeroPeople_NotAZeroPerPersonRatio(bool unattributed)
+        {
+            using (var db = ScratchDatabase.Create("CopilotAgentZero"))
+            {
+                CreateUserTables(db);
+                CreateCopilotTables(db);
+                db.Execute(@"INSERT dbo.users (id,user_name) VALUES (1,'person@contoso.com');
+                    INSERT dbo.copilot_agents (id,name,agent_id) VALUES (1,N'Contoso helper',N'contoso.helper');");
+                var from = new DateTime(2026, 1, 1);
+                var toExclusive = from.AddDays(3);
+                SeedCopilotInteractionAt(db, 1, from.AddSeconds(-1), "Office", agentId: 1);
+                SeedCopilotInteractionAt(db, 1, toExclusive, "Office", agentId: 1);
+                SeedCopilotInteractionAt(db, 1, from, "Office");
+                if (unattributed)
+                    db.Execute(@"INSERT dbo.copilot_chats (event_id,user_id,agent_id,time_stamp)
+                        VALUES (NEWID(),NULL,1,'20260102');");
+
+                var period = Query<AgentPeriodUsage>(db, CopilotAdoptionSql.AgentPeriodUsageSql(new int[0]),
+                    new SqlParameter("@from", from), new SqlParameter("@toExclusive", toExclusive)).Single();
+                var analysis = new CopilotAdoptionAnalysis { AgentPeriodUsage = period };
+                new CopilotAdoptionService().FinaliseSummary(analysis);
+
+                Assert.AreEqual(unattributed ? 1 : 0, analysis.Summary.Agents.ActiveAgents);
+                Assert.AreEqual(0, analysis.Summary.Agents.AgentUsers);
+                Assert.AreEqual(0, analysis.Summary.Agents.LicensedAgentUsers);
+                Assert.AreEqual(0L, analysis.Summary.Agents.AgentInteractions);
+                Assert.IsNull(analysis.Summary.Agents.InteractionsPerAgentUser);
+            }
+        }
+
+        [TestMethod]
+        public void AgentIntensity_HistoricalLicensedShareUsesPeriodHoldings_WithoutDuplicatingPeople()
+        {
+            using (var db = ScratchDatabase.Create("CopilotAgentPeriodSeats"))
+            {
+                CreateUserTables(db);
+                CreateCopilotTables(db);
+                CreateLicenceHistoryTables(db);
+                db.Execute(@"INSERT dbo.users (id,user_name) VALUES (1,'person1@contoso.com'),(2,'person2@contoso.com');
+                    INSERT dbo.copilot_agents (id,name,agent_id) VALUES (1,N'Contoso helper',N'contoso.helper');
+                    INSERT dbo.user_license_type_lookups (id,user_id,license_type_id) VALUES (1,1,1),(2,2,1);
+                    INSERT dbo.user_license_history (user_id,license_type_id,valid_from_utc,valid_to_utc,from_source)
+                    VALUES (1,1,'20260101','20260201',1),(1,2,'20260101','20260201',1),
+                           (2,1,'20260301',NULL,1);");
+                var from = new DateTime(2026, 1, 1);
+                SeedCopilotInteractionAt(db, 1, from, "Office", agentId: 1);
+                SeedCopilotInteractionAt(db, 2, from, "Office", agentId: 1);
+
+                foreach (var historicalSeats in new[] { false, true })
+                {
+                    var period = Query<AgentPeriodUsage>(db,
+                        CopilotAdoptionSql.AgentPeriodUsageSql(new[] { 1, 2 }, historicalSeats),
+                        new SqlParameter("@from", from), new SqlParameter("@toExclusive", from.AddDays(28)),
+                        new SqlParameter("@historyStart", from)).Single();
+                    Assert.AreEqual(2, period.AgentUsers);
+                    Assert.AreEqual(2L, period.Interactions);
+                    Assert.AreEqual(historicalSeats ? 1 : 2, period.LicensedAgentUsers);
+                }
+            }
+        }
+
+        [TestMethod]
+        [TestCategory("Performance")]
+        public void AgentIntensity_200kPeople_ReturnsOneAggregateForNarrowAndWideWindows()
+        {
+            using (var db = ScratchDatabase.Create("CopilotAgentIntensityScale"))
+            {
+                CreateUserTables(db);
+                CreateCopilotTables(db);
+                db.Execute(@"WITH n AS (
+                    SELECT TOP (200000) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS int) AS id
+                    FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+                    SELECT id INTO #people FROM n;
+                    INSERT dbo.users (id,user_name) SELECT id,CONCAT('person',id,'@contoso.com') FROM #people;
+                    INSERT dbo.copilot_agents (id,name,agent_id) VALUES
+                        (1,N'Contoso helper',N'contoso.helper'),(2,N'Contoso assistant',N'contoso.assistant');
+                    INSERT dbo.user_license_type_lookups (id,user_id,license_type_id)
+                        SELECT id,id,1 FROM #people WHERE id%2=0;
+                    INSERT dbo.copilot_chats (event_id,user_id,agent_id,time_stamp)
+                        SELECT NEWID(),id,1,DATEADD(day,-(id%90),'20260101') FROM #people
+                        UNION ALL SELECT NEWID(),id,2,DATEADD(day,-(id%90),'20260101') FROM #people;
+                    DROP TABLE #people;
+                    UPDATE STATISTICS dbo.copilot_chats WITH FULLSCAN;");
+                foreach (var days in new[] { 28, 90 })
+                {
+                    var elapsed = new List<double>();
+                    var reads = new List<long>();
+                    var operators = new HashSet<string>();
+                    for (var run = 0; run < 4; run++)
+                    {
+                        var messages = new System.Text.StringBuilder();
+                        using (var connection = new SqlConnection(db.ConnectionString))
+                        {
+                            connection.InfoMessage += (_, e) => messages.AppendLine(e.Message);
+                            connection.Open();
+                            using (var command = new SqlCommand("SET STATISTICS IO ON; SET STATISTICS XML ON;\r\n"
+                                + CopilotAdoptionSql.AgentPeriodUsageSql(new[] { 1 }), connection))
+                            {
+                                command.CommandTimeout = 90;
+                                command.Parameters.AddWithValue("@from", new DateTime(2026, 1, 2).AddDays(-days));
+                                command.Parameters.AddWithValue("@toExclusive", new DateTime(2026, 1, 2));
+                                var watch = System.Diagnostics.Stopwatch.StartNew();
+                                var rows = 0;
+                                using (var reader = command.ExecuteReader())
+                                {
+                                    do
+                                    {
+                                        while (reader.Read())
+                                        {
+                                            if (reader.GetName(0) == "ActiveAgents")
+                                            {
+                                                rows++;
+                                                var expected = Enumerable.Range(1, 200000).Count(id => id % 90 < days);
+                                                Assert.AreEqual(expected, reader.GetInt32(reader.GetOrdinal("AgentUsers")));
+                                                Assert.AreEqual(2L * expected, reader.GetInt64(reader.GetOrdinal("Interactions")));
+                                            }
+                                            else if (reader.FieldCount == 1 && reader.GetValue(0) is string xml
+                                                && xml.Contains("ShowPlanXML"))
+                                            {
+                                                var plan = XDocument.Parse(xml);
+                                                foreach (var op in plan.Descendants().Attributes("PhysicalOp"))
+                                                    operators.Add(op.Value);
+                                            }
+                                        }
+                                    } while (reader.NextResult());
+                                }
+                                watch.Stop();
+                                Assert.AreEqual(1, rows, "Only the aggregate, never 200k people, reaches the client.");
+                                if (run > 0) elapsed.Add(watch.Elapsed.TotalMilliseconds);
+                            }
+                        }
+                        if (run > 0)
+                            reads.Add(System.Text.RegularExpressions.Regex.Matches(messages.ToString(), @"logical reads (\d+)")
+                                .Cast<System.Text.RegularExpressions.Match>().Sum(m => long.Parse(m.Groups[1].Value)));
+                    }
+                    TestContext.WriteLine("Synthetic 200k people, 400k turns, {0} days: median {1:F0} ms, {2} logical reads; {3}",
+                        days, elapsed.OrderBy(n => n).ElementAt(1), reads.OrderBy(n => n).ElementAt(1),
+                        string.Join(", ", operators.OrderBy(n => n)));
+                }
+            }
+        }
+
         [TestMethod]
         public async Task AgentInventory_FailedHistoryProbeMarksItsFiguresIncomplete()
         {

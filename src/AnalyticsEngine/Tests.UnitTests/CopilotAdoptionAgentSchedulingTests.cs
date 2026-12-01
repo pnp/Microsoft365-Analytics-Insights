@@ -51,6 +51,9 @@ namespace Tests.UnitTests
             Assert.IsNull(analysis.Summary.AgentBreadthAgentUsers);
             Assert.IsNull(analysis.Summary.AgentDepthInteractions);
             Assert.IsFalse(analysis.AgentBuildersAssessed);
+            Assert.IsNull(analysis.Summary.Agents.AgentUsers);
+            Assert.IsNull(analysis.Summary.Agents.AgentInteractions);
+            Assert.IsNull(analysis.Summary.Agents.InteractionsPerAgentUser);
             Assert.IsFalse(service.Calls.Any(c => c.Sql == CopilotAdoptionSql.AgentGrowthAgentsSql
                 || c.Sql == CopilotAdoptionSql.AgentGrowthSql || c.Sql == CopilotAdoptionSql.AgentGrowthBillingSql
                 || c.Sql == CopilotAdoptionSql.AgentBuildersSql()));
@@ -100,6 +103,9 @@ namespace Tests.UnitTests
             AssertStep(analysis, CopilotAdoptionSteps.AgentGrowth, false);
             var selectedReach = service.Calls.First(c => c.Sql == CopilotAdoptionSql.AgentReachSql());
             Assert.AreEqual(analysis.Summary.FromUtc, selectedReach.Parameters["@from"]);
+            var population = service.Calls.Single(c => c.Sql == CopilotAdoptionSql.AgentPeriodUsageSql(new int[0]));
+            Assert.AreEqual(analysis.Summary.FromUtc, population.Parameters["@from"]);
+            Assert.AreEqual(selectedReach.Parameters["@toExclusive"], population.Parameters["@toExclusive"]);
             var builders = service.Calls.Single(c => c.Sql == CopilotAdoptionSql.AgentBuildersSql());
             Assert.AreEqual(analysis.Summary.FromUtc, builders.Parameters["@from"]);
             var growth = service.Calls.Single(c => c.Sql == CopilotAdoptionSql.AgentGrowthSql);
@@ -150,6 +156,37 @@ namespace Tests.UnitTests
             AssertWarning(analysis, CopilotAdoptionQueries.AgentGrowth);
         }
 
+        [TestMethod]
+        public async Task AgentPopulationFailure_LeavesFiguresUnknownWithAWarning_NotPartialInventoryTotals()
+        {
+            var service = new ScriptedService { FailSql = CopilotAdoptionSql.AgentPeriodUsageSql(new int[0]) };
+            service.AuditDates.Add(DateTime.UtcNow.AddDays(-7));
+
+            var analysis = await service.AnalyseAsync();
+
+            Assert.IsNull(analysis.Summary.Agents.AgentUsers);
+            Assert.IsNull(analysis.Summary.Agents.LicensedAgentUsers);
+            Assert.IsNull(analysis.Summary.Agents.AgentInteractions);
+            Assert.IsNull(analysis.Summary.Agents.InteractionsPerAgentUser);
+            Assert.IsTrue(analysis.Summary.FiguresIncomplete);
+            AssertStep(analysis, CopilotAdoptionSteps.AgentEstate, true);
+            AssertWarning(analysis, CopilotAdoptionQueries.AgentPeriodUsage);
+        }
+
+        [TestMethod]
+        public async Task AgentInventoryFailure_DoesNotPreventIndependentPopulationMeasurement()
+        {
+            var service = new ScriptedService { FailSql = CopilotAdoptionSql.AgentUsageSql(new int[0]) };
+            service.AuditDates.Add(DateTime.UtcNow.AddDays(-7));
+
+            var analysis = await service.AnalyseAsync();
+
+            Assert.AreEqual(5, analysis.Summary.Agents.AgentUsers);
+            Assert.AreEqual(10L, analysis.Summary.Agents.AgentInteractions);
+            Assert.AreEqual(2d, analysis.Summary.Agents.InteractionsPerAgentUser);
+            AssertWarning(analysis, CopilotAdoptionQueries.AgentUsage);
+        }
+
         private static void AssertStep(CopilotAdoptionAnalysis analysis, string step, bool failed)
         {
             var timing = analysis.Summary.Diagnostics.Steps.SingleOrDefault(s => s.Step == step);
@@ -198,6 +235,8 @@ namespace Tests.UnitTests
                 if (typeof(T) == typeof(DateTime?)) return Rows<T>(new DateTime?[] { null });
                 if (sql == CopilotAdoptionSql.AgentGrowthAgentsSql)
                     return Rows<T>(new[] { new AgentGrowthAgentRow { AgentId = 1, AgentKey = "Contoso agent", IsCustomAgent = true } });
+                if (typeof(T) == typeof(AgentPeriodUsage))
+                    return Rows<T>(new[] { new AgentPeriodUsage { ActiveAgents = 2, AgentUsers = 5, Interactions = 10 } });
                 if (sql == CopilotAdoptionSql.AgentGrowthSql)
                     return Rows<T>(CopilotAdoptionAgentGrowth.Windows((DateTime)values["@lastSettledDay"]).Select(window =>
                     {

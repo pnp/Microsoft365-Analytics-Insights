@@ -1538,6 +1538,10 @@ namespace Common.Entities.CopilotAdoption
             sheet.AddRow("Of which licensed", estate.LicensedAgentUsers);
             sheet.AddRow("Agent interactions", estate.AgentInteractions);
             sheet.AddRow("Interactions per agent user", estate.InteractionsPerAgentUser);
+            sheet.AddRow(XlsxCell.Wrapped(
+                "Agent users and their interactions are uncapped reporting-period totals for imported people, guests included. "
+                + "Each person counts once across all agents. Unattributed activity remains in the inventory, not the "
+                + "per-person ratio. Extra turn records and maker testing are excluded; the ratio is blank with no users."));
             sheet.AddRow("Most used agent", estate.MostPopularAgent ?? "-");
             sheet.AddRow("Most versatile agent", estate.MostVersatileAgent ?? "-");
             sheet.AddRow(
