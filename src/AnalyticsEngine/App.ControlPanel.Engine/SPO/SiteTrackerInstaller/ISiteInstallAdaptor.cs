@@ -23,6 +23,7 @@ namespace App.ControlPanel.Engine.SPO.SiteTrackerInstaller
         Task RemoveAITrackerCustomActionFromWeb(WEBTYPE web);
         Task RemoveModernUIAITrackerCustomActionFromWeb(WEBTYPE web);
 
+        /// <summary>All descendant webs, at every depth, excluding RootWeb. Populated completely by Init.</summary>
         List<WEBTYPE> SubWebs { get; }
         WEBTYPE RootWeb { get; }
 
