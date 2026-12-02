@@ -84,7 +84,10 @@ namespace Common.Entities.Health
         {
             var local = new HashSet<string>(expected, StringComparer.OrdinalIgnoreCase);
             var database = new HashSet<string>(applied, StringComparer.OrdinalIgnoreCase);
-            if (local.Count == 0 || !local.SetEquals(database))
+            var latestLocal = local.OrderByDescending(id => id, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+            // Older automatic or retired stamps do not make a fully upgraded database newer than this build.
+            if (local.Count == 0 || !local.IsSubsetOf(database)
+                || database.Any(id => StringComparer.OrdinalIgnoreCase.Compare(id, latestLocal) > 0))
                 return new RuntimeHealthResult(HealthStatus.Unhealthy, "SQL schema differs from this build; run the matching database upgrader.", reasonKey: "defaultHealth.sqlSchemaMismatch");
             return new RuntimeHealthResult(HealthStatus.Healthy, "SQL is reachable and read/write; migration history matches this build.", reasonKey: "defaultHealth.sqlHealthy");
         }
