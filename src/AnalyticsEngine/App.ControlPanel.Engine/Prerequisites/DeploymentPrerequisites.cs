@@ -704,6 +704,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "Target Azure subscription",
                 "Azure must have the namespaces for the selected resource types registered. Resource-group Contributor access does not automatically authorise subscription-wide registration.",
                 "Test Configuration and deployment both read registrationState for: " + string.Join(", ", providers) + ". "
+                + "Microsoft.Network is required for private-endpoint and DNS discovery even when VNet deployment is disabled. "
                 + "Deployment stops before resource changes for a confirmed unregistered or unregistering provider. Registering warns but does not block because registration completes per region. "
                 + "If status cannot be read, the installer warns and continues; this is not confirmation of registration. "
                 + "Use Subscription > Resource providers, or az provider show --namespace {namespace} --subscription {subscription-id}. Only if needed, an administrator with subscription-scope register/action permission registers that namespace. The installer never registers providers automatically and does not need permanent subscription Owner just for this check.",

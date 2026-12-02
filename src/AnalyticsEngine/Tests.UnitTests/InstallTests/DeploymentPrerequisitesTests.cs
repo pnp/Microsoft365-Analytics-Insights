@@ -258,7 +258,9 @@ namespace Tests.UnitTests.InstallTests
                 || r.Id == "check-calls-network" || r.Id == "check-ai-network" || r.Id == "check-private-dns-routing"));
             var providers = report.Requirements.Single(r => r.Id == "check-provider-registration").AdminAction;
             StringAssert.Contains(providers, "Microsoft.Web");
-            Assert.IsFalse(providers.Contains("Microsoft.ServiceBus") || providers.Contains("Microsoft.Network")
+            StringAssert.Contains(providers, "Microsoft.Network");
+            StringAssert.Contains(providers, "even when VNet deployment is disabled");
+            Assert.IsFalse(providers.Contains("Microsoft.ServiceBus")
                 || providers.Contains("Microsoft.CognitiveServices") || providers.Contains("Microsoft.Automation"));
             var apis = report.Requirements.Single(r => r.Id == "check-runtime-api-network").AdminAction;
             Assert.IsFalse(apis.Contains("manage.office.com") || apis.Contains("api.powerplatform.com"));
