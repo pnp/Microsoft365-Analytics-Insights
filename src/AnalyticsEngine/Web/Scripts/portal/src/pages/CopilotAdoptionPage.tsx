@@ -294,6 +294,9 @@ const useStyles = makeStyles({
   subTabs: {
     marginTop: '16px',
   },
+  tabList: {
+    flexWrap: 'wrap',
+  },
   // The Licensed users tab's own sections, styled as the Licence opportunities tab's.
   sectionNav: {
     marginBottom: '12px',
@@ -309,7 +312,7 @@ const useStyles = makeStyles({
   },
   twoUp: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))',
     gap: '16px',
   },
   sectionHead: {
@@ -889,7 +892,7 @@ function CopilotAdoptionView({
           )}
 
           <div className={styles.subTabs} data-print="hide">
-            <TabList selectedValue={tab} onTabSelect={onTabSelect}>
+            <TabList className={styles.tabList} selectedValue={tab} onTabSelect={onTabSelect}>
               {visibleTabs.map((value) => (
                 <Tab key={value} value={value}>
                   {t(TAB_LABEL_KEYS[value])}

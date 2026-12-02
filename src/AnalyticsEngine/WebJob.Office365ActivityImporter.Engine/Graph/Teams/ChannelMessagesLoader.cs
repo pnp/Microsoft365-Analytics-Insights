@@ -4,6 +4,7 @@ using Microsoft.Graph;
 using Microsoft.Graph.Models;
 using Microsoft.Graph.Models.ODataErrors;
 using Microsoft.Graph.Teams.Item.Channels.Item.Messages.Delta;
+using Microsoft.Kiota.Abstractions.Serialization;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -178,6 +179,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
     {
         private readonly GraphServiceClient _client;
 
+        // A fixed floor before Teams existed, not a rolling cutoff. This changes neither the delta
+        // API's retention nor which valid Teams messages a full delta read can return.
+        private const string BootstrapFilter = "lastModifiedDateTime gt 1970-01-01T00:00:00Z";
+        private const string EmptyBootstrapError = "Parameter 'DeltaToken' not supported for this request.";
+
         public GraphChannelMessagesPageReader(GraphServiceClient client)
         {
             _client = client ?? throw new ArgumentNullException(nameof(client));
@@ -196,12 +202,56 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             var initialUrl = channelDeltaInfo != null
                 ? $"{baseUrl}?$deltatoken={channelDeltaInfo.Token}"
                 : baseUrl;
+            var rootMsgs = new List<ChatMessage>();
+
+            try
+            {
+                return await LoadDelta(initialUrl, rootMsgs);
+            }
+            catch (ODataError failure) when (channelDeltaInfo == null && rootMsgs.Count == 0
+                && failure.ResponseStatusCode == 400
+                && string.Equals(failure.Error?.Code, "BadRequest", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(failure.Error?.Message, EmptyBootstrapError, StringComparison.Ordinal))
+            {
+                // Graph can reject its own continuation for an empty initial channel view. Only
+                // attempt recovery after the ordinary list proves the WHOLE collection is empty.
+                // A message arriving after that proof is still covered by the fixed epoch filter.
+                // Both requests use the same delegated client; no token or checkpoint is written here.
+                try
+                {
+                    var probe = await _client.Teams[teamId].Channels[channelId].Messages.GetAsync(
+                        request => request.QueryParameters.Top = 1);
+                    if (probe?.Value?.Count == 0 && string.IsNullOrEmpty(probe.OdataNextLink))
+                    {
+                        var recovered = await LoadDelta($"{baseUrl}?$filter={Uri.EscapeDataString(BootstrapFilter)}",
+                            new List<ChatMessage>());
+                        if (recovered?.Completed == true
+                            && !string.IsNullOrEmpty(StringUtils.ExtractCodeFromGraphUrl(recovered.Deltalink ?? "")))
+                        {
+                            return recovered;
+                        }
+                    }
+                }
+                catch (Exception optionalFailure) when (!(optionalFailure is OperationCanceledException))
+                {
+                    // A failed optional probe/retry says nothing new about the Team's authorisation.
+                    // In particular, surfacing its standard-channel 403 would revoke valid saved auth.
+                    // Cancellation still propagates; every other failure keeps the original verdict.
+                }
+
+                // Includes incomplete/capped recovery or a missing real deltaLink. Never fabricate
+                // a checkpoint, return success for unread history, or replace the original failure.
+                throw;
+            }
+        }
+
+        private async Task<ChannelRootMessagesPageResult> LoadDelta(string initialUrl, List<ChatMessage> rootMsgs)
+        {
             var deltaBuilder = new DeltaRequestBuilder(initialUrl, _client.RequestAdapter);
 
             var firstPage = await deltaBuilder.GetAsDeltaGetResponseAsync();
             if (firstPage == null) return null;
 
-            var rootMsgs = new List<ChatMessage>();
             int loaded = 0;
             var iterator = PageIterator<ChatMessage, DeltaGetResponse>
                 .CreatePageIterator(_client, firstPage, msg =>
@@ -209,6 +259,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     rootMsgs.Add(msg);
                     loaded++;
                     return TeamsCrawlPagingPolicy.ShouldContinuePaging(loaded, TeamsCrawlPagingPolicy.MaxMessagesPerChannel);
+                }, errorMapping: new Dictionary<string, ParsableFactory<IParsable>>
+                {
+                    // PageIterator otherwise turns the service body into an untyped ServiceException.
+                    // Keep the precise OData error on continuation pages, not just the first request.
+                    { "4XX", ODataError.CreateFromDiscriminatorValue },
+                    { "5XX", ODataError.CreateFromDiscriminatorValue }
                 });
 
             await iterator.IterateAsync();
