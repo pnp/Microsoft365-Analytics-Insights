@@ -400,16 +400,17 @@ export interface AgentUsageRow {
 /** The agent estate at a glance. */
 export interface AgentEstateSummary {
   historyDays: number;
-  /** Agents used in the reporting period. Null for a past period that could not be measured - never the inventory's count. */
+  /** Uncapped agents used in the reporting period. Null when unmeasured - never a partial inventory's count. */
   activeAgents: number | null;
   knownAgents: number;
   /** Customer-built agents only. */
   customAgents: number;
   /** Agents whose origin the audit log does not reveal - counted separately rather than guessed. */
   unknownOriginAgents: number;
-  agentUsers: number;
-  licensedAgentUsers: number;
-  /** Agent interactions in the reporting period; null when activeAgents is. */
+  /** Distinct imported people, guests included; null when unmeasured. */
+  agentUsers: number | null;
+  licensedAgentUsers: number | null;
+  /** Attributable agent turns over those same people in the reporting period; null when unmeasured. */
   agentInteractions: number | null;
   interactionsPerAgentUser: number | null;
   mostPopularAgent: string | null;

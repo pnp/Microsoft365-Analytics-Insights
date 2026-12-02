@@ -1643,10 +1643,8 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
                 // Licensing is a property of the user, so it is constant within the group.
                 "       MAX(CASE WHEN seats.user_id IS NOT NULL THEN 1 ELSE 0 END) AS IsLicensed,\r\n" +
                 "       COUNT_BIG(*) AS Interactions,\r\n" +
-                // Window-scoped as well as history-scoped. The inventory needs the long view to spot a
-                // dormant agent, but the headline "interactions per agent user" divides by a user count
-                // that is scoped to the reporting period - mixing the two inflates that KPI by the ratio
-                // of the windows (roughly 4x at the defaults).
+                // The inventory retains unattributed activity too. The estate's per-person intensity
+                // instead reads its own uncapped, attributable population in AgentPeriodUsageSql.
                 "       COUNT_BIG(CASE WHEN c.time_stamp >= @from THEN 1 END) AS WindowInteractions,\r\n" +
                 "       MIN(c.time_stamp) AS FirstUsedUtc,\r\n" +
                 "       MAX(c.time_stamp) AS LastUsedUtc\r\n" +
@@ -1825,6 +1823,50 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
                 "OPTION (RECOMPILE);\r\n" +
                 "\r\n" +
                 "DROP TABLE #agent_user_grain;";
+        }
+
+        /// <summary>
+        /// Uncapped estate totals for the selected period, not the inventory's rolling history. One row
+        /// reaches the client even at 200,000 users: neither people nor agents are materialised in C#.
+        /// </summary>
+        /// <remarks>
+        /// A single counted-turn scan is collapsed to (agent, person) and materialised, as in the growth
+        /// query. Active agents retain NULL-user evidence. Intensity counts only turns attributable to
+        /// imported people (including guests), once per person across all agents, like AgentUsersSql;
+        /// the seat-decision queries' guest exclusions deliberately do not apply. Both sides of the
+        /// ratio therefore describe the same population, independent of any ranking's row cap.
+        /// </remarks>
+        public static string AgentPeriodUsageSql(IEnumerable<int> seatLicenceTypeIds, bool useLicenceHistory = false)
+        {
+            return
+                "SET NOCOUNT ON;\r\n" +
+                "IF OBJECT_ID('tempdb..#agent_period_grain') IS NOT NULL DROP TABLE #agent_period_grain;\r\n" +
+                "SELECT c.agent_id AS agent_id, c.user_id AS user_id, COUNT_BIG(*) AS Interactions\r\n" +
+                "INTO #agent_period_grain\r\n" +
+                "FROM dbo.copilot_chats AS c\r\n" +
+                "WHERE c.time_stamp >= @from AND c.time_stamp < @toExclusive\r\n" +
+                "  AND c.agent_id IS NOT NULL\r\n" +
+                $"  AND {Copilot.CopilotTurnSql.CountedTurn("c")}\r\n" +
+                $"  AND {Copilot.CopilotTurnSql.NotMakerTesting("c.app_host")}\r\n" +
+                "GROUP BY c.agent_id, c.user_id\r\n" +
+                "OPTION (RECOMPILE);\r\n" +
+                "\r\n" +
+                "WITH " + SeatUsersCte(seatLicenceTypeIds, useLicenceHistory) + "\r\n" +
+                "SELECT (SELECT COUNT(*) FROM (SELECT g.agent_id FROM #agent_period_grain AS g\r\n" +
+                "                            JOIN dbo.copilot_agents AS ag ON ag.id = g.agent_id\r\n" +
+                "                            GROUP BY g.agent_id) AS a) AS ActiveAgents,\r\n" +
+                "       COUNT(*) AS AgentUsers,\r\n" +
+                "       ISNULL(SUM(CASE WHEN seats.user_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS LicensedAgentUsers,\r\n" +
+                "       ISNULL(SUM(p.Interactions), CAST(0 AS bigint)) AS Interactions\r\n" +
+                "FROM (SELECT g.user_id, SUM(g.Interactions) AS Interactions\r\n" +
+                "      FROM #agent_period_grain AS g\r\n" +
+                "      JOIN dbo.copilot_agents AS ag ON ag.id = g.agent_id\r\n" +
+                "      WHERE g.user_id IS NOT NULL\r\n" +
+                "      GROUP BY g.user_id) AS p\r\n" +
+                "JOIN dbo.users AS u ON u.id = p.user_id\r\n" +
+                "LEFT JOIN SeatUsers AS seats ON seats.user_id = p.user_id\r\n" +
+                "OPTION (RECOMPILE);\r\n" +
+                "DROP TABLE #agent_period_grain;";
         }
 
         /// <summary>

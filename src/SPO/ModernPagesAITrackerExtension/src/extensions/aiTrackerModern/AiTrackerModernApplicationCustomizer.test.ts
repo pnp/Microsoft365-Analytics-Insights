@@ -5,6 +5,7 @@ jest.mock('./Logger', () => ({ Logger: { verbose: jest.fn(), info: jest.fn(), wa
 
 import { SPComponentLoader } from '@microsoft/sp-loader';
 import AiTrackerModernApplicationCustomizer from './AiTrackerModernApplicationCustomizer';
+import { Logger } from './Logger';
 
 class TestCustomizer extends AiTrackerModernApplicationCustomizer {
   public close(): void { this.onDispose(); }
@@ -21,6 +22,11 @@ describe('delayed SharePoint navigation reports', () => {
     remove: (owner: TestCustomizer): void => { listeners.delete(owner); }
   };
   const nav = jest.fn();
+  const welcomeFetch = jest.fn();
+
+  async function completeRequests(): Promise<void> {
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+  }
 
   function pageContext(site: string, title: string, id = 1): {
     site: { absoluteUrl: string; serverRequestPath?: string }; web: { absoluteUrl: string; title: string }; list: { title: string };
@@ -52,6 +58,8 @@ describe('delayed SharePoint navigation reports', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    welcomeFetch.mockReset().mockResolvedValue({ ok: true, json: async () => ({ WelcomePage: 'SitePages/Welcome.aspx' }) });
+    Object.assign(window, { fetch: welcomeFetch });
     // A running copy before 1.6.0 has only this void callback: no version marker or acceptance result.
     Object.assign(window, { _o365AnalyticsInfo: undefined, modernPageNav: nav });
     show(a + home);
@@ -158,6 +166,79 @@ describe('delayed SharePoint navigation reports', () => {
     expect(nav).toHaveBeenCalledTimes(1);
   });
 
+  it('lets SharePoint dispose and replace owners while the single tracker download is pending', async () => {
+    let arrive: () => void = () => undefined;
+    const download = new Promise<void>(resolve => { arrive = resolve; });
+    (SPComponentLoader.loadScript as jest.Mock).mockReturnValueOnce(download);
+    delete (window as { modernPageNav?: unknown }).modernPageNav;
+    let initialized = false;
+    const starting = install(pageContext(a, 'First')).then(owner => { initialized = true; return owner; });
+    try {
+      await completeRequests();
+      expect(initialized).toBe(true);
+      const first = await starting;
+      show(b + home);
+      first.close();
+      const second = await install(pageContext(b, 'Second'));
+      show('/sites/untracked' + home);
+      second.close();
+      expect(window._o365AnalyticsInfo.siteUrls).toEqual([]);
+      show(b + home);
+      const replacement = await install(pageContext(b, 'Replacement'));
+      expect(listeners.has(replacement)).toBe(true);
+      expect(Logger.warn).not.toHaveBeenCalled();
+
+      Object.assign(window, { modernPageNav: nav });
+      arrive();
+      await completeRequests();
+      await completeRequests();
+      fire(replacement);
+      jest.advanceTimersByTime(2000);
+      expect(nav.mock.calls).toEqual([[b, 'Replacement', b, 'Pages', 1]]);
+      replacement.close();
+      show(a + home);
+      const returned = await install(pageContext(a, 'Returned'));
+      fire(returned);
+      jest.advanceTimersByTime(2000);
+      expect(nav.mock.calls[1]).toEqual([a, 'Returned', a, 'Pages', 1]);
+      expect(SPComponentLoader.loadScript).toHaveBeenCalledTimes(1);
+      returned.close();
+    } finally {
+      Object.assign(window, { modernPageNav: nav });
+      arrive();
+      await starting;
+      await completeRequests();
+    }
+  });
+
+  it('does not download a disposed waiting site after the first download fails', async () => {
+    let fail: (error: Error) => void = () => undefined;
+    const download = new Promise<void>((_resolve, reject) => { fail = reject; });
+    (SPComponentLoader.loadScript as jest.Mock).mockReturnValueOnce(download).mockImplementationOnce(() => {
+      Object.assign(window, { modernPageNav: nav });
+      return Promise.resolve();
+    });
+    delete (window as { modernPageNav?: unknown }).modernPageNav;
+    const first = await install(pageContext(a, 'First'));
+    show(b + home);
+    first.close();
+    const departed = await install(pageContext(b, 'Departed'));
+    show('/sites/untracked' + home);
+    departed.close();
+    show(a + home);
+    const current = await install(pageContext(a, 'Current'));
+    fail(new Error('Synthetic download failure'));
+    for (let turn = 0; turn < 5; turn++) await completeRequests();
+    expect((SPComponentLoader.loadScript as jest.Mock).mock.calls.map(call => call[0])).toEqual([
+      a + '/SPOInsights/AITracker.js', a + '/SPOInsights/AITracker.js'
+    ]);
+    fire(current);
+    jest.advanceTimersByTime(2000);
+    expect(nav.mock.calls).toEqual([[a, 'Current', a, 'Pages', 1]]);
+    expect(Logger.error).not.toHaveBeenCalled();
+    current.close();
+  });
+
   it('makes only a page-bound context available to a late tracker and retries a rejected report', async () => {
     const context = pageContext(a, 'Earlier web', 10);
     context.site.serverRequestPath = '/sites/one/SitePages/Earlier.aspx';
@@ -244,6 +325,67 @@ describe('delayed SharePoint navigation reports', () => {
     expect(window._o365AnalyticsInfo.visits?.currentPageContext()).toEqual({ url: a + home, siteUrl: a, binding: 'event' });
   });
 
+  it.each(['/search.aspx/siteall?q=contoso', '/search.aspx/All?q=contoso', '/search.aspx?q=contoso'])(
+    'reports a fresh native search without borrowing its retained page context: %s', async path => {
+      const context = pageContext(a, 'Source web', 10);
+      Object.assign(context.list, { serverRelativeUrl: '/sites/one/SitePages' });
+      const owner = await install(context);
+      const url = a + '/_layouts/15' + path;
+      show(url);
+      fire(owner);
+      expect(window._o365AnalyticsInfo.visits?.currentPageContext()).toEqual({ url, siteUrl: a, binding: 'event' });
+      jest.advanceTimersByTime(2000);
+      expect(nav.mock.calls).toEqual([[a, '', a, undefined, undefined]]);
+      expect(welcomeFetch).not.toHaveBeenCalled();
+    });
+
+  it('does not treat a sticky search replay as a fresh navigation', async () => {
+    show(a + '/_layouts/15/search.aspx/siteall?q=contoso');
+    const context = pageContext(a, 'Retained source', 10);
+    context.site.serverRequestPath = '/sites/one' + home;
+    Object.assign(context.list, { serverRelativeUrl: '/sites/one/SitePages' });
+    const replay = { ...navigatedEvent, add: (o: TestCustomizer, h: () => void): void => {
+      navigatedEvent.add(o, h);
+      h.call(o);
+    } };
+    const owner = await install(context, replay);
+    jest.advanceTimersByTime(2000);
+    expect(nav).not.toHaveBeenCalled();
+    expect(window._o365AnalyticsInfo.visits?.currentPageContext()).toBeUndefined();
+    fire(owner);
+    jest.advanceTimersByTime(2000);
+    expect(nav.mock.calls).toEqual([[a, '', a, undefined, undefined]]);
+  });
+
+  it('discards a superseded search query without extending the destination deadline', async () => {
+    const context = pageContext(a, 'Source', 10);
+    Object.assign(context.list, { serverRelativeUrl: '/sites/one/SitePages' });
+    const owner = await install(context);
+    const url = a + '/_layouts/15/search.aspx/siteall?q=';
+    show(url + 'first');
+    fire(owner);
+    jest.advanceTimersByTime(500);
+    show(url + 'second');
+    fire(owner);
+    jest.advanceTimersByTime(1500);
+    expect(nav).not.toHaveBeenCalled();
+    fire(owner);
+    jest.advanceTimersByTime(500);
+    expect(nav.mock.calls).toEqual([[a, '', a, undefined, undefined]]);
+    expect(window._o365AnalyticsInfo.visits?.currentPageContext()?.url).toBe(url + 'second');
+  });
+
+  it('still rejects retained page context on unrelated application pages', async () => {
+    const context = pageContext(a, 'Source', 10);
+    Object.assign(context.list, { serverRelativeUrl: '/sites/one/SitePages' });
+    const owner = await install(context);
+    show(a + '/_layouts/15/viewlsts.aspx?q=contoso');
+    fire(owner);
+    jest.advanceTimersByTime(2000);
+    expect(nav).not.toHaveBeenCalled();
+    expect(window._o365AnalyticsInfo.visits?.currentPageContext()).toBeUndefined();
+  });
+
   it('does not consume a visit when the list URL or requested list ID contradicts its item', async () => {
     const requested = '00000000-0000-0000-0000-000000000001';
     const context = pageContext(a, 'Candidate', 2);
@@ -275,6 +417,100 @@ describe('delayed SharePoint navigation reports', () => {
     jest.advanceTimersByTime(2000);
     expect(nav.mock.calls).toEqual([[a, 'Home web', a, undefined, undefined]]);
     expect(window._o365AnalyticsInfo.visits?.currentPageContext()?.listItemId).toBeUndefined();
+  });
+
+  it.each(['', '/', '/?web=1'])('verifies a welcome-file alias before reporting the native web URL: %s', async suffix => {
+    const context = pageContext(a, 'Source', 10);
+    const owner = await install(context);
+    show(a + suffix);
+    context.site.serverRequestPath = '/sites/one/SitePages/Welcome.aspx';
+    Object.assign(context.list, { serverRelativeUrl: '/sites/one/SitePages' });
+    fire(owner);
+    expect(window._o365AnalyticsInfo.visits?.currentPageContext()).toBeUndefined();
+    expect(nav).not.toHaveBeenCalled();
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(nav.mock.calls).toEqual([[a, 'Source', a, undefined, undefined]]);
+    expect(window._o365AnalyticsInfo.visits?.currentPageContext()?.binding).toBe('request');
+    expect(welcomeFetch.mock.calls[0][0]).toBe(a + '/_api/web/rootfolder?$select=WelcomePage');
+  });
+
+  it('does not turn a sticky welcome replay into a fresh event', async () => {
+    show(a);
+    const context = pageContext(a, 'Candidate');
+    context.site.serverRequestPath = '/sites/one/SitePages/Welcome.aspx';
+    const replay = { ...navigatedEvent, add: (o: TestCustomizer, h: () => void): void => {
+      navigatedEvent.add(o, h);
+      h.call(o);
+    } };
+    const owner = await install(context, replay);
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(welcomeFetch).not.toHaveBeenCalled();
+    expect(nav).not.toHaveBeenCalled();
+    fire(owner);
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(nav).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a stale file at the welcome URL and reuses the verified mapping for a later correct event', async () => {
+    const context = pageContext(a, 'Source');
+    const owner = await install(context);
+    show(a);
+    fire(owner);
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(nav).not.toHaveBeenCalled();
+    context.site.serverRequestPath = '/sites/one/SitePages/Welcome.aspx';
+    fire(owner);
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(nav).toHaveBeenCalledTimes(1);
+    expect(welcomeFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['leave', 'contradict', 'dispose'])('discards an in-flight welcome candidate after %s', async change => {
+    let finish!: () => void;
+    welcomeFetch.mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ ok: true, json: async () => ({ WelcomePage: 'SitePages/Welcome.aspx' }) });
+    }));
+    const context = pageContext(a, 'Source');
+    const owner = await install(context);
+    show(a);
+    context.site.serverRequestPath = '/sites/one/SitePages/Welcome.aspx';
+    fire(owner);
+    if (change === 'leave') show(a + '/SitePages/Elsewhere.aspx');
+    else if (change === 'dispose') owner.close();
+    else {
+      context.site.serverRequestPath = '/sites/one/SitePages/Other.aspx';
+      fire(owner);
+    }
+    finish();
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(nav).not.toHaveBeenCalled();
+    expect(window._o365AnalyticsInfo.visits?.currentPageContext()).toBeUndefined();
+  });
+
+  it.each(['failed', 'external', 'different web'])('fails closed on a %s welcome lookup and retries later', async outcome => {
+    if (outcome === 'failed') welcomeFetch.mockRejectedValueOnce(new Error('Synthetic lookup failure'));
+    else welcomeFetch.mockResolvedValueOnce({ ok: true, json: async () => ({
+      WelcomePage: outcome === 'external' ? 'https://contoso.invalid/Welcome.aspx' : '/sites/other/Welcome.aspx'
+    }) });
+    const context = pageContext(a, 'Source');
+    const owner = await install(context);
+    show(a);
+    context.site.serverRequestPath = '/sites/one/SitePages/Welcome.aspx';
+    fire(owner);
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(nav).not.toHaveBeenCalled();
+    fire(owner);
+    await completeRequests();
+    jest.advanceTimersByTime(2000);
+    expect(nav).toHaveBeenCalledTimes(1);
+    expect(welcomeFetch).toHaveBeenCalledTimes(2);
   });
 
   it('does not use a webpart ID as replay evidence or let it veto a fresh Details page', async () => {

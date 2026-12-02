@@ -267,6 +267,7 @@ namespace Common.Entities.AgentCosts
             var summary = new AgentCostSummary { MinPeoplePerSlice = query.MinPeoplePerSlice };
 
             using (var db = _dbContextFactory.Create())
+            using (db.Database.BeginTransaction(System.Data.IsolationLevel.Serializable))
             {
                 var credits = Filter(db.CopilotStudioCreditDaily, query);
                 summary.SmallSlicesWithheld = await AnySlicesWithheldAsync(db, query);
@@ -325,6 +326,9 @@ namespace Common.Entities.AgentCosts
                         Status = capacity.Status,
                     };
                 }
+
+                summary.AzureCostsWithheld = await HasAmbiguousAzureScopesAsync(db, query);
+                if (summary.AzureCostsWithheld) return summary;
 
                 // Grouped by currency and never added up: a tenant billed in more than one currency has no
                 // meaningful single total without an exchange rate we do not hold.
@@ -540,6 +544,28 @@ namespace Common.Entities.AgentCosts
             }
         }
 
+        private static async Task<bool> HasAmbiguousAzureScopesAsync(AnalyticsEntitiesContext db, AgentCostQuery query)
+        {
+            // Callers hold a serializable read transaction so an import cannot add overlapping scopes before the SUM.
+            // Read scope/day metadata, not charge rows. Binary comparison plus length preserves legacy case,
+            // slash and whitespace aliases that a case-insensitive SQL DISTINCT would silently collapse.
+            var scopeDays = await db.Database.SqlQuery<AzureScopeDay>(@"
+SELECT DISTINCT usage_date AS UsageDate, scope COLLATE Latin1_General_100_BIN2 AS Scope,
+       DATALENGTH(scope) AS ScopeLength
+FROM dbo.azure_cost_daily
+WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToListAsync();
+
+            return scopeDays.GroupBy(r => r.UsageDate.Date)
+                .Any(day => AzureCostScopePolicy.HasAmbiguousScopes(day.Select(r => r.Scope)));
+        }
+
+        private sealed class AzureScopeDay
+        {
+            public DateTime UsageDate { get; set; }
+            public string Scope { get; set; }
+            public int? ScopeLength { get; set; }
+        }
+
         public async Task<List<AzureCostBreakdownRow>> GetAzureBreakdownAsync(AgentCostQuery query, string dimension, int top)
         {
             if (!AzureCostDimensions.IsValid(dimension))
@@ -550,7 +576,9 @@ namespace Common.Entities.AgentCosts
             top = top <= 0 ? 20 : Math.Min(top, 200);
 
             using (var db = _dbContextFactory.Create())
+            using (db.Database.BeginTransaction(System.Data.IsolationLevel.Serializable))
             {
+                if (await HasAmbiguousAzureScopesAsync(db, query)) throw new AzureCostScopeConflictException();
                 var filtered = db.AzureCostDaily.Where(r => r.UsageDate >= query.FromUtc && r.UsageDate <= query.ToUtc);
 
                 IQueryable<AzureKeyedRow> keyed;

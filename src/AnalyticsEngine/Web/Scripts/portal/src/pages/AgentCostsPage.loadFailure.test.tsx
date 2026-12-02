@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../test/renderWithProvider';
 import AgentCostsPage from './AgentCostsPage';
 import {
+  AgentCostsApiError,
   fetchAllDetailRows,
   fetchAvailability,
   fetchAzureBreakdown,
@@ -97,6 +98,29 @@ beforeEach(() => {
 });
 
 describe('AgentCostsPage - a failed read', () => {
+  it('explains withheld Azure totals without claiming zero spend or hiding independent credits', async () => {
+    vi.mocked(fetchSummary).mockResolvedValue({ ...summary, azureCostsWithheld: true });
+
+    renderWithProvider(<AgentCostsPage />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Azure costs are withheld because billing scopes may overlap.');
+    expect(within((await screen.findByText('Copilot Credits billed')).parentElement!).getByText('1,234')).toBeInTheDocument();
+    expect(screen.queryByText('No Azure costs stored for this period.')).not.toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+  });
+
+  it('shows the scoped Azure warning even if the independent summary request failed', async () => {
+    vi.mocked(fetchSummary).mockRejectedValue(new Error('Summary unavailable.'));
+    vi.mocked(fetchAzureBreakdown).mockRejectedValue(new AgentCostsApiError(409, 'Server diagnostic.', 'azureCostScopesOverlap'));
+
+    renderWithProvider(<AgentCostsPage />);
+
+    expect(await screen.findByText(/Azure costs are withheld because billing scopes may overlap/)).toBeInTheDocument();
+    expect(screen.getAllByText(FAILED)).toHaveLength(1);
+    expect(screen.queryByText('No Azure costs stored for this period.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Could not load the Azure cost breakdown. Try changing the period or refreshing.')).not.toBeInTheDocument();
+  });
+
   it('says the figures could not be loaded, never zero spend or imports that are switched off', async () => {
     const outage = new Error('Could not load the agent cost figures (HTTP 500).');
     for (const fetcher of [fetchAvailability, fetchFilterOptions, fetchSummary, fetchTrend, fetchTopUsers, fetchBreakdown, fetchDetail, fetchAzureBreakdown]) {

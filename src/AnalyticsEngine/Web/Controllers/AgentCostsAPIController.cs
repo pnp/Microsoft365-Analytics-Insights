@@ -284,6 +284,15 @@ namespace Web.AnalyticsWeb.Controllers
                 // A deliberate response - the global filter could not be evaluated, so the report is refused.
                 throw;
             }
+            catch (AzureCostScopeConflictException)
+            {
+                return Content(HttpStatusCode.Conflict, new
+                {
+                    code = "azureCostScopesOverlap",
+                    message = "Azure costs are withheld because billing scopes may overlap. An administrator must review AzureCostScopes "
+                        + "and the stored billing history. No stored billing data has been deleted. Copilot Studio figures are unaffected.",
+                });
+            }
             catch (ArgumentException ex)
             {
                 return Content(HttpStatusCode.BadRequest, new { message = ex.Message });

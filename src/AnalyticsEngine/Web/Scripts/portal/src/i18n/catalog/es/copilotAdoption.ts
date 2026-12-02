@@ -231,6 +231,7 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.server.dataset.licensedUserDetail': 'detalle de usuarios con licencia',
   'copilotAdoption.server.dataset.weeklyCopilotAuditCoverage': 'cobertura semanal de auditoría de Copilot',
   'copilotAdoption.server.dataset.unlicensedCopilotUsers': 'usuarios de Copilot sin licencia',
+  'copilotAdoption.server.dataset.agentPeriodUsage': 'uso de agentes en el periodo del informe',
   'copilotAdoption.server.dataset.licenceOpportunities': 'oportunidades de licencia',
   'copilotAdoption.server.dataset.coworkAgentLookup': 'búsqueda de agente de Cowork',
   'copilotAdoption.server.dataset.coworkReadiness': 'preparación para Cowork',

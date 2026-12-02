@@ -1,3 +1,4 @@
+using Common.Entities.AgentCosts;
 using Common.Entities.Config;
 using Common.Entities.Entities.AgentCosts;
 using DataUtils;
@@ -113,6 +114,15 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                 // Treated like an authorisation failure for cadence purposes: a missing setting cannot fix
                 // itself, so retrying every cycle would only repeat the same warning indefinitely.
                 return new AgentCostImportOutcome(log, isAuthorisationFailure: true);
+            }
+
+            if (AzureCostScopePolicy.HasAmbiguousScopes(_settings.Scopes))
+            {
+                log.Error = AzureCostScopePolicy.ImportErrorKey;
+                _logger.LogWarning("AzureCostScopes overlap or cannot be proven disjoint. Configure non-overlapping "
+                    + "subscription/resource-group scopes, or one billing/management-group scope. No billing data was changed.");
+                await SafeSaveLogAsync(log);
+                return new AgentCostImportOutcome(log, isConfigurationFailure: true);
             }
 
             var errors = new List<string>();

@@ -30,9 +30,13 @@ export function GetLastPageStatsVal(consume = false) : PageStats | null
     else
         return null;
 }
-export function SetLastPageStatsVal(stats: PageStats)
+export function SetLastPageStatsVal(stats: PageStats): boolean
 {
-    Cookies.set("SPOInsightsLastPageStats", JSON.stringify(stats), { expires: 7 });
+    const value = JSON.stringify(stats);
+    Cookies.set("SPOInsightsLastPageStats", value, { expires: 7 });
+    if (Cookies.get("SPOInsightsLastPageStats") === value) return true;
+    ClearLastPageStatsVal();
+    return false;
 }
 export function ClearLastPageStatsVal()
 {

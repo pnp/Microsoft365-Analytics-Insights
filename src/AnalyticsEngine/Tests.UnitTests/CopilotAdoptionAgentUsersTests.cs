@@ -67,6 +67,24 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void Summary_WithoutAPopulationMeasurement_DoesNotInventAnExactAgentUserCount()
+        {
+            var analysis = Analysis(Person(1, "contoso.com", 10));
+            analysis.AgentUsersCapped = true;
+            analysis.Summary.DataSources.AuditAvailable = true;
+            analysis.LicensedUsers.Add(new LicensedUserAdoptionRow { UserId = 1, AgentsUsed = 1 });
+            analysis.UnlicensedUsers.Add(new UnlicensedUsageQueryRow { UserId = 2, AgentsUsed = 1 });
+
+            new CopilotAdoptionService().FinaliseSummary(analysis);
+
+            Assert.IsNull(analysis.Summary.Agents.AgentUsers, "Partial ranking lists cannot replace the failed aggregate.");
+            Assert.IsNull(analysis.Summary.Agents.LicensedAgentUsers);
+            Assert.IsNull(analysis.Summary.Agents.AgentInteractions);
+            Assert.IsNull(analysis.Summary.Agents.InteractionsPerAgentUser);
+            Assert.AreEqual(1, analysis.Summary.TopAgentUsers.Count, "A population failure does not hide a successful named list.");
+        }
+
+        [TestMethod]
         public void FilteredView_ListsItsOwnHeaviestAgentUsers_NotTheTenants()
         {
             var service = new CopilotAdoptionService();

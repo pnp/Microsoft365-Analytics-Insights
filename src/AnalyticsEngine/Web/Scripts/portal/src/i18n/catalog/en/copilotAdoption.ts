@@ -230,6 +230,7 @@ export const copilotAdoption = {
   'copilotAdoption.server.dataset.licensedUserDetail': 'licensed user detail',
   'copilotAdoption.server.dataset.weeklyCopilotAuditCoverage': 'weekly Copilot audit coverage',
   'copilotAdoption.server.dataset.unlicensedCopilotUsers': 'unlicensed Copilot users',
+  'copilotAdoption.server.dataset.agentPeriodUsage': 'agent use in the reporting period',
   'copilotAdoption.server.dataset.licenceOpportunities': 'licence opportunities',
   'copilotAdoption.server.dataset.coworkAgentLookup': 'Cowork agent lookup',
   'copilotAdoption.server.dataset.coworkReadiness': 'Cowork readiness',

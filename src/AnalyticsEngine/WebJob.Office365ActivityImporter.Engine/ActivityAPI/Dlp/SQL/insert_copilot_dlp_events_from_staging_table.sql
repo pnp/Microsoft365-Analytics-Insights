@@ -118,8 +118,7 @@ WHERE i.action_name IS NOT NULL
 --    which runs first, records which record is an extra record of a turn in copilot_chat_duplicates. A
 --    match already stored on another record of the same turn is not stored again, and when both records
 --    arrive in this batch the one counted as the turn keeps it. A match only one record carries is kept.
-;WITH staged AS (
-    SELECT DISTINCT
+SELECT DISTINCT
         i.event_id,
         p.id AS dlp_policy_id,
         r.id AS dlp_rule_id,
@@ -127,24 +126,63 @@ WHERE i.action_name IS NOT NULL
         rname.id AS resource_name_id,
         rtype.id AS resource_type_id,
         slabel.id AS sensitivity_label_id,
-        i.is_blocked
+        i.is_blocked,
+        -- Keep the raw staging name: it proves which old NULL-name projection this replay can replace.
+        CASE WHEN rname.[name] <> i.resource_name THEN 1 ELSE 0 END AS name_was_normalised
+    INTO #staged_copilot_dlp
     FROM [${STAGING_TABLE_ACTIVITY}] i
     INNER JOIN copilot_chats c ON c.event_id = i.event_id
     LEFT JOIN dlp_policies p ON p.policy_id = LEFT(i.policy_id, 200)
     LEFT JOIN dlp_rules r ON r.rule_id = LEFT(i.rule_id, 200)
     LEFT JOIN dlp_actions a ON a.[name] = LEFT(i.action_name, 100)
-    LEFT JOIN copilot_event_accessed_resource_names rname ON rname.[name] = i.resource_name
+    -- Exactly the shared Copilot merge's Unicode-preserving normalisation; never convert to varchar.
+    LEFT JOIN copilot_event_accessed_resource_names rname ON rname.[name] = LEFT(i.resource_name, 850)
     LEFT JOIN copilot_event_accessed_resource_types rtype ON rtype.[name] = i.resource_type
-    LEFT JOIN sensitivity_labels slabel ON slabel.label_id = i.sensitivity_label_id
-),
-per_turn AS (
+    LEFT JOIN sensitivity_labels slabel ON slabel.label_id = i.sensitivity_label_id;
+
+CREATE CLUSTERED INDEX IX_staged_copilot_dlp_event ON #staged_copilot_dlp (event_id);
+
+BEGIN TRY
+BEGIN TRANSACTION;
+
+-- Older builds resolved an overlong name to NULL. Merely fixing the join would add a second match
+-- on replay. The manager stages all matches from each source event, so retire only that event's old
+-- NULL projection when its raw payload now proves the long-name match, with every other tuple key
+-- unchanged. If this payload also contains a genuinely unresolved/unnamed match of that tuple, keep
+-- the NULL row: unknown is not a wildcard. Never infer attribution from a non-replayed turn mate.
+-- This is bounded by the staged event ids and their copilot_chat_id-indexed matches, not tenant history.
+DELETE x
+FROM #staged_copilot_dlp s
+INNER JOIN copilot_dlp_events x ON x.copilot_chat_id = s.event_id
+WHERE s.name_was_normalised = 1
+  AND x.resource_name_id IS NULL
+  AND EXISTS (
+      SELECT x.dlp_policy_id, x.dlp_rule_id, x.dlp_action_id,
+             x.resource_type_id, x.sensitivity_label_id, x.is_blocked
+      INTERSECT
+      SELECT s.dlp_policy_id, s.dlp_rule_id, s.dlp_action_id,
+             s.resource_type_id, s.sensitivity_label_id, s.is_blocked
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM #staged_copilot_dlp unresolved
+      WHERE unresolved.event_id = s.event_id AND unresolved.resource_name_id IS NULL
+        AND EXISTS (
+            SELECT unresolved.dlp_policy_id, unresolved.dlp_rule_id, unresolved.dlp_action_id,
+                   unresolved.resource_type_id, unresolved.sensitivity_label_id, unresolved.is_blocked
+            INTERSECT
+            SELECT s.dlp_policy_id, s.dlp_rule_id, s.dlp_action_id,
+                   s.resource_type_id, s.sensitivity_label_id, s.is_blocked
+        )
+  );
+
+;WITH per_turn AS (
     SELECT s.*,
            ROW_NUMBER() OVER (
                PARTITION BY COALESCE(dup.counted_event_id, s.event_id),
                             s.dlp_policy_id, s.dlp_rule_id, s.dlp_action_id,
                             s.resource_name_id, s.resource_type_id, s.sensitivity_label_id, s.is_blocked
                ORDER BY CASE WHEN dup.event_id IS NULL THEN 0 ELSE 1 END, s.event_id) AS turn_copy
-    FROM staged s
+    FROM #staged_copilot_dlp s
     LEFT JOIN copilot_chat_duplicates dup ON dup.event_id = s.event_id
 )
 INSERT INTO copilot_dlp_events
@@ -193,3 +231,12 @@ WHERE s.turn_copy = 1
                  s.resource_name_id, s.resource_type_id, s.sensitivity_label_id, s.is_blocked
       )
 );
+
+COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    THROW;
+END CATCH;
+
+DROP TABLE #staged_copilot_dlp;

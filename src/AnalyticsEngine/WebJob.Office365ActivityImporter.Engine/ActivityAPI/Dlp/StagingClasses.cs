@@ -43,6 +43,8 @@ namespace WebJob.Office365ActivityImporter.Engine.ActivityAPI.Dlp
         [Column("action_name", true)]
         public string ActionName { get; set; }
 
+        // Keep the full Unicode name: the merge applies the shared 850-character key and uses the raw
+        // value to reconcile this event's pre-normalisation NULL links safely on replay.
         [Column("resource_name", true)]
         public string ResourceName { get; set; }
 

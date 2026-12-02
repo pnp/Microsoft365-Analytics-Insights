@@ -240,6 +240,30 @@ describe('LicenceActivityPage - availability', () => {
       expect(document.body.textContent).not.toContain(english);
     }
   });
+
+  it('keeps settlement and mixed-gap explanations translated in overview and people notes', async () => {
+    const message = EN_CATALOG['licenceActivity.coverageMessage.m365.unsettled'];
+    const mixed = EN_CATALOG['licenceActivity.coverageMessage.m365.partialUnsettled'];
+    const coverage = [
+      { ...overview().coverage[0], status: 'partial', messageKey: 'm365.unsettled', message },
+      { ...overview().coverage[0], workload: 'outlook' as const, status: 'partial', messageKey: 'm365.partialUnsettled', message: mixed },
+    ];
+    mockAvailability.mockResolvedValue(availability());
+    mockOverview.mockResolvedValue(overview({ coverage, messages: [`Teams: ${message}`, `Outlook: ${mixed}`] }));
+    mockUsers.mockResolvedValue({ ...usersResponse(), messages: [message] });
+    await loadCatalog('es');
+    const translated = translateStatic('es', 'licenceActivity.coverageMessage.m365.unsettled');
+    const translatedMixed = translateStatic('es', 'licenceActivity.coverageMessage.m365.partialUnsettled');
+
+    renderWithProvider(<LicenceActivityPage />, { language: 'es' });
+
+    expect(await screen.findByText(`Teams: ${translated}`)).toBeInTheDocument();
+    expect(screen.getByText(`Outlook: ${translatedMixed}`)).toBeInTheDocument();
+    expect(await screen.findByText(translated)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(message);
+    expect(document.body.textContent).not.toContain(mixed);
+  });
+
   it('shows an unavailable message and no export when the report cannot run', async () => {
     mockAvailability.mockResolvedValue(
       availability({ available: false, messages: ['This report needs the user details import turned on.'] }),

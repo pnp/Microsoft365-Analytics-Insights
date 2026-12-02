@@ -2951,6 +2951,8 @@ namespace Tests.UnitTests
             var agent = Agent("Contoso Expenses Agent", users: 1, interactions: 1000, appsUsed: 1);
             agent.WindowInteractions = 40;
             analysis.Agents.Add(agent);
+            analysis.AgentPeriodUsage = new AgentPeriodUsage
+                { ActiveAgents = 1, Interactions = 40, AgentUsers = 1, LicensedAgentUsers = 1 };
 
             new CopilotAdoptionService().FinaliseSummary(analysis);
 
@@ -2983,7 +2985,8 @@ namespace Tests.UnitTests
             latest.WindowInteractions = 1000;
             analysis.Agents.Add(latest);
             analysis.Agents.Add(Agent("Contoso Travel Agent", users: 10, interactions: 900, appsUsed: 1));
-            analysis.AgentPeriodUsage = new AgentPeriodUsage { ActiveAgents = 1, Interactions = 60 };
+            analysis.AgentPeriodUsage = new AgentPeriodUsage
+                { ActiveAgents = 1, Interactions = 60, AgentUsers = 3, LicensedAgentUsers = 3 };
 
             new CopilotAdoptionService(options).FinaliseSummary(analysis);
             var estate = analysis.Summary.Agents;
@@ -3037,19 +3040,18 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void AgentPeriodUsage_CountsTheAgentsUsedInThePeriodAndSumsTheirInteractions()
+        public void AgentPeriodUsage_MeasuredZeroHasNoPerPersonRatio()
         {
-            var usage = AgentPeriodUsage.From(new List<AgentUsageQueryRow>
-            {
-                new AgentUsageQueryRow { AgentId = 1, WindowInteractions = 40 },
-                new AgentUsageQueryRow { AgentId = 2, WindowInteractions = 2 },
-                new AgentUsageQueryRow { AgentId = 3, WindowInteractions = 0 },
-            });
+            var analysis = new CopilotAdoptionAnalysis { AgentPeriodUsage = new AgentPeriodUsage() };
 
-            Assert.AreEqual(2, usage.ActiveAgents, "An agent with no interaction in the period is not active in it.");
-            Assert.AreEqual(42L, usage.Interactions);
-            Assert.AreEqual(0, AgentPeriodUsage.From(new List<AgentUsageQueryRow>()).ActiveAgents, "A measured zero.");
-            Assert.IsNull(AgentPeriodUsage.From(null), "A failed read is unknown, not zero.");
+            new CopilotAdoptionService().FinaliseSummary(analysis);
+
+            Assert.AreEqual(0, analysis.Summary.Agents.ActiveAgents);
+            Assert.AreEqual(0, analysis.Summary.Agents.AgentUsers);
+            Assert.AreEqual(0, analysis.Summary.Agents.LicensedAgentUsers);
+            Assert.AreEqual(0L, analysis.Summary.Agents.AgentInteractions);
+            Assert.IsNull(analysis.Summary.Agents.InteractionsPerAgentUser,
+                "Zero people is not a measured zero interactions per person.");
         }
 
         [TestMethod]
@@ -4201,6 +4203,10 @@ namespace Tests.UnitTests
                 Agent("B", users: 1, interactions: 10, appsUsed: 1),
                 Agent("C", users: 1, interactions: 10, appsUsed: 1),
             });
+            analysis.AgentPeriodUsage = new AgentPeriodUsage
+            {
+                ActiveAgents = 3, AgentUsers = 1, LicensedAgentUsers = 1, Interactions = 30,
+            };
 
             new CopilotAdoptionService().FinaliseSummary(analysis);
 
