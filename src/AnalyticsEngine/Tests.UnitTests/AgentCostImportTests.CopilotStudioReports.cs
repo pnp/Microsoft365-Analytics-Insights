@@ -344,7 +344,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, source.SubmitCalls.Count, "No second report was requested while the first was pending.");
             Assert.AreEqual(DownloadUrl, source.DownloadCalls.Single());
             Assert.AreEqual(Tuple.Create(new DateTime(2026, 11, 13), new DateTime(2026, 11, 19)), store.CreditReplaceCalls.Single(),
-                "The requested window is replaced, day by day.");
+                "The rows are bounded by the requested window.");
             var generative = store.Credits.Single(r => r.AgentId == "agent-a" && r.FeatureName == "Generative answer");
             Assert.AreEqual(3.35m, generative.BilledCredits, "Rows that differ only by channel are one stored slice.");
             Assert.AreEqual(0.50m, generative.NonBilledCredits);
@@ -359,6 +359,55 @@ namespace Tests.UnitTests
             Assert.AreEqual(3, log.RowsSaved);
             Assert.IsNull(log.Error);
             Assert.IsNull(await operations.GetAsync(), "A stored report is finished with.");
+        }
+
+        /// <summary>
+        /// A finished report replaces only the days it has rows for. A day it has nothing for keeps what was stored - so an
+        /// empty report (a documented answer) changes nothing at all, rather than deleting figures already imported.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(true, DisplayName = "A report with rows for one day of the window")]
+        [DataRow(false, DisplayName = "An empty report")]
+        public async Task ReportImport_ReplacesOnlyTheDaysTheReportHasRowsFor(bool reportHasRows)
+        {
+            var (importer, source, store, operations) = PendingImporter();
+            var reported = new DateTime(2026, 11, 18);
+            var unreported = new DateTime(2026, 11, 17);
+            store.Credits.Add(new CopilotStudioCreditDaily { UsageDate = reported, AgentId = "agent-a", FeatureName = "Generative answer", BilledCredits = 9m, DimensionHash = "stored-1" });
+            store.Credits.Add(new CopilotStudioCreditDaily { UsageDate = unreported, AgentId = "agent-a", FeatureName = "Generative answer", BilledCredits = 5m, DimensionHash = "stored-2" });
+            source.Polls.Enqueue(new CopilotStudioReportOperationStatus { State = CopilotStudioReportOperationState.Succeeded, DownloadUrl = DownloadUrl });
+            if (reportHasRows) source.Rows.Add(Row(reported, "agent-a", "Contoso helper", "Generative answer", 1.5m, 0m));
+
+            var outcome = await importer.ImportConsumptionAsync();
+
+            Assert.IsTrue(outcome.Succeeded, "An empty report is a documented answer, not a failure.");
+            Assert.AreEqual(5m, store.Credits.Single(r => r.UsageDate == unreported).BilledCredits,
+                "A day the report has nothing for keeps what was stored.");
+            Assert.AreEqual(reportHasRows ? 1.5m : 9m, store.Credits.Single(r => r.UsageDate == reported).BilledCredits,
+                reportHasRows ? "A day the report has rows for is replaced." : "An empty report changes nothing.");
+            var log = store.Logs.Single();
+            Assert.IsNull(log.Error);
+            Assert.AreEqual(reportHasRows ? 1 : 0, log.RowsSaved);
+            Assert.IsNull(await operations.GetAsync(), "Either way the report is finished with.");
+        }
+
+        /// <summary>A body with nothing in it at all is not the documented empty answer: it fails the read and changes nothing.</summary>
+        [TestMethod]
+        public async Task ReportImport_ABlankBody_IsAFailedReadThatChangesNothing()
+        {
+            var (importer, source, store, operations) = PendingImporter();
+            var day = new DateTime(2026, 11, 18);
+            store.Credits.Add(new CopilotStudioCreditDaily { UsageDate = day, AgentId = "agent-a", FeatureName = "Generative answer", BilledCredits = 9m, DimensionHash = "stored-1" });
+            source.Polls.Enqueue(new CopilotStudioReportOperationStatus { State = CopilotStudioReportOperationState.Succeeded, DownloadUrl = DownloadUrl });
+            source.DownloadErrors.Enqueue(Assert.ThrowsException<AgentCostIncompleteReadException>(
+                () => CopilotStudioCreditReportParser.Read(new System.IO.MemoryStream(new byte[0]), _ => { })));
+
+            var outcome = await importer.ImportConsumptionAsync();
+
+            Assert.IsTrue(outcome.IsPending, "The same report is fetched again later, not treated as empty.");
+            Assert.AreEqual(9m, store.Credits.Single().BilledCredits);
+            Assert.AreEqual(0, store.CreditReplaceCalls.Count);
+            Assert.AreEqual(1, (await operations.GetAsync()).DownloadAttempts);
         }
 
         [TestMethod]
@@ -493,10 +542,11 @@ namespace Tests.UnitTests
 
         [DataTestMethod]
         [DataRow(7, 7)]
-        [DataRow(30, 30)]
-        [DataRow(180, 30)]
-        [DataRow(0, AppConfig.DefaultCopilotStudioCreditsTrailingWindowDays)]
-        public async Task ReportImport_TheWindowEndsYesterday_AndIsCappedAtTheThirtyDayLookback(int configured, int expectedDays)
+        [DataRow(28, 28)]
+        [DataRow(30, 28)]
+        [DataRow(180, 28)]
+        [DataRow(0, 28)]
+        public async Task ReportImport_TheWindowEndsYesterday_DefaultsTo28Days_AndIsCappedThere(int configured, int expectedDays)
         {
             var source = new ScriptedReportSource();
             source.Submissions.Enqueue(Accepted(null));
@@ -507,8 +557,9 @@ namespace Tests.UnitTests
             var window = source.SubmitCalls.Single();
             Assert.AreEqual(new DateTime(2026, 12, 1), window.Item2);
             Assert.AreEqual(expectedDays, (window.Item2 - window.Item1).Days + 1);
-            Assert.AreEqual(30, AppConfig.MaxCopilotStudioCreditsTrailingWindowDays,
-                "Microsoft's usage reports accept a start date within their 30-day lookback by default.");
+            Assert.AreEqual(28, AppConfig.DefaultCopilotStudioCreditsTrailingWindowDays, "28 days is the window verified against the live service.");
+            Assert.AreEqual(28, AppConfig.MaxCopilotStudioCreditsTrailingWindowDays,
+                "Microsoft documents a 30-day lookback without saying whether a start date exactly 30 days back is accepted.");
         }
 
         [TestMethod]

@@ -283,13 +283,14 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     public interface IAgentCostStore
     {
         /// <summary>
-        /// Replaces every stored Copilot Studio credit row whose usage day is in the inclusive window with exactly
-        /// <paramref name="rows"/>, in one transaction. Returns how many rows were written.
+        /// Replaces the stored Copilot Studio credit rows of every usage day <paramref name="rows"/> holds with exactly those
+        /// rows, in one transaction. Days of the inclusive window that <paramref name="rows"/> has nothing for keep what is
+        /// stored, so an empty report changes nothing. Returns how many rows were written.
         /// </summary>
         /// <remarks>
-        /// Microsoft's usage report is authoritative for each day it covers, so a day's rows are replaced, not merged:
-        /// rows an earlier version of the product derived from the withdrawn per-user routes, or a slice Microsoft has
-        /// since restated away, cannot survive next to the report's figures and double-count them.
+        /// Microsoft's usage report is authoritative for each day it has rows for, so such a day's rows are replaced, not
+        /// merged: rows an earlier version of the product derived from the withdrawn per-user routes, or a slice Microsoft
+        /// has since restated away, cannot survive next to the report's figures and double-count them.
         /// </remarks>
         Task<int> ReplaceCopilotStudioCreditsAsync(IReadOnlyList<CopilotStudioCreditDaily> rows, DateTime from, DateTime to);
 

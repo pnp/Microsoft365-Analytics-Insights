@@ -103,13 +103,14 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// The usage report is authoritative for each day it covers, so the import replaces whole days. The rows an earlier
-        /// version derived from the withdrawn per-user routes carry their own feature names and slices: merged by hash, they
-        /// would survive beside the report's rows for the same day and count the spend twice. Re-reads a CHANGED value, which
-        /// is what proves the batched write (change detection run once) saves anything at all.
+        /// The usage report is authoritative for each day it has rows for, so the import replaces those whole days. The rows
+        /// an earlier version derived from the withdrawn per-user routes carry their own feature names and slices: merged by
+        /// hash, they would survive beside the report's rows for the same day and count the spend twice. A day of the window
+        /// the report has nothing for keeps what was stored, and an empty report changes nothing. Re-reads a CHANGED value,
+        /// which is what proves the batched write (change detection run once) saves anything at all.
         /// </summary>
         [TestMethod]
-        public async Task Credits_Replace_ReplacesEveryRowOfEachDayInTheWindowAndNothingOutsideIt()
+        public async Task Credits_Replace_ReplacesOnlyTheDaysTheReportHasRowsFor()
         {
             var before = new DateTime(1999, 3, 9);
             var first = new DateTime(1999, 3, 10);
@@ -133,12 +134,18 @@ namespace Tests.UnitTests
             fromReport.NonBilledCredits = 0.5m;
             await _store.ReplaceCopilotStudioCreditsAsync(new[] { fromReport }, first, second);
 
+            Assert.AreEqual(0, await _store.ReplaceCopilotStudioCreditsAsync(new CopilotStudioCreditDaily[0], first, second),
+                "An empty report writes nothing.");
+
             using (var db = new AnalyticsEntitiesContext())
             {
                 var stored = await db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker).OrderBy(r => r.UsageDate).ToListAsync();
 
-                CollectionAssert.AreEqual(new[] { before, first, after }, stored.Select(r => r.UsageDate).ToList(),
-                    "The window's days hold only the report's rows; a day it reports nothing for is left empty; days outside it are untouched.");
+                CollectionAssert.AreEqual(new[] { before, first, second, after }, stored.Select(r => r.UsageDate).ToList(),
+                    "A reported day holds only the report's rows; a day it has nothing for, and days outside the window, are untouched.");
+                Assert.AreEqual(1, stored.Count(r => r.UsageDate == first), "The per-user-route row of a reported day is gone.");
+                Assert.AreEqual(4m, stored.Single(r => r.UsageDate == second).BilledCredits,
+                    "A day the report has nothing for keeps what was stored, and so does every day after an empty report.");
                 var replaced = stored.Single(r => r.UsageDate == first);
                 Assert.AreEqual(4.75m, replaced.BilledCredits, "A restated figure must be saved.");
                 Assert.AreEqual(0.5m, replaced.NonBilledCredits);

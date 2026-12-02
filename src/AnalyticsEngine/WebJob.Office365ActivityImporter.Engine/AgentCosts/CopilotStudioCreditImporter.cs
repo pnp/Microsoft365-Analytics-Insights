@@ -254,6 +254,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         {
             var log = NewLog(pending.From, pending.To);
             var slices = new SliceAggregator(pending.From, pending.To);
+            var storedDays = 0;
             try
             {
                 log.RowsRead = await _source.ReadUsageReportAsync(downloadUrl, slices.Add);
@@ -265,6 +266,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                 }
 
                 var rows = slices.ToRows(environmentNames, now);
+                storedDays = rows.Select(r => r.UsageDate.Date).Distinct().Count();
                 log.RowsSaved = await _store.ReplaceCopilotStudioCreditsAsync(rows, pending.From, pending.To);
             }
             catch (Exception ex) when (!(ex is AgentCostAuthorisationException))
@@ -291,8 +293,17 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                     + $"{pending.WindowFrom}..{pending.WindowTo} and were not stored.");
             }
 
-            _logger.LogInformation($"Copilot Studio credits: read {log.RowsRead:N0} usage report row(s) for {pending.WindowFrom}.."
-                + $"{pending.WindowTo} and stored {log.RowsSaved:N0} per-agent row(s), replacing what was stored for those days.");
+            if (storedDays == 0)
+            {
+                _logger.LogInformation($"Copilot Studio credits: Microsoft's usage report for {pending.WindowFrom}..{pending.WindowTo} "
+                    + $"had no rows in that window (read {log.RowsRead:N0}), so nothing stored was changed.");
+            }
+            else
+            {
+                _logger.LogInformation($"Copilot Studio credits: read {log.RowsRead:N0} usage report row(s) for {pending.WindowFrom}.."
+                    + $"{pending.WindowTo} and stored {log.RowsSaved:N0} per-agent row(s), replacing what was stored for the {storedDays:N0} "
+                    + "day(s) the report has; days it has nothing for keep what was stored.");
+            }
             await SafeSaveLogAsync(log);
             return new AgentCostImportOutcome(log);
         }

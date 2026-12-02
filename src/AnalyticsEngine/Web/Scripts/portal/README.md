@@ -203,11 +203,12 @@ operation deprecated and refuses them (HTTP 403, empty body) to customer tokens
 importer no longer calls `/MCSMessages/users`, `/users/{id}/resources` or `/resources`. It reads Microsoft's
 [Copilot Credit usage reports API](https://learn.microsoft.com/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports)
 (public preview) instead: `POST /copilotstudio/licensing/reports/FeatureDetailsPerResource` for a `Daily`
-JSON report of the trailing window ending yesterday (UTC), then polls the returned `Location` until `status`
+JSON report of the trailing window ending yesterday (UTC; 28 days by default, which is also the cap), then polls the returned `Location` until `status`
 is `Succeeded` (a 200 does not mean ready) and downloads the gzip-compressed file. A report takes minutes, so
 the import never waits inside a cycle: it stores the pending operation and resumes it on later cycles once
 `Retry-After` has passed, never requesting a second report while one is pending. Each finished report
-**replaces** every stored row of its days in `copilot_studio_credit_daily` (rows from older builds included),
+**replaces** every stored row of the days it has rows for in `copilot_studio_credit_daily` (rows from older
+builds included); a day it has no rows for keeps what was stored, so an empty report changes nothing. Rows are
 summed per day x environment x agent x billing feature; the report's channel, tool, model and
 knowledge-source split is not stored.
 

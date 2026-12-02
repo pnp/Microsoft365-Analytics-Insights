@@ -85,20 +85,24 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         }
 
         /// <summary>
-        /// Replaces every stored Copilot Studio credit row whose usage day falls in the inclusive window with exactly
-        /// <paramref name="rows"/>, in one transaction.
+        /// Replaces the stored Copilot Studio credit rows of every usage day that <paramref name="rows"/> holds, with exactly
+        /// those rows, in one transaction. Days in the window that <paramref name="rows"/> has nothing for are not touched.
         /// </summary>
         /// <remarks>
-        /// <para>Microsoft's usage report is authoritative for each day it covers, so a day is replaced, not merged. That is
-        /// what stops rows an earlier version derived from the withdrawn per-user routes - whose feature names and slices
-        /// need not match the report's - from surviving beside the report's rows for the same day and double-counting the
-        /// spend. A day the report has no rows for is a day without consumption, and is left empty.</para>
+        /// <para>Microsoft's usage report is authoritative for each day it has rows for, so such a day is replaced, not merged.
+        /// That is what stops rows an earlier version derived from the withdrawn per-user routes - whose feature names and
+        /// slices need not match the report's - from surviving beside the report's rows for the same day and double-counting
+        /// the spend.</para>
+        /// <para><b>A day the report has no rows for keeps what is stored.</b> An empty report (<c>[]</c>, or a CSV with only
+        /// its header) is a documented answer, but an empty answer from a preview API is not evidence enough to delete figures
+        /// already imported, so it changes nothing. <paramref name="from"/> and <paramref name="to"/> only bound the rows: one
+        /// outside them is a caller bug.</para>
         /// <para><b>Only ever reached with a complete report</b>: every condition under which a report is partial throws
-        /// before this is called. The delete and the inserts share one transaction, so a failure part-way leaves the
+        /// before this is called. The deletes and the inserts share one transaction, so a failure part-way leaves the
         /// previous figures in place.</para>
-        /// <para><b>Cost.</b> One ranged DELETE on the (usage_date, dimension_hash) index, then the inserts. Rows scale with
-        /// agents x features x days - not with users - so a 30-day window of a tenant with 500 active agents and 5 features is
-        /// about 75,000 rows. Change detection runs once for the batch, never per row (see
+        /// <para><b>Cost.</b> One ranged DELETE per reported day on the (usage_date, dimension_hash) index, then the inserts.
+        /// Rows scale with agents x features x days - not with users - so a 28-day window of a tenant with 500 active agents
+        /// and 5 features is about 70,000 rows. Change detection runs once for the batch, never per row (see
         /// <see cref="DisableAutoDetectChanges"/>).</para>
         /// </remarks>
         public async Task<int> ReplaceCopilotStudioCreditsAsync(IReadOnlyList<CopilotStudioCreditDaily> rows, DateTime from, DateTime to)
@@ -112,6 +116,14 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                 throw new ArgumentException("Every row must fall inside the window it replaces.", nameof(rows));
             }
 
+            var days = incoming.Select(r => r.UsageDate.Date).Distinct().OrderBy(d => d).ToList();
+            if (days.Count == 0)
+            {
+                _logger.LogInformation($"Copilot Studio credits: Microsoft's usage report had no rows for {windowFrom:yyyy-MM-dd}.."
+                    + $"{windowTo:yyyy-MM-dd}, so nothing stored was changed.");
+                return 0;
+            }
+
             using (var db = _dbContextFactory.Create())
             {
                 DisableAutoDetectChanges(db);
@@ -119,16 +131,21 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 
                 using (var transaction = db.Database.BeginTransaction())
                 {
-                    var removed = await db.Database.ExecuteSqlCommandAsync(
-                        "DELETE FROM dbo.copilot_studio_credit_daily WHERE usage_date >= @p0 AND usage_date < @p1;",
-                        windowFrom, windowTo.AddDays(1));
+                    var removed = 0;
+                    foreach (var day in days)
+                    {
+                        removed += await db.Database.ExecuteSqlCommandAsync(
+                            "DELETE FROM dbo.copilot_studio_credit_daily WHERE usage_date >= @p0 AND usage_date < @p1;",
+                            day, day.AddDays(1));
+                    }
 
                     db.CopilotStudioCreditDaily.AddRange(incoming);
                     await SaveDetectedChangesAsync(db);
                     transaction.Commit();
 
-                    _logger.LogInformation($"Copilot Studio credits: replaced {removed:N0} stored row(s) for "
-                        + $"{windowFrom:yyyy-MM-dd}..{windowTo:yyyy-MM-dd} with {incoming.Count:N0} from Microsoft's usage report.");
+                    _logger.LogInformation($"Copilot Studio credits: replaced {removed:N0} stored row(s) on the {days.Count:N0} day(s) "
+                        + $"Microsoft's usage report has for {windowFrom:yyyy-MM-dd}..{windowTo:yyyy-MM-dd} with {incoming.Count:N0} "
+                        + "row(s); days it has nothing for keep what was stored.");
                 }
 
                 return incoming.Count;

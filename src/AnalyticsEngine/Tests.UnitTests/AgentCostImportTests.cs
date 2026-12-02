@@ -1361,7 +1361,9 @@ namespace Tests.UnitTests
             {
                 if (AgentCreditsError != null) throw AgentCreditsError;
                 CreditReplaceCalls.Add(Tuple.Create(from, to));
-                Credits.RemoveAll(r => r.UsageDate.Date >= from.Date && r.UsageDate.Date <= to.Date);
+                // Like the SQL store: only the days the report has rows for are replaced.
+                var days = new HashSet<DateTime>(rows.Select(r => r.UsageDate.Date));
+                Credits.RemoveAll(r => days.Contains(r.UsageDate.Date));
                 Credits.AddRange(rows);
                 return Task.FromResult(rows.Count);
             }

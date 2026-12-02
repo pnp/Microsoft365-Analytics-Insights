@@ -176,9 +176,9 @@ namespace Common.Entities.AgentCosts
 
             // Where the per-agent figures come from, and what they cannot say.
             result.Messages.Add("Copilot Studio per-agent figures come from Microsoft's Copilot Credit usage reports (a preview "
-                + "API), the data the Power Platform admin center shows. Each import replaces the last few days with Microsoft's "
-                + "latest figures, so recent days can still change, and the capacity tile's month-to-date total can differ "
-                + "slightly. The report has no breakdown by person, so nothing on this page is per person.");
+                + "API), the data the Power Platform admin center shows. Each import refreshes the last four weeks with Microsoft's "
+                + "latest figures (a day Microsoft reports nothing for keeps what was stored), so recent days can still change, "
+                + "and the capacity tile's month-to-date total can differ slightly. The report has no breakdown by person, so nothing on this page is per person.");
 
             result.Messages.Add("Azure costs cannot be attributed to individual people. Azure bills by resource, and no "
                 + "Azure billing report - including the full cost export - records who caused a charge.");

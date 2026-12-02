@@ -451,9 +451,9 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     /// Thrown when a read could not complete, so only part of what was asked for is known.
     /// </summary>
     /// <remarks>
-    /// A partial read must never be stored as if it were the whole window: the Copilot Studio import replaces each day it
-    /// reads, so a truncated report would delete figures its missing rows would have supplied, and the report would show a
-    /// fall in spend that never happened. Failing the run keeps the last good figures.
+    /// A partial read must never be stored as if it were the whole window: the Copilot Studio import replaces each day the
+    /// report has rows for, so a report truncated part-way through a day would replace that day with only some of its
+    /// figures, and the report would show a fall in spend that never happened. Failing the run keeps the last good figures.
     /// </remarks>
     public class AgentCostIncompleteReadException : Exception
     {
