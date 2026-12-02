@@ -48,7 +48,6 @@ namespace Common.Entities.AgentCosts
             using (var db = _dbContextFactory.Create())
             {
                 result.HasCopilotStudioCreditData = await db.CopilotStudioCreditDaily.AnyAsync();
-                result.HasPerUserCreditData = await db.CopilotStudioCreditUserDaily.AnyAsync();
                 result.HasAzureCostData = await db.AzureCostDaily.AnyAsync();
 
                 if (result.HasAzureCostData)
@@ -86,16 +85,8 @@ namespace Common.Entities.AgentCosts
                     }
                 }
 
-                // The per-user and capacity imports are separate runs with their own failure modes: the
-                // per-user read can fail while the per-agent derivation succeeds, or the reverse. Reading only
-                // one log would leave that invisible and let stale rows look current.
-                var userLog = await LatestLogAsync(db, AgentCostImportNames.CopilotStudioUserCredits);
-                if (userLog != null)
-                {
-                    result.PerUserCreditsLastImportUtc = userLog.ImportedUtc;
-                    result.PerUserCreditsLastError = userLog.Error == AgentCostImportNames.ConnectionRequired ? null : userLog.Error;
-                }
-
+                // The capacity import is a separate run with its own failure modes: reading only the consumption log
+                // would leave a stale capacity figure looking current.
                 var capacityLog = await LatestLogAsync(db, AgentCostImportNames.CopilotStudioCapacity);
                 if (capacityLog != null)
                 {
@@ -175,17 +166,6 @@ namespace Common.Entities.AgentCosts
                 }
             }
 
-            // The per-user read is a separate run and fails separately. Surfaced only when the per-agent side
-            // is working, so an authorisation problem that stops everything is reported once, not twice.
-            if (result.CopilotStudioCreditsEnabled
-                && string.IsNullOrEmpty(result.CopilotStudioCreditsLastError)
-                && !string.IsNullOrEmpty(result.PerUserCreditsLastError))
-            {
-                result.Messages.Add("The per-person Copilot Studio figures are not updating: "
-                    + result.PerUserCreditsLastError
-                    + " The per-agent figures above are unaffected, but anything shown per person may be out of date.");
-            }
-
             if (result.CopilotStudioCreditsEnabled
                 && string.IsNullOrEmpty(result.CopilotStudioCreditsLastError)
                 && !string.IsNullOrEmpty(result.CapacityLastError))
@@ -194,12 +174,11 @@ namespace Common.Entities.AgentCosts
                     + " Any remaining-capacity figure shown may be out of date.");
             }
 
-            // The most important caveat on this page, and the reason the two credit views do not add up.
-            result.Messages.Add("Copilot Studio per-agent figures are built from each person's own consumption, which is "
-                + "what Microsoft's permitted APIs expose, so they cover only consumption Microsoft attributes to a "
-                + "person. The tenant's total consumed credits on the capacity view is the authoritative total. The "
-                + "per-agent user counts are how many different people used an agent - those cannot be added together, "
-                + "because the same person appears under every agent they used.");
+            // Where the per-agent figures come from, and what they cannot say.
+            result.Messages.Add("Copilot Studio per-agent figures come from Microsoft's Copilot Credit usage reports (a preview "
+                + "API), the data the Power Platform admin center shows. Each import replaces the last few days with Microsoft's "
+                + "latest figures, so recent days can still change, and the capacity tile's month-to-date total can differ "
+                + "slightly. The report has no breakdown by person, so nothing on this page is per person.");
 
             result.Messages.Add("Azure costs cannot be attributed to individual people. Azure bills by resource, and no "
                 + "Azure billing report - including the full cost export - records who caused a charge.");
@@ -711,78 +690,6 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
                     Harnesses = harnesses.OrderBy(h => h, StringComparer.Ordinal).ToList(),
                     Features = features.OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase).ToList(),
                 };
-            }
-        }
-
-        public async Task<List<AgentCostUserRow>> GetTopUsersAsync(AgentCostQuery query, int top)
-        {
-            top = top <= 0 ? 20 : Math.Min(top, 200);
-
-            using (var db = _dbContextFactory.Create())
-            {
-                var rows = db.CopilotStudioCreditUserDaily
-                    .Where(r => r.UsageDate >= query.FromUtc && r.UsageDate <= query.ToUtc);
-
-                // Only the environment filter applies here. The per-user endpoint reports a user's
-                // consumption per environment and does not carry the agent, feature, model or tool
-                // dimensions, so applying those filters would silently return everything as though the
-                // filter had matched - worse than not offering it.
-                if (!string.IsNullOrWhiteSpace(query.EnvironmentId))
-                {
-                    rows = rows.Where(r => r.EnvironmentId == query.EnvironmentId);
-                }
-
-                // Grouped by the Entra object id ALONE, not by (object id, user id).
-                //
-                // The object id is the person's identity in the billing feed, and it is stable. The link to
-                // dbo.users is not: a row is stored unlinked when its user cannot be resolved and is linked
-                // later by the re-attribution pass. Including the link in the group key would therefore
-                // split one person into two rows - "Alice, 4 credits" next to "Unresolved, 9 credits" -
-                // for the whole window between those two events, on a page whose entire job is to say who
-                // spent what. Grouping on the identity and aggregating the link keeps them as one person.
-                var groupedQuery = rows
-                    .GroupBy(r => r.EntraObjectId)
-                    .Select(g => new
-                    {
-                        EntraObjectId = g.Key,
-                        UserId = g.Max(r => r.UserId),
-                        Credits = g.Sum(r => (decimal?)r.BilledCredits),
-                        ActiveDays = g.Select(r => r.UsageDate).Distinct().Count(),
-                    })
-                    .OrderByDescending(g => g.Credits);
-
-                // Narrowed to the people the administrator's global filter covers BEFORE the top N is taken, so
-                // the list is the biggest consumers in scope rather than the tenant's top N with gaps. The
-                // grouped set has one row per person billed, so it is filtered in memory; someone not yet
-                // linked to a directory user cannot be shown to be in scope, and is left out.
-                var grouped = query.PeopleScope == null
-                    ? await groupedQuery.Take(top).ToListAsync()
-                    : (await groupedQuery.ToListAsync())
-                        .Where(g => g.UserId.HasValue && query.PeopleScope(g.UserId.Value))
-                        .Take(top)
-                        .ToList();
-
-                // The names come from a second, bounded query rather than a navigation property reached
-                // through the group. It is at most `top` (<= 200) ids, and it keeps the aggregation itself
-                // to a shape SQL can always translate.
-                var userIds = grouped.Where(g => g.UserId.HasValue).Select(g => g.UserId.Value).Distinct().ToList();
-                var namesById = userIds.Count == 0
-                    ? new Dictionary<int, string>()
-                    : await db.users
-                        .Where(u => userIds.Contains(u.ID))
-                        .Select(u => new { u.ID, u.UserPrincipalName })
-                        .ToDictionaryAsync(u => u.ID, u => u.UserPrincipalName);
-
-                return grouped
-                    .Select(g => new AgentCostUserRow
-                    {
-                        UserId = g.UserId,
-                        EntraObjectId = g.EntraObjectId,
-                        UserPrincipalName = g.UserId.HasValue && namesById.TryGetValue(g.UserId.Value, out var upn) ? upn : null,
-                        BilledCredits = g.Credits ?? 0m,
-                        ActiveDays = g.ActiveDays,
-                    })
-                    .ToList();
             }
         }
 

@@ -57,7 +57,6 @@ const errors: Record<keyof typeof en, string> = {
   'errors.agentCosts.breakdownFailed': 'No se ha podido cargar el desglose de créditos ({status}).',
   'errors.agentCosts.detailFailed': 'No se han podido cargar las filas detalladas de créditos ({status}).',
   'errors.agentCosts.azureBreakdownFailed': 'No se ha podido cargar el desglose de costes de Azure ({status}).',
-  'errors.agentCosts.topUsersFailed': 'No se ha podido cargar el consumo de créditos por usuario ({status}).',
   'errors.agentCosts.filtersFailed': 'No se han podido cargar los filtros disponibles ({status}).',
   'errors.agentCosts.loadFailed': 'No se han podido cargar las cifras de costes de agentes. Si sigue ocurriendo, compruebe que la base de datos sea accesible y que las importaciones de costes de agentes se hayan ejecutado al menos una vez.',
 

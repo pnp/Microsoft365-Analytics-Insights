@@ -14,7 +14,7 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.state.withheld': 'Oculto',
 
   // El umbral de privacidad para quien no tiene See PII (#844)
-  'agentCosts.floor.note': 'Su acceso no incluye el permiso See PII, así que todas las cifras de Copilot Studio de esta página excluyen las líneas facturadas en las que Microsoft informa de menos de {count} personas, o en las que no indica el número de personas: una cifra sobre tan pocas personas podría identificar a alguien. Por eso los totales son inferiores al gasto completo. Las tarjetas de capacidad siguen mostrando el consumo de todo el inquilino.',
+  'agentCosts.floor.note': 'Su acceso no incluye el permiso See PII, así que todas las cifras de Copilot Studio de esta página excluyen las líneas facturadas en las que Microsoft informa de menos de {count} personas, o en las que no indica el número de personas: una cifra sobre tan pocas personas podría identificar a alguien. Los informes de uso de Copilot Credits de Microsoft no indican el número de personas, así que para usted se excluyen todas las líneas importadas de ellos y los totales son inferiores al gasto completo. Las tarjetas de capacidad siguen mostrando el consumo de todo el inquilino.',
   'agentCosts.floor.allWithheld': 'Oculto. Microsoft informa de menos de {count} personas en cada línea facturada de esta selección, o no indica el número de personas, así que sus cifras podrían identificar a alguien. Solo se muestran a quienes tienen el permiso See PII.',
 
   // Valores de arnés
@@ -61,7 +61,10 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.warning.copilotStudioImportFailing': 'La importación de créditos de Copilot Studio está fallando.',
   'agentCosts.warning.azureCostImportFailing': 'La importación de costes de Azure está fallando.',
   'agentCosts.import.reconnectNeeded': 'El administrador de facturación tiene que volver a conectar: Microsoft ya no acepta el inicio de sesión de la cuenta. En Administración > Conexión de facturación de Copilot Studio, compruebe que la cuenta no está deshabilitada ni bloqueada, tampoco por el acceso condicional; después, vuelva a conectar. Los costes de Azure y las cifras de capacidad no se ven afectados.',
-  'agentCosts.import.routeRefused': 'El administrador de facturación sigue con la sesión iniciada, pero Microsoft rechazó la solicitud de uso de Copilot Studio (HTTP 403). O bien la cuenta ha perdido el rol de administrador de Power Platform, o bien Microsoft ha restringido las rutas de consumo por usuario que ha marcado como obsoletas. Volver a conectar no basta para solucionarlo. La capacidad de Copilot Credits y los costes de Azure no se ven afectados.',
+  'agentCosts.import.adminRoleRequired': 'Microsoft rechazó el informe de uso de Copilot Credits (HTTP 403): el administrador de facturación conectado debe ser administrador global, administrador de Power Platform o administrador de Dynamics 365. Asigne a la cuenta uno de esos roles o vuelva a conectar en Administración > Conexión de facturación de Copilot Studio con una cuenta que lo tenga. La capacidad de Copilot Credits y los costes de Azure no se ven afectados.',
+  'agentCosts.import.reportsBusy': 'La protección del servicio de Microsoft rechazó la solicitud de un informe de uso de Copilot Credits (HTTP 429), así que no se inició ningún informe. La importación espera al menos el tiempo que indicó Microsoft antes de solicitar otro; no hay que hacer nada.',
+  'agentCosts.import.reportsUnavailable': 'Microsoft indica que los informes de uso de Copilot Credits no están disponibles para este inquilino (HTTP 404), así que no se pudo importar el uso de Copilot Studio. La API de informes está en versión preliminar y no se ofrece en las nubes soberanas. La importación se volverá a intentar en la próxima ejecución programada.',
+  'agentCosts.import.routeRefused': 'Microsoft rechazó las rutas de uso de Copilot Studio que leían las versiones anteriores de este producto (HTTP 403): las ha retirado para todos los inquilinos, así que ni un rol ni volver a conectar lo cambian. Esta versión lee en su lugar los informes de uso de Copilot Credits de Microsoft, y la próxima importación sustituirá este mensaje. La capacidad de Copilot Credits y los costes de Azure no se ven afectados.',
   'agentCosts.import.tokenUnavailable': 'El inicio de sesión de Microsoft no estaba disponible temporalmente, así que no se pudo leer el uso de Copilot Studio. Se volverá a intentar en la próxima ejecución programada; la conexión se conserva.',
   'agentCosts.import.connectionRequired': 'El uso de Copilot Studio no se está importando porque no hay ningún administrador de facturación conectado. Conecte uno en Administración > Conexión de facturación de Copilot Studio. Las cifras de capacidad no se ven afectadas.',
 
@@ -74,9 +77,8 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.availability.message.azureImportFailing': 'La importación de costes de Azure está activada, pero produce errores: {error}',
   'agentCosts.availability.message.azureNoSpend': 'La importación de costes de Azure se ejecutó correctamente, pero la consulta no encontró gasto. Compare el filtro de medidor con una exportación de costes del mismo ámbito: un filtro que no coincide con nada tiene exactamente el mismo aspecto que no tener gasto.',
   'agentCosts.availability.message.azureNotStoredYet': 'La importación de costes de Azure está activada, pero aún no ha almacenado nada. Compruebe que se ha establecido un ámbito y espere un ciclo antes de esperar cifras.',
-  'agentCosts.availability.message.perUserNotUpdating': 'Las cifras de Copilot Studio por persona no se están actualizando: {error} Las cifras por agente anteriores no se ven afectadas, pero cualquier dato mostrado por persona puede estar obsoleto.',
   'agentCosts.availability.message.capacityNotUpdating': 'La instantánea de capacidad de Copilot Credits no se está actualizando: {error} Cualquier cifra de capacidad restante mostrada puede estar obsoleta.',
-  'agentCosts.availability.message.perAgentFromPerUser': 'Las cifras por agente de Copilot Studio se construyen a partir del consumo de cada persona, que es lo que exponen las API permitidas de Microsoft, por lo que solo cubren el consumo que Microsoft atribuye a una persona. El total de créditos consumidos del inquilino que se muestra en la tarjeta de capacidad es el total de referencia. Los recuentos de usuarios por agente indican cuántas personas distintas usaron un agente; no se pueden sumar, porque la misma persona aparece bajo cada agente que utilizó.',
+  'agentCosts.availability.message.perAgentFromUsageReport': 'Las cifras por agente de Copilot Studio proceden de los informes de uso de Copilot Credits de Microsoft (una API en versión preliminar), los mismos datos que muestra el Centro de administración de Power Platform. Cada importación sustituye los últimos días por las cifras más recientes de Microsoft, así que los días recientes aún pueden cambiar y el total del mes hasta la fecha de la tarjeta de capacidad puede diferir ligeramente. Los informes no desglosan por persona, así que nada de esta página es por persona.',
   'agentCosts.availability.message.connectionRequired': 'El uso de Copilot Studio no se está importando porque no hay ningún administrador de facturación conectado. Microsoft solo permite leerlo a un administrador que haya iniciado sesión. Conecte uno en Administración > Conexión de facturación de Copilot Studio. Las cifras de capacidad no se ven afectadas.',
   'agentCosts.availability.message.azureNoPeople': 'Los costes de Azure no se pueden atribuir a personas individuales. Azure factura por recurso y ningún informe de facturación de Azure, incluida la exportación completa de costes, registra quién causó un cargo.',
   'agentCosts.availability.message.azureEstimates': 'Los costes de Azure son estimaciones hasta que Microsoft cierra el periodo de facturación, lo que puede tardar unos días después del fin de mes. Las cifras marcadas como estimaciones todavía pueden cambiar.',
@@ -90,8 +92,6 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.kpi.creditsNotCharged.hint': 'Usados, pero cubiertos por una asignación',
   'agentCosts.kpi.agentsWithSpend': 'Agentes con gasto',
   'agentCosts.kpi.environments': 'Entornos',
-  'agentCosts.kpi.busiestSlice': 'Segmento con más actividad',
-  'agentCosts.kpi.busiestSlice.hint': 'Mayor número de personas en una sola línea facturada; nunca es el total de usuarios del inquilino',
   'agentCosts.kpi.unclassifiedHarness': 'Arnés sin clasificar',
   'agentCosts.kpi.unclassifiedHarness.hint': 'Microsoft informó de una característica que no reconocemos',
   'agentCosts.capacity.availableNow': 'Créditos disponibles ahora',
@@ -118,7 +118,7 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.trend.empty': 'No hay consumo de créditos en este periodo.',
   'agentCosts.trend.barTitle': '{day}: {credits} créditos',
   'agentCosts.trend.caption': '{from} a {to}, pico de {peak} créditos en un día',
-  'agentCosts.trend.smallDaysLeftOut': 'No se muestran los días en los que todas las líneas facturadas tenían menos de {count} personas.',
+  'agentCosts.trend.smallDaysLeftOut': 'No se muestran los días en los que todas las líneas facturadas tenían menos de {count} personas o no indicaban el número de personas.',
 
   // Filtros
   'agentCosts.filters.title': 'Acotar las cifras por agente',
@@ -136,8 +136,8 @@ const agentCosts: Record<keyof typeof en, string> = {
   // Desglose de créditos
   'agentCosts.breakdown.title': 'Dónde se consumieron los créditos',
   'agentCosts.breakdown.hiddenRows': 'Se muestran los {count} principales del gasto de este periodo. Los porcentajes son sobre el total de {credits} créditos, por lo que no sumarán el 100 %.',
-  'agentCosts.breakdown.withheldRow.one': 'Uno más, con menos de {min} personas en cada línea facturada',
-  'agentCosts.breakdown.withheldRow.other': '{count} más, cada uno con menos de {min} personas en cada línea facturada',
+  'agentCosts.breakdown.withheldRow.one': 'Uno más, con menos de {min} personas, o sin número de personas, en cada línea facturada',
+  'agentCosts.breakdown.withheldRow.other': '{count} más, cada uno con menos de {min} personas, o sin número de personas, en cada línea facturada',
 
   // Detalle de líneas facturadas
   'agentCosts.detail.title': 'Cada línea facturada',
@@ -157,15 +157,12 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.table.notCharged': 'No cobrado',
   'agentCosts.table.daysWithUsage': 'Días con uso',
   'agentCosts.table.daysWithUsageWhat': 'Número de días en los que Microsoft informó de algún uso de créditos de Copilot Studio, incluidos los días en los que no se facturó nada.',
-  'agentCosts.table.busiestSlicePeople': 'Segmento con más actividad (personas)',
   'agentCosts.table.day': 'Día',
   'agentCosts.table.agent': 'Agente',
   'agentCosts.table.environment': 'Entorno',
   'agentCosts.table.harness': 'Arnés',
   'agentCosts.table.billingFeature': 'Característica de facturación',
   'agentCosts.table.credits': 'Créditos',
-  'agentCosts.table.people': 'Personas',
-  'agentCosts.table.person': 'Persona',
   'agentCosts.table.cost': 'Coste',
   'agentCosts.table.quantity': 'Cantidad',
   'agentCosts.table.final': '¿Final?',
@@ -174,14 +171,6 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.pager.pageOfBilledLines': 'Página {page} de {totalPages} · {rows} líneas facturadas',
 
   // Gasto por persona
-  'agentCosts.users.title': 'Quién consume los créditos',
-  'agentCosts.users.description': 'Créditos de Copilot Studio facturados por persona, según Microsoft. Aquí no hay estimaciones ni reparto proporcional, pero procede de un informe de Microsoft distinto del de las cifras por agente anteriores, por lo que los dos totales no siempre coincidirán exactamente. {strong}: el informe por persona de Microsoft no incluye esas dimensiones, por lo que este panel siempre muestra a todos (solo acotado por entorno). No se incluye el gasto de Azure: Azure factura por recurso y nunca registra quién provocó un cargo.',
-  'agentCosts.users.descriptionStrong': 'Los filtros de agente, característica, modelo, herramienta y canal no se aplican aquí',
-  'agentCosts.users.empty.importOff': 'La importación de créditos de Copilot Studio está desactivada.',
-  'agentCosts.users.empty.noUsage': 'No hay consumo de créditos por persona en este periodo.',
-  'agentCosts.users.empty.noFigures': 'Aún no hay cifras por persona. Aparecen tras la primera importación correcta con un administrador conectado.',
-  'agentCosts.users.unresolvedUser': 'Usuario sin resolver',
-  'agentCosts.users.shareCaption': 'Los porcentajes son sobre los {credits} créditos que se muestran aquí, que corresponden a las {people} personas principales; no necesariamente a todas las personas que usaron un agente.',
 
   // Gasto de Azure
   'agentCosts.azureSpend.description': 'Costes diarios de Microsoft Cost Management para los ámbitos que esta implementación está configurada para leer. Aquí solo se aplica el intervalo de fechas; los filtros de Copilot anteriores no. Azure factura por recurso, por lo que estas cifras no pueden atribuirse a personas concretas.',

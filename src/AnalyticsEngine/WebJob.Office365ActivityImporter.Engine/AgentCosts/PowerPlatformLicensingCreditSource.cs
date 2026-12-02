@@ -7,37 +7,50 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 {
     /// <summary>
-    /// Reads Copilot Studio consumption from the Power Platform licensing API
-    /// (<c>api.powerplatform.com/licensing/entitlements/MCSMessages</c>).
+    /// Reads Copilot Studio consumption from Microsoft's Copilot Credit usage reports API (public preview), and the tenant's
+    /// Copilot Credits capacity from the Power Platform licensing API.
     /// </summary>
     /// <remarks>
-    /// <para><b>What each identity can read.</b> Measured against a live tenant, the capacity route
-    /// (<c>/entitlements/MCSMessages</c>) answers to the application identity, while every consumption route
-    /// answers only to a delegated administrator token (the "Copilot Studio billing connection"). The
-    /// tenant-wide per-agent route (<c>/resources</c>) is refused to both - Microsoft restricted it to its own
-    /// admin center - so this source does not call it. Per-agent figures are rebuilt from
-    /// <c>/users/{userId}/resources</c> by the importer.</para>
-    /// <para>An application-only instance (<c>delegated: false</c>) therefore reads capacity only, and its
-    /// consumption methods refuse to run rather than send a request that is known to fail.</para>
+    /// <para><b>Consumption.</b> <c>POST /copilotstudio/licensing/reports/FeatureDetailsPerResource</c> starts a report
+    /// (202, with <c>Location</c> and <c>Retry-After</c>); <c>GET</c> on that Location returns its status (200 with
+    /// <c>status</c> Running, Succeeded or Failed - a 200 does not mean ready); on success its Location is the download,
+    /// a gzip-compressed file. Microsoft documents delegated user tokens only, from a Global, Power Platform or Dynamics 365
+    /// administrator, so these calls need the billing connection. The withdrawn Entitlement Insight per-user routes
+    /// (<c>/licensing/entitlements/MCSMessages/users</c>) are not called: Microsoft marks them deprecated and refuses them.
+    /// See https://learn.microsoft.com/rest/api/power-platform/copilotstudio/licensing-reports/generate-licensing-report and
+    /// https://learn.microsoft.com/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports.</para>
+    /// <para><b>Requests are never retried here.</b> A 429 on submission means "wait at least Retry-After"; resubmitting in
+    /// a loop is exactly what Microsoft's tenant-wide service protection asks clients not to do. Each answer is returned to
+    /// the importer, which records when to ask again and returns, so the import cycle never waits for a report.</para>
+    /// <para><b>Location URLs are used unchanged</b>, but only when they point at the Power Platform API over HTTPS: the
+    /// client attaches the billing administrator's token to every request, so an unexpected host is refused rather than
+    /// followed.</para>
+    /// <para><b>Capacity</b> (<c>/licensing/entitlements/MCSMessages</c>) still answers to the application identity, so an
+    /// application-only instance (<c>delegated: false</c>) reads capacity and environment names only.</para>
     /// </remarks>
     public class PowerPlatformLicensingCreditSource : ICopilotStudioCreditSource
     {
         /// <summary>
-        /// The entitlement that Copilot Studio Copilot Credits are billed under. Every harness - Standard,
-        /// Copilot Chat and GitHub Copilot - bills through this one entitlement; the harness is only visible
-        /// per-row via the feature name.
+        /// The entitlement that Copilot Studio Copilot Credits are billed under, read for capacity only.
         /// </summary>
         public const string EntitlementId = "MCSMessages";
 
         public const string ApiVersion = "2024-10-01";
-        private const string BaseUrl = "https://api.powerplatform.com";
 
-        private const int PageSize = 5000;
+        /// <summary>The usage report the importer reads: credits per agent, environment, product and feature.</summary>
+        public const string UsageReportName = "FeatureDetailsPerResource";
+
+        public const string BaseUrl = "https://api.powerplatform.com";
+
+        /// <summary>Microsoft's documented default for the first Retry-After, used when a response carries none.</summary>
+        public static readonly TimeSpan DefaultRetryAfter = TimeSpan.FromMinutes(5);
 
         private readonly AutoThrottleHttpClient _httpClient;
         private readonly ILogger _logger;
@@ -52,32 +65,165 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 
         public bool CanReadConsumption => _delegated;
 
-        /// <summary>
-        /// One page of ONE user's consumption by resource (agent) for a single day.
-        /// </summary>
-        /// <remarks>
-        /// A 404 is not treated as "route unavailable": the user was just listed by the per-user route, so a
-        /// missing route or user here means the read is incomplete, and the generic failure keeps the
-        /// importer from storing a figure that silently omits them.
-        /// </remarks>
-        public async Task<CopilotStudioCreditPage> GetUserResourceConsumptionPageAsync(string userId, DateTime day, string continuationToken)
+        /// <summary>The submission URL for <see cref="UsageReportName"/>.</summary>
+        public static string ReportSubmissionUrl(string reportName = UsageReportName) =>
+            $"{BaseUrl}/copilotstudio/licensing/reports/{reportName}?api-version={ApiVersion}";
+
+        /// <summary>The JSON body of a report request. Dates are inclusive UTC days in the invariant calendar.</summary>
+        public static string ReportRequestBody(DateTime startDate, DateTime endDate, string granularity, bool json) =>
+            JsonConvert.SerializeObject(json
+                ? (object)new { startDate = QueryDate(startDate), endDate = QueryDate(endDate), granularity, format = "json" }
+                : new { startDate = QueryDate(startDate), endDate = QueryDate(endDate), granularity });
+
+        public async Task<CopilotStudioReportSubmission> SubmitUsageReportAsync(DateTime startDate, DateTime endDate)
         {
             RequireDelegated();
-            if (string.IsNullOrWhiteSpace(userId)) throw new ArgumentException("A user id is required.", nameof(userId));
 
-            var url = $"{BaseUrl}/licensing/entitlements/{EntitlementId}/users/{Uri.EscapeDataString(userId)}/resources"
-                + $"?fromDate={QueryDate(day)}"
-                + $"&toDate={QueryDate(day)}"
-                + $"&pageSize={PageSize.ToString(CultureInfo.InvariantCulture)}"
-                + $"&api-version={ApiVersion}";
-
-            if (!string.IsNullOrEmpty(continuationToken))
+            var url = ReportSubmissionUrl();
+            using (var request = new HttpRequestMessage(HttpMethod.Post, url)
             {
-                url += $"&continuationToken={Uri.EscapeDataString(continuationToken)}";
+                Content = new StringContent(ReportRequestBody(startDate, endDate, "Daily", json: true), Encoding.UTF8, "application/json"),
+            })
+            using (var response = await _httpClient.SendAsync(request))
+            {
+                var retryAfter = RetryAfterOf(response);
+                switch ((int)response.StatusCode)
+                {
+                    case 202:
+                    case 200:
+                        var operation = TrustedLocation(response, request.RequestUri, "the report request");
+                        if (operation == null)
+                        {
+                            throw new AgentCostIncompleteReadException(
+                                "Microsoft accepted the Copilot Credit usage report request but did not say where to follow it (no Location header). "
+                                + "Nothing was stored; a new report will be requested later.");
+                        }
+                        return new CopilotStudioReportSubmission
+                        {
+                            Status = CopilotStudioReportSubmissionStatus.Accepted,
+                            OperationUrl = operation,
+                            RetryAfter = retryAfter,
+                        };
+                    case 429:
+                        return new CopilotStudioReportSubmission { Status = CopilotStudioReportSubmissionStatus.Throttled, RetryAfter = retryAfter };
+                    case 404:
+                        return new CopilotStudioReportSubmission { Status = CopilotStudioReportSubmissionStatus.NotAvailable, RetryAfter = retryAfter };
+                    case 400:
+                        throw new AgentCostConfigurationException(
+                            "Microsoft rejected the Copilot Credit usage report request as invalid (HTTP 400)"
+                            + await ErrorDetailAsync(response)
+                            + ". Microsoft keeps 30 days of report history by default; the request asked for "
+                            + $"{QueryDate(startDate)} to {QueryDate(endDate)}.");
+                    default:
+                        ThrowIfRefused(response, "requesting the Copilot Credit usage report");
+                        throw new HttpRequestException(
+                            $"The Copilot Credit usage report request returned HTTP {(int)response.StatusCode} ({response.StatusCode}).");
+                }
             }
+        }
 
-            var json = await GetJsonAsync(url, "Copilot Studio per-user credit consumption by agent");
-            return CopilotStudioCreditParser.ParseConsumptionPage(json);
+        public async Task<CopilotStudioReportOperationStatus> GetUsageReportOperationAsync(string operationUrl)
+        {
+            RequireDelegated();
+            var url = RequireTrusted(operationUrl, "the report operation");
+
+            using (var response = await _httpClient.GetAsync(url))
+            {
+                var status = new CopilotStudioReportOperationStatus
+                {
+                    HttpStatus = (int)response.StatusCode,
+                    RetryAfter = RetryAfterOf(response),
+                };
+
+                switch ((int)response.StatusCode)
+                {
+                    case 200:
+                    case 202:
+                        break;
+                    case 404:
+                        status.State = CopilotStudioReportOperationState.NotFound;
+                        return status;
+                    case 429:
+                    case 500:
+                    case 502:
+                    case 503:
+                    case 504:
+                        status.State = CopilotStudioReportOperationState.TryLater;
+                        return status;
+                    default:
+                        ThrowIfRefused(response, "checking the Copilot Credit usage report");
+                        throw new HttpRequestException(
+                            $"Checking the Copilot Credit usage report returned HTTP {(int)response.StatusCode} ({response.StatusCode}).");
+                }
+
+                var content = response.Content == null ? null : await response.Content.ReadAsStringAsync();
+                JObject body;
+                try { body = string.IsNullOrWhiteSpace(content) ? null : JObject.Parse(content); }
+                catch (JsonReaderException) { body = null; }
+
+                var state = body?.GetValue("status", StringComparison.OrdinalIgnoreCase)?.ToString();
+                if (string.Equals(state, "Running", StringComparison.OrdinalIgnoreCase)
+                    || (body == null && response.StatusCode == HttpStatusCode.Accepted))
+                {
+                    status.State = CopilotStudioReportOperationState.Running;
+                    return status;
+                }
+
+                if (string.Equals(state, "Failed", StringComparison.OrdinalIgnoreCase))
+                {
+                    status.State = CopilotStudioReportOperationState.Failed;
+                    status.Error = body.GetValue("error", StringComparison.OrdinalIgnoreCase)?.ToString();
+                    return status;
+                }
+
+                if (string.Equals(state, "Succeeded", StringComparison.OrdinalIgnoreCase))
+                {
+                    status.State = CopilotStudioReportOperationState.Succeeded;
+                    status.FileName = body.GetValue("fileName", StringComparison.OrdinalIgnoreCase)?.ToString();
+                    status.DownloadUrl = TrustedLocation(response, new Uri(url), "the report download")
+                        ?? (string.IsNullOrWhiteSpace(status.FileName)
+                            ? null
+                            : $"{BaseUrl}/copilotstudio/licensing/reports/{UsageReportName}/files/{Uri.EscapeDataString(status.FileName)}?api-version={ApiVersion}");
+                    if (status.DownloadUrl == null)
+                    {
+                        throw new AgentCostIncompleteReadException(
+                            "Microsoft reported the Copilot Credit usage report as generated but gave neither a download location nor a file name.");
+                    }
+                    return status;
+                }
+
+                // A 200 whose status is missing or unknown is not "still running": what it means is unknown.
+                throw new AgentCostIncompleteReadException(
+                    "Checking the Copilot Credit usage report returned HTTP 200 without a status the importer recognises, so it is "
+                    + "not known whether the report is ready.");
+            }
+        }
+
+        public async Task<int> ReadUsageReportAsync(string downloadUrl, Action<CopilotStudioReportRow> onRow)
+        {
+            RequireDelegated();
+            var url = RequireTrusted(downloadUrl, "the report download");
+
+            using (var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
+            {
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    throw new AgentCostIncompleteReadException(
+                        "The generated Copilot Credit usage report file was not found when it was downloaded (HTTP 404).");
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    ThrowIfRefused(response, "downloading the Copilot Credit usage report");
+                    throw new HttpRequestException(
+                        $"Downloading the Copilot Credit usage report returned HTTP {(int)response.StatusCode} ({response.StatusCode}).");
+                }
+
+                using (var body = await response.Content.ReadAsStreamAsync())
+                {
+                    return CopilotStudioCreditReportParser.Read(body, onRow);
+                }
+            }
         }
 
         public async Task<CopilotStudioCapacitySnapshot> GetCapacityAsync()
@@ -97,53 +243,108 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         }
 
         /// <summary>
-        /// A date as the licensing API expects it, in the invariant culture. An interpolated
-        /// <c>{date:yyyy-MM-dd}</c> uses the CURRENT culture's calendar, so a th-TH host would ask for 2569.
+        /// A date as the API expects it, in the invariant culture. An interpolated <c>{date:yyyy-MM-dd}</c> uses the
+        /// CURRENT culture's calendar, so a th-TH host would ask for 2569.
         /// </summary>
         internal static string QueryDate(DateTime date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         /// <summary>
-        /// One page of per-user consumption for the given day (<c>/users</c>).
+        /// Whether a URL may be sent the billing administrator's token: HTTPS, on the Power Platform API host or one of its
+        /// subdomains, with no credentials of its own.
         /// </summary>
-        /// <remarks>
-        /// Microsoft added this route in July 2026. It is the entry point for everything the importer reads:
-        /// it lists who consumed, and the per-agent figures are rebuilt from each active user's
-        /// <c>/users/{userId}/resources</c>.
-        /// <para>A 404 is treated as "this tenant's API does not offer the route" and returns null rather
-        /// than throwing, so the caller can say so. Note that 404 is <b>not</b> the only way an unusable route
-        /// presents: against a real tenant whose service principal was not authorised this route returned a
-        /// persistent HTTP 500 while its siblings returned 403, and only a genuinely unrouted path produced a
-        /// clean 404 (<c>RouteNotFound</c>).</para>
-        /// </remarks>
-        public async Task<CopilotStudioUserCreditPage> GetUserConsumptionPageAsync(DateTime fromDate, DateTime toDate, string continuationToken)
+        public static bool IsTrustedPowerPlatformUrl(string url)
         {
-            RequireDelegated();
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+            if (uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) return false;
+            var host = uri.Host;
+            return host.Equals("api.powerplatform.com", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".api.powerplatform.com", StringComparison.OrdinalIgnoreCase);
+        }
 
-            var url = $"{BaseUrl}/licensing/entitlements/{EntitlementId}/users"
-                + $"?fromDate={QueryDate(fromDate)}"
-                + $"&toDate={QueryDate(toDate)}"
-                + $"&pageSize={PageSize.ToString(CultureInfo.InvariantCulture)}"
-                + $"&api-version={ApiVersion}";
-
-            if (!string.IsNullOrEmpty(continuationToken))
+        private static string RequireTrusted(string url, string what)
+        {
+            if (!IsTrustedPowerPlatformUrl(url))
             {
-                url += $"&continuationToken={Uri.EscapeDataString(continuationToken)}";
+                throw new AgentCostIncompleteReadException(
+                    $"Microsoft pointed {what} at an address outside https://api.powerplatform.com, so it was not followed: the "
+                    + "billing administrator's sign-in token is only ever sent to the Power Platform API. Nothing was stored.");
+            }
+            return url;
+        }
+
+        /// <summary>The response's Location, resolved against the request and checked with <see cref="RequireTrusted"/>; null when absent.</summary>
+        private static string TrustedLocation(HttpResponseMessage response, Uri requestUri, string what)
+        {
+            var location = response.Headers.Location;
+            if (location == null) return null;
+            var absolute = location.IsAbsoluteUri ? location : new Uri(requestUri, location);
+            return RequireTrusted(absolute.AbsoluteUri, what);
+        }
+
+        /// <summary>The Retry-After the service sent, as a delay from now; null when none was sent.</summary>
+        internal static TimeSpan? RetryAfterOf(HttpResponseMessage response)
+        {
+            var header = response.Headers.RetryAfter;
+            if (header == null) return null;
+            if (header.Delta.HasValue) return header.Delta.Value < TimeSpan.Zero ? TimeSpan.Zero : header.Delta.Value;
+            if (header.Date.HasValue)
+            {
+                var delay = header.Date.Value - DateTimeOffset.UtcNow;
+                return delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// A 401 means the connected account's token was not accepted - it must reconnect. A 403 means it was accepted but the
+        /// account is not a Global, Power Platform or Dynamics 365 administrator, which is what the reports API requires.
+        /// </summary>
+        private void ThrowIfRefused(HttpResponseMessage response, string what)
+        {
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                throw new AgentCostAdminRoleRequiredException(
+                    $"Microsoft refused {what} (HTTP 403): the connected billing administrator must be a Global Administrator, Power "
+                    + "Platform Administrator or Dynamics 365 Administrator. Give the account one of those roles, or reconnect with an "
+                    + "account that has one. Azure costs and Copilot Credits capacity are unaffected.");
             }
 
-            var response = await ReadAsync(url, "Copilot Studio per-user credit consumption", treatNotFoundAsUnavailable: true);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                throw new AgentCostAuthorisationException(
+                    $"Microsoft didn't accept the connected billing administrator's sign-in token when {what} (HTTP 401). "
+                    + "The sign-in may have expired or been revoked: reconnect in Administration > Copilot Studio billing connection. "
+                    + "Azure costs and Copilot Credits capacity are unaffected.");
+            }
+        }
 
-            // Only a MISSING ROUTE returns null. A day with no consumption comes back as 204, which is an empty
-            // page - not an absent route. Collapsing the two would let one quiet day abort the whole window and
-            // discard the days already read.
-            if (response.RouteUnavailable) return null;
-
-            return CopilotStudioCreditParser.ParseUserConsumptionPage(response.Json);
+        /// <summary>A short, single-line excerpt of an error body, which Microsoft uses to name, for example, the earliest permitted date.</summary>
+        private static async Task<string> ErrorDetailAsync(HttpResponseMessage response)
+        {
+            try
+            {
+                var content = response.Content == null ? null : await response.Content.ReadAsStringAsync();
+                if (string.IsNullOrWhiteSpace(content)) return string.Empty;
+                string message = null;
+                try
+                {
+                    var json = JObject.Parse(content);
+                    message = (json.SelectToken("error.message") ?? json.SelectToken("message") ?? json.SelectToken("error"))?.ToString();
+                }
+                catch (JsonReaderException) { }
+                message = (message ?? content).Replace('\r', ' ').Replace('\n', ' ').Trim();
+                return message.Length == 0 ? string.Empty : ": " + (message.Length > 300 ? message.Substring(0, 300) : message);
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
         }
 
         /// <summary>
         /// Environment id =&gt; display name. Never throws: an environment name only makes a report easier to
-        /// read, so failing to resolve one must not cost the customer the billing data it decorates. The
-        /// application identity is refused on this route, so without a delegated connection it is not asked.
+        /// read, so failing to resolve one must not cost the customer the billing data it decorates. The usage report
+        /// carries environment names itself, so this is only asked for rows that arrive without one.
         /// </summary>
         public async Task<IReadOnlyDictionary<string, string>> GetEnvironmentNamesAsync()
         {
@@ -158,68 +359,31 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
             catch (Exception ex)
             {
                 _logger.LogWarning($"Couldn't resolve Power Platform environment names ({ex.Message}). "
-                    + "Copilot Studio credit rows will be imported with environment IDs but no environment names.");
+                    + "Copilot Studio credit rows without a name in the usage report will be stored with environment IDs only.");
                 return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             }
         }
 
-        private async Task<JObject> GetJsonAsync(string url, string what)
-        {
-            return (await ReadAsync(url, what, treatNotFoundAsUnavailable: false)).Json;
-        }
-
         /// <summary>
-        /// One licensing API read, keeping "the route does not exist" separate from "the route returned
-        /// nothing".
+        /// One licensing API read (capacity, environments). A 200 whose body is blank or is not a JSON object throws
+        /// <see cref="AgentCostIncompleteReadException"/> (#812, #847): its content is unknown, which is not the same as empty.
         /// </summary>
-        /// <remarks>
-        /// The distinction is load-bearing. A 404 means this tenant's API surface has no such route, so the
-        /// caller should stop asking. A 204 means the route exists and simply had nothing for the requested
-        /// range, so the caller should carry on to the next day. Returning a bare null for both let one quiet
-        /// day be mistaken for a missing route.
-        /// <para>A 200 whose body is blank or is not a JSON object is neither: its rows are unknown, so it throws
-        /// <see cref="AgentCostIncompleteReadException"/> (#812, #847). It used to be read as an empty page, so a
-        /// truncated response counted as a successful read of a day without consumption.</para>
-        /// </remarks>
-        private async Task<LicensingApiResponse> ReadAsync(string url, string what, bool treatNotFoundAsUnavailable)
+        private async Task<JObject> GetJsonAsync(string url, string what)
         {
             using (var response = await _httpClient.ExecuteHttpCallWithThrottleRetries(
                 () => _httpClient.GetAsync(url), url, isReplayableIdempotentGet: true))
             {
-                if (treatNotFoundAsUnavailable && response.StatusCode == HttpStatusCode.NotFound)
-                {
-                    _logger.LogInformation($"The Power Platform licensing API has no route for {what} on this tenant "
-                        + "(HTTP 404).");
-                    return LicensingApiResponse.Unavailable;
-                }
-
-                // 204 No Content is a documented response and simply means there is nothing for the
-                // requested range. It is NOT the same as the route being absent.
+                // 204 No Content is a documented response and simply means there is nothing to report.
                 if (response.StatusCode == HttpStatusCode.NoContent)
                 {
-                    return LicensingApiResponse.Empty;
+                    return null;
                 }
 
                 if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
                 {
-                    if (_delegated)
-                    {
-                        if (response.StatusCode == HttpStatusCode.Forbidden)
-                        {
-                            // The token was accepted; Microsoft refused this route. Reconnecting signs the same
-                            // account in again and gets the same answer, so it is not reported as a reconnect (#914).
-                            throw new AgentCostRouteRefusedException(
-                                "The connected billing administrator's sign-in is valid, but Microsoft refused the Copilot Studio usage request (HTTP 403). "
-                                + "Either the account no longer has the Power Platform Administrator role, or Microsoft has restricted the per-user "
-                                + "consumption routes it has marked as deprecated. Reconnecting alone will not fix this. "
-                                + "Azure costs and Copilot Credits capacity are unaffected.");
-                        }
-                        throw new AgentCostAuthorisationException(
-                            "Microsoft didn't accept the connected billing administrator's sign-in token when reading Copilot Studio usage (HTTP 401). "
-                            + "The sign-in may have expired or been revoked: reconnect in Administration > Copilot Studio billing connection. "
-                            + "Azure costs and Copilot Credits capacity are unaffected.");
-                    }
-                    // Consumption reads only run delegated, so an app-only refusal here is the capacity route.
+                    if (_delegated) ThrowIfRefused(response, $"reading {what}");
+
+                    // Capacity is read with the application identity.
                     throw new AgentCostAuthorisationException(
                         $"The Power Platform licensing API refused the request for {what} with HTTP {(int)response.StatusCode} ({response.StatusCode}). "
                         + (response.StatusCode == HttpStatusCode.Unauthorized
@@ -248,7 +412,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 
                 try
                 {
-                    return new LicensingApiResponse(JObject.Parse(content));
+                    return JObject.Parse(content);
                 }
                 catch (JsonReaderException)
                 {
@@ -258,29 +422,6 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                 }
             }
         }
-
-        /// <summary>
-        /// One licensing API read: the payload, plus whether the route exists at all.
-        /// </summary>
-        private class LicensingApiResponse
-        {
-            /// <summary>The route does not exist on this tenant's API surface. Stop asking.</summary>
-            public static readonly LicensingApiResponse Unavailable = new LicensingApiResponse(null, routeUnavailable: true);
-
-            /// <summary>The route answered but had nothing for the range. Carry on.</summary>
-            public static readonly LicensingApiResponse Empty = new LicensingApiResponse(null);
-
-            public LicensingApiResponse(JObject json, bool routeUnavailable = false)
-            {
-                Json = json;
-                RouteUnavailable = routeUnavailable;
-            }
-
-            public JObject Json { get; }
-
-            public bool RouteUnavailable { get; }
-        }
-
     }
 
     /// <summary>
@@ -294,25 +435,25 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     }
 
     /// <summary>
-    /// A delegated licensing route answered HTTP 403: the connected account's token was accepted, but Microsoft refused
-    /// the route itself. Unlike a 401 or a failed token refresh, signing in again does not help, so the connection is
-    /// not marked as needing a reconnect (#914). Still an authorisation failure everywhere else: never retried, never
-    /// read as an empty import.
+    /// The usage reports API answered HTTP 403: the connected account's token was accepted, but the account is not a
+    /// Global, Power Platform or Dynamics 365 administrator, which Microsoft requires. Unlike a 401 or a failed token
+    /// refresh, signing the same account in again does not help, so the connection is not marked as needing a reconnect;
+    /// it is recorded as its own state, which the next accepted request clears. Still an authorisation failure everywhere
+    /// else: never retried, never read as an empty import.
     /// </summary>
-    public class AgentCostRouteRefusedException : AgentCostAuthorisationException
+    public class AgentCostAdminRoleRequiredException : AgentCostAuthorisationException
     {
-        public AgentCostRouteRefusedException(string message) : base(message) { }
-        public AgentCostRouteRefusedException(string message, Exception innerException) : base(message, innerException) { }
+        public AgentCostAdminRoleRequiredException(string message) : base(message) { }
+        public AgentCostAdminRoleRequiredException(string message, Exception innerException) : base(message, innerException) { }
     }
 
     /// <summary>
-    /// Thrown when paging could not complete, so only part of the requested window was read.
+    /// Thrown when a read could not complete, so only part of what was asked for is known.
     /// </summary>
     /// <remarks>
-    /// A partial read must never be stored as if it were the whole window. These are upserts keyed on the
-    /// usage date, so a truncated read would leave the missing slices at whatever they were last set to -
-    /// and, on a first import, simply absent. Either way the report would show a fall in spend that never
-    /// happened. Failing the run keeps the last good figures and retries on the next cycle.
+    /// A partial read must never be stored as if it were the whole window: the Copilot Studio import replaces each day it
+    /// reads, so a truncated report would delete figures its missing rows would have supplied, and the report would show a
+    /// fall in spend that never happened. Failing the run keeps the last good figures.
     /// </remarks>
     public class AgentCostIncompleteReadException : Exception
     {
@@ -320,8 +461,8 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     }
 
     /// <summary>
-    /// Thrown when a cost API rejects the request itself as invalid - an HTTP 400 for a grouping or filter it does not
-    /// accept, or a 404 for a scope that does not exist (a mistyped path, a cancelled subscription).
+    /// Thrown when a cost API rejects the request itself as invalid - an HTTP 400 for a grouping, filter or date range it does
+    /// not accept, or a 404 for a scope that does not exist (a mistyped path, a cancelled subscription).
     /// </summary>
     /// <remarks>
     /// Typed separately because, like a refusal, sending the same request again cannot succeed: retrying it every

@@ -24,7 +24,6 @@ using WebJob.AppInsightsImporter.Engine;
 using WebJob.AppInsightsImporter.Engine.ApiImporter;
 using WebJob.AppInsightsImporter.Engine.APIResponseParsers.CustomEvents;
 using WebJob.Office365ActivityImporter.Engine;
-using WebJob.Office365ActivityImporter.Engine.AgentCosts;
 using WebJob.Office365ActivityImporter.Engine.Entities.Serialisation;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Calls;
@@ -36,7 +35,7 @@ namespace Tests.UnitTests
 {
     /// <summary>
     /// <c>UserGroupsFilter</c> applied by each import that used to ignore it - calls, the Teams crawl, web traffic,
-    /// sent email, Copilot Studio per-user credits and the user directory import - and by the usage reports, which now
+    /// sent email and the user directory import - and by the usage reports, which now
     /// check the shared scope instead of calling Graph per user.
     /// </summary>
     [TestClass]
@@ -362,7 +361,7 @@ namespace Tests.UnitTests
 
         #endregion
 
-        #region Sent emails, Copilot Studio credits, user directory
+        #region Sent emails, user directory
 
         [TestMethod]
         public void SentEmails_OnlyMailboxesOfPeopleInScopeAreRead()
@@ -379,22 +378,6 @@ namespace Tests.UnitTests
             CollectionAssert.AreEquivalent(new[] { 1, 2 }, selected.Select(u => u.ID).ToList(),
                 "Matched by UPN, or by object id when the UPN has been renamed since the user was imported.");
             Assert.AreSame(users, SentEmailImporter.SelectUsersInScope(users, UserImportScope.Unfiltered));
-        }
-
-        [TestMethod]
-        public void CopilotStudioCredits_PerUserRowsOfPeopleOutsideTheScopeAreNotStored()
-        {
-            var rows = new List<CopilotStudioUserCreditRow>
-            {
-                new CopilotStudioUserCreditRow { UserId = PilotId, Consumed = 10 },
-                new CopilotStudioUserCreditRow { UserId = OutsiderId, Consumed = 20 },
-                null,
-            };
-
-            var kept = CopilotStudioCreditImporter.SelectRowsInScope(rows, PilotOnly());
-
-            Assert.AreEqual(PilotId, kept.Single().UserId, "The licensing API identifies people by Entra object id.");
-            Assert.AreEqual(3, CopilotStudioCreditImporter.SelectRowsInScope(rows, UserImportScope.Unfiltered).Count);
         }
 
         [TestMethod]

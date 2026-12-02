@@ -12,7 +12,6 @@ import {
   fetchDetail,
   fetchFilterOptions,
   fetchSummary,
-  fetchTopUsers,
   fetchTrend,
 } from '../api/agentCostsApi';
 import type {
@@ -28,7 +27,6 @@ vi.mock('../api/agentCostsApi', async (importOriginal) => ({
   fetchFilterOptions: vi.fn(),
   fetchSummary: vi.fn(),
   fetchTrend: vi.fn(),
-  fetchTopUsers: vi.fn(),
   fetchBreakdown: vi.fn(),
   fetchDetail: vi.fn(),
   fetchAzureBreakdown: vi.fn(),
@@ -39,7 +37,6 @@ const availability: AgentCostAvailability = {
   copilotStudioCreditsEnabled: true,
   azureCostsEnabled: false,
   hasCopilotStudioCreditData: true,
-  hasPerUserCreditData: true,
   copilotStudioConnectionRequired: false,
   hasAzureCostData: false,
   copilotStudioCreditsHasRunCleanly: true,
@@ -48,8 +45,6 @@ const availability: AgentCostAvailability = {
   azureCostsLastImportUtc: null,
   copilotStudioCreditsLastError: null,
   azureCostsLastError: null,
-  perUserCreditsLastImportUtc: null,
-  perUserCreditsLastError: null,
   capacityLastError: null,
   azureDimensionsWithData: [],
   creditDimensionsWithData: [],
@@ -141,7 +136,6 @@ beforeEach(async () => {
     { date: '2026-06-01T00:00:00', billedCredits: 1000, nonBilledCredits: 10 },
     { date: '2026-06-02T00:00:00', billedCredits: 234, nonBilledCredits: 0 },
   ]);
-  vi.mocked(fetchTopUsers).mockResolvedValue([]);
   vi.mocked(fetchBreakdown).mockResolvedValue([helpdesk, withheldRow(2)]);
   vi.mocked(fetchDetail).mockResolvedValue(flooredDetail);
   vi.mocked(fetchAzureBreakdown).mockResolvedValue([]);
@@ -162,10 +156,10 @@ describe('AgentCostsPage - the privacy floor for a reader without See PII', () =
       .toBeInTheDocument();
     const billed = screen.getByText('Copilot Credits billed').parentElement!;
     expect(within(billed).getByText('1,234')).toBeInTheDocument();
-    expect(screen.getByText('Days on which every billed line had fewer than 5 people aren’t shown.')).toBeInTheDocument();
+    expect(screen.getByText('Days on which every billed line had fewer than 5 people, or no number of people, aren’t shown.')).toBeInTheDocument();
 
-    const cells = await combinedRowCells('2 more, each with fewer than 5 people on every billed line');
-    expect(cells.slice(1)).toEqual(['Withheld', 'Withheld', 'Withheld', 'Withheld', 'Withheld']);
+    const cells = await combinedRowCells('2 more, each with fewer than 5 people, or no number of people, on every billed line');
+    expect(cells.slice(1)).toEqual(['Withheld', 'Withheld', 'Withheld', 'Withheld']);
     expect(cells).not.toContain('0');
 
     expect(screen.getByText('Billed lines with fewer than 5 people, or with no number of people, aren’t listed, counted or exported.'))
@@ -181,7 +175,7 @@ describe('AgentCostsPage - the privacy floor for a reader without See PII', () =
 
     const billed = (await screen.findByText('Copilot Credits billed', {}, { timeout: 5000 })).parentElement!;
     expect(within(billed).getByText('Withheld')).toBeInTheDocument();
-    for (const kpi of ['Credits not charged', 'Agents with spend', 'Environments', 'Busiest slice']) {
+    for (const kpi of ['Credits not charged', 'Agents with spend', 'Environments']) {
       expect(within(screen.getByText(kpi).parentElement!).getByText('Withheld')).toBeInTheDocument();
     }
     // The summary, the trend and the billed lines each say why, in place of "nothing happened".
@@ -189,8 +183,8 @@ describe('AgentCostsPage - the privacy floor for a reader without See PII', () =
     expect(screen.queryByText('No credit usage in this period.')).not.toBeInTheDocument();
     expect(screen.queryByText('No billed lines match the current filters.')).not.toBeInTheDocument();
 
-    const cells = await combinedRowCells('One more, with fewer than 5 people on every billed line');
-    expect(cells.slice(1)).toEqual(['Withheld', 'Withheld', 'Withheld', 'Withheld', 'Withheld']);
+    const cells = await combinedRowCells('One more, with fewer than 5 people, or no number of people, on every billed line');
+    expect(cells.slice(1)).toEqual(['Withheld', 'Withheld', 'Withheld', 'Withheld']);
   });
 
   it('says the same in Spanish', async () => {
@@ -198,9 +192,9 @@ describe('AgentCostsPage - the privacy floor for a reader without See PII', () =
 
     expect(await screen.findByText(/excluyen las líneas facturadas en las que Microsoft informa de menos de 5 personas/, {}, { timeout: 5000 }))
       .toBeInTheDocument();
-    expect(screen.getByText('No se muestran los días en los que todas las líneas facturadas tenían menos de 5 personas.')).toBeInTheDocument();
-    const cells = await combinedRowCells('2 más, cada uno con menos de 5 personas en cada línea facturada');
-    expect(cells.slice(1)).toEqual(['Oculto', 'Oculto', 'Oculto', 'Oculto', 'Oculto']);
+    expect(screen.getByText('No se muestran los días en los que todas las líneas facturadas tenían menos de 5 personas o no indicaban el número de personas.')).toBeInTheDocument();
+    const cells = await combinedRowCells('2 más, cada uno con menos de 5 personas, o sin número de personas, en cada línea facturada');
+    expect(cells.slice(1)).toEqual(['Oculto', 'Oculto', 'Oculto', 'Oculto']);
     expect(screen.getByText('Las líneas facturadas con menos de 5 personas, o sin número de personas, no se muestran, no se cuentan y no se exportan.'))
       .toBeInTheDocument();
   });
@@ -216,8 +210,8 @@ describe('AgentCostsPage - the privacy floor for a reader without See PII', () =
     expect(within(billed).getByText('Oculto')).toBeInTheDocument();
     expect(screen.getAllByText(/^Oculto\. Microsoft informa de menos de 5 personas en cada línea facturada/)).toHaveLength(3);
     expect(screen.queryByText('No hay consumo de créditos en este periodo.')).not.toBeInTheDocument();
-    const cells = await combinedRowCells('Uno más, con menos de 5 personas en cada línea facturada');
-    expect(cells.slice(1)).toEqual(['Oculto', 'Oculto', 'Oculto', 'Oculto', 'Oculto']);
+    const cells = await combinedRowCells('Uno más, con menos de 5 personas, o sin número de personas, en cada línea facturada');
+    expect(cells.slice(1)).toEqual(['Oculto', 'Oculto', 'Oculto', 'Oculto']);
   });
 
   it('shows a reader with See PII no floor note: their figures cover every billed line', async () => {

@@ -12,10 +12,9 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     /// <summary>
     /// Stores imported agent-cost data in SQL.
     ///
-    /// Both fact writes are <b>upserts</b>, not inserts. Azure re-estimates an open billing period several
-    /// times a day and Copilot Studio recalculates consumption as usage days settle, so both importers re-read
-    /// a trailing window on every run. Appending would multiply every restated day by the number of runs that
-    /// have seen it.
+    /// Neither fact write appends. Azure re-estimates an open billing period several times a day and Microsoft restates
+    /// Copilot Studio consumption as usage days settle, so both importers re-read a trailing window and replace what they
+    /// stored for it: appending would multiply every restated day by the number of runs that have seen it.
     /// </summary>
     public class SqlAgentCostStore : IAgentCostStore
     {
@@ -28,6 +27,11 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
+        /// <summary>
+        /// Inserts or updates rows on (usage date, dimension hash), never deleting. Not what the importer uses - it replaces
+        /// whole days with <see cref="ReplaceCopilotStudioCreditsAsync"/> - but kept for loading rows that are not a complete
+        /// day, such as test fixtures.
+        /// </summary>
         public async Task<int> UpsertCopilotStudioCreditsAsync(IReadOnlyList<CopilotStudioCreditDaily> rows)
         {
             if (rows == null || rows.Count == 0) return 0;
@@ -77,6 +81,57 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                 db.CopilotStudioCreditDaily.AddRange(added);
                 await SaveDetectedChangesAsync(db);
                 return rows.Count;
+            }
+        }
+
+        /// <summary>
+        /// Replaces every stored Copilot Studio credit row whose usage day falls in the inclusive window with exactly
+        /// <paramref name="rows"/>, in one transaction.
+        /// </summary>
+        /// <remarks>
+        /// <para>Microsoft's usage report is authoritative for each day it covers, so a day is replaced, not merged. That is
+        /// what stops rows an earlier version derived from the withdrawn per-user routes - whose feature names and slices
+        /// need not match the report's - from surviving beside the report's rows for the same day and double-counting the
+        /// spend. A day the report has no rows for is a day without consumption, and is left empty.</para>
+        /// <para><b>Only ever reached with a complete report</b>: every condition under which a report is partial throws
+        /// before this is called. The delete and the inserts share one transaction, so a failure part-way leaves the
+        /// previous figures in place.</para>
+        /// <para><b>Cost.</b> One ranged DELETE on the (usage_date, dimension_hash) index, then the inserts. Rows scale with
+        /// agents x features x days - not with users - so a 30-day window of a tenant with 500 active agents and 5 features is
+        /// about 75,000 rows. Change detection runs once for the batch, never per row (see
+        /// <see cref="DisableAutoDetectChanges"/>).</para>
+        /// </remarks>
+        public async Task<int> ReplaceCopilotStudioCreditsAsync(IReadOnlyList<CopilotStudioCreditDaily> rows, DateTime from, DateTime to)
+        {
+            var incoming = rows ?? new List<CopilotStudioCreditDaily>();
+            var windowFrom = from.Date;
+            var windowTo = to.Date;
+            if (windowTo < windowFrom) throw new ArgumentException("The window ends before it starts.", nameof(to));
+            if (incoming.Any(r => r.UsageDate.Date < windowFrom || r.UsageDate.Date > windowTo))
+            {
+                throw new ArgumentException("Every row must fall inside the window it replaces.", nameof(rows));
+            }
+
+            using (var db = _dbContextFactory.Create())
+            {
+                DisableAutoDetectChanges(db);
+                db.Database.CommandTimeout = 600;
+
+                using (var transaction = db.Database.BeginTransaction())
+                {
+                    var removed = await db.Database.ExecuteSqlCommandAsync(
+                        "DELETE FROM dbo.copilot_studio_credit_daily WHERE usage_date >= @p0 AND usage_date < @p1;",
+                        windowFrom, windowTo.AddDays(1));
+
+                    db.CopilotStudioCreditDaily.AddRange(incoming);
+                    await SaveDetectedChangesAsync(db);
+                    transaction.Commit();
+
+                    _logger.LogInformation($"Copilot Studio credits: replaced {removed:N0} stored row(s) for "
+                        + $"{windowFrom:yyyy-MM-dd}..{windowTo:yyyy-MM-dd} with {incoming.Count:N0} from Microsoft's usage report.");
+                }
+
+                return incoming.Count;
             }
         }
 
@@ -180,52 +235,6 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 
                 await SaveDetectedChangesAsync(db);
                 return incoming.Count;
-            }
-        }
-
-        public async Task<int> UpsertCopilotStudioUserCreditsAsync(IReadOnlyList<CopilotStudioCreditUserDaily> rows)
-        {
-            if (rows == null || rows.Count == 0) return 0;
-
-            using (var db = _dbContextFactory.Create())
-            {
-                // Manual change detection for the batch - see DisableAutoDetectChanges.
-                DisableAutoDetectChanges(db);
-
-                var from = rows.Min(r => r.UsageDate).Date;
-                var to = rows.Max(r => r.UsageDate).Date;
-
-                var stored = await db.CopilotStudioCreditUserDaily
-                    .Where(r => r.UsageDate >= from && r.UsageDate <= to)
-                    .ToListAsync();
-
-                var byHash = BuildIndex(stored, r => r.DimensionHash);
-                var added = new List<CopilotStudioCreditUserDaily>();
-
-                foreach (var row in rows)
-                {
-                    if (byHash.TryGetValue(row.DimensionHash, out var existing))
-                    {
-                        existing.BilledCredits = row.BilledCredits;
-                        existing.Unit = row.Unit;
-                        existing.EnvironmentName = row.EnvironmentName;
-                        existing.ImportedUtc = row.ImportedUtc;
-
-                        // The re-read has just resolved the user, so it is the cheapest moment to link a row an
-                        // earlier run stored unlinked. Never the reverse: a re-read whose lookup failed (throttled,
-                        // directory unreachable) must not undo a link that is already known.
-                        if (row.UserId.HasValue) existing.UserId = row.UserId;
-                    }
-                    else
-                    {
-                        added.Add(row);
-                        byHash[row.DimensionHash] = row;
-                    }
-                }
-
-                db.CopilotStudioCreditUserDaily.AddRange(added);
-                await SaveDetectedChangesAsync(db);
-                return rows.Count;
             }
         }
 

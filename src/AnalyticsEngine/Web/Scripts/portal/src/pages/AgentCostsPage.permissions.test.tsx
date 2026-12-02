@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 
 import { renderWithProvider } from '../test/renderWithProvider';
 import { loadCatalog } from '../i18n';
@@ -12,10 +12,9 @@ import {
   fetchDetail,
   fetchFilterOptions,
   fetchSummary,
-  fetchTopUsers,
   fetchTrend,
 } from '../api/agentCostsApi';
-import type { AgentCostAvailability, AgentCostBreakdownRow, AgentCostSummary, AgentCostUserRow } from '../types/agentCosts';
+import type { AgentCostAvailability, AgentCostBreakdownRow, AgentCostSummary } from '../types/agentCosts';
 
 vi.mock('../api/agentCostsApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/agentCostsApi')>()),
@@ -23,7 +22,6 @@ vi.mock('../api/agentCostsApi', async (importOriginal) => ({
   fetchFilterOptions: vi.fn(),
   fetchSummary: vi.fn(),
   fetchTrend: vi.fn(),
-  fetchTopUsers: vi.fn(),
   fetchBreakdown: vi.fn(),
   fetchDetail: vi.fn(),
   fetchAzureBreakdown: vi.fn(),
@@ -34,7 +32,6 @@ const availability: AgentCostAvailability = {
   copilotStudioCreditsEnabled: true,
   azureCostsEnabled: false,
   hasCopilotStudioCreditData: true,
-  hasPerUserCreditData: true,
   copilotStudioConnectionRequired: false,
   hasAzureCostData: false,
   copilotStudioCreditsHasRunCleanly: true,
@@ -43,8 +40,6 @@ const availability: AgentCostAvailability = {
   azureCostsLastImportUtc: null,
   copilotStudioCreditsLastError: null,
   azureCostsLastError: null,
-  perUserCreditsLastImportUtc: null,
-  perUserCreditsLastError: null,
   capacityLastError: null,
   azureDimensionsWithData: [],
   creditDimensionsWithData: [],
@@ -68,21 +63,12 @@ const summary: AgentCostSummary = {
   azureCost: [],
 };
 
-const maker: AgentCostUserRow = {
-  userId: 1,
-  entraObjectId: '00000000-0000-0000-0000-000000000001',
-  userPrincipalName: 'maker@contoso.com',
-  billedCredits: 12,
-  activeDays: 3,
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(fetchAvailability).mockResolvedValue(availability);
   vi.mocked(fetchFilterOptions).mockResolvedValue({ agents: [], environments: [], harnesses: [], features: [] });
   vi.mocked(fetchSummary).mockResolvedValue(summary);
   vi.mocked(fetchTrend).mockResolvedValue([]);
-  vi.mocked(fetchTopUsers).mockResolvedValue([maker]);
   vi.mocked(fetchBreakdown).mockResolvedValue([]);
   vi.mocked(fetchDetail).mockResolvedValue({ rows: [], totalRows: 0, page: 1, pageSize: 50, minPeoplePerSlice: null, smallSlicesWithheld: false });
   vi.mocked(fetchAzureBreakdown).mockResolvedValue([]);
@@ -118,7 +104,6 @@ describe('AgentCostsPage - See PII', () => {
     const payAsYouGo = screen.getByText('Pay-as-you-go credits').parentElement!;
     expect(within(payAsYouGo).getByText('200')).toBeInTheDocument();
     expect(screen.getByText('Chargeable usage, paid from prepaid credits or pay-as-you-go; not an Azure charge total')).toBeInTheDocument();
-    expect(fetchTopUsers).not.toHaveBeenCalled();
   });
 
   it('shows confirmed zero prepaid consumption without inventing absent pay-as-you-go usage', async () => {
@@ -167,28 +152,24 @@ describe('AgentCostsPage - See PII', () => {
     expect(within(prepaid).getByText(/of 25,000 used/)).toHaveTextContent('— of 25,000 used');
   });
 
-  it('shows a reader without See PII every total, and in place of the per-person table says why', async () => {
+  it('shows a reader without See PII every total', async () => {
     renderWithProvider(<AgentCostsPage />, { access: { administration: true, seePii: false } });
 
     expect(await screen.findByText('Spend in the selected period')).toBeInTheDocument();
     expect(screen.getByText('Copilot Credits billed')).toBeInTheDocument();
-    expect(screen.getByText('Individual details are hidden')).toBeInTheDocument();
-    expect(screen.queryByText('Who is spending the credits')).not.toBeInTheDocument();
-    expect(screen.queryByText('maker@contoso.com')).not.toBeInTheDocument();
-    // Never requested: the server refuses the per-user rows to this reader.
-    expect(fetchTopUsers).not.toHaveBeenCalled();
   });
 
-  it('still shows the per-person table to a reader with See PII', async () => {
+  // Microsoft withdrew the per-person Copilot Studio routes (#914) and its usage reports have no people, so there is no
+  // per-person panel - and no people column or "busiest slice" figure that could only ever be blank - for anyone.
+  it('shows no per-person panel or people figures, even to a reader with See PII', async () => {
     renderWithProvider(<AgentCostsPage />, { access: { administration: false, seePii: true } });
 
-    expect(await screen.findByText('maker@contoso.com')).toBeInTheDocument();
-    expect(screen.getByText('Who is spending the credits')).toBeInTheDocument();
-    expect(screen.queryByText('Individual details are hidden')).not.toBeInTheDocument();
-    await waitFor(() => expect(fetchTopUsers).toHaveBeenCalled());
+    expect(await screen.findByText('Spend in the selected period')).toBeInTheDocument();
+    expect(screen.queryByText('Who is spending the credits')).not.toBeInTheDocument();
+    expect(screen.queryByText('Busiest slice')).not.toBeInTheDocument();
+    expect(screen.queryByText('People')).not.toBeInTheDocument();
   });
 });
-
 // #851 (R2-10): the figure counts every day with reported credit use, billed or not, so it is not called "Days active".
 describe('AgentCostsPage - days with usage', () => {
   const agent: AgentCostBreakdownRow = {
@@ -202,13 +183,12 @@ describe('AgentCostsPage - days with usage', () => {
     withheld: false,
   };
 
-  it('names the days column of both tables for what it counts, and explains that unbilled days count', async () => {
+  it('names the days column for what it counts, and explains that unbilled days count', async () => {
     vi.mocked(fetchBreakdown).mockResolvedValue([agent]);
     renderWithProvider(<AgentCostsPage />, { access: { administration: false, seePii: true } });
 
-    expect(await screen.findByText('maker@contoso.com')).toBeInTheDocument();
     await screen.findByText('Contoso helpdesk agent', { selector: 'td' });
-    expect(screen.getAllByText('Days with usage', { selector: 'th' })).toHaveLength(2);
+    expect(screen.getAllByText('Days with usage', { selector: 'th' })).toHaveLength(1);
     expect(screen.queryByText('Days active')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'How "Days with usage" is calculated' })[0]);
@@ -222,9 +202,8 @@ describe('AgentCostsPage - days with usage', () => {
     vi.mocked(fetchBreakdown).mockResolvedValue([agent]);
     renderWithProvider(<AgentCostsPage />, { access: { administration: false, seePii: true }, language: 'es' });
 
-    expect(await screen.findByText('maker@contoso.com')).toBeInTheDocument();
     await screen.findByText('Contoso helpdesk agent', { selector: 'td' });
-    expect(screen.getAllByText('Días con uso', { selector: 'th' })).toHaveLength(2);
+    expect(screen.getAllByText('Días con uso', { selector: 'th' })).toHaveLength(1);
     expect(screen.queryByText('Días activos')).not.toBeInTheDocument();
   });
 });

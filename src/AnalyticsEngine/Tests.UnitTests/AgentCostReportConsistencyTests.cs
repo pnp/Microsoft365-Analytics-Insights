@@ -514,7 +514,6 @@ namespace Tests.UnitTests
             public Task<List<AzureCostBreakdownRow>> GetAzureBreakdownAsync(AgentCostQuery query, string dimension, int top) =>
                 Capture(query, new List<AzureCostBreakdownRow>());
             public Task<AgentCostFilterOptions> GetFilterOptionsAsync(AgentCostQuery query) => Capture(query, new AgentCostFilterOptions());
-            public Task<List<AgentCostUserRow>> GetTopUsersAsync(AgentCostQuery query, int top) => Capture(query, new List<AgentCostUserRow>());
         }
     }
 }

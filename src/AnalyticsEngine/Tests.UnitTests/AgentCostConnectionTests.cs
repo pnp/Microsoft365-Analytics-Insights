@@ -121,23 +121,23 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task RouteRefused_IsItsOwnStateThatAReconnectOutranksAndAnOldConnectionCannotSet()
+        public async Task AdminRoleRequired_IsItsOwnStateThatAReconnectOutranksAndAnOldConnectionCannotSet()
         {
             var store = new AgentCostConnectionStore(new InMemoryKeyValueStore());
             await store.ConnectAsync("encrypted-synthetic-cache");
             var first = await store.GetHeadAsync();
-            await store.RefuseRouteAsync(first.Version);
-            Assert.AreEqual("routeRefused", await store.GetStatusAsync());
-            Assert.IsFalse(await store.NeedsReconnectAsync(first.Version), "A refused route must not block token refresh.");
+            await store.RequireAdminRoleAsync(first.Version);
+            Assert.AreEqual("adminRoleRequired", await store.GetStatusAsync());
+            Assert.IsFalse(await store.NeedsReconnectAsync(first.Version), "A missing role must not block token refresh.");
             await store.RequireReconnectAsync(first.Version);
             Assert.AreEqual("reconnectNeeded", await store.GetStatusAsync(), "A sign-in that no longer works is the more urgent fix.");
 
             await store.ConnectAsync("new-cache");
             var second = await store.GetHeadAsync();
-            await store.RefuseRouteAsync(first.Version);
+            await store.RequireAdminRoleAsync(first.Version);
             Assert.AreEqual("connected", await store.GetStatusAsync(), "A run on the replaced connection cannot mark the new one.");
-            await store.RefuseRouteAsync(second.Version);
-            await store.ClearRouteRefusedAsync(second.Version);
+            await store.RequireAdminRoleAsync(second.Version);
+            await store.ClearAdminRoleRequiredAsync(second.Version);
             Assert.AreEqual("connected", await store.GetStatusAsync());
         }
 
@@ -321,11 +321,14 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(HttpStatusCode.OK, null)]
+        [DataRow(HttpStatusCode.Accepted, null)]
         [DataRow(HttpStatusCode.Unauthorized, "accessDenied")]
-        [DataRow(HttpStatusCode.Forbidden, "routeRefused")]
+        [DataRow(HttpStatusCode.Forbidden, "adminRoleRequired")]
+        [DataRow(HttpStatusCode.NotFound, "reportsUnavailable")]
+        [DataRow((HttpStatusCode)429, "reportsBusy")]
+        [DataRow(HttpStatusCode.OK, "failed")]
         [DataRow(HttpStatusCode.InternalServerError, "failed")]
-        public async Task ConsentVerification_ProbesThePerUserRouteNotTheTenantWideOne(HttpStatusCode status, string expectedCode)
+        public async Task ConsentVerification_RequestsTheSmallestUsageReport_NotTheWithdrawnPerUserRoute(HttpStatusCode status, string expectedCode)
         {
             var probe = new ProbeHandler(status);
             var original = AgentCostConsent.VerificationClient;
@@ -334,13 +337,19 @@ namespace Tests.UnitTests
             {
                 string code = null;
                 try { await AgentCostConsent.VerifyAccessAsync("synthetic-token"); }
-                catch (Common.Entities.State.AgentCostConnectionException ex) { code = ex.Message; }
+                catch (Common.Entities.State.AgentCostConnectionException ex) { code = ex.Code; }
 
-                Assert.AreEqual(expectedCode, code == null ? null : code.Replace("Copilot Studio billing connection: ", ""));
-                var uri = new Uri(probe.Requests.Single());
-                StringAssert.EndsWith(uri.AbsolutePath, "/MCSMessages/users");
-                StringAssert.Contains(uri.Query, "pageSize=1");
-                Assert.IsFalse(uri.AbsolutePath.EndsWith("/resources"), "The tenant-wide per-agent route is refused to every client.");
+                Assert.AreEqual(expectedCode, code, "Only a 202 - a report request Microsoft accepted - proves the account may read usage.");
+                var request = probe.Requests.Single();
+                Assert.AreEqual(HttpMethod.Post, request.Method);
+                Assert.AreEqual("https://api.powerplatform.com/copilotstudio/licensing/reports/FeatureDetailsPerResource?api-version=2024-10-01", request.Uri);
+                Assert.IsFalse(request.Uri.Contains("/licensing/entitlements/MCSMessages/users"), "Microsoft refuses the withdrawn per-user routes to everyone.");
+                Assert.AreEqual("Bearer synthetic-token", request.Authorization);
+                var body = Newtonsoft.Json.Linq.JObject.Parse(request.Body);
+                var yesterday = DateTime.UtcNow.Date.AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                Assert.AreEqual(yesterday, (string)body["startDate"]);
+                Assert.AreEqual(yesterday, (string)body["endDate"]);
+                Assert.AreEqual("Summary", (string)body["granularity"], "One summarised day: the cheapest report there is.");
             }
             finally
             {
@@ -352,12 +361,14 @@ namespace Tests.UnitTests
         {
             private readonly HttpStatusCode _status;
             public ProbeHandler(HttpStatusCode status) { _status = status; }
-            public List<string> Requests { get; } = new List<string>();
+            public List<(HttpMethod Method, string Uri, string Body, string Authorization)> Requests { get; } =
+                new List<(HttpMethod Method, string Uri, string Body, string Authorization)>();
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                Requests.Add(request.RequestUri.ToString());
-                return Task.FromResult(new HttpResponseMessage(_status));
+                Requests.Add((request.Method, request.RequestUri.ToString(),
+                    request.Content == null ? null : await request.Content.ReadAsStringAsync(), request.Headers.Authorization?.ToString()));
+                return new HttpResponseMessage(_status);
             }
         }
 

@@ -70,8 +70,8 @@ namespace Tests.UnitTests
             Assert.IsTrue(availability.Messages.Any(m => m.Contains("no billing administrator is connected")));
             Assert.IsFalse(availability.Messages.Any(m => m.Contains("is failing")),
                 "Nothing failed: no connection means no consumption call was made.");
-            Assert.IsTrue(availability.Messages.Any(m => m.Contains("attributes to a person")),
-                "The user-attribution caveat must always be shown.");
+            Assert.IsTrue(availability.Messages.Any(m => m.Contains("Copilot Credit usage reports") && m.Contains("nothing on this page is per person")),
+                "Where the per-agent figures come from, and that none is per person, must always be shown.");
         }
 
         [TestMethod]
@@ -81,10 +81,10 @@ namespace Tests.UnitTests
                 "copilotStudioCreditsEnabled", "azureCostsEnabled",
                 "hasCopilotStudioCreditData", "hasAzureCostData",
                 "copilotStudioCreditsHasRunCleanly", "azureCostsHaveRunCleanly",
-                "hasPerUserCreditData", "copilotStudioConnectionRequired",
+                "copilotStudioConnectionRequired",
                 "copilotStudioCreditsLastImportUtc", "azureCostsLastImportUtc",
                 "copilotStudioCreditsLastError", "azureCostsLastError",
-                "perUserCreditsLastImportUtc", "perUserCreditsLastError", "capacityLastError",
+                "capacityLastError",
                 "earliestUsageDate", "latestUsageDate",
                 "azureDimensionsWithData", "creditDimensionsWithData", "messages");
         }
@@ -151,13 +151,6 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void UserRow_SerialisesTheFieldNamesThePortalReads()
-        {
-            AssertKeys(new AgentCostUserRow(),
-                "userId", "entraObjectId", "userPrincipalName", "billedCredits", "activeDays");
-        }
-
-        [TestMethod]
         public void FilterOptions_SerialisesTheFieldNamesThePortalReads()
         {
             AssertKeys(new AgentCostFilterOptions(),
@@ -182,7 +175,7 @@ namespace Tests.UnitTests
                 new AgentCostAvailability(), new AgentCostSummary(), new AzureCostByCurrency(),
                 new CopilotCapacitySnapshot(), new AgentCostDailyPoint(), new AgentCostBreakdownRow(),
                 new AgentCostDetailRow(), new AgentCostDetailPage(), new AzureCostBreakdownRow(),
-                new AgentCostUserRow(), new AgentCostFilterOptions(), new AgentCostFilterOption(),
+                new AgentCostFilterOptions(), new AgentCostFilterOption(),
             };
 
             foreach (var model in models)

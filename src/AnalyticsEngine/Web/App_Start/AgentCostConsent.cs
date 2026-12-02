@@ -136,29 +136,45 @@ namespace Web.AnalyticsWeb
         // Replaceable so tests can observe the probe without a network call.
         internal static async Task VerifyAccessAsync(string token)
         {
-            // The per-user route: it is the first read every import makes, and the one the delegated token is
-            // known to be accepted on (the tenant-wide per-agent route is refused to every client but Microsoft's).
-            var date = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-            using (var request = new HttpRequestMessage(HttpMethod.Get,
-                "https://api.powerplatform.com/licensing/entitlements/MCSMessages/users"
-                + "?api-version=2024-10-01&pageSize=1&fromDate=" + date + "&toDate=" + date))
+            // Asks the API the import reads - Microsoft's Copilot Credit usage reports (preview) - for the smallest report it
+            // offers: a one-day Summary for yesterday. A 202 proves the account may request reports; the report is never
+            // polled or downloaded. The withdrawn per-user licensing route is not used: Microsoft refuses it to everyone.
+            var yesterday = DateTime.UtcNow.Date.AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            using (var request = new HttpRequestMessage(HttpMethod.Post,
+                "https://api.powerplatform.com/copilotstudio/licensing/reports/FeatureDetailsPerResource?api-version=2024-10-01")
+            {
+                Content = new StringContent(JsonConvert.SerializeObject(new { startDate = yesterday, endDate = yesterday, granularity = "Summary" }),
+                    Encoding.UTF8, "application/json"),
+            })
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 using (var response = await VerificationClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead))
                 {
-                    // 401: the token itself was not accepted. 403: the token was accepted but Microsoft refused the
-                    // route, which Microsoft Learn now marks as deprecated - a role or consent fix may not help (#914).
-                    if (response.StatusCode == HttpStatusCode.Unauthorized)
-                        throw new AgentCostConnectionException("accessDenied");
-                    if (response.StatusCode == HttpStatusCode.Forbidden)
-                        throw new AgentCostConnectionException("routeRefused");
-                    if (!response.IsSuccessStatusCode) throw new AgentCostConnectionException("failed");
+                    switch ((int)response.StatusCode)
+                    {
+                        case 202:
+                            return;
+                        // The token itself was not accepted.
+                        case 401:
+                            throw new AgentCostConnectionException("accessDenied");
+                        // Accepted, but the account is not a Global, Power Platform or Dynamics 365 administrator.
+                        case 403:
+                            throw new AgentCostConnectionException("adminRoleRequired");
+                        case 404:
+                            throw new AgentCostConnectionException("reportsUnavailable");
+                        // Service protection: no report was started, and nothing is wrong with the account. Try later.
+                        case 429:
+                            throw new AgentCostConnectionException("reportsBusy");
+                        default:
+                            throw new AgentCostConnectionException("failed");
+                    }
                 }
             }
         }
 
         private static string SafeOutcome(string code) =>
             code == "storageNotConfigured" || code == "consentOrPolicy" || code == "identityMismatch"
-                || code == "accessDenied" || code == "routeRefused" ? code : "failed";
+                || code == "accessDenied" || code == "adminRoleRequired" || code == "reportsUnavailable" || code == "reportsBusy"
+                ? code : "failed";
     }
 }

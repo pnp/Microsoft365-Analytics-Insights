@@ -40,7 +40,9 @@ namespace Common.Entities.State
             if (await _store.ExistsAsync(ErrorKey(head.Version)).ConfigureAwait(false)
                 || !await _store.ExistsAsync(CacheKey(head.Version)).ConfigureAwait(false))
                 return "reconnectNeeded";
-            if (await IsRouteRefusedAsync(head.Version).ConfigureAwait(false)) return "routeRefused";
+            // A "RouteRefused_" marker left by an earlier version is deliberately not read: it recorded Microsoft's refusal of
+            // the withdrawn per-user routes, which this version no longer calls, so it says nothing about this connection now.
+            if (await IsAdminRoleRequiredAsync(head.Version).ConfigureAwait(false)) return "adminRoleRequired";
             return "connected";
         }
 
@@ -71,7 +73,8 @@ namespace Common.Entities.State
             {
                 await _store.DeleteAsync(CacheKey(old.Version)).ConfigureAwait(false);
                 await _store.DeleteAsync(ErrorKey(old.Version)).ConfigureAwait(false);
-                await _store.DeleteAsync(RouteRefusedKey(old.Version)).ConfigureAwait(false);
+                await _store.DeleteAsync(AdminRoleRequiredKey(old.Version)).ConfigureAwait(false);
+                await _store.DeleteAsync(LegacyRouteRefusedKey(old.Version)).ConfigureAwait(false);
             }
         }
 
@@ -83,14 +86,21 @@ namespace Common.Entities.State
         public Task<bool> NeedsReconnectAsync(string version) => _store.ExistsAsync(ErrorKey(version));
 
         /// <summary>
-        /// The token was accepted but Microsoft refused the licensing route (HTTP 403). Deliberately separate from
-        /// <see cref="RequireReconnectAsync"/>: the sign-in is still valid, so token acquisition must keep working and
-        /// the next successful read clears this.
+        /// The token was accepted but Microsoft's usage reports API refused it (HTTP 403): the account is not a Global, Power
+        /// Platform or Dynamics 365 administrator. Deliberately separate from <see cref="RequireReconnectAsync"/>: the sign-in
+        /// is still valid, so token acquisition must keep working, and the next accepted request clears this.
         /// </summary>
-        public Task RefuseRouteAsync(string version) =>
-            _store.SetStringAsync(RouteRefusedKey(version), "routeRefused", CacheLifetime);
-        public Task ClearRouteRefusedAsync(string version) => _store.DeleteAsync(RouteRefusedKey(version));
-        public Task<bool> IsRouteRefusedAsync(string version) => _store.ExistsAsync(RouteRefusedKey(version));
+        public Task RequireAdminRoleAsync(string version) =>
+            _store.SetStringAsync(AdminRoleRequiredKey(version), "adminRoleRequired", CacheLifetime);
+
+        /// <summary>Clears the role state, and any "route refused" marker an earlier version left for this connection.</summary>
+        public async Task ClearAdminRoleRequiredAsync(string version)
+        {
+            await _store.DeleteAsync(AdminRoleRequiredKey(version)).ConfigureAwait(false);
+            await _store.DeleteAsync(LegacyRouteRefusedKey(version)).ConfigureAwait(false);
+        }
+
+        public Task<bool> IsAdminRoleRequiredAsync(string version) => _store.ExistsAsync(AdminRoleRequiredKey(version));
 
         public async Task<CostApiHealth> GetHealthAsync(string version)
         {
@@ -111,7 +121,10 @@ namespace Common.Entities.State
 
         private static string CacheKey(string version) => "Cache_" + version;
         private static string ErrorKey(string version) => "Error_" + version;
-        private static string RouteRefusedKey(string version) => "RouteRefused_" + version;
+        private static string AdminRoleRequiredKey(string version) => "AdminRoleRequired_" + version;
+
+        /// <summary>Written by earlier versions when Microsoft refused the withdrawn per-user routes. Only ever deleted now.</summary>
+        internal static string LegacyRouteRefusedKey(string version) => "RouteRefused_" + version;
     }
 
     public sealed class AgentCostConnectionHead

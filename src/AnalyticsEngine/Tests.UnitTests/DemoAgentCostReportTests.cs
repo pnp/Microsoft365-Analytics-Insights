@@ -52,13 +52,11 @@ namespace Tests.UnitTests
 
                 var availability = store.GetAvailabilityAsync(true, true).GetAwaiter().GetResult();
                 Assert.IsTrue(availability.HasCopilotStudioCreditData);
-                Assert.IsTrue(availability.HasPerUserCreditData);
                 Assert.IsTrue(availability.HasAzureCostData);
                 Assert.IsTrue(availability.CopilotStudioCreditsHasRunCleanly);
                 Assert.IsTrue(availability.AzureCostsHaveRunCleanly);
                 Assert.IsNull(availability.CopilotStudioCreditsLastError);
                 Assert.IsNull(availability.AzureCostsLastError);
-                Assert.IsNull(availability.PerUserCreditsLastError);
                 Assert.IsNull(availability.CapacityLastError);
                 Assert.IsTrue(availability.EarliestUsageDate >= options.Start);
                 Assert.IsTrue(availability.LatestUsageDate < options.AsOf);
@@ -151,11 +149,6 @@ namespace Tests.UnitTests
                     "An agent name is customer-named text in an nvarchar column and must reach the picker "
                     + "with its Unicode intact.");
 
-                var users = store.GetTopUsersAsync(query, 20).GetAwaiter().GetResult();
-                Assert.IsTrue(users.Count > 1, "The per-user panel must rank more than one person.");
-                Assert.IsTrue(users.All(u => u.BilledCredits > 0m && u.ActiveDays > 0));
-                Assert.IsTrue(users.Any(u => !string.IsNullOrWhiteSpace(u.UserPrincipalName)),
-                    "Most billed people resolve to a user, so the panel must show names rather than raw ids.");
             }
             finally { Drop(name); }
         }

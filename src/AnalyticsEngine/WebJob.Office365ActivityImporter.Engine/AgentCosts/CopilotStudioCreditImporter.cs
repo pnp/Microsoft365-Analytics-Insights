@@ -1,6 +1,6 @@
 using Common.Entities.Config;
 using Common.Entities.Entities.AgentCosts;
-using Common.Entities.UserScope;
+using Common.Entities.State;
 using DataUtils;
 using Microsoft.Extensions.Logging;
 using System;
@@ -8,86 +8,51 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
-using System.Runtime.ExceptionServices;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 {
-    /// <summary>The two log outcomes one consumption import produces.</summary>
-    public sealed class ConsumptionImportOutcomes
-    {
-        public ConsumptionImportOutcomes(AgentCostImportOutcome agents, AgentCostImportOutcome users)
-        {
-            Agents = agents;
-            Users = users;
-        }
-
-        /// <summary>Per-agent figures (<c>CopilotStudioCredits</c>).</summary>
-        public AgentCostImportOutcome Agents { get; }
-
-        /// <summary>Per-user figures (<c>CopilotStudioUserCredits</c>).</summary>
-        public AgentCostImportOutcome Users { get; }
-    }
-
     /// <summary>
-    /// Imports billed Microsoft Copilot Studio consumption ("Copilot Credits") into SQL.
+    /// Imports billed Microsoft Copilot Studio consumption ("Copilot Credits") per agent and day into SQL.
     ///
-    /// <para>This is <b>what Microsoft charged</b>, per agent and per day. It is deliberately not reconciled
-    /// with the per-conversation <c>CopilotCreditEstimation</c> this product derives from audit events: that
-    /// one is an inference over audit data and the two will legitimately disagree.</para>
+    /// <para>This is <b>what Microsoft charged</b>. It is deliberately not reconciled with the per-conversation
+    /// <c>CopilotCreditEstimation</c> this product derives from audit events: that one is an inference over audit data and
+    /// the two will legitimately disagree.</para>
     ///
-    /// <para><b>Where the figures come from.</b> Microsoft restricted the tenant-wide per-agent route to its own
-    /// admin center, so consumption is read with a delegated administrator connection: <c>/users</c> lists who
-    /// consumed, and <c>/users/{id}/resources</c> gives each active user's consumption per agent. Per-agent
-    /// rows are the sum of those, with the distinct contributing users counted. They therefore cover
-    /// consumption Microsoft attributes to a user; anything it does not attribute is not visible via any
-    /// permitted API, and the capacity route's consumed total remains the authoritative tenant total.</para>
+    /// <para><b>Where the figures come from.</b> Microsoft's Copilot Credit usage reports API (public preview): a Daily
+    /// <c>FeatureDetailsPerResource</c> report over the trailing window, ending yesterday (UTC), per agent, environment
+    /// and billing feature. It carries no person, so nothing here is per person; the Entitlement Insight per-user routes
+    /// this import used to read are deprecated and refused by Microsoft, and are not called.</para>
+    ///
+    /// <para><b>Asynchronous, across cycles.</b> A report takes minutes to generate. The importer requests one, records
+    /// where to poll (<see cref="CopilotStudioCreditReportOperationStore"/>) and returns; later cycles poll it when its
+    /// Retry-After has passed, and download and store it once it has succeeded. It never requests a report while one is
+    /// pending, and it abandons a report that is not ready after <see cref="MaxPendingAge"/>.</para>
     /// </summary>
     public class CopilotStudioCreditImporter
     {
-        /// <summary>Parallel per-user reads. Modest on purpose: the throttle-aware client retries a 429.</summary>
-        private const int MaxConcurrentUserReads = 6;
+        /// <summary>A report not ready after this long is abandoned, and a new one requested on a later run.</summary>
+        public static readonly TimeSpan MaxPendingAge = TimeSpan.FromHours(12);
+
+        /// <summary>Downloads (and writes) of one generated report attempted before it is abandoned.</summary>
+        public const int MaxDownloadAttempts = 3;
+
+        /// <summary>Bounds on the wait between polls, whatever Retry-After says: never a tight loop, never longer than an hour.</summary>
+        internal static readonly TimeSpan MinPollDelay = TimeSpan.FromSeconds(30);
+        internal static readonly TimeSpan MaxPollDelay = TimeSpan.FromHours(1);
 
         /// <summary>
-        /// Attempts at one user's per-agent read for one day before the day is given up on. The HTTP client already
-        /// retries a 429 and a 502/503/504, but not a 500 - and one 500 for one of thousands of users used to fail the
-        /// whole window.
+        /// A ceiling on stored slices (day x environment x agent x feature) from one report, so a malformed report cannot
+        /// exhaust memory. A month of thousands of agents is far below it.
         /// </summary>
-        internal const int MaxUserReadAttempts = 3;
-
-        /// <summary>Wait before the first retry of a user's read; doubled before the second. Settable for tests.</summary>
-        internal TimeSpan UserReadRetryDelay { get; set; } = TimeSpan.FromSeconds(2);
+        public const int MaxSlices = 250000;
 
         private readonly ILogger _logger;
         private readonly ICopilotStudioCreditSource _source;
         private readonly IAgentCostStore _store;
         private readonly IClock _clock;
         private readonly int _trailingWindowDays;
-
-        /// <summary>
-        /// Lets a retry skip the days an unfinished attempt already stored. Optional: without it a retry re-reads the
-        /// whole window, which is slower but loses nothing.
-        /// </summary>
-        private readonly CopilotStudioCreditCheckpointStore _checkpoint;
-
-        /// <summary>
-        /// Resolves the Entra object ids on per-user rows to <c>dbo.users</c>. Optional: when absent the
-        /// rows are stored unlinked, which is exactly what happens for a user who cannot be resolved anyway.
-        /// </summary>
-        private readonly AgentCostUserResolver _userResolver;
-
-        /// <summary>
-        /// The <c>UserGroupsFilter</c> scope. Per-user credit rows for anyone outside it are not stored; the per-agent
-        /// and capacity figures, which carry no identities, stay tenant-wide. Null means unfiltered.
-        /// </summary>
-        private readonly IUserImportScopeProvider _userScopeProvider;
-
-        /// <summary>
-        /// Stops a broken or looping continuation token from paging for ever. A tenant's daily consumption is
-        /// a few thousand rows at most, and the page size is 5000, so this is far above any real response.
-        /// </summary>
-        private const int MaxPages = 500;
+        private readonly CopilotStudioCreditReportOperationStore _operations;
 
         public CopilotStudioCreditImporter(
             ILogger logger,
@@ -95,459 +60,280 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
             IAgentCostStore store,
             int trailingWindowDays = AppConfig.DefaultCopilotStudioCreditsTrailingWindowDays,
             IClock clock = null,
-            AgentCostUserResolver userResolver = null,
-            IUserImportScopeProvider userScopeProvider = null,
-            CopilotStudioCreditCheckpointStore checkpoint = null)
+            CopilotStudioCreditReportOperationStore operations = null)
         {
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _source = source ?? throw new ArgumentNullException(nameof(source));
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _clock = clock ?? SystemClock.Instance;
-            _userResolver = userResolver;
-            _userScopeProvider = userScopeProvider;
-            _checkpoint = checkpoint;
+            _operations = operations ?? new CopilotStudioCreditReportOperationStore(new InMemoryKeyValueStore(), null, logger);
             _trailingWindowDays = trailingWindowDays > 0
                 ? Math.Min(trailingWindowDays, AppConfig.MaxCopilotStudioCreditsTrailingWindowDays)
                 : AppConfig.DefaultCopilotStudioCreditsTrailingWindowDays;
         }
 
         /// <summary>
-        /// Runs one import. Returns the log row it wrote, which carries the outcome; never throws, so a
+        /// The window a report is requested for: <paramref name="days"/> complete UTC days, ending yesterday. Today is never
+        /// asked for, because it is not over.
+        /// </summary>
+        internal static void Window(DateTime todayUtc, int days, out DateTime from, out DateTime to)
+        {
+            to = todayUtc.Date.AddDays(-1);
+            from = to.AddDays(-(Math.Max(1, days) - 1));
+        }
+
+        /// <summary>
+        /// Advances the import by one step: requests a report, checks a pending one, or downloads and stores a finished
+        /// one. Returns <see cref="AgentCostImportOutcome.IsPending"/> while a report is being generated. Never throws, so a
         /// failure here cannot take down the import sections that run after it.
         /// </summary>
-        public async Task<ConsumptionImportOutcomes> ImportConsumptionAsync()
+        public async Task<AgentCostImportOutcome> ImportConsumptionAsync()
         {
-            // Microsoft's consumption figures lag, and a partially-settled day is re-read on the next run
-            // anyway, so the window ends today rather than trying to guess how far behind the API is.
-            var today = _clock.UtcNow.Date;
-            var from = today.AddDays(-(_trailingWindowDays - 1));
-
-            var agentLog = NewLog(AgentCostImportNames.CopilotStudioCredits, from, today);
-            var userLog = NewLog(AgentCostImportNames.CopilotStudioUserCredits, from, today);
+            var now = _clock.UtcNow;
+            Window(now.Date, _trailingWindowDays, out var from, out var to);
 
             if (!_source.CanReadConsumption)
             {
-                // Every consumption route refuses the application identity, so don't send requests that are
+                // The usage reports API takes only a signed-in administrator's token, so don't send requests that are
                 // known to fail. A named state the portal can act on, not an error.
-                agentLog.Error = userLog.Error = AgentCostImportNames.ConnectionRequired;
+                var log = NewLog(from, to);
+                log.Error = AgentCostImportNames.ConnectionRequired;
                 _logger.LogInformation("Copilot Studio consumption was not imported: no delegated administrator connection "
                     + "exists. Connect one in Administration > Copilot Studio billing connection. Capacity is unaffected.");
-                await SafeSaveLogAsync(agentLog);
-                await SafeSaveLogAsync(userLog);
-                return new ConsumptionImportOutcomes(
-                    new AgentCostImportOutcome(agentLog, isConnectionRequired: true),
-                    new AgentCostImportOutcome(userLog, isConnectionRequired: true));
+                await SafeSaveLogAsync(log);
+                return new AgentCostImportOutcome(log, isConnectionRequired: true);
             }
 
-            var activeUsersByDay = new List<KeyValuePair<DateTime, List<string>>>();
-            var userPhaseCompleted = false;
-
-            // Phase A: one /users read per day, shared by the per-user table and the per-agent derivation.
+            PendingCopilotStudioReport pending;
             try
             {
-                var environmentNames = await _source.GetEnvironmentNamesAsync();
-                var userScope = _userScopeProvider == null ? UserImportScope.Unfiltered : await _userScopeProvider.GetScopeAsync();
-
-                var mapped = new List<CopilotStudioCreditUserDaily>();
-                var rowsRead = 0;
-                var rowsOutOfScope = 0;
-
-                // One request per day: the usage date is then a fact about the request, not an inference
-                // about the response.
-                for (var day = from; day <= today; day = day.AddDays(1))
-                {
-                    var dayRows = await ReadAllUserPagesAsync(day);
-                    rowsRead += dayRows.Count;
-
-                    // Tenant-wide on purpose: the per-agent figures carry no identities, so they include
-                    // people outside UserGroupsFilter. Only the stored per-user rows are filtered.
-                    var active = dayRows.Where(r => r.HasActivity && !string.IsNullOrWhiteSpace(r.UserId))
-                        .Select(r => r.UserId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                    activeUsersByDay.Add(new KeyValuePair<DateTime, List<string>>(day, active));
-
-                    var inScopeRows = SelectRowsInScope(dayRows, userScope);
-                    rowsOutOfScope += dayRows.Count - inScopeRows.Count;
-                    mapped.AddRange(MapUserRows(inScopeRows, day, environmentNames, _clock.UtcNow));
-                }
-
-                if (rowsOutOfScope > 0)
-                {
-                    _logger.LogInformation($"Copilot Studio per-user credits: {rowsOutOfScope:N0} row(s) for people outside UserGroupsFilter were not stored.");
-                }
-
-                userLog.RowsRead = rowsRead;
-                await LinkUsersAsync(mapped);
-                userLog.RowsSaved = await _store.UpsertCopilotStudioUserCreditsAsync(mapped);
-                userPhaseCompleted = true;
-
-                _logger.LogInformation($"Copilot Studio per-user credits: read {userLog.RowsRead:N0} row(s) across "
-                    + $"{(today - from).Days + 1} day(s), stored {userLog.RowsSaved:N0}.");
-                await SafeSaveLogAsync(userLog);
-
-                // Phase B: the per-agent figures, a day at a time. See ReadDayResourcesAsync for the call volume.
-                var alreadyStored = _checkpoint == null
-                    ? new HashSet<DateTime>()
-                    : await _checkpoint.GetCompletedDaysAsync(from, today);
-                var completedDays = new List<DateTime>(alreadyStored);
-                var resourceRowsRead = 0;
-                var daysResumed = 0;
-
-                foreach (var entry in activeUsersByDay)
-                {
-                    if (alreadyStored.Contains(entry.Key))
-                    {
-                        daysResumed++;
-                        continue;
-                    }
-
-                    var rows = await ReadDayResourcesAsync(entry.Key, entry.Value);
-                    resourceRowsRead += rows.Count;
-                    agentLog.RowsRead = resourceRowsRead;
-
-                    // Stored as soon as the day is complete. Every active user's read for the day succeeded, so this
-                    // is the day's whole figure rather than a partial one - and storing it now means a failure on a
-                    // later day no longer throws away the days already read. A day that fails is not written at all.
-                    agentLog.RowsSaved += await _store.UpsertCopilotStudioCreditsAsync(
-                        MapAndAggregate(rows, entry.Key, entry.Key, environmentNames, _clock.UtcNow));
-
-                    completedDays.Add(entry.Key);
-                    if (_checkpoint != null) await _checkpoint.SaveAsync(from, today, completedDays);
-                }
-
-                if (_checkpoint != null) await _checkpoint.ClearAsync();
-
-                if (daysResumed > 0)
-                {
-                    _logger.LogInformation($"Copilot Studio credits: resumed an unfinished read. {daysResumed:N0} day(s) had "
-                        + "already been read in full and stored by the previous attempt, so their per-user reads were not "
-                        + "repeated; the next scheduled run re-reads the whole window as usual.");
-                }
-
-                _logger.LogInformation(
-                    $"Copilot Studio credits: read {agentLog.RowsRead:N0} per-user agent row(s) for "
-                    + $"{activeUsersByDay.Where(e => !alreadyStored.Contains(e.Key)).Sum(e => e.Value.Count):N0} active user-day(s) "
-                    + $"({from:yyyy-MM-dd}..{today:yyyy-MM-dd}), stored {agentLog.RowsSaved:N0} per-agent row(s).");
-                await SafeSaveLogAsync(agentLog);
-                return new ConsumptionImportOutcomes(new AgentCostImportOutcome(agentLog), new AgentCostImportOutcome(userLog));
-            }
-            catch (AgentCostAuthorisationException ex)
-            {
-                _logger.LogError(ex, "Copilot Studio credit import failed: " + ex.Message);
-                return await FailAsync(agentLog, userLog, ex.Message, true, userPhaseCompleted);
+                pending = await _operations.GetAsync();
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Copilot Studio credit import failed: {ex.Message}. "
-                    + (agentLog.RowsSaved > 0
-                        ? $"The {agentLog.RowsSaved:N0} per-agent row(s) of the days read in full before the failure were stored. "
-                        : string.Empty)
-                    + "No other import is affected; this one will be retried.");
-                return await FailAsync(agentLog, userLog, ex.Message, false, userPhaseCompleted);
+                // Fail closed: without knowing whether a report is already pending, requesting another could double the
+                // load Microsoft's tenant-wide service protection counts.
+                return await FailAsync(NewLog(from, to), "Couldn't read whether a Copilot Credit usage report is already pending "
+                    + $"({ex.Message}), so no new report was requested. It will be tried again later.");
+            }
+
+            try
+            {
+                if (pending != null && now - pending.SubmittedUtc > MaxPendingAge)
+                {
+                    await _operations.ClearAsync();
+                    return await FailAsync(NewLog(pending.From, pending.To),
+                        $"The Copilot Credit usage report requested at {pending.SubmittedUtc:u} was still not ready after "
+                        + $"{MaxPendingAge.TotalHours:N0} hours, so it was abandoned. A new report will be requested on a later run.");
+                }
+
+                if (pending == null) return await SubmitAsync(from, to, now);
+
+                if (now < pending.NextPollUtc) return AgentCostImportOutcome.Pending(pending.NextPollUtc, submittedNow: false);
+
+                return await PollAsync(pending, now);
+            }
+            catch (AgentCostAuthorisationException ex)
+            {
+                // A refusal (a 401 that needs a reconnect, or a 403 for a missing administrator role) will not change by
+                // asking again, so the pending report, if any, is let go; the next run after the fix requests a fresh one.
+                await _operations.ClearAsync();
+                _logger.LogError(ex, "Copilot Studio credit import failed: " + ex.Message);
+                return await FailAsync(NewLog(pending?.From ?? from, pending?.To ?? to), ex.Message, authorisation: true, alreadyLogged: true);
+            }
+            catch (AgentCostConfigurationException ex)
+            {
+                _logger.LogError(ex, "Copilot Studio credit import failed: " + ex.Message);
+                return await FailAsync(NewLog(from, to), ex.Message, configuration: true, alreadyLogged: true);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, $"Copilot Studio credit import failed: {ex.Message}. No other import is affected; this one will be retried.");
+                return await FailAsync(NewLog(pending?.From ?? from, pending?.To ?? to), ex.Message, alreadyLogged: true);
             }
         }
 
-        private AgentCostImportLog NewLog(string name, DateTime from, DateTime to) => new AgentCostImportLog
+        private async Task<AgentCostImportOutcome> SubmitAsync(DateTime from, DateTime to, DateTime now)
         {
-            ImportName = name,
+            var submission = await _source.SubmitUsageReportAsync(from, to);
+            switch (submission.Status)
+            {
+                case CopilotStudioReportSubmissionStatus.Accepted:
+                    var next = now + ClampDelay(submission.RetryAfter);
+                    await _operations.SaveAsync(new PendingCopilotStudioReport
+                    {
+                        OperationUrl = submission.OperationUrl,
+                        WindowFrom = PendingCopilotStudioReport.Day(from),
+                        WindowTo = PendingCopilotStudioReport.Day(to),
+                        SubmittedUtc = now,
+                        NextPollUtc = next,
+                    });
+                    _logger.LogInformation($"Copilot Studio credits: requested Microsoft's Copilot Credit usage report for "
+                        + $"{Day(from)}..{Day(to)}. Reports take minutes to generate, so it will be checked on a later cycle, "
+                        + $"not before {next:u}.");
+                    return AgentCostImportOutcome.Pending(next, submittedNow: true);
+
+                case CopilotStudioReportSubmissionStatus.Throttled:
+                    // No report was started. Microsoft asks for at least Retry-After before the next submission, never a loop.
+                    var wait = submission.RetryAfter.HasValue && submission.RetryAfter.Value > TimeSpan.Zero
+                        ? submission.RetryAfter.Value
+                        : TimeSpan.FromHours(1);
+                    _logger.LogWarning("Copilot Studio credits: Microsoft's service protection refused the usage report request "
+                        + $"(HTTP 429), so no report was started. The next request waits at least {wait.TotalMinutes:N0} minute(s).");
+                    var throttled = NewLog(from, to);
+                    throttled.Error = AgentCostDelegatedHttpClient.ReportsBusyDiagnostic;
+                    await SafeSaveLogAsync(throttled);
+                    return new AgentCostImportOutcome(throttled, retryAfter: wait);
+
+                default:
+                    _logger.LogWarning("Copilot Studio credits: Microsoft says Copilot Credit usage reports aren't available for "
+                        + "this tenant (HTTP 404), so no consumption was imported. It will be tried again at the next scheduled run.");
+                    var unavailable = NewLog(from, to);
+                    unavailable.Error = AgentCostDelegatedHttpClient.ReportsUnavailableDiagnostic;
+                    await SafeSaveLogAsync(unavailable);
+                    return new AgentCostImportOutcome(unavailable, isConfigurationFailure: true);
+            }
+        }
+
+        private async Task<AgentCostImportOutcome> PollAsync(PendingCopilotStudioReport pending, DateTime now)
+        {
+            CopilotStudioReportOperationStatus status;
+            try
+            {
+                status = await _source.GetUsageReportOperationAsync(pending.OperationUrl);
+            }
+            catch (Exception ex) when (IsRetryable(ex))
+            {
+                return await PollLaterAsync(pending, now, null, $"checking the pending usage report failed ({ex.Message})");
+            }
+
+            switch (status.State)
+            {
+                case CopilotStudioReportOperationState.Running:
+                    return await PollLaterAsync(pending, now, status.RetryAfter, null);
+
+                case CopilotStudioReportOperationState.TryLater:
+                    return await PollLaterAsync(pending, now, status.RetryAfter,
+                        $"checking the pending usage report returned HTTP {status.HttpStatus}");
+
+                case CopilotStudioReportOperationState.Succeeded:
+                    return await DownloadAndStoreAsync(pending, status.DownloadUrl, now);
+
+                case CopilotStudioReportOperationState.Failed:
+                    await _operations.ClearAsync();
+                    return await FailAsync(NewLog(pending.From, pending.To),
+                        $"Microsoft could not generate the Copilot Credit usage report requested at {pending.SubmittedUtc:u}"
+                        + (string.IsNullOrWhiteSpace(status.Error) ? "." : ": " + Shorten(status.Error))
+                        + " A failed report can't be resumed, so a new one will be requested on a later run.");
+
+                default:
+                    await _operations.ClearAsync();
+                    return await FailAsync(NewLog(pending.From, pending.To),
+                        $"Microsoft no longer has the Copilot Credit usage report requested at {pending.SubmittedUtc:u} (HTTP 404), "
+                        + "so a new one will be requested on a later run.");
+            }
+        }
+
+        private async Task<AgentCostImportOutcome> PollLaterAsync(PendingCopilotStudioReport pending, DateTime now, TimeSpan? retryAfter, string problem)
+        {
+            pending.NextPollUtc = now + ClampDelay(retryAfter);
+            await _operations.SaveAsync(pending);
+            if (problem == null)
+            {
+                _logger.LogInformation($"Copilot Studio credits: the usage report for {pending.WindowFrom}..{pending.WindowTo} is still "
+                    + $"being generated; it will be checked again after {pending.NextPollUtc:u}.");
+            }
+            else
+            {
+                _logger.LogWarning($"Copilot Studio credits: {problem}; it will be checked again after {pending.NextPollUtc:u}.");
+            }
+            return AgentCostImportOutcome.Pending(pending.NextPollUtc, submittedNow: false);
+        }
+
+        private async Task<AgentCostImportOutcome> DownloadAndStoreAsync(PendingCopilotStudioReport pending, string downloadUrl, DateTime now)
+        {
+            var log = NewLog(pending.From, pending.To);
+            var slices = new SliceAggregator(pending.From, pending.To);
+            try
+            {
+                log.RowsRead = await _source.ReadUsageReportAsync(downloadUrl, slices.Add);
+
+                IReadOnlyDictionary<string, string> environmentNames = null;
+                if (slices.AnyWithoutEnvironmentName)
+                {
+                    environmentNames = await _source.GetEnvironmentNamesAsync();
+                }
+
+                var rows = slices.ToRows(environmentNames, now);
+                log.RowsSaved = await _store.ReplaceCopilotStudioCreditsAsync(rows, pending.From, pending.To);
+            }
+            catch (Exception ex) when (!(ex is AgentCostAuthorisationException))
+            {
+                pending.DownloadAttempts++;
+                if (pending.DownloadAttempts < MaxDownloadAttempts)
+                {
+                    // The report is still there: fetch it again later rather than request a new one.
+                    return await PollLaterAsync(pending, now, null, $"downloading or storing the generated usage report failed "
+                        + $"({ex.Message}), attempt {pending.DownloadAttempts} of {MaxDownloadAttempts}");
+                }
+
+                await _operations.ClearAsync();
+                _logger.LogError(ex, $"Copilot Studio credit import failed: {ex.Message}");
+                return await FailAsync(log, $"The Copilot Credit usage report could not be downloaded and stored after "
+                    + $"{MaxDownloadAttempts} attempts ({ex.Message}). Nothing was changed; a new report will be requested on a later run.", alreadyLogged: true);
+            }
+
+            await _operations.ClearAsync();
+
+            if (slices.RowsOutsideWindow > 0)
+            {
+                _logger.LogWarning($"Copilot Studio credits: {slices.RowsOutsideWindow:N0} report row(s) were dated outside the requested "
+                    + $"{pending.WindowFrom}..{pending.WindowTo} and were not stored.");
+            }
+
+            _logger.LogInformation($"Copilot Studio credits: read {log.RowsRead:N0} usage report row(s) for {pending.WindowFrom}.."
+                + $"{pending.WindowTo} and stored {log.RowsSaved:N0} per-agent row(s), replacing what was stored for those days.");
+            await SafeSaveLogAsync(log);
+            return new AgentCostImportOutcome(log);
+        }
+
+        /// <summary>
+        /// Whether asking again later might succeed: a network failure, a timeout or an HTTP error the source did not
+        /// classify. A refusal and an unreadable answer are deterministic.
+        /// </summary>
+        internal static bool IsRetryable(Exception ex) =>
+            ex is HttpRequestException || ex is TimeoutException || ex is TaskCanceledException || ex is System.IO.IOException;
+
+        private static TimeSpan ClampDelay(TimeSpan? retryAfter)
+        {
+            var delay = retryAfter ?? PowerPlatformLicensingCreditSource.DefaultRetryAfter;
+            if (delay < MinPollDelay) return MinPollDelay;
+            return delay > MaxPollDelay ? MaxPollDelay : delay;
+        }
+
+        private static string Day(DateTime day) => PendingCopilotStudioReport.Day(day);
+
+        private static string Shorten(string text)
+        {
+            var single = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return single.Length > 300 ? single.Substring(0, 300) : single;
+        }
+
+        private AgentCostImportLog NewLog(DateTime from, DateTime to) => new AgentCostImportLog
+        {
+            ImportName = AgentCostImportNames.CopilotStudioCredits,
             ImportedUtc = _clock.UtcNow,
             WindowFrom = from,
             WindowTo = to,
         };
 
-        /// <summary>
-        /// Records the failure on whichever logs were not already completed (the per-user log is saved as soon
-        /// as the per-user rows are stored, so a later per-agent failure does not overwrite it).
-        /// </summary>
-        private async Task<ConsumptionImportOutcomes> FailAsync(
-            AgentCostImportLog agentLog, AgentCostImportLog userLog, string error, bool authorisation, bool userPhaseCompleted)
+        private async Task<AgentCostImportOutcome> FailAsync(AgentCostImportLog log, string error, bool authorisation = false, bool configuration = false,
+            bool alreadyLogged = false)
         {
-            agentLog.Error = error;
-            await SafeSaveLogAsync(agentLog);
-
-            var userFailed = !userPhaseCompleted;
-            if (userFailed)
-            {
-                userLog.Error = error;
-                await SafeSaveLogAsync(userLog);
-            }
-
-            return new ConsumptionImportOutcomes(
-                new AgentCostImportOutcome(agentLog, isAuthorisationFailure: authorisation),
-                new AgentCostImportOutcome(userLog, isAuthorisationFailure: userFailed && authorisation));
-        }
-
-        /// <summary>
-        /// Every page of one day of <c>/users</c>. Read in full before anything is mapped: rows for the same
-        /// person that straddle a page boundary must be combined, not overwritten by the later page.
-        /// </summary>
-        private async Task<List<CopilotStudioUserCreditRow>> ReadAllUserPagesAsync(DateTime day)
-        {
-            var all = new List<CopilotStudioUserCreditRow>();
-            string continuationToken = null;
-            var seenTokens = new HashSet<string>(StringComparer.Ordinal);
-            var pages = 0;
-
-            do
-            {
-                if (++pages > MaxPages)
-                {
-                    throw new AgentCostIncompleteReadException(
-                        $"Copilot Studio per-user credit paging for {day:yyyy-MM-dd} exceeded the {MaxPages}-page "
-                        + "safety limit, so the day could not be read completely. Nothing was stored.");
-                }
-
-                var page = await _source.GetUserConsumptionPageAsync(day, day, continuationToken);
-                if (page == null)
-                {
-                    throw new AgentCostIncompleteReadException(
-                        "The Power Platform licensing API does not offer the per-user consumption route on this tenant, so "
-                        + "no Copilot Studio consumption could be read. It will be retried on the next cycle.");
-                }
-
-                all.AddRange(page.Rows);
-                if (!page.HasMore) break;
-
-                if (!seenTokens.Add(page.ContinuationToken))
-                {
-                    throw new AgentCostIncompleteReadException(
-                        "The Power Platform licensing API returned a per-user continuation token it had already "
-                        + "returned, so paging could not complete. Nothing was stored for this window.");
-                }
-
-                continuationToken = page.ContinuationToken;
-            }
-            while (!string.IsNullOrEmpty(continuationToken));
-
-            return all;
-        }
-
-        /// <summary>
-        /// Reads every active user's per-agent consumption for one day, with bounded concurrency.
-        /// </summary>
-        /// <remarks>
-        /// <para><b>What this covers.</b> Microsoft restricted the tenant-wide per-agent route to its own admin
-        /// center, so per-agent figures are rebuilt from <c>/users/{userId}/resources</c>. They therefore cover
-        /// consumption Microsoft attributes to a user; anything it does not attribute to a user is not
-        /// visible through any permitted API. The capacity route's consumed total remains the authoritative
-        /// tenant total.</para>
-        /// <para><b>Cost at 200,000 users.</b> One call per active Copilot Studio user per day in the window:
-        /// calls ~ window days (default 7) x daily active users, plus a few <c>/users</c> pages. With 10,000
-        /// daily active users that is ~70,000 calls per import (a few minutes at 6-way concurrency), which is
-        /// why only users with consumption are fanned out and why the import runs on its own cadence.</para>
-        /// <para>A user's read is retried a bounded number of times when the failure is one retrying can fix (see
-        /// <see cref="IsRetryableReadFailure"/>). After that any failed read fails the day: a figure silently missing
-        /// a user would look like a drop in spend. Days already completed are stored by then, so only the failing day
-        /// and those after it are lost to this run.</para>
-        /// </remarks>
-        private async Task<List<CopilotStudioCreditRow>> ReadDayResourcesAsync(DateTime day, IReadOnlyList<string> userIds)
-        {
-            var all = new List<CopilotStudioCreditRow>();
-            if (userIds.Count == 0) return all;
-
-            var next = -1;
-            var failed = 0;
-            Exception firstError = null;
-
-            var workers = Enumerable.Range(0, Math.Min(MaxConcurrentUserReads, userIds.Count)).Select(_ => Task.Run(async () =>
-            {
-                while (Volatile.Read(ref failed) == 0)
-                {
-                    var i = Interlocked.Increment(ref next);
-                    if (i >= userIds.Count) return;
-
-                    try
-                    {
-                        var rows = await ReadUserResourcesWithRetryAsync(userIds[i], day, () => Volatile.Read(ref failed) != 0);
-                        lock (all) all.AddRange(rows);
-                    }
-                    catch (Exception ex)
-                    {
-                        lock (all) { if (firstError == null) firstError = ex; }
-                        Interlocked.Exchange(ref failed, 1);
-                        return;
-                    }
-                }
-            })).ToList();
-
-            await Task.WhenAll(workers);
-
-            if (firstError != null) ExceptionDispatchInfo.Capture(firstError).Throw();
-            return all;
-        }
-
-        /// <summary>
-        /// One user's read for one day, retried up to <see cref="MaxUserReadAttempts"/> times while the failure is one
-        /// retrying can fix and the day has not already failed for another user.
-        /// </summary>
-        private async Task<List<CopilotStudioCreditRow>> ReadUserResourcesWithRetryAsync(string userId, DateTime day, Func<bool> dayAbandoned)
-        {
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    return await ReadUserResourcesAsync(userId, day);
-                }
-                catch (Exception ex) when (attempt < MaxUserReadAttempts && IsRetryableReadFailure(ex) && !dayAbandoned())
-                {
-                    var delay = TimeSpan.FromTicks(UserReadRetryDelay.Ticks * attempt);
-                    _logger.LogWarning($"Copilot Studio credits: a user's per-agent read for "
-                        + $"{day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} failed ({ex.Message}). Retrying in "
-                        + $"{delay.TotalSeconds:N0}s (attempt {attempt + 1} of {MaxUserReadAttempts}).");
-                    if (delay > TimeSpan.Zero) await Task.Delay(delay);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Whether asking again might succeed: an HTTP error the client did not retry itself (a 500, or a 502-504 or
-        /// network failure that outlasted its retries) or a timeout. A refusal and broken paging are deterministic -
-        /// the same request gets the same answer - so they fail the day straight away.
-        /// </summary>
-        internal static bool IsRetryableReadFailure(Exception ex)
-        {
-            if (ex is AgentCostAuthorisationException || ex is AgentCostIncompleteReadException) return false;
-            return ex is HttpRequestException || ex is TimeoutException || ex is TaskCanceledException || ex is System.IO.IOException;
-        }
-
-        private async Task<List<CopilotStudioCreditRow>> ReadUserResourcesAsync(string userId, DateTime day)
-        {
-            var all = new List<CopilotStudioCreditRow>();
-            string continuationToken = null;
-            var seenTokens = new HashSet<string>(StringComparer.Ordinal);
-            var pages = 0;
-
-            do
-            {
-                if (++pages > MaxPages)
-                {
-                    throw new AgentCostIncompleteReadException(
-                        $"Copilot Studio per-agent paging for one user on {day:yyyy-MM-dd} exceeded the {MaxPages}-page safety "
-                        + "limit, so the day could not be read completely. Nothing was stored.");
-                }
-
-                var page = await _source.GetUserResourceConsumptionPageAsync(userId, day, continuationToken);
-                foreach (var row in page.Rows)
-                {
-                    row.UserId = userId;
-                    all.Add(row);
-                }
-
-                if (!page.HasMore) break;
-
-                if (!seenTokens.Add(page.ContinuationToken))
-                {
-                    throw new AgentCostIncompleteReadException(
-                        "The Power Platform licensing API returned a continuation token it had already returned, so "
-                        + "paging could not complete. Nothing was stored for that day; it will be retried.");
-                }
-
-                continuationToken = page.ContinuationToken;
-            }
-            while (!string.IsNullOrEmpty(continuationToken));
-
-            return all;
-        }
-
-        /// <summary>
-        /// Maps API rows onto entities, and combines any that land on the same dimension slice.
-        /// </summary>
-        /// <remarks>
-        /// Aggregation is expected here, not defensive: each active user contributes a row per agent and
-        /// feature, so many users land on the same dimension slice. Credits are summed, and the distinct-user
-        /// count is the number of different users who contributed to the slice.
-        /// </remarks>
-        internal static IReadOnlyList<CopilotStudioCreditDaily> MapAndAggregate(
-            IEnumerable<CopilotStudioCreditRow> rows,
-            DateTime windowFrom,
-            DateTime windowTo,
-            IReadOnlyDictionary<string, string> environmentNames,
-            DateTime importedUtc)
-        {
-            var byHash = new Dictionary<string, CopilotStudioCreditDaily>(StringComparer.Ordinal);
-            var usersByHash = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-
-            foreach (var row in rows ?? Enumerable.Empty<CopilotStudioCreditRow>())
-            {
-                if (row == null) continue;
-
-                var usageDate = ResolveUsageDate(row, windowFrom, windowTo);
-
-                var hash = AgentCostRowHasher.Hash(
-                    // Invariant: part of the row's identity, so it must not change with the host's calendar.
-                    usageDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    row.EnvironmentId,
-                    row.ResourceId,
-                    row.FeatureName);
-
-                if (!string.IsNullOrWhiteSpace(row.UserId))
-                {
-                    if (!usersByHash.TryGetValue(hash, out var users))
-                    {
-                        usersByHash[hash] = users = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    }
-                    users.Add(row.UserId);
-                }
-
-                if (byHash.TryGetValue(hash, out var existing))
-                {
-                    existing.BilledCredits += row.Consumed;
-
-                    if (row.NonBillableQuantity.HasValue)
-                    {
-                        existing.NonBilledCredits = (existing.NonBilledCredits ?? 0m) + row.NonBillableQuantity.Value;
-                    }
-
-                    continue;
-                }
-
-                string environmentName = null;
-                if (!string.IsNullOrEmpty(row.EnvironmentId) && environmentNames != null)
-                {
-                    environmentNames.TryGetValue(row.EnvironmentId, out environmentName);
-                }
-
-                byHash.Add(hash, new CopilotStudioCreditDaily
-                {
-                    UsageDate = usageDate,
-                    EnvironmentId = row.EnvironmentId,
-                    EnvironmentName = environmentName,
-                    AgentId = row.ResourceId,
-                    AgentName = row.ResourceName,
-                    Harness = CopilotStudioHarnessClassifier.Classify(row.FeatureName),
-                    FeatureName = row.FeatureName,
-                    BilledCredits = row.Consumed,
-                    NonBilledCredits = row.NonBillableQuantity,
-                    DimensionHash = hash,
-                    ImportedUtc = importedUtc,
-                });
-            }
-
-            foreach (var entry in usersByHash)
-            {
-                byHash[entry.Key].DistinctUsers = entry.Value.Count;
-            }
-
-            return byHash.Values.ToList();
-        }
-
-        /// <summary>
-        /// The usage day for a row.
-        /// </summary>
-        /// <remarks>
-        /// <para>Because the importer asks for exactly one day per request, the <b>requested</b> day is the
-        /// authoritative answer and is used unconditionally. The API's own <c>asOfDate</c> is deliberately
-        /// not preferred over it: that field is absent from the documented response model, so relying on it
-        /// would make the usage date - which is part of the upsert key - depend on an undocumented field
-        /// continuing to be returned.</para>
-        /// <para>It is also never clamped or rewritten. The date being a fact about the request means it is
-        /// stable across runs, so a re-read of the same day updates the row in place rather than inserting a
-        /// second copy under a shifted key as the trailing window advances.</para>
-        /// </remarks>
-        private static DateTime ResolveUsageDate(CopilotStudioCreditRow row, DateTime windowFrom, DateTime windowTo)
-        {
-            // windowFrom == windowTo for every production call; the parameters remain so the mapping stays
-            // testable with a wider window.
-            return windowFrom == windowTo ? windowFrom.Date : (row.AsOfDate?.Date ?? windowTo.Date);
+            if (!alreadyLogged) _logger.LogError("Copilot Studio credit import failed: " + error);
+            log.Error = error;
+            await SafeSaveLogAsync(log);
+            return new AgentCostImportOutcome(log, isAuthorisationFailure: authorisation, isConfigurationFailure: configuration);
         }
 
         private async Task SafeSaveLogAsync(AgentCostImportLog log)
@@ -561,6 +347,121 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                 // The log row is a diagnostic. Failing to write it must not turn a successful import into a
                 // failed one, nor mask the error it was recording.
                 _logger.LogWarning($"Couldn't write the Copilot Studio credit import log row: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Sums report rows into the slices <c>copilot_studio_credit_daily</c> stores: usage day x environment x agent x
+        /// billing feature.
+        /// </summary>
+        /// <remarks>
+        /// The report also splits each slice by channel, knowledge source, tool, model, scenario and harness. The table has
+        /// no columns for those, so their rows are summed: the day's total for the agent and feature is exact, only the finer
+        /// split is not kept. No slice has a number of people - the report has none - so <c>distinct_users</c> stays null.
+        /// </remarks>
+        internal sealed class SliceAggregator
+        {
+            private readonly DateTime _from;
+            private readonly DateTime _to;
+            private readonly Dictionary<string, Slice> _slices = new Dictionary<string, Slice>(StringComparer.Ordinal);
+
+            public SliceAggregator(DateTime from, DateTime to)
+            {
+                _from = from.Date;
+                _to = to.Date;
+            }
+
+            public int RowsOutsideWindow { get; private set; }
+
+            public bool AnyWithoutEnvironmentName => _slices.Values.Any(s => s.EnvironmentName == null && s.EnvironmentId != null);
+
+            public void Add(CopilotStudioReportRow row)
+            {
+                if (row == null) return;
+                if (!row.ConsumptionDate.HasValue)
+                {
+                    // A Daily report dates every row. One that doesn't cannot be placed on a day, and guessing would put spend
+                    // on the wrong day - so the read fails and nothing is replaced.
+                    throw new AgentCostIncompleteReadException(
+                        "A row of the Copilot Credit usage report has no ConsumptionDate, so it cannot be placed on a day. Nothing was stored.");
+                }
+
+                var day = row.ConsumptionDate.Value.Date;
+                if (day < _from || day > _to)
+                {
+                    RowsOutsideWindow++;
+                    return;
+                }
+
+                var key = Key(day, row.EnvironmentId, row.ResourceId, row.Feature);
+                if (!_slices.TryGetValue(key, out var slice))
+                {
+                    if (_slices.Count >= MaxSlices)
+                    {
+                        throw new AgentCostIncompleteReadException(
+                            $"The Copilot Credit usage report has more than {MaxSlices:N0} agent, environment, feature and day "
+                            + "combinations, the importer's safety limit. Nothing was stored.");
+                    }
+
+                    slice = new Slice { Day = day, EnvironmentId = row.EnvironmentId, ResourceId = row.ResourceId, Feature = row.Feature };
+                    _slices.Add(key, slice);
+                }
+
+                slice.BilledCredits += row.BilledCredits;
+                slice.NonBilledCredits += row.NonBilledCredits;
+                if (row.EnvironmentName != null) slice.EnvironmentName = row.EnvironmentName;
+                if (row.ResourceName != null) slice.ResourceName = row.ResourceName;
+            }
+
+            public IReadOnlyList<CopilotStudioCreditDaily> ToRows(IReadOnlyDictionary<string, string> environmentNames, DateTime importedUtc)
+            {
+                var rows = new List<CopilotStudioCreditDaily>(_slices.Count);
+                foreach (var slice in _slices.Values)
+                {
+                    var environmentName = slice.EnvironmentName;
+                    if (environmentName == null && slice.EnvironmentId != null && environmentNames != null)
+                    {
+                        environmentNames.TryGetValue(slice.EnvironmentId, out environmentName);
+                    }
+
+                    rows.Add(new CopilotStudioCreditDaily
+                    {
+                        UsageDate = slice.Day,
+                        EnvironmentId = Fit(slice.EnvironmentId, 200),
+                        EnvironmentName = Fit(environmentName, 255),
+                        AgentId = Fit(slice.ResourceId, 200),
+                        AgentName = Fit(slice.ResourceName, 255),
+                        Harness = CopilotStudioHarnessClassifier.Classify(slice.Feature),
+                        FeatureName = Fit(slice.Feature, 200),
+                        BilledCredits = slice.BilledCredits,
+                        NonBilledCredits = slice.NonBilledCredits,
+                        DistinctUsers = null,
+                        // The full values, not the fitted ones: two long ids that share a prefix stay two slices.
+                        DimensionHash = AgentCostRowHasher.Hash(
+                            slice.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), slice.EnvironmentId, slice.ResourceId, slice.Feature),
+                        ImportedUtc = importedUtc,
+                    });
+                }
+                return rows;
+            }
+
+            private static string Key(DateTime day, params string[] parts) =>
+                day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "\u001F"
+                + string.Join("\u001F", parts.Select(p => p == null ? "\u0000" : p));
+
+            /// <summary>Within the column's length, so an unexpectedly long value cannot fail the whole save.</summary>
+            private static string Fit(string value, int max) => value == null || value.Length <= max ? value : value.Substring(0, max);
+
+            private sealed class Slice
+            {
+                public DateTime Day;
+                public string EnvironmentId;
+                public string EnvironmentName;
+                public string ResourceId;
+                public string ResourceName;
+                public string Feature;
+                public decimal BilledCredits;
+                public decimal NonBilledCredits;
             }
         }
 
@@ -627,130 +528,6 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 
             await SafeSaveLogAsync(log);
             return new AgentCostImportOutcome(log);
-        }
-
-        /// <summary>
-        /// Points the mapped rows at their <c>dbo.users</c> row, so the stored credits carry a real foreign
-        /// key rather than an opaque identifier.
-        /// </summary>
-        /// <remarks>
-        /// Deliberately swallows everything. Attribution is a decoration on a billing figure: if resolving
-        /// it fails, the right outcome is a row that reports its spend against the raw object id and gets
-        /// linked on a later cycle - not a lost import. The rows are linked <b>before</b> the upsert so a
-        /// row is never written unlinked when it could have been linked.
-        /// </remarks>
-        private async Task LinkUsersAsync(IReadOnlyList<CopilotStudioCreditUserDaily> rows)
-        {
-            if (_userResolver == null || rows == null || rows.Count == 0) return;
-
-            try
-            {
-                var resolution = await _userResolver.ResolveAsync(rows.Select(r => r.EntraObjectId));
-
-                foreach (var row in rows)
-                {
-                    if (!string.IsNullOrWhiteSpace(row.EntraObjectId)
-                        && resolution.UserIdsByObjectId.TryGetValue(row.EntraObjectId, out var userId))
-                    {
-                        row.UserId = userId;
-                    }
-                }
-
-                if (resolution.NotInDirectory > 0)
-                {
-                    _logger.LogInformation(
-                        $"Copilot Studio per-user credits: {resolution.NotInDirectory:N0} identifier(s) are not in the "
-                        + "directory - normally people who have since been deleted. Their credits are still reported, "
-                        + "against the raw identifier.");
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(
-                    $"Copilot Studio per-user credits: could not attribute rows to users ({ex.Message}). "
-                    + "The credits themselves are unaffected and will be linked on a later cycle.");
-            }
-        }
-
-        /// <summary>
-        /// Makes a bounded attempt at rows earlier runs could not attribute.
-        /// </summary>
-        /// <remarks>
-        /// Separate from the import because it covers rows <b>outside</b> the trailing window, which the
-        /// import will never re-read. Without it a row whose user was created five minutes too late would
-        /// stay unattributed for ever.
-        /// </remarks>
-        public async Task LinkOutstandingUsersAsync()
-        {
-            if (_userResolver == null) return;
-
-            try
-            {
-                await _userResolver.ResolveOutstandingAsync();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning($"Copilot Studio per-user credits: could not re-attribute older rows ({ex.Message}).");
-            }
-        }
-
-        /// <summary>
-        /// The per-user rows that may be stored under <c>UserGroupsFilter</c>: those whose Entra object id belongs to
-        /// someone in the scope.
-        /// </summary>
-        internal static List<CopilotStudioUserCreditRow> SelectRowsInScope(List<CopilotStudioUserCreditRow> rows, UserImportScope userScope)
-        {
-            if (rows == null || userScope == null || !userScope.IsFiltered)
-            {
-                return rows ?? new List<CopilotStudioUserCreditRow>();
-            }
-            return rows.Where(r => r != null && userScope.IsInScope(r.UserId)).ToList();
-        }
-
-        /// <summary>
-        /// Maps per-user API rows onto entities for one day, combining any that land on the same identity.
-        /// </summary>
-        internal static IReadOnlyList<CopilotStudioCreditUserDaily> MapUserRows(
-            IEnumerable<CopilotStudioUserCreditRow> rows,
-            DateTime usageDate,
-            IReadOnlyDictionary<string, string> environmentNames,
-            DateTime importedUtc)
-        {
-            var byHash = new Dictionary<string, CopilotStudioCreditUserDaily>(StringComparer.Ordinal);
-
-            foreach (var row in rows ?? Enumerable.Empty<CopilotStudioUserCreditRow>())
-            {
-                if (row == null || string.IsNullOrWhiteSpace(row.UserId)) continue;
-
-                var hash = AgentCostRowHasher.Hash(
-                    usageDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), row.UserId, row.EnvironmentId);
-
-                if (byHash.TryGetValue(hash, out var existing))
-                {
-                    existing.BilledCredits += row.Consumed;
-                    continue;
-                }
-
-                string environmentName = null;
-                if (!string.IsNullOrEmpty(row.EnvironmentId) && environmentNames != null)
-                {
-                    environmentNames.TryGetValue(row.EnvironmentId, out environmentName);
-                }
-
-                byHash.Add(hash, new CopilotStudioCreditUserDaily
-                {
-                    UsageDate = usageDate.Date,
-                    EntraObjectId = row.UserId,
-                    EnvironmentId = row.EnvironmentId,
-                    EnvironmentName = environmentName,
-                    BilledCredits = row.Consumed,
-                    Unit = row.Unit,
-                    DimensionHash = hash,
-                    ImportedUtc = importedUtc,
-                });
-            }
-
-            return byHash.Values.ToList();
         }
     }
 }
