@@ -23,7 +23,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     /// <c>ResourceID</c>, <c>ResourceName</c>, <c>Feature</c>, <c>BilledCredits</c>, <c>NonBilledCredits</c>, ...), matched
     /// without regard to case. Unpopulated text arrives as an empty string, which is read as "not reported" (null).
     /// <c>ConsumptionDate</c> has no offset ("2026-11-01T00:00:00") and is a UTC day. The credit columns are required
-    /// numbers: a row without them fails the read rather than counting as zero, as Microsoft's own examples do.</para>
+    /// numbers: a row without them fails the read rather than counting as zero.</para>
     /// <para><b>Streaming.</b> Rows are handed to a callback as they are parsed, so memory stays flat however large the
     /// report is; only the importer's per-slice totals are kept.</para>
     /// </remarks>
@@ -37,7 +37,13 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         /// </summary>
         public const int MaxRows = 5000000;
 
-        private static readonly string[] DateFormats = { "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", "yyyy-MM-dd" };
+        // Microsoft sends no offset today; an explicit 'Z' would mean the same UTC day, so it is accepted too. Any other offset
+        // is not: it would move the row to a different day.
+        private static readonly string[] DateFormats =
+        {
+            "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", "yyyy-MM-dd",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'",
+        };
 
         /// <summary>Reads every row of <paramref name="body"/>. Returns how many there were.</summary>
         public static int Read(Stream body, Action<CopilotStudioReportRow> onRow)

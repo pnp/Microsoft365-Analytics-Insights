@@ -91,7 +91,7 @@ namespace Tests.UnitTests
         {
             var csv = "\uFEFFBilledCredits,ResourceName,ConsumptionDate,EnvironmentID,ResourceID,Feature,Channel,NonBilledCredits\r\n"
                 + "1.50,\"Contoso \"\"HR\"\", helper\",2026-11-18T00:00:00,env-1,agent-1,Generative answer,Teams,0.25\r\n"
-                + "\"2.00\",\"Multi\nline\",2026-11-19T00:00:00,env-1,agent-2,,,0\r\n";
+                + "\"2.00\",\"Multi\nline\",2026-11-19T00:00:00Z,env-1,agent-2,,,0\r\n";
 
             var rows = ReadReport(Gzip(csv));
 
@@ -101,6 +101,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(0.25m, rows[0].NonBilledCredits);
             Assert.AreEqual(new DateTime(2026, 11, 18), rows[0].ConsumptionDate);
             Assert.AreEqual("Multi\nline", rows[1].ResourceName);
+            Assert.AreEqual(new DateTime(2026, 11, 19), rows[1].ConsumptionDate, "An explicit 'Z' is the same UTC day.");
             Assert.IsNull(rows[1].Feature);
             Assert.AreEqual(0, ReadReport(Gzip("ConsumptionDate,BilledCredits,NonBilledCredits\r\n")).Count,
                 "A header-only CSV is the documented answer for a window without consumption.");
@@ -117,6 +118,7 @@ namespace Tests.UnitTests
         [DataRow("[{\"ConsumptionDate\":\"2026-11-18T00:00:00\",\"NonBilledCredits\":0}]", DisplayName = "No BilledCredits")]
         [DataRow("[{\"ConsumptionDate\":\"2026-11-18T00:00:00\",\"BilledCredits\":\"lots\",\"NonBilledCredits\":0}]", DisplayName = "Non-numeric credits")]
         [DataRow("[{\"ConsumptionDate\":\"18/11/2026 junk\",\"BilledCredits\":1,\"NonBilledCredits\":0}]", DisplayName = "Unreadable date")]
+        [DataRow("[{\"ConsumptionDate\":\"2026-11-18T00:00:00+02:00\",\"BilledCredits\":1,\"NonBilledCredits\":0}]", DisplayName = "A date in another time zone")]
         [DataRow("[1]", DisplayName = "Not a row")]
         [DataRow("ConsumptionDate,BilledCredits,NonBilledCredits\r\n2026-11-18T00:00:00,1.00", DisplayName = "Truncated CSV row")]
         [DataRow("Date,Credits\r\n2026-11-18,1", DisplayName = "Not the report's columns")]
