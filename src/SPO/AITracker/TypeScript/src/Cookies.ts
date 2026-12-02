@@ -11,11 +11,12 @@ export function SetSessionCookieVal(sessionId: string)
     Cookies.set("SPOInsightsSessionID", sessionId);
 }
 
-export function GetLastPageStatsVal() : PageStats | null
+export function GetLastPageStatsVal(consume = false) : PageStats | null
 {
     const s = Cookies.get("SPOInsightsLastPageStats");
     if (s)
     {
+        if (consume) ClearLastPageStatsVal();
         // Convert string to JSON
         try {
             const lastPageStats: PageStats = JSON.parse(s);
@@ -29,9 +30,13 @@ export function GetLastPageStatsVal() : PageStats | null
     else
         return null;
 }
-export function SetLastPageStatsVal(stats: PageStats)
+export function SetLastPageStatsVal(stats: PageStats): boolean
 {
-    Cookies.set("SPOInsightsLastPageStats", JSON.stringify(stats), { expires: 7 });
+    const value = JSON.stringify(stats);
+    Cookies.set("SPOInsightsLastPageStats", value, { expires: 7 });
+    if (Cookies.get("SPOInsightsLastPageStats") === value) return true;
+    ClearLastPageStatsVal();
+    return false;
 }
 export function ClearLastPageStatsVal()
 {

@@ -64,18 +64,20 @@ namespace App.ControlPanel.Engine.SPO.SiteTrackerInstaller
 
         public async Task<bool> Init()
         {
+            _rootWeb = null;
+            _subWebs = new List<SpoWeb>();
+            _rest?.Dispose();
+
             // A sign-in failure is fatal for the whole SharePoint stage, not a per-site problem, so let
             // SpoAuthenticationException propagate rather than reporting this site as merely inaccessible.
             _rest = _httpClient == null ? new SpoRestClient(_authenticator, _logger) : new SpoRestClient(_authenticator, _logger, _httpClient);
             _rest.CancellationToken = CancellationToken;
 
+            SpoWeb rootWeb;
             try
             {
                 var rootWebJson = await _rest.GetAsync($"{SiteRoot}/_api/web?$select=Url,Title,ServerRelativeUrl");
-                _rootWeb = SpoWeb.FromJson(rootWebJson);
-
-                var subWebsJson = await _rest.GetCollectionAsync($"{SiteRoot}/_api/web/webs?$select=Url,Title,ServerRelativeUrl");
-                _subWebs = SpoWeb.ListFromJson(subWebsJson);
+                rootWeb = SpoWeb.FromJson(rootWebJson);
             }
             catch (SpoRestException ex)
             {
@@ -89,9 +91,117 @@ namespace App.ControlPanel.Engine.SPO.SiteTrackerInstaller
                 }
                 return false;
             }
+
+            // Discover the whole tree before changing anything. A failed or cancelled subtree must not
+            // become a successful partial install, or leave actions behind after deleting the library.
+            var subWebs = await GetDescendantWebs(rootWeb);
+            CancellationToken.ThrowIfCancellationRequested();
+            _rootWeb = rootWeb;
+            _subWebs = subWebs;
             return true;
         }
 
+        async Task<List<SpoWeb>> GetDescendantWebs(SpoWeb rootWeb)
+        {
+            var rootUri = WebUri(rootWeb.Url);
+            var rootKey = WebKey(rootUri);
+            if (!string.Equals(rootKey, WebKey(WebUri(SiteRoot)), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SpoRestException($"SharePoint returned a root web outside the requested site '{SiteRoot}'.");
+            }
+            rootWeb.Url = rootUri.AbsoluteUri.TrimEnd('/');
+            var seenWebs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootKey };
+            var pending = new Queue<SpoWeb>();
+            var descendants = new List<SpoWeb>();
+            pending.Enqueue(rootWeb);
+
+            while (pending.Count > 0)
+            {
+                CancellationToken.ThrowIfCancellationRequested();
+                var parent = pending.Dequeue();
+                var parentUri = WebUri(parent.Url);
+                var collectionUri = new Uri($"{Api(parent)}/web/webs?$select=Url,Title,ServerRelativeUrl");
+                var pageUri = collectionUri;
+                var seenPages = new HashSet<string>(StringComparer.Ordinal);
+                while (pageUri != null)
+                {
+                    CancellationToken.ThrowIfCancellationRequested();
+                    // The endpoint is fixed; continuation tokens themselves are case-sensitive.
+                    if (!seenPages.Add(pageUri.Query))
+                    {
+                        throw new SpoRestException($"SharePoint repeated a child-web continuation page for '{parent.Url}'.");
+                    }
+                    var page = await _rest.GetAsync(pageUri.AbsoluteUri);
+                    CancellationToken.ThrowIfCancellationRequested();
+                    if (!(page["value"] is JArray children))
+                    {
+                        throw new SpoRestException($"SharePoint returned no child-web collection for '{parent.Url}'.");
+                    }
+                    foreach (var child in children)
+                    {
+                        CancellationToken.ThrowIfCancellationRequested();
+                        if (!(child is JObject))
+                        {
+                            throw new SpoRestException($"SharePoint returned an invalid child web for '{parent.Url}'.");
+                        }
+                        var web = SpoWeb.FromJson(child);
+                        var webUri = WebUri(web.Url);
+                        var webKey = WebKey(webUri);
+                        web.Url = webUri.AbsoluteUri.TrimEnd('/');
+                        if (!SameOrigin(rootUri, webUri) ||
+                            (!string.Equals(webKey, rootKey, StringComparison.OrdinalIgnoreCase) && !IsBelow(webUri, rootUri)))
+                        {
+                            throw new SpoRestException($"SharePoint returned a child web outside the requested site '{SiteRoot}'.");
+                        }
+                        if (!seenWebs.Add(webKey)) continue;
+                        if (!IsBelow(webUri, parentUri))
+                        {
+                            throw new SpoRestException($"SharePoint returned a child web outside its parent '{parent.Url}'.");
+                        }
+                        descendants.Add(web);
+                        pending.Enqueue(web);
+                    }
+                    pageUri = NextChildPage(page, pageUri, collectionUri);
+                }
+            }
+            return descendants;
+        }
+
+        static Uri WebUri(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) ||
+                !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+            {
+                throw new SpoRestException("SharePoint returned an invalid web URL during child-web discovery.");
+            }
+            return new Uri(uri.AbsoluteUri.TrimEnd('/'));
+        }
+
+        static bool SameOrigin(Uri left, Uri right) =>
+            string.Equals(left.Scheme, right.Scheme, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(left.Authority, right.Authority, StringComparison.OrdinalIgnoreCase);
+
+        static string WebKey(Uri uri) => uri.GetLeftPart(UriPartial.Authority) + Uri.UnescapeDataString(uri.AbsolutePath).TrimEnd('/');
+
+        static bool IsBelow(Uri web, Uri parent) =>
+            SameOrigin(web, parent) && WebKey(web).StartsWith(WebKey(parent) + "/", StringComparison.OrdinalIgnoreCase);
+
+        static Uri NextChildPage(JObject page, Uri currentPage, Uri collectionUri)
+        {
+            var next = page["odata.nextLink"] ?? page["@odata.nextLink"];
+            if (next == null || next.Type == JTokenType.Null) return null;
+            if (next.Type != JTokenType.String || string.IsNullOrWhiteSpace(next.Value<string>()) ||
+                !Uri.TryCreate(currentPage, next.Value<string>(), out var uri) ||
+                !SameOrigin(uri, collectionUri) || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Fragment) ||
+                !string.Equals(uri.AbsolutePath, collectionUri.AbsolutePath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SpoRestException($"SharePoint returned an invalid child-web continuation link for '{collectionUri.GetLeftPart(UriPartial.Path)}'.");
+            }
+            return uri;
+        }
+
+        /// <summary>All descendant webs, at every depth, excluding the separately handled root web.</summary>
         public List<SpoWeb> SubWebs => _subWebs;
 
         public SpoWeb RootWeb => _rootWeb;

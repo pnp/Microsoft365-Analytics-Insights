@@ -68,6 +68,7 @@
          the console itself is not possible: it references this project. -->
     <ProjectReference Include="..\Tests.FakeDataGen.Shared\Tests.FakeDataGen.Shared.csproj" />
     <ProjectReference Include="..\WebJob.AppInsightsImporter.Engine\WebJob.AppInsightsImporter.Engine.csproj" />
+    <ProjectReference Include="..\WebJob.Office365ActivityImporter\WebJob.Office365ActivityImporter.csproj" />
     <ProjectReference Include="..\WebJob.Office365ActivityImporter.Engine\WebJob.Office365ActivityImporter.Engine.csproj" />
     <ProjectReference Include="..\Web\Web.csproj">
       <!-- The tests reference Web types through the AnalyticsWeb:: extern alias to avoid a clash with the Web namespace. -->

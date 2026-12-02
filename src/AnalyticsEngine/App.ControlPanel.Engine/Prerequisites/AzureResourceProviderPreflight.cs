@@ -17,12 +17,13 @@ namespace App.ControlPanel.Engine.Prerequisites
             var providers = new List<string>
             {
                 "Microsoft.Web", "Microsoft.Sql", "Microsoft.Storage", "Microsoft.KeyVault",
-                "Microsoft.Insights", "Microsoft.OperationalInsights"
+                "Microsoft.Insights", "Microsoft.OperationalInsights",
+                // Public deployments also inspect private endpoints and DNS zones before changing resources.
+                "Microsoft.Network"
             };
             if (config.ServiceBusEnabled || config.SolutionConfig?.ImportTaskSettings?.Calls == true) providers.Add("Microsoft.ServiceBus");
             if (config.CognitiveServicesEnabled || config.FoundryPromptEnabled) providers.Add("Microsoft.CognitiveServices");
             if (config.SolutionConfig?.ImportTaskSettings?.GraphUsageReports == true) providers.Add("Microsoft.Automation");
-            if (config.NetworkConfig?.Enabled == true) providers.Add("Microsoft.Network");
             return providers;
         }
 

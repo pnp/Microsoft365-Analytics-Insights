@@ -405,9 +405,9 @@ export default function AgentsPanel({
       {/* Named people: shown to a See PII reader only, and stated as hidden - never left empty - otherwise. A
           period that does not end today names nobody, whoever reads it, and says so rather than leaving a gap. */}
       {!canSeePii
-        ? estate.agentUsers > 0 && <PiiHiddenNote />
+        ? (estate.agentUsers ?? 0) > 0 && <PiiHiddenNote />
         : pastRange
-          ? estate.agentUsers > 0 && (
+          ? (estate.agentUsers ?? 0) > 0 && (
               <MessageBar intent="info">
                 <MessageBarBody>{t('copilotAdoptionAgents.agents.topUsers.pastRangeHidden')}</MessageBarBody>
               </MessageBar>
@@ -812,7 +812,7 @@ function buildAgentKpis(
   // The headline agent figures describe the selected period, whether it is rolling or has dates of its own.
   const period = explicitPeriodDates(o);
   const retire = estate.healthBreakdown.find((h) => h.label === 'Retire')?.value ?? 0;
-  // Null for a past period the audit log could not measure: a dash, never the inventory's figure.
+  // An unavailable population is not a measured zero or a partial inventory's figure.
   const notMeasured = t('copilotAdoptionAgents.agents.kpi.notMeasuredForPeriod');
 
   return [
@@ -844,7 +844,9 @@ function buildAgentKpis(
       key: 'users',
       label: t('copilotAdoptionAgents.agents.kpi.users.label'),
       value: formatCount(estate.agentUsers),
-      hint: t('copilotAdoptionAgents.agents.kpi.users.hint', { licensed: formatCount(estate.licensedAgentUsers) }),
+      hint: estate.agentUsers === null
+        ? notMeasured
+        : t('copilotAdoptionAgents.agents.kpi.users.hint', { licensed: formatCount(estate.licensedAgentUsers) }),
       info: {
         what: period
           ? t('copilotAdoptionAgents.agents.kpi.users.what.range', { from: period.from, to: period.to })

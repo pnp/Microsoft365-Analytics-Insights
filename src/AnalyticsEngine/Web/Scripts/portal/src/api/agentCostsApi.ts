@@ -22,11 +22,13 @@ const baseUrl = (): string =>
 /** A failure from the Agent costs API, carrying the server's own message when it sent one. */
 export class AgentCostsApiError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = 'AgentCostsApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -46,6 +48,7 @@ async function readServerError(response: Response): Promise<{ code?: string; mes
 
 export const AGENT_COST_ERROR_CODE_KEYS: Record<string, TranslationKey> = {
   agentCostsLoadFailed: 'errors.agentCosts.loadFailed',
+  azureCostScopesOverlap: 'agentCosts.azureSpend.scopesWithheld',
 };
 
 async function getJson<T>(path: string, failureKey: TranslationKey, signal?: AbortSignal): Promise<T> {
@@ -63,7 +66,7 @@ async function getJson<T>(path: string, failureKey: TranslationKey, signal?: Abo
     const message = codeKey
       ? translateActive(codeKey)
       : serverError?.message ?? translateActive(failureKey, { status: response.status });
-    throw new AgentCostsApiError(response.status, message);
+    throw new AgentCostsApiError(response.status, message, serverError?.code);
   }
 
   return response.json() as Promise<T>;

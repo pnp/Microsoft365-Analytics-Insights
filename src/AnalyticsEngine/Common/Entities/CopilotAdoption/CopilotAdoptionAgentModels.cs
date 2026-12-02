@@ -50,33 +50,19 @@ namespace Common.Entities.CopilotAdoption
     }
 
     /// <summary>
-    /// The agents used in a past reporting period and their interactions in it: the inventory's query
-    /// (<see cref="CopilotAdoptionSql.AgentUsageSql"/>) read over the period, summed.
+    /// Uncapped reporting-period totals from <see cref="CopilotAdoptionSql.AgentPeriodUsageSql"/>.
+    /// Inventory evidence includes unattributed use; the people and interaction totals both exclude it.
     /// </summary>
     internal sealed class AgentPeriodUsage
     {
         /// <summary>Agents with at least one interaction in the period.</summary>
         public int ActiveAgents { get; set; }
 
-        /// <summary>Those agents' interactions in the period.</summary>
+        /// <summary>Counted, non-test agent turns attributable to imported people, guests included.</summary>
         public long Interactions { get; set; }
 
-        /// <summary>Sums the period's per-agent rows.</summary>
-        public static AgentPeriodUsage From(IReadOnlyCollection<AgentUsageQueryRow> rows)
-        {
-            if (rows == null) return null;
-
-            long interactions = 0;
-            var activeAgents = 0;
-            foreach (var row in rows)
-            {
-                if (row.WindowInteractions <= 0) continue;
-                activeAgents++;
-                interactions += row.WindowInteractions;
-            }
-
-            return new AgentPeriodUsage { ActiveAgents = activeAgents, Interactions = interactions };
-        }
+        public int AgentUsers { get; set; }
+        public int LicensedAgentUsers { get; set; }
     }
 
     /// <summary>
@@ -344,15 +330,16 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("unknownOriginAgents")]
         public int UnknownOriginAgents { get; set; }
 
-        /// <summary>Distinct people who used any agent in the period.</summary>
+        /// <summary>Distinct imported people who used any agent in the period, including guests; null when unmeasured.</summary>
         [JsonProperty("agentUsers")]
-        public int AgentUsers { get; set; }
+        public int? AgentUsers { get; set; }
 
         [JsonProperty("licensedAgentUsers")]
-        public int LicensedAgentUsers { get; set; }
+        public int? LicensedAgentUsers { get; set; }
 
         /// <summary>
-        /// Agent interactions inside the reporting period, over the same period as <see cref="AgentUsers"/>.
+        /// Attributable agent interactions inside the reporting period, over the same population as
+        /// <see cref="AgentUsers"/>. Unattributed activity remains in the inventory, not this numerator.
         /// Null when <see cref="ActiveAgents"/> is.
         /// </summary>
         [JsonProperty("agentInteractions")]
@@ -360,7 +347,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>
         /// <see cref="AgentInteractions"/> divided by <see cref="AgentUsers"/>, both for the reporting period.
-        /// Null when the period's interactions are not known.
+        /// Null when the period could not be measured or no person used an agent.
         /// </summary>
         [JsonProperty("interactionsPerAgentUser")]
         public double? InteractionsPerAgentUser { get; set; }

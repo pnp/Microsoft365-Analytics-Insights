@@ -400,16 +400,17 @@ export interface AgentUsageRow {
 /** The agent estate at a glance. */
 export interface AgentEstateSummary {
   historyDays: number;
-  /** Agents used in the reporting period. Null for a past period that could not be measured - never the inventory's count. */
+  /** Uncapped agents used in the reporting period. Null when unmeasured - never a partial inventory's count. */
   activeAgents: number | null;
   knownAgents: number;
   /** Customer-built agents only. */
   customAgents: number;
   /** Agents whose origin the audit log does not reveal - counted separately rather than guessed. */
   unknownOriginAgents: number;
-  agentUsers: number;
-  licensedAgentUsers: number;
-  /** Agent interactions in the reporting period; null when activeAgents is. */
+  /** Distinct imported people, guests included; null when unmeasured. */
+  agentUsers: number | null;
+  licensedAgentUsers: number | null;
+  /** Attributable agent turns over those same people in the reporting period; null when unmeasured. */
   agentInteractions: number | null;
   interactionsPerAgentUser: number | null;
   mostPopularAgent: string | null;
@@ -756,17 +757,16 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
   /**
    * The modelled licence estimate: the time Microsoft 365 Copilot could give back to every person
    * recommended for a licence. Empty (no cohort) when nobody is recommended or the Microsoft 365 usage
-   * reports are unavailable. Optional only so older fixtures still type-check.
+   * reports are unavailable. Null when the licence-candidate query did not complete.
    */
-  licenceOpportunityEstimate?: LicenceValueEstimate;
+  licenceOpportunityEstimate?: LicenceValueEstimate | null;
   /** The same model over the recommended candidates already using Copilot Chat without a licence. */
-  licenceChatUsersEstimate?: LicenceValueEstimate;
+  licenceChatUsersEstimate?: LicenceValueEstimate | null;
   /**
    * The same model over every licence candidate, recommended or not - the headline's "all candidates"
-   * option, and the only figure there is when nobody is recommended. Optional only so older fixtures
-   * still type-check; the server always sends it.
+   * option, and the only figure there is when nobody is recommended. Null when the candidates could not be read.
    */
-  licenceAllCandidatesEstimate?: LicenceValueEstimate;
+  licenceAllCandidatesEstimate?: LicenceValueEstimate | null;
   seatHolderTimeSavedEstimate?: SeatHolderTimeSavedEstimate;
 
   funnel: ReportCategory[];

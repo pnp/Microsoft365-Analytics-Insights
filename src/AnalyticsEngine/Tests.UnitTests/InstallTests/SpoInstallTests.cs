@@ -23,6 +23,8 @@ namespace Tests.UnitTests
         const string ROOT = "https://contoso.sharepoint.com/sites/marketing";
         const string SUB_WEB_1 = ROOT + "/events";
         const string SUB_WEB_2 = ROOT + "/campaigns";
+        const string NESTED_WEB = SUB_WEB_1 + "/Καλημέρα";
+        const string DEEPEST_WEB = NESTED_WEB + "/winter";
         const string WEB_APP = "https://contoso-analytics.azurewebsites.net";
 
         ILogger _logger;
@@ -113,6 +115,213 @@ namespace Tests.UnitTests
 
             await new SiteAITrackerInstaller<FakeWeb>(site, _logger).UninstallWebComponentsFromSite("SPOInsights");
             Assert.AreEqual(0, site.ActionsOn(ROOT).Count);
+        }
+
+        [TestMethod]
+        public async Task SpoAdaptor_InstallAndReinstall_RegisterExactlyOnePairOnEveryDescendant()
+        {
+            var site = new RestSite();
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client) { DeleteSettleDelay = TimeSpan.Zero })
+            {
+                var installer = new SiteAITrackerInstaller<SpoWeb>(adaptor, _logger);
+                var config = new TrackerInstallConfig("InstrumentationKey=00000000-0000-0000-0000-000000000000", "SPOInsights", new byte[] { 1 });
+                for (var run = 0; run < 2; run++)
+                {
+                    Assert.IsTrue(await installer.InstallWebComponentsToSite(config, WEB_APP));
+                    foreach (var web in site.Webs)
+                    {
+                        CollectionAssert.AreEquivalent(
+                            new[] { ClassicPageCustomAction.LOCATION, ModernAppCustomAction.LOCATION },
+                            site.Actions[web].Select(a => a["Location"].ToString()).ToList(),
+                            $"Install must replace, not duplicate or omit, the actions on {web}");
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public async Task SpoAdaptor_Uninstall_RemovesBothActionsFromEveryDescendant_LeavingOtherActionsAlone()
+        {
+            var site = new RestSite();
+            foreach (var web in site.Webs)
+            {
+                site.Actions[web].Add(Action("00000000-0000-0000-0000-000000000001", ClassicPageCustomAction.DESCRIPTION, ClassicPageCustomAction.LOCATION));
+                site.Actions[web].Add(Action("00000000-0000-0000-0000-000000000002", ModernAppCustomAction.DESCRIPTION, ModernAppCustomAction.LOCATION));
+                site.Actions[web].Add(Action("00000000-0000-0000-0000-000000000003", "Contoso banner", ClassicPageCustomAction.LOCATION));
+            }
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client) { DeleteSettleDelay = TimeSpan.Zero })
+            {
+                Assert.IsTrue(await new SiteAITrackerInstaller<SpoWeb>(adaptor, _logger).UninstallWebComponentsFromSite("SPOInsights"));
+            }
+            foreach (var web in site.Webs)
+            {
+                Assert.AreEqual("Contoso banner", site.Actions[web].Single()["Description"].ToString(), $"Uninstall left tracker actions on {web}");
+            }
+        }
+
+        [TestMethod]
+        public async Task SpoAdaptor_Init_FollowsChildPagesAtEveryDepth_WithoutRepeatingWebsOrRoot()
+        {
+            var site = new RestSite();
+            var rootPage2 = RestSite.ChildrenUrl(ROOT) + "&$skiptoken=ContosoRoot";
+            var rootPage3 = RestSite.ChildrenUrl(ROOT) + "&$skiptoken=contosoRoot";
+            var childPage2 = RestSite.ChildrenUrl(SUB_WEB_1) + "&$skiptoken=ContosoChild";
+            site.Pages[RestSite.ChildrenUrl(ROOT)] = RestSite.Page(SUB_WEB_1, SUB_WEB_1.ToUpperInvariant() + "/", ROOT);
+            site.Pages[RestSite.ChildrenUrl(ROOT)]["odata.nextLink"] = rootPage2;
+            site.Pages[rootPage2] = RestSite.Page(SUB_WEB_2, SUB_WEB_1);
+            site.Pages[rootPage2]["odata.nextLink"] = new Uri(rootPage3).Query;
+            site.Pages[rootPage3] = RestSite.Page();
+            site.Pages[RestSite.ChildrenUrl(SUB_WEB_1)] = RestSite.Page(NESTED_WEB);
+            site.Pages[RestSite.ChildrenUrl(SUB_WEB_1)]["@odata.nextLink"] = new Uri(childPage2).PathAndQuery;
+            site.Pages[childPage2] = RestSite.Page(NESTED_WEB.ToUpperInvariant() + "/");
+            site.Pages[RestSite.ChildrenUrl(NESTED_WEB)] = RestSite.Page(SUB_WEB_1, NESTED_WEB, DEEPEST_WEB);
+
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client))
+            {
+                Assert.IsTrue(await adaptor.Init());
+                CollectionAssert.AreEquivalent(site.Webs.Where(w => w != ROOT).Select(w => new Uri(w).AbsoluteUri).ToList(),
+                    adaptor.SubWebs.Select(w => w.Url).ToList());
+                Assert.AreEqual(ROOT, adaptor.RootWeb.Url);
+            }
+            foreach (var page in site.Pages.Keys)
+            {
+                Assert.AreEqual(1, site.Requests.Count(r => r == page), $"The child collection page must be read exactly once: {page}");
+            }
+            Assert.AreEqual(0, site.Mutations);
+        }
+
+        [TestMethod]
+        public async Task SpoAdaptor_Init_FailedRediscovery_DiscardsPreviouslyDiscoveredWebs()
+        {
+            var site = new RestSite();
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client))
+            {
+                Assert.IsTrue(await adaptor.Init());
+                site.Pages[RestSite.ChildrenUrl(NESTED_WEB)] = new JObject();
+
+                await Assert.ThrowsExceptionAsync<SpoRestException>(() => adaptor.Init());
+
+                Assert.IsNull(adaptor.RootWeb);
+                Assert.AreEqual(0, adaptor.SubWebs.Count, "A failed retry must not expose stale or partial discovery.");
+            }
+            Assert.AreEqual(0, site.Mutations);
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task SpoAdaptor_Init_CancelledDuringDescendantRead_DoesNotContinueOrPublishPartialDiscovery(bool hasNextPage)
+        {
+            var site = new RestSite();
+            using (var cts = new CancellationTokenSource())
+            {
+                var nextPage = RestSite.ChildrenUrl(SUB_WEB_1) + "&$skiptoken=ContosoCancelled";
+                site.Override = url =>
+                {
+                    if (url != RestSite.ChildrenUrl(SUB_WEB_1)) return null;
+                    cts.Cancel();
+                    var page = RestSite.Page(NESTED_WEB);
+                    if (hasNextPage) page["odata.nextLink"] = nextPage;
+                    return Json(page.ToString());
+                };
+                using (var client = new HttpClient(new FakeHandler(site.Respond)))
+                using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client) { CancellationToken = cts.Token })
+                {
+                    try
+                    {
+                        await adaptor.Init();
+                        Assert.Fail("Cancelled discovery must not report a complete site.");
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        Assert.IsTrue(cts.IsCancellationRequested);
+                    }
+                    Assert.IsNull(adaptor.RootWeb);
+                    Assert.AreEqual(0, adaptor.SubWebs.Count);
+                }
+                Assert.IsFalse(site.Requests.Contains(nextPage));
+                Assert.IsFalse(site.Requests.Contains(RestSite.ChildrenUrl(SUB_WEB_2)));
+                Assert.AreEqual(0, site.Mutations);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task SpoAdaptor_DescendantReadFailure_FailsInstallOrUninstallBeforeAnyChanges(bool uninstall)
+        {
+            var site = new RestSite();
+            site.Override = url => url == RestSite.ChildrenUrl(NESTED_WEB)
+                ? new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent("{\"error\":\"Contoso access denied\"}") }
+                : null;
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client))
+            {
+                var installer = new SiteAITrackerInstaller<SpoWeb>(adaptor, _logger);
+                var failure = await Assert.ThrowsExceptionAsync<SpoRestException>(() => uninstall
+                    ? installer.UninstallWebComponentsFromSite("SPOInsights")
+                    : installer.InstallWebComponentsToSite(
+                        new TrackerInstallConfig("InstrumentationKey=00000000-0000-0000-0000-000000000000", "SPOInsights", new byte[] { 1 }), WEB_APP));
+                StringAssert.Contains(failure.Message, new Uri(NESTED_WEB).AbsoluteUri);
+                Assert.IsNull(adaptor.RootWeb);
+                Assert.AreEqual(0, adaptor.SubWebs.Count);
+            }
+            Assert.AreEqual(0, site.Mutations, "Incomplete discovery must not remove the library or change any custom actions.");
+        }
+
+        [DataTestMethod]
+        [DataRow("https://other.contoso.example/sites/marketing/events")]
+        [DataRow(ROOT + "-other/events")]
+        [DataRow("http://contoso.sharepoint.com/sites/marketing/events")]
+        [DataRow("/sites/marketing/events")]
+        public async Task SpoAdaptor_Init_RejectsOutOfScopeChildUrls_WithoutFollowingThem(string childUrl)
+        {
+            var site = new RestSite();
+            site.Pages[RestSite.ChildrenUrl(ROOT)] = RestSite.Page(childUrl);
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client))
+            {
+                await Assert.ThrowsExceptionAsync<SpoRestException>(() => adaptor.Init());
+                Assert.AreEqual(0, adaptor.SubWebs.Count);
+            }
+            Assert.AreEqual(2, site.Requests.Count, "Only the root web and its first child collection should have been requested.");
+            Assert.AreEqual(0, site.Mutations);
+        }
+
+        [DataTestMethod]
+        [DataRow("https://other.contoso.example/sites/marketing/_api/web/webs?$skiptoken=Contoso")]
+        [DataRow(ROOT + "-other/_api/web/webs?$skiptoken=Contoso")]
+        [DataRow(ROOT + "/_api/web/lists?$skiptoken=Contoso")]
+        [DataRow(ROOT + "/_api/web/webs?$select=Url,Title,ServerRelativeUrl")]
+        public async Task SpoAdaptor_Init_RejectsEscapingOrCyclicContinuationLinks(string nextLink)
+        {
+            var site = new RestSite();
+            site.Pages[RestSite.ChildrenUrl(ROOT)]["odata.nextLink"] = nextLink;
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client))
+            {
+                await Assert.ThrowsExceptionAsync<SpoRestException>(() => adaptor.Init());
+                Assert.IsNull(adaptor.RootWeb);
+                Assert.AreEqual(0, adaptor.SubWebs.Count);
+            }
+            Assert.AreEqual(2, site.Requests.Count, "Do not authenticate against or request an invalid continuation link.");
+        }
+
+        [TestMethod]
+        public async Task SpoAdaptor_Init_MissingChildCollection_IsNotTreatedAsAnEmptySubtree()
+        {
+            var site = new RestSite();
+            site.Pages[RestSite.ChildrenUrl(SUB_WEB_1)] = new JObject();
+            using (var client = new HttpClient(new FakeHandler(site.Respond)))
+            using (var adaptor = new SpoSiteInstallAdaptor(ROOT, new FakeAuthenticator(), _logger, client))
+            {
+                await Assert.ThrowsExceptionAsync<SpoRestException>(() => adaptor.Init());
+            }
+            Assert.AreEqual(0, site.Mutations);
         }
 
         /// <summary>
@@ -300,6 +509,82 @@ namespace Tests.UnitTests
             new JObject { ["Id"] = id, ["Description"] = description, ["Location"] = location };
 
         static HttpResponseMessage Json(string body) => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+
+        class RestSite
+        {
+            public readonly string[] Webs = { ROOT, SUB_WEB_1, SUB_WEB_2, NESTED_WEB, DEEPEST_WEB };
+            public readonly Dictionary<string, JObject> Pages = new Dictionary<string, JObject>(StringComparer.Ordinal);
+            public readonly Dictionary<string, List<JObject>> Actions = new Dictionary<string, List<JObject>>(StringComparer.OrdinalIgnoreCase);
+            public readonly List<string> Requests = new List<string>();
+            public Func<string, HttpResponseMessage> Override { get; set; }
+            public int Mutations { get; private set; }
+
+            public RestSite()
+            {
+                foreach (var web in Webs)
+                {
+                    Pages[ChildrenUrl(web)] = Page();
+                    Actions[web] = new List<JObject>();
+                }
+                Pages[ChildrenUrl(ROOT)] = Page(SUB_WEB_1, SUB_WEB_2);
+                Pages[ChildrenUrl(SUB_WEB_1)] = Page(NESTED_WEB);
+                Pages[ChildrenUrl(NESTED_WEB)] = Page(DEEPEST_WEB);
+            }
+
+            public static string ChildrenUrl(string web) => web + "/_api/web/webs?$select=Url,Title,ServerRelativeUrl";
+            static JObject Web(string url) => new JObject { ["Url"] = url, ["Title"] = "Contoso", ["ServerRelativeUrl"] = new Uri(new Uri(ROOT), url).AbsolutePath };
+            public static JObject Page(params string[] webs) => new JObject { ["value"] = new JArray(webs.Select(Web)) };
+
+            public HttpResponseMessage Respond(HttpRequestMessage request)
+            {
+                var url = Uri.UnescapeDataString(request.RequestUri.ToString());
+                Requests.Add(url);
+                if (request.Method != HttpMethod.Get) Mutations++;
+                var overridden = Override?.Invoke(url);
+                if (overridden != null) return overridden;
+                if (url == ROOT + "/_api/web?$select=Url,Title,ServerRelativeUrl") return Json(Web(ROOT).ToString());
+                if (Pages.TryGetValue(url, out var page)) return Json(page.ToString());
+
+                foreach (var web in Webs)
+                {
+                    var actionsUrl = web + "/_api/web/UserCustomActions";
+                    if (url.StartsWith(actionsUrl + "?", StringComparison.Ordinal))
+                        return Json(new JObject { ["value"] = new JArray(Actions[web].Select(a => a.DeepClone())) }.ToString());
+                    if (url == actionsUrl && request.Method == HttpMethod.Post)
+                    {
+                        var action = JObject.Parse(request.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+                        action["Id"] = action["Location"].ToString() == ClassicPageCustomAction.LOCATION
+                            ? "00000000-0000-0000-0000-000000000001" : "00000000-0000-0000-0000-000000000002";
+                        Actions[web].Add(action);
+                        return Json(string.Empty);
+                    }
+                    var delete = Regex.Match(url, "^" + Regex.Escape(actionsUrl) + @"\(guid'([^']+)'\)$");
+                    if (delete.Success && request.Headers.Contains("X-HTTP-Method"))
+                    {
+                        Actions[web].RemoveAll(a => a["Id"].ToString() == delete.Groups[1].Value);
+                        return Json(string.Empty);
+                    }
+                }
+
+                var listUrl = ROOT + "/_api/web/lists/getbytitle('SPOInsights')";
+                if (url.StartsWith(listUrl + "?", StringComparison.Ordinal))
+                    return Json(new JObject
+                    {
+                        ["Id"] = "00000000-0000-0000-0000-000000000000",
+                        ["EnableMinorVersions"] = false,
+                        ["ParentWebUrl"] = new Uri(ROOT).AbsolutePath,
+                        ["RootFolder"] = new JObject { ["ServerRelativeUrl"] = new Uri(ROOT).AbsolutePath + "/SPOInsights" }
+                    }.ToString());
+                if (url == listUrl + "/items?$select=Id,FileLeafRef") return Json(Page().ToString());
+                if (url == ROOT + "/_api/web/roledefinitions/getbytype(2)" || url == ROOT + "/_api/web/ensureuser")
+                    return Json("{\"Id\":1}");
+                if (request.Method == HttpMethod.Post &&
+                    (url.StartsWith(listUrl, StringComparison.Ordinal) || url.StartsWith(ROOT + "/_api/web/GetFolderByServerRelativeUrl(", StringComparison.Ordinal)))
+                    return Json(string.Empty);
+                Assert.Fail($"Unexpected request: {request.Method} {url}");
+                return null;
+            }
+        }
 
         class FakeWeb { public string Url { get; set; } }
 

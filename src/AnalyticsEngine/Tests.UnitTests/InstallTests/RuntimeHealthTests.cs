@@ -97,6 +97,26 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(HealthStatus.Unhealthy, DefaultRuntimeHealth.CompareSchema(Array.Empty<string>(), Array.Empty<string>()).Status);
         }
 
+        [DataTestMethod]
+        [DataRow("202601010000001_RetiredMigration")]
+        [DataRow("202601030000001_AutomaticMigration")]
+        public void SqlSchema_CompleteBuildWithOlderHistory_IsHealthy(string historicalMigration)
+        {
+            var expected = new[] { "202601020000001_Initial", "202601040000001_Current" };
+            var applied = expected.Concat(new[] { historicalMigration }).ToArray();
+
+            var result = DefaultRuntimeHealth.CompareSchema(expected, applied);
+
+            Assert.AreEqual(HealthStatus.Healthy, result.Status);
+            Assert.AreEqual("defaultHealth.sqlHealthy", result.ReasonKey);
+            Assert.AreEqual(HealthStatus.Unhealthy,
+                DefaultRuntimeHealth.CompareSchema(expected, applied.Where(id => id != expected[0])).Status,
+                "Historical rows must not hide a missing required migration.");
+            Assert.AreEqual(HealthStatus.Unhealthy,
+                DefaultRuntimeHealth.CompareSchema(expected, applied.Concat(new[] { "202601050000001_NewerBuild" })).Status,
+                "Historical rows must not hide a database newer than this build.");
+        }
+
         [TestMethod]
         public async Task SqlProbe_ReadsOnlyItsDatabase_RecognisesHistoryDriftAndReadOnly_WithoutApplyingMigrations()
         {
@@ -149,6 +169,25 @@ namespace Tests.UnitTests.InstallTests
                             await command.ExecuteNonQueryAsync();
                             Assert.AreEqual(HealthStatus.Healthy,
                                 (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
+                            command.Parameters.Clear();
+                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                            command.Parameters.AddWithValue("@id", "200001010000001_RetiredMigration");
+                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                            await command.ExecuteNonQueryAsync();
+                            Assert.AreEqual(HealthStatus.Healthy,
+                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
+                            command.Parameters.Clear();
+                            command.CommandText = "SELECT COUNT(*) FROM dbo.__MigrationHistory;";
+                            Assert.AreEqual(expected.Length + 1, (int)await command.ExecuteScalarAsync(),
+                                "The health check must preserve historical migration rows.");
+                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                            command.Parameters.AddWithValue("@id", "299901010000001_NewerBuild");
+                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                            await command.ExecuteNonQueryAsync();
+                            Assert.AreEqual(HealthStatus.Unhealthy,
+                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
+                            command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id AND ContextKey = @context;";
+                            await command.ExecuteNonQueryAsync();
                             command.Parameters.Clear();
                             command.CommandText = "SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0;";
                             Assert.AreEqual(1, (int)await command.ExecuteScalarAsync(), "The health check must never initialize the entity schema.");

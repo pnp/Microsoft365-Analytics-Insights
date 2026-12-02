@@ -240,6 +240,30 @@ describe('LicenceActivityPage - availability', () => {
       expect(document.body.textContent).not.toContain(english);
     }
   });
+
+  it('keeps settlement and mixed-gap explanations translated in overview and people notes', async () => {
+    const message = EN_CATALOG['licenceActivity.coverageMessage.m365.unsettled'];
+    const mixed = EN_CATALOG['licenceActivity.coverageMessage.m365.partialUnsettled'];
+    const coverage = [
+      { ...overview().coverage[0], status: 'partial', messageKey: 'm365.unsettled', message },
+      { ...overview().coverage[0], workload: 'outlook' as const, status: 'partial', messageKey: 'm365.partialUnsettled', message: mixed },
+    ];
+    mockAvailability.mockResolvedValue(availability());
+    mockOverview.mockResolvedValue(overview({ coverage, messages: [`Teams: ${message}`, `Outlook: ${mixed}`] }));
+    mockUsers.mockResolvedValue({ ...usersResponse(), messages: [message] });
+    await loadCatalog('es');
+    const translated = translateStatic('es', 'licenceActivity.coverageMessage.m365.unsettled');
+    const translatedMixed = translateStatic('es', 'licenceActivity.coverageMessage.m365.partialUnsettled');
+
+    renderWithProvider(<LicenceActivityPage />, { language: 'es' });
+
+    expect(await screen.findByText(`Teams: ${translated}`)).toBeInTheDocument();
+    expect(screen.getByText(`Outlook: ${translatedMixed}`)).toBeInTheDocument();
+    expect(await screen.findByText(translated)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(message);
+    expect(document.body.textContent).not.toContain(mixed);
+  });
+
   it('shows an unavailable message and no export when the report cannot run', async () => {
     mockAvailability.mockResolvedValue(
       availability({ available: false, messages: ['This report needs the user details import turned on.'] }),
@@ -737,22 +761,20 @@ describe('LicenceActivityPage - demographic filter options', () => {
     mockOverview.mockImplementation(async (q) => {
       const departments =
         q.departmentId == null ? [sales, support] : [sales, support].filter((d) => d.id === q.departmentId);
-      return overview({ departments });
+      return overview({ departments, snapshotId: `ov-dept-${q.departmentId ?? 'all'}` });
     });
 
     renderWithProvider(<LicenceActivityPage />);
-    await screen.findByText('Compare licences');
-
     const deptSelect = await screen.findByLabelText('Filter by department');
-    expect(screen.getByRole('option', { name: 'Sales' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Support' })).toBeInTheDocument();
+    expect(await within(deptSelect).findByRole('option', { name: 'Sales' })).toBeInTheDocument();
+    expect(within(deptSelect).getByRole('option', { name: 'Support' })).toBeInTheDocument();
 
     // Select Sales -> overview refetches scoped to department 1 (its reply contains only Sales)...
     fireEvent.change(deptSelect, { target: { value: '1' } });
-    await waitFor(() => expect(mockOverview.mock.calls.some((c) => c[0].departmentId === 1)).toBe(true));
+    await waitFor(() => expect(mockUsers.mock.calls.some(([query]) => query.overviewId === 'ov-dept-1')).toBe(true));
 
     // ...yet Support is STILL an option, so we can switch straight to it without going via "All".
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Support' })).toBeInTheDocument());
+    expect(within(deptSelect).getByRole('option', { name: 'Support' })).toBeInTheDocument();
     fireEvent.change(deptSelect, { target: { value: '2' } });
     await waitFor(() => expect(mockOverview.mock.calls.some((c) => c[0].departmentId === 2)).toBe(true));
   });

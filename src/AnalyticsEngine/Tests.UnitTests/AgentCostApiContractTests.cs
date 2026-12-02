@@ -96,7 +96,7 @@ namespace Tests.UnitTests
                 "billedCredits", "nonBilledCredits", "distinctAgents", "distinctEnvironments",
                 "daysWithUsage", "peakDistinctUsersOnASlice", "unclassifiedHarnessCredits",
                 "minPeoplePerSlice", "smallSlicesWithheld", "withheld",
-                "capacity", "azureCost");
+                "capacity", "azureCost", "azureCostsWithheld");
         }
 
         [TestMethod]

@@ -85,6 +85,23 @@ regexTarget = "secret"
 regexes = ['''^entraUnavailable503$''']
 paths = ['''^src/AnalyticsEngine/Web/Controllers/SiteTokenAPIController\.cs$''']
 
+# --- Licence coverage diagnostic keys in regression fixtures ---
+[[allowlists]]
+description = """
+The messageKey values m365.unsettled and m365.partialUnsettled are public licence-coverage reason
+codes, not credentials. The generic key-assignment detector also matches these synthetic fixtures.
+Exempt only those exact captured values in these three tests; other values and rules stay active.
+"""
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^m365\.(unsettled|partialUnsettled)$''']
+paths = [
+  '''^src/AnalyticsEngine/Tests\.UnitTests/LicenceActivityReadModelSqlTests\.cs$''',
+  '''^src/AnalyticsEngine/Web/Scripts/portal/src/pages/LicenceActivityPage\.test\.tsx$''',
+  '''^src/AnalyticsEngine/Web/Scripts/portal/src/components/licenceActivity/CoveragePanel\.test\.tsx$''',
+]
+
 # --- Local build / IDE / dependency / generated artifacts ---
 # These are never committed (they're gitignored) and are absent from a fresh CI checkout; they only
 # appear in a local working-tree (`gitleaks dir`) scan. Allowlisting keeps the local scan meaningful.

@@ -155,6 +155,41 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// Recovery generation must use the same JSON/environment source as every other setting,
+        /// including the installer's APPSETTING_ alias precedence.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        [DataRow(true, true)]
+        public void Coverage_Generation_Uses_AnalyticsConfig_With_AppService_Alias_Precedence(bool plainPresent, bool aliasPresent)
+        {
+            const string name = nameof(AppConfig.UsageReportCoverageGeneration);
+            const string alias = "APPSETTING_" + name;
+            var names = new[] { name, alias, "TenantGUID" };
+            var previous = names.ToDictionary(key => key, key => AnalyticsConfig.Root[key]);
+            var plainValue = Guid.NewGuid().ToString("N");
+            var aliasValue = Guid.NewGuid().ToString("N");
+            try
+            {
+                AnalyticsConfig.Root["TenantGUID"] = Guid.Empty.ToString();
+                AnalyticsConfig.Root[name] = plainPresent ? plainValue : null;
+                AnalyticsConfig.Root[alias] = aliasPresent ? aliasValue : null;
+
+                var runtime = new AppConfig();
+                Assert.AreEqual(aliasPresent ? aliasValue : plainPresent ? plainValue : null,
+                    runtime.UsageReportCoverageGeneration);
+                Assert.IsNull(System.Configuration.ConfigurationManager.AppSettings[name],
+                    "The coverage generation must not depend on XML configuration.");
+            }
+            finally
+            {
+                foreach (var setting in previous) AnalyticsConfig.Root[setting.Key] = setting.Value;
+            }
+        }
+
+        /// <summary>
         /// A deployment must always win over the checked-in defaults, or an operator could not
         /// override anything without a rebuild.
         /// </summary>

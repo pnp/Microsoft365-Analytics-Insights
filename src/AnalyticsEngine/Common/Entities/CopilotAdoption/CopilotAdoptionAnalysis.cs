@@ -22,7 +22,7 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>
         /// True when the licence-opportunity query returned
         /// <see cref="CopilotAdoptionOptions.MaxOpportunityCandidates"/> rows, so candidates beyond the cap
-        /// were never scored.
+        /// were never scored. Null when the query did not complete: neither the population nor its cap is known.
         /// </summary>
         /// <remarks>
         /// Held here rather than derived from <see cref="Opportunities"/> because the cap is applied
@@ -30,19 +30,18 @@ namespace Common.Entities.CopilotAdoption
         /// domain's weaker candidates may still have been cut. The licence estimate reads it to say its
         /// figure may be a floor.
         /// </remarks>
-        public bool OpportunitiesCapped { get; set; }
+        public bool? OpportunitiesCapped { get; set; }
 
         /// <summary>Every Copilot agent seen in the history window, with its health verdict.</summary>
         public List<AgentUsageRow> Agents { get; set; } = new List<AgentUsageRow>();
 
         /// <summary>
-        /// Agent use inside a past reporting period, read with the inventory's own query over that period.
+        /// Uncapped agent use inside the selected reporting period, independent of every ranking list.
         /// </summary>
         /// <remarks>
         /// The inventory (<see cref="Agents"/>) reads up to now even for a past range, so its window figures
-        /// describe the latest weeks; dividing them by the period's agent users mixed two periods. Null for a
-        /// period ending now (the inventory's window is the period), and when the period could not be read:
-        /// the audit log holds nothing for it, or the query failed. Never replaced by the inventory's figures.
+        /// describe the latest weeks; dividing them by the period's agent users mixed two periods. Null when
+        /// the audit log holds nothing for the period, or the query failed. Never replaced by inventory figures.
         /// </remarks>
         internal AgentPeriodUsage AgentPeriodUsage { get; set; }
 

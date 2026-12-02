@@ -479,6 +479,27 @@ describe('AgentsPanel headline figures', () => {
     expect(within(intensity).getByText('12.5')).toBeInTheDocument();
     expect(within(intensity).getByText('300 agent interactions in total')).toBeInTheDocument();
   });
+
+  it('distinguishes an unavailable population from a measured zero', () => {
+    const { rerender } = renderWithProvider(
+      <AgentsPanel
+        estate={{ ...ESTATE, agentUsers: null, licensedAgentUsers: null, agentInteractions: null, interactionsPerAgentUser: null }}
+        agents={AGENTS} options={OPTIONS} sql={null}
+      />,
+    );
+    expect(within(tile('Agent users')).getByText('\u2014')).toBeInTheDocument();
+    expect(within(tile('Agent users')).getByText('Not measured for this period')).toBeInTheDocument();
+
+    rerender(
+      <AgentsPanel
+        estate={{ ...ESTATE, agentUsers: 0, licensedAgentUsers: 0, agentInteractions: 0, interactionsPerAgentUser: null }}
+        agents={AGENTS} options={OPTIONS} sql={null}
+      />,
+    );
+    expect(within(tile('Agent users')).getByText('0')).toBeInTheDocument();
+    expect(within(tile('Interactions per agent user')).getByText('\u2014')).toBeInTheDocument();
+    expect(within(tile('Interactions per agent user')).getByText('0 agent interactions in total')).toBeInTheDocument();
+  });
 });
 
 /**

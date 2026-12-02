@@ -47,6 +47,8 @@ export const MESSAGE_LABELS: Record<string, TranslationKey> = {
   'm365.disabled': 'licenceActivity.coverageMessage.m365.disabled',
   'm365.available': 'licenceActivity.coverageMessage.m365.available',
   'm365.partial': 'licenceActivity.coverageMessage.m365.partial',
+  'm365.unsettled': 'licenceActivity.coverageMessage.m365.unsettled',
+  'm365.partialUnsettled': 'licenceActivity.coverageMessage.m365.partialUnsettled',
   'm365.notImported': 'licenceActivity.coverageMessage.m365.notImported',
   'm365.missingCoverage': 'licenceActivity.coverageMessage.m365.missingCoverage',
   'copilotReport.available': 'licenceActivity.coverageMessage.copilotReport.available',

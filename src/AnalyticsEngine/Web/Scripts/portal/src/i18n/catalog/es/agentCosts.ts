@@ -106,6 +106,8 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.capacity.asAt': 'A fecha de {day}',
   'agentCosts.capacity.payAsYouGo': 'Créditos de pago por uso',
   'agentCosts.capacity.payAsYouGo.hint': 'Facturados además de la capacidad comprada previamente',
+  'agentCosts.import.overlappingAzureScopes': 'No se han importado los costes de Azure porque los ámbitos de AzureCostScopes se solapan o no se puede demostrar que sean independientes. Configure suscripciones o grupos de recursos sin solapamientos, o un único ámbito de facturación o grupo de administración. No se ha modificado ningún dato de facturación.',
+  'agentCosts.azureSpend.scopesWithheld': 'Los costes de Azure se ocultan porque los ámbitos de facturación podrían solaparse. Un administrador debe revisar AzureCostScopes y el historial de facturación almacenado. No se ha eliminado ningún dato de facturación. Las cifras de Copilot Studio no se ven afectadas.',
   'agentCosts.azureSpend.title': 'Gasto de Azure',
   'agentCosts.azureSpend.dimension.ariaLabel': 'Desglosar el gasto de Azure por',
   'agentCosts.azureSpend.meteredUnitsBilled': '{quantity} unidades medidas facturadas',

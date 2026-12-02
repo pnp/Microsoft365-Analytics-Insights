@@ -2,7 +2,7 @@ import { SpoPagePropertyManager } from '../src/PageProps/SpoImplementation/SpoPa
 import { InMemoryPageStateManager } from '../src/PageProps/PageState';
 import { WebPageDataService } from '../src/PageProps/SpoImplementation/WebPageDataService';
 import { AppInsightsWrapper } from '../src/AppInsightsWrapper';
-import { ApplicationInsights } from '@microsoft/applicationinsights-web';
+import type { TrackerTelemetry } from '../src/TrackerTelemetry';
 import { PageProps } from '../src/PageProps/Models/PageProps';
 
 // Mock Api module
@@ -13,13 +13,11 @@ jest.mock('../src/Api', () => ({
 import { getApiReturnJson } from '../src/Api';
 const mockGetApiReturnJson = getApiReturnJson as jest.MockedFunction<typeof getApiReturnJson>;
 
-function createMockAI(): ApplicationInsights {
+function createMockAI(): TrackerTelemetry {
     return {
         trackPageView: jest.fn(),
         trackEvent: jest.fn(),
-        setAuthenticatedUserContext: jest.fn(),
-        loadAppInsights: jest.fn(),
-    } as unknown as ApplicationInsights;
+    };
 }
 
 describe('SpoPagePropertyManager', () => {
@@ -53,14 +51,14 @@ describe('SpoPagePropertyManager', () => {
             expect(result.props.Title).toBe('Test Page');
         });
 
-        test('encodes list title with special characters in URL', async () => {
+        test('escapes OData apostrophes before encoding special characters in the properties URL', async () => {
             mockGetApiReturnJson.mockResolvedValueOnce({ d: { Title: 'Test' } });
 
             await manager.loadPropsRaw(webAbsoluteUrl, "Pages Library's & More", 5, 'https://test.com');
 
-            const calledUrl = mockGetApiReturnJson.mock.calls[0][0];
-            expect(calledUrl).toContain(encodeURIComponent("Pages Library's & More"));
-            expect(calledUrl).not.toContain("Pages Library's & More");
+            expect(mockGetApiReturnJson).toHaveBeenCalledWith(
+                webAbsoluteUrl + "/_api/web/lists/getbytitle('Pages%20Library''s%20%26%20More')/items(5)/properties"
+            );
         });
 
         test('rejects when API fails', async () => {
@@ -116,14 +114,15 @@ describe('SpoPagePropertyManager', () => {
             expect(likes).toEqual([]);
         });
 
-        test('encodes list title in likes URL', async () => {
+        test('escapes every consecutive apostrophe in the likes URL', async () => {
             mockGetApiReturnJson.mockResolvedValueOnce({
                 d: { likeCount: 0, isLikedByUser: false, likedBy: { results: [] } }
             });
 
-            await manager.loadLikes(webAbsoluteUrl, "Test's List", 1, 'https://test.com');
-            const calledUrl = mockGetApiReturnJson.mock.calls[0][0];
-            expect(calledUrl).toContain(encodeURIComponent("Test's List"));
+            await manager.loadLikes(webAbsoluteUrl, "Test''s List", 1, 'https://test.com');
+            expect(mockGetApiReturnJson).toHaveBeenCalledWith(
+                webAbsoluteUrl + "/_api/web/lists/getbytitle('Test''''s%20List')/items(1)/likedByInformation?$expand=likedby"
+            );
         });
     });
 
@@ -197,14 +196,15 @@ describe('SpoPagePropertyManager', () => {
             expect(comments).toEqual([]);
         });
 
-        test('encodes list title in comments URL', async () => {
+        test('escapes apostrophes and encodes URL delimiters in the comments URL', async () => {
             mockGetApiReturnJson.mockResolvedValueOnce({
                 d: { results: [] }
             });
 
-            await manager.loadComments(webAbsoluteUrl, "Test's List", 1, 'https://test.com');
-            const calledUrl = mockGetApiReturnJson.mock.calls[0][0];
-            expect(calledUrl).toContain(encodeURIComponent("Test's List"));
+            await manager.loadComments(webAbsoluteUrl, "Test's List #1 + 100%", 1, 'https://test.com');
+            expect(mockGetApiReturnJson).toHaveBeenCalledWith(
+                webAbsoluteUrl + "/_api/web/lists/getbytitle('Test''s%20List%20%231%20%2B%20100%25')/items(1)/comments?$expand=replies"
+            );
         });
     });
 

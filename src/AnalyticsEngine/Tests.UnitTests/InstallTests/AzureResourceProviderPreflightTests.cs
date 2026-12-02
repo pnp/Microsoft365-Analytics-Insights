@@ -29,21 +29,20 @@ namespace Tests.UnitTests.InstallTests
         {
             var config = MinimalConfig();
             CollectionAssert.AreEquivalent(new[] { "Microsoft.Web", "Microsoft.Sql", "Microsoft.Storage",
-                "Microsoft.KeyVault", "Microsoft.Insights", "Microsoft.OperationalInsights" },
+                "Microsoft.KeyVault", "Microsoft.Insights", "Microsoft.OperationalInsights", "Microsoft.Network" },
                 AzureResourceProviderPreflight.RequiredProviders(config).ToArray());
 
             var options = new Dictionary<string, Action<bool>>
             {
                 ["Microsoft.ServiceBus"] = enabled => config.ServiceBusEnabled = enabled,
                 ["Microsoft.CognitiveServices"] = enabled => config.CognitiveServicesEnabled = enabled,
-                ["Microsoft.Automation"] = enabled => config.SolutionConfig.ImportTaskSettings.GraphUsageReports = enabled,
-                ["Microsoft.Network"] = enabled => config.NetworkConfig.Enabled = enabled
+                ["Microsoft.Automation"] = enabled => config.SolutionConfig.ImportTaskSettings.GraphUsageReports = enabled
             };
             foreach (var option in options)
             {
                 option.Value(true);
                 var required = AzureResourceProviderPreflight.RequiredProviders(config);
-                Assert.AreEqual(7, required.Count);
+                Assert.AreEqual(8, required.Count);
                 Assert.IsTrue(required.Contains(option.Key));
                 StringAssert.Contains(DeploymentPrerequisites.Build(config).Requirements
                     .Single(r => r.Id == "check-provider-registration").AdminAction, option.Key);
@@ -90,14 +89,18 @@ namespace Tests.UnitTests.InstallTests
             }
         }
 
-        [TestMethod]
-        public async Task MissingProviders_StopBackendBeforeResourceDiscoveryOrMutationAndReportEveryFailure()
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task MissingProviders_StopBackendBeforeResourceDiscoveryOrMutationAndReportEveryFailure(bool vnetEnabled)
         {
             using (var fixture = new Fixture())
             {
                 fixture.Handler.States["Microsoft.Sql"] = "NotRegistered";
                 fixture.Handler.States["Microsoft.Storage"] = "NotRegistered";
+                fixture.Handler.States["Microsoft.Network"] = "NotRegistered";
                 var config = fixture.Config;
+                config.NetworkConfig.Enabled = vnetEnabled;
                 config.Subscription = new AzureSubscription(Guid.Empty.ToString(), "Contoso");
                 config.InstallerAccount = new AppRegistrationCredentials(Guid.Empty.ToString(), "synthetic-secret", Guid.Empty.ToString());
                 config.ResourceGroupName = "contoso";
@@ -113,8 +116,11 @@ namespace Tests.UnitTests.InstallTests
 
                 var exception = await Assert.ThrowsExceptionAsync<InstallException>(() => job.Install());
                 StringAssert.Contains(exception.Message, "before changing Azure resources");
-                Assert.AreEqual(2, fixture.Logger.Messages.Count(m => m.Item1 == LogLevel.Error));
-                Assert.AreEqual(6, fixture.Handler.Providers.Count,
+                Assert.AreEqual(3, fixture.Logger.Messages.Count(m => m.Item1 == LogLevel.Error));
+                StringAssert.Contains(fixture.Logger.Messages.Single(m => m.Item1 == LogLevel.Error
+                    && m.Item2.Contains("'Microsoft.Network'")).Item2,
+                    "az provider register --namespace Microsoft.Network --subscription " + Guid.Empty);
+                Assert.AreEqual(7, fixture.Handler.Providers.Count,
                     "Every missing provider must be reported in one pass, without starting backend resource calls.");
             }
         }
