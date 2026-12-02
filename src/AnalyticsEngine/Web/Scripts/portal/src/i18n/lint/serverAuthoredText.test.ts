@@ -2699,8 +2699,9 @@ describe('Copilot Adoption server warning text', () => {
     const coworkQueries = sortedUnique([...service.matchAll(/CopilotAdoptionQueries\.(Cowork\w+)/g)].map((m) => m[1]));
 
     // A floor, so a broken pattern cannot pass by finding nothing. Five since the Cowork usage-report date
-    // and period probes went with the import of a Graph function that does not exist (#692).
-    expect(coworkQueries.length, 'Cowork queries not found in the service').toBeGreaterThanOrEqual(5);
+    // and period probes went with the import of a Graph function that does not exist (#692); four since the
+    // per-seat-holder Copilot Studio credits query went with the per-person credits Microsoft withdrew (#914).
+    expect(coworkQueries.length, 'Cowork queries not found in the service').toBeGreaterThanOrEqual(4);
     expect(
       coworkQueries.filter((query) => !isCoworkWarning({ key: 'couldNotLoad', values: { query, description: '', message: '' } })),
       'Add each Cowork query to COWORK_WARNING_QUERIES in serverText.ts, or its failure disappears from the Cowork tab.',

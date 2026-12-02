@@ -45,7 +45,7 @@ export const copilotInvestment = {
   'copilotInvestment.availability.auditDisabled':
     'The Copilot audit import is switched off. Evidence comes from Microsoft\u2019s usage report alone, which has no day-by-day detail for a person\u2019s drill-down.',
   'copilotInvestment.availability.studioDisabled':
-    'The Copilot Studio per-user credit import is switched off, so no billed Studio credits are shown.',
+    'The Copilot Studio credit import is switched off, so no billed Studio credits are shown.',
   'copilotInvestment.availability.creditsDisabled':
     'Copilot credit history (preview) is not being collected. Any readings shown were kept from before collection stopped.',
 
@@ -87,7 +87,7 @@ export const copilotInvestment = {
   'copilotInvestment.kpi.cost.label': 'Modelled cost a month',
   'copilotInvestment.kpi.cost.hint': '{seats} in licences + {studio} in Copilot Studio credits',
   'copilotInvestment.kpi.cost.hintSeatsOnly': '{holders} analysed licences at {price} a month',
-  'copilotInvestment.kpi.cost.what': 'What the analysed licensed users cost a month: their licences, plus their own billed Copilot Studio credits when a Studio price is set. The return is measured against exactly this.',
+  'copilotInvestment.kpi.cost.what': 'What the analysed licensed users cost a month: their licences. Their own Copilot Studio credits are no longer included, because those credits can no longer be attributed to anyone. The return is measured against exactly this.',
   'copilotInvestment.kpi.cost.how': 'Holders whose use was measured only in another period, or who were not analysed, are left out of both sides of the return; the licence run rate below still counts them.',
   'copilotInvestment.kpi.cost.formula': '(licence price \u00d7 licence-days \u00f7 30.44 + holders\u2019 billed Studio credits \u00d7 Studio price) \u00f7 months in period',
   'copilotInvestment.kpi.net.label': 'Net a month (base)',
@@ -144,9 +144,11 @@ export const copilotInvestment = {
   'copilotInvestment.kpi.studio.hint': '{prior} in the previous {days} days',
   'copilotInvestment.kpi.studio.hintNoPrior': 'Nothing billed in the previous {days} days',
   'copilotInvestment.kpi.studio.hintNotComparable': 'No comparison: the ledger does not reach back over the previous {days} days',
-  'copilotInvestment.kpi.studio.what': 'Credits Microsoft billed for Copilot Studio agents, per person and day, in the period.',
+  'copilotInvestment.kpi.studio.what': 'Credits Microsoft billed for Copilot Studio agents across the organisation in the period. Microsoft’s usage reports bill per agent, so this is never split by person, seat holder or group.',
+  'copilotInvestment.kpi.studio.notAttributable': 'Copilot Studio credits can no longer be attributed to people, so a view narrowed to some people has no figure. Clear the filter to see the organisation’s total.',
+  'copilotInvestment.kpi.studio.linesWithheld': 'Not shown: Microsoft’s usage reports give no number of people for a billed line, and lines with fewer than {count} people are only shown to people with the See PII permission.',
   'copilotInvestment.kpi.studio.how': 'A daily ledger, so the previous period of equal length is a like-for-like comparison - when the ledger covers all of it.',
-  'copilotInvestment.kpi.studio.source': 'Copilot Studio per-user credit import',
+  'copilotInvestment.kpi.studio.source': 'Copilot Studio credits import (Microsoft’s Copilot Credit usage reports)',
 
   // Executive summary - sections
   'copilotInvestment.exec.valueVsCost.title': 'Monthly value against monthly cost',
@@ -740,7 +742,7 @@ export const copilotInvestment = {
   'copilotInvestment.trust.creditsUnavailable': 'Copilot credits consumed could not be read just now: they are missing, not zero.',
   'copilotInvestment.trust.shortWindow': 'A {days}-day period: monthly figures are extrapolated from a short sample.',
   'copilotInvestment.trust.studioImportFailed': 'The latest Copilot Studio credit import reported an error.',
-  'copilotInvestment.trust.studioUnavailable': 'The Copilot Studio ledger could not be read, so the cost behind the return covers licences only and the return may be overstated.',
+  'copilotInvestment.trust.studioUnavailable': 'The Copilot Studio ledger could not be read, so its billed credits are missing, not zero. The return is unaffected: its cost is licences only.',
 
   'copilotInvestment.band.NeverUsed': 'Never used',
   'copilotInvestment.band.Dormant': 'Dormant',
@@ -875,7 +877,6 @@ export const copilotInvestment = {
   'copilotInvestment.workbook.col.valuePeriod': 'Modelled value, base (in period)',
   'copilotInvestment.workbook.col.roiBase': 'Return (base)',
   'copilotInvestment.workbook.col.credits': 'Consumed credits (latest reading)',
-  'copilotInvestment.workbook.col.studioPeriod': 'Studio credits (in period)',
   'copilotInvestment.workbook.sheet.executive': 'Executive summary',
   'copilotInvestment.workbook.sheet.value': 'Value and break-even',
   'copilotInvestment.workbook.sheet.path': 'Path and concentration',
@@ -1075,10 +1076,8 @@ export const copilotInvestment = {
   'copilotInvestment.workbook.path.metered.people': 'People in scope without a licence with any Copilot activity, consumed credits or billing',
   'copilotInvestment.workbook.path.metered.active': 'Of whom active in Copilot',
   'copilotInvestment.workbook.path.metered.days': 'Their active days',
-  'copilotInvestment.workbook.path.metered.studio': 'Billed Copilot Studio credits',
   'copilotInvestment.workbook.studio.valued': 'Valued at the Studio credit price',
   'copilotInvestment.workbook.path.metered.balances': 'Latest consumed-credit readings',
-  'copilotInvestment.workbook.path.metered.aboveSeat': 'People whose Studio billing already costs a licence a month',
   'copilotInvestment.workbook.path.metered.evidenced': 'People active on enough days to pay for a licence',
   'copilotInvestment.workbook.path.metered.recommended': 'Recommended for a licence by the adoption analysis',
   'copilotInvestment.workbook.path.col.week': 'Week starting (UTC)',
@@ -1139,10 +1138,8 @@ export const copilotInvestment = {
   'copilotInvestment.workbook.credits.col.remaining': 'Remaining',
   'copilotInvestment.workbook.credits.col.lastModified': 'Last modified',
   'copilotInvestment.workbook.credits.studio': 'Copilot Studio ledger',
-  'copilotInvestment.workbook.credits.studio.users': 'People with billed credits',
   'copilotInvestment.workbook.credits.studio.credits': 'Billed credits in the period',
   'copilotInvestment.workbook.credits.studio.prior': 'Billed credits, previous period of the same length',
-  'copilotInvestment.workbook.credits.studio.holders': 'Of which licensed users',
   'copilotInvestment.workbook.credits.studio.failed':
     'The Copilot Studio ledger could not be read for this workbook; its figures are missing, not zero.',
   'copilotInvestment.workbook.method.col.assumption': 'Assumption',
@@ -1214,8 +1211,6 @@ export const copilotInvestment = {
   'copilotInvestment.workbook.people.col.balance': 'Consumed credits (latest reading)',
   'copilotInvestment.workbook.people.col.balanceValue': 'Value of consumed credits',
   'copilotInvestment.workbook.people.col.balanceDate': 'Reading date',
-  'copilotInvestment.workbook.people.col.studioCredits': 'Studio credits',
-  'copilotInvestment.workbook.people.col.studioCost': 'Studio cost',
   'copilotInvestment.workbook.people.col.seatCost': 'Licence cost',
   'copilotInvestment.workbook.people.col.cost': 'Modelled cost',
   'copilotInvestment.workbook.people.col.hoursBase': 'Realised hours (base)',

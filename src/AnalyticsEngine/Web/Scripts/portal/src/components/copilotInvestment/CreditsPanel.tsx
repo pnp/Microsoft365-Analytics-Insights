@@ -274,11 +274,6 @@ export default function CreditsPanel({ summary, trend, trendLoading, trendError 
           <Figure label={t('copilotInvestment.metered.people')} value={formatNumber(metered.people)} />
           <Figure label={t('copilotInvestment.metered.active')} value={formatNumber(metered.activeUsers)} />
           <Figure
-            label={t('copilotInvestment.metered.studio')}
-            value={metered.studioWithheld ? '\u2014' : formatCredits(metered.studioCredits)}
-            note={metered.studioWithheld ? serviceWithheld : metered.studioWindowValue !== null ? formatMoney(metered.studioWindowValue, currency) : undefined}
-          />
-          <Figure
             label={t('copilotInvestment.metered.balances')}
             value={metered.creditsWithheld ? '\u2014' : formatCredits(metered.credits)}
             note={metered.creditsWithheld ? serviceWithheld : metered.creditBalanceValue !== null ? formatMoney(metered.creditBalanceValue, currency) : undefined}
@@ -287,9 +282,6 @@ export default function CreditsPanel({ summary, trend, trendLoading, trendError 
             <Figure label={t('copilotInvestment.metered.evidenced')} value={formatNumber(metered.evidencedCandidates)} />
           )}
           <Figure label={t('copilotInvestment.metered.recommended')} value={formatNumber(metered.recommendedCandidates)} />
-          {metered.studioAboveSeatPrice !== null && (
-            <Figure label={t('copilotInvestment.metered.studioAboveSeat')} value={formatNumber(metered.studioAboveSeatPrice)} />
-          )}
         </div>
       </Card>
 

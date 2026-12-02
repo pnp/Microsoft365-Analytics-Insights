@@ -137,23 +137,38 @@ namespace Tests.UnitTests
             Assert.IsTrue(with.Trust.Reasons.Any(r => r.Code == CopilotInvestmentTrustCodes.BalancesUnverified));
         }
 
+        /// <summary>
+        /// Copilot Studio credits come from the per-agent ledger, which has no person: the tenant's total is reported for an
+        /// unfiltered view, no seat holder's share of it is known, so the modelled cost is the seats alone, and a filtered view
+        /// is told the credits cannot be attributed to its people rather than given a zero.
+        /// </summary>
         [TestMethod]
-        public void HoldersOwnStudioCredits_AreInTheirCost_WhileOtherPeoplesAreAMeteredLens()
+        public void CopilotStudioCredits_AreTheTenantsTotal_AndNoLongerPartOfAnyonesCost()
         {
-            var people = new List<CopilotInvestmentPerson>
-            {
-                Holder(1, 10, studio: new StudioUserFact { UserId = 1, Credits = 1000 }),
-                new CopilotInvestmentPerson { UserId = 2, ActiveDays = 12, Studio = new StudioUserFact { UserId = 2, Credits = 3000 } },
-            };
-            var summary = CopilotInvestmentCalculator.Calculate(Input(people, Assumptions()));
+            var people = new List<CopilotInvestmentPerson> { Holder(1, 10), new CopilotInvestmentPerson { UserId = 2, ActiveDays = 12 } };
+            var input = Input(people, Assumptions());
+            input.Studio = new StudioFacts { HasData = true, TenantCredits = 4321.5, TenantShownCredits = 0, TenantWithheldLines = 3 };
+            var summary = CopilotInvestmentCalculator.Calculate(input);
             var months = 28 / CopilotInvestmentCalculator.AverageMonthDays;
-            Assert.AreEqual(Math.Round(Math.Round(30 * months, 2) + 1000 * 0.02, 2), summary.Investment.ModelledWindowCost);
-            Assert.AreEqual(4000, summary.Investment.Studio.Credits);
-            Assert.AreEqual(1000, summary.Investment.Studio.HolderCredits);
-            Assert.AreEqual(1, summary.Metered.People);
-            Assert.AreEqual(3000, summary.Metered.StudioCredits);
-            // The person without a seat adds no seat value, however active.
+            Assert.AreEqual(Math.Round(30 * months, 2), summary.Investment.ModelledWindowCost, "The seats alone.");
+            Assert.IsNull(summary.Investment.MonthlyStudioCost, "No holder's Copilot Studio cost is known: unknown, not zero.");
+            Assert.AreEqual(4321.5, summary.Investment.Studio.Credits);
+            Assert.IsNull(summary.Investment.Studio.HolderCredits);
+            Assert.IsNull(summary.Investment.Studio.Users);
+            Assert.IsFalse(summary.Investment.Studio.NotAttributableToPeople);
             Assert.AreEqual(Math.Round(10 * 15 / 60d * 0.5 * 60, 2), summary.Value.Scenarios.Single(s => s.Scenario == "base").Value);
+
+            // A reader without See PII: every line from the usage reports has no number of people, so the total is withheld.
+            var trimmed = summary.WithoutIndividualData();
+            Assert.IsTrue(trimmed.Investment.Studio.LinesWithheld);
+            Assert.IsTrue(trimmed.Investment.Studio.CreditsWithheld);
+            Assert.IsNull(trimmed.Investment.Studio.Credits);
+            Assert.IsFalse(JsonConvert.SerializeObject(trimmed).Contains("4321.5"));
+
+            input.Filtered = true;
+            var filtered = CopilotInvestmentCalculator.Calculate(input);
+            Assert.IsTrue(filtered.Investment.Studio.NotAttributableToPeople);
+            Assert.IsNull(filtered.Investment.Studio.Credits);
         }
 
         [TestMethod]
@@ -266,7 +281,7 @@ namespace Tests.UnitTests
             Assert.IsNull(combined.Label);
             Assert.AreEqual(0, combined.Holders + combined.ActiveHolders + combined.IdleHolders + combined.CreditConsumers + combined.UnlicensedActiveUsers);
             Assert.AreEqual(0, combined.Credits, "The one balance among the three people is not shown.");
-            Assert.AreEqual(0, combined.StudioCredits);
+            Assert.IsNull(combined.StudioCredits, "Copilot Studio credits name no person, so no group of people has any.");
             Assert.IsNull(combined.ActiveShare);
             Assert.IsNull(combined.ActiveDaysPerHolderMonthly);
             Assert.IsNull(combined.Cost);
@@ -430,89 +445,6 @@ namespace Tests.UnitTests
         private static string Json(double figure) => JsonConvert.ToString(figure);
 
         [TestMethod]
-        public void StudioChargesOfOneToFourSeatHolders_AreWithheldWithEverythingThatGivesThemBack_WhileFiveAreShown()
-        {
-            foreach (var billed in new[] { 1, 4, 5 })
-            {
-                // Twenty analysed holders; the first ones used Copilot Studio, each billed a distinctive 1234.5 credits.
-                var people = Enumerable.Range(1, 20)
-                    .Select(id => Holder(id, 10, studio: id <= billed ? new StudioUserFact { UserId = id, Credits = 1234.5 } : null)).ToList();
-                var summary = CopilotInvestmentCalculator.Calculate(Input(people, Assumptions()));
-                var total = 1234.5 * billed;
-                var cached = new
-                {
-                    summary.Investment.ModelledMonthlyCost,
-                    summary.Investment.ModelledWindowCost,
-                    summary.Investment.MonthlyStudioCost,
-                    Net = summary.Value.Scenarios.Single(s => s.Scenario == CopilotInvestmentScenarios.Base).Net,
-                };
-                Assert.AreEqual(total, summary.Investment.Studio.Credits.Value, 1e-9, "The control: a reader with See PII is given the total.");
-                Assert.IsTrue(cached.MonthlyStudioCost > 0);
-
-                var trimmed = summary.WithoutIndividualData();
-                var spend = trimmed.Investment;
-                var baseCase = trimmed.Value.Scenarios.Single(s => s.Scenario == CopilotInvestmentScenarios.Base);
-                var band = trimmed.Cohorts.Single(c => c.Holders > 0);
-                var json = JsonConvert.SerializeObject(trimmed);
-                if (billed < 5)
-                {
-                    Assert.IsTrue(spend.Studio.CreditsWithheld && spend.Studio.HolderCreditsWithheld, billed + " people billed");
-                    Assert.IsNull(spend.Studio.Credits);
-                    Assert.IsNull(spend.Studio.HolderCredits);
-                    Assert.IsNull(spend.Studio.WindowValue);
-                    Assert.IsNull(spend.Studio.HolderWindowValue);
-                    Assert.AreEqual(billed, spend.Studio.Users, "How many is a count, not anyone's charges.");
-
-                    // The seats beside the Studio part are the holders times the seat price, so the cost goes with it, and so does
-                    // everything computed from the cost: with the value beside them, each would give it back.
-                    Assert.IsTrue(spend.StudioCostWithheld);
-                    Assert.IsNull(spend.MonthlyStudioCost);
-                    Assert.IsNull(spend.ModelledMonthlyCost);
-                    Assert.IsNull(spend.ModelledWindowCost);
-                    Assert.AreEqual(summary.Investment.MonthlySeatCost, spend.MonthlySeatCost, "Seats are nobody's own charges.");
-                    Assert.IsTrue(trimmed.Value.Scenarios.All(s => s.RoiMultiple == null && s.Net == null));
-                    Assert.AreEqual(summary.Value.Scenarios.Single(s => s.Scenario == CopilotInvestmentScenarios.Base).Value, baseCase.Value, "The value is nobody's charges.");
-                    Assert.IsNull(trimmed.BreakEven.MinutesPerActiveDay);
-                    Assert.IsNull(trimmed.BreakEven.MarginOfSafety);
-                    Assert.IsTrue(trimmed.Sensitivity.Grid.All(g => g.RoiMultiple == null));
-                    Assert.IsNull(trimmed.Sensitivity.RoiBaseHourlyMinus20);
-                    Assert.IsNull(trimmed.Path.MonthlyCost);
-                    Assert.IsNull(trimmed.Path.MonthlyGap);
-                    Assert.IsNull(trimmed.Path.MinutesNeeded);
-                    Assert.IsTrue(band.StudioWithheld && band.CostWithheld && !band.Withheld);
-                    Assert.IsNull(band.StudioCredits);
-                    Assert.IsNull(band.Cost);
-                    Assert.IsNull(band.RoiBase);
-                    Assert.IsNotNull(band.ValueBase, "The band's activity is twenty people's.");
-                    Assert.IsTrue(trimmed.Organisation.Groups.Single().Withheld, "The one group's cost would be the seats and those people's charges.");
-                    Assert.IsFalse(trimmed.Findings.Any(f => f.Code == CopilotInvestmentFindingCodes.ValueRange || f.Code == CopilotInvestmentFindingCodes.BreakEven
-                        || f.Code == CopilotInvestmentFindingCodes.StudioTrend));
-                    foreach (var figure in new[] { total, Math.Round(total * 0.02, 2), cached.ModelledMonthlyCost.Value, cached.ModelledWindowCost.Value, cached.MonthlyStudioCost.Value, cached.Net.Value })
-                        Assert.IsFalse(json.Contains(Json(figure)), billed + " people billed: " + Json(figure) + " left the server.");
-                }
-                else
-                {
-                    Assert.IsFalse(spend.Studio.CreditsWithheld || spend.Studio.HolderCreditsWithheld || spend.StudioCostWithheld || band.StudioWithheld || band.CostWithheld);
-                    Assert.AreEqual(total, spend.Studio.Credits.Value, 1e-9);
-                    Assert.AreEqual(cached.MonthlyStudioCost, spend.MonthlyStudioCost);
-                    Assert.AreEqual(cached.ModelledMonthlyCost, spend.ModelledMonthlyCost);
-                    Assert.AreEqual(cached.Net, baseCase.Net);
-                    Assert.IsNotNull(baseCase.RoiMultiple);
-                    Assert.IsTrue(trimmed.Findings.Any(f => f.Code == CopilotInvestmentFindingCodes.StudioTrend));
-                    Assert.IsFalse(trimmed.Organisation.Groups.Single().Withheld);
-                }
-
-                // The cached summary is the one a reader with See PII is given: never edited.
-                Assert.AreEqual(total, summary.Investment.Studio.Credits.Value, 1e-9);
-                Assert.AreEqual(cached.ModelledMonthlyCost, summary.Investment.ModelledMonthlyCost);
-                Assert.AreEqual(cached.Net, summary.Value.Scenarios.Single(s => s.Scenario == CopilotInvestmentScenarios.Base).Net);
-                Assert.AreEqual(total, summary.Cohorts.Single(c => c.Holders > 0).StudioCredits.Value, 1e-9);
-                Assert.IsFalse(summary.Organisation.Groups.Single().Withheld);
-                Assert.IsFalse(summary.Investment.StudioCostWithheld);
-            }
-        }
-
-        [TestMethod]
         public void BalancesOfOneToFourPeople_AreWithheldFromAReaderWithoutSeePii_WhileFiveAreShown()
         {
             foreach (var holding in new[] { 1, 4, 5 })
@@ -567,38 +499,32 @@ namespace Tests.UnitTests
                     UserId = id,
                     Department = "Sales",
                     ActiveDays = 7,
-                    Studio = new StudioUserFact { UserId = id, Credits = 1357.25 },
                     Credit = Balance(id, 975.5),
                 }));
                 var summary = CopilotInvestmentCalculator.Calculate(Input(people, Assumptions()));
-                Assert.AreEqual(1357.25 * metered, summary.Metered.StudioCredits.Value, 1e-9, "The control: a reader with See PII is given them.");
+                Assert.AreEqual(975.5 * metered, summary.Metered.Credits.Value, 1e-9, "The control: a reader with See PII is given them.");
 
                 var trimmed = summary.WithoutIndividualData();
                 var json = JsonConvert.SerializeObject(trimmed);
                 if (metered < 5)
                 {
-                    Assert.IsTrue(trimmed.Metered.StudioWithheld && trimmed.Metered.CreditsWithheld && trimmed.Metered.ActiveDaysWithheld);
-                    Assert.IsNull(trimmed.Metered.StudioCredits);
-                    Assert.IsNull(trimmed.Metered.StudioWindowValue);
+                    Assert.IsTrue(trimmed.Metered.CreditsWithheld && trimmed.Metered.ActiveDaysWithheld);
                     Assert.IsNull(trimmed.Metered.Credits);
                     Assert.IsNull(trimmed.Metered.CreditBalanceValue);
                     Assert.IsNull(trimmed.Metered.ActiveDays);
                     Assert.IsTrue(trimmed.Evidence.UnlicensedActiveDaysWithheld);
                     Assert.IsNull(trimmed.Evidence.UnlicensedActiveDays);
                     Assert.AreEqual(metered, trimmed.Metered.People);
-                    Assert.AreEqual(metered, trimmed.Metered.StudioUsers);
-                    // They are everyone billed and everyone with a balance, so the totals are theirs too.
-                    Assert.IsNull(trimmed.Investment.Studio.Credits);
+                    // They are everyone with a balance, so the totals are theirs too.
                     Assert.IsNull(trimmed.Investment.Credits.Credits);
                     Assert.IsNull(trimmed.Investment.Credits.NonHolderCredits);
                     Assert.IsFalse(trimmed.Investment.StudioCostWithheld, "None of them is in the cost.");
-                    foreach (var figure in new[] { 1357.25 * metered, 975.5 * metered, Math.Round(1357.25 * metered * 0.02, 2), Math.Round(975.5 * metered * 0.01, 2) })
+                    foreach (var figure in new[] { 975.5 * metered, Math.Round(975.5 * metered * 0.01, 2) })
                         Assert.IsFalse(json.Contains(Json(figure)), metered + " people without a seat: " + Json(figure) + " left the server.");
                 }
                 else
                 {
-                    Assert.IsFalse(trimmed.Metered.StudioWithheld || trimmed.Metered.CreditsWithheld || trimmed.Metered.ActiveDaysWithheld);
-                    Assert.AreEqual(1357.25 * metered, trimmed.Metered.StudioCredits.Value, 1e-9);
+                    Assert.IsFalse(trimmed.Metered.CreditsWithheld || trimmed.Metered.ActiveDaysWithheld);
                     Assert.AreEqual(975.5 * metered, trimmed.Metered.Credits.Value, 1e-9);
                     Assert.AreEqual(7L * metered, trimmed.Metered.ActiveDays);
                     Assert.AreEqual(7L * metered, trimmed.Evidence.UnlicensedActiveDays);
@@ -611,33 +537,22 @@ namespace Tests.UnitTests
         [TestMethod]
         public void ATotalLessThePartsShownBesideIt_NeverGivesBackAWithheldPart()
         {
-            // Ten analysed holders, each billed 100 Studio credits and holding a balance of 50; two people without a seat, each
-            // billed 777.75 and holding 333.25. The two are too few to be shown on their own.
-            var people = Enumerable.Range(1, 10)
-                .Select(id => Holder(id, 10, credit: Balance(id, 50), studio: new StudioUserFact { UserId = id, Credits = 100 })).ToList();
+            // Ten analysed holders, each holding a balance of 50; two people without a seat, each holding 333.25. The two are
+            // too few to be shown on their own. (Copilot Studio credits no longer have people to be parts of.)
+            var people = Enumerable.Range(1, 10).Select(id => Holder(id, 10, credit: Balance(id, 50))).ToList();
             people.AddRange(Enumerable.Range(101, 2).Select(id => new CopilotInvestmentPerson
             {
                 UserId = id,
                 Department = "Sales",
                 ActiveDays = 3,
-                Studio = new StudioUserFact { UserId = id, Credits = 777.75 },
                 Credit = Balance(id, 333.25),
             }));
             var summary = CopilotInvestmentCalculator.Calculate(Input(people, Assumptions()));
             var trimmed = summary.WithoutIndividualData();
             var json = JsonConvert.SerializeObject(trimmed);
-            Assert.IsNull(trimmed.Metered.StudioCredits);
             Assert.IsNull(trimmed.Metered.Credits);
-
-            // Studio: the total less the holders' part would be the two people's. The holders' part is in the cost the return
-            // is measured against, so the total is withheld instead, and the return is kept.
-            Assert.IsTrue(trimmed.Investment.Studio.CreditsWithheld);
-            Assert.IsNull(trimmed.Investment.Studio.Credits);
-            Assert.AreEqual(1000, trimmed.Investment.Studio.HolderCredits.Value, 1e-9);
-            Assert.IsFalse(trimmed.Investment.StudioCostWithheld);
-            Assert.AreEqual(summary.Investment.ModelledMonthlyCost, trimmed.Investment.ModelledMonthlyCost);
+            Assert.AreEqual(summary.Investment.ModelledMonthlyCost, trimmed.Investment.ModelledMonthlyCost, "No Copilot Studio part is in the cost any more.");
             Assert.IsNotNull(trimmed.Value.Scenarios.Single(s => s.Scenario == CopilotInvestmentScenarios.Base).RoiMultiple);
-            Assert.IsTrue(trimmed.Organisation.Groups.Single().Withheld, "The groups add up to the withheld total.");
 
             // Balances: the total stays, so the holders' part goes with the two people's, and the bands that add up to it.
             Assert.AreEqual(500 + 666.5, trimmed.Investment.Credits.Credits.Value, 1e-9);
@@ -647,10 +562,8 @@ namespace Tests.UnitTests
             Assert.IsNull(trimmed.Sensitivity.RoiBaseIfBalancesMonthly);
 
             // (The holders' own 500 is null above: as a number it is also a cell of the sensitivity grid, so it is not searched for.)
-            foreach (var figure in new[] { 1555.5, 1000 + 1555.5, 666.5, Math.Round(1555.5 * 0.02, 2) })
-                Assert.IsFalse(json.Contains(Json(figure)), Json(figure) + " left the server.");
-            Assert.AreEqual(1000 + 1555.5, summary.Investment.Studio.Credits.Value, 1e-9, "The cached summary is never edited.");
-            Assert.AreEqual(500, summary.Investment.Credits.HolderCredits.Value, 1e-9);
+            Assert.IsFalse(json.Contains(Json(666.5)), Json(666.5) + " left the server.");
+            Assert.AreEqual(500, summary.Investment.Credits.HolderCredits.Value, 1e-9, "The cached summary is never edited.");
         }
 
         [TestMethod]
@@ -696,20 +609,23 @@ namespace Tests.UnitTests
         [TestMethod]
         public void TheWorkbookWithoutSeePii_SaysWhyWhereThePageWithholds_AndCarriesNoWithheldFigure()
         {
-            var people = Enumerable.Range(1, 20)
-                .Select(id => Holder(id, 10, studio: id == 1 ? new StudioUserFact { UserId = id, Credits = 4321.75 } : null)).ToList();
-            var summary = CopilotInvestmentCalculator.Calculate(Input(people, Assumptions()));
+            // The tenant's Copilot Studio credits, every line from the usage reports with no number of people: the privacy floor
+            // of the Agent costs page withholds them from a reader without See PII, in the workbook as on the page.
+            var people = Enumerable.Range(1, 20).Select(id => Holder(id, 10)).ToList();
+            var input = Input(people, Assumptions());
+            input.Studio = new StudioFacts { HasData = true, TenantCredits = 4321.75, TenantShownCredits = 0, TenantWithheldLines = 4 };
+            var summary = CopilotInvestmentCalculator.Calculate(input);
             var withheld = "Not shown: it could single out fewer than 5 people";
 
             var full = WorkbookParts(CopilotInvestmentWorkbook.Build(summary, includeIndividualData: true, buildLabel: "test"));
             var aggregates = WorkbookParts(CopilotInvestmentWorkbook.Build(summary.WithoutIndividualData(), includeIndividualData: false, buildLabel: "test"));
 
-            StringAssert.Contains(full["Executive summary"], ">4321.75<", "The control: a reader with See PII is given the figure.");
+            Assert.IsTrue(full.Values.Any(xml => xml.Contains(">4321.75<")), "The control: a reader with See PII is given the figure.");
             Assert.IsFalse(full.Values.Any(xml => xml.Contains(withheld)));
-            foreach (var sheet in new[] { "Executive summary", "Value and break-even", "Path and concentration", "Adoption cohorts", "Credits and sources" })
-                StringAssert.Contains(aggregates[sheet], withheld, sheet);
-            foreach (var figure in new[] { 4321.75, Math.Round(4321.75 * 0.02, 2), summary.Investment.ModelledMonthlyCost.Value, summary.Investment.MonthlyStudioCost.Value })
+            StringAssert.Contains(aggregates["Credits and sources"], withheld);
+            foreach (var figure in new[] { 4321.75, Math.Round(4321.75 * 0.02, 2) })
                 Assert.IsFalse(aggregates.Values.Any(xml => xml.Contains(">" + figure.ToString(CultureInfo.InvariantCulture) + "<")), figure + " was written.");
+            Assert.IsNull(summary.Investment.MonthlyStudioCost, "No seat holder's Copilot Studio cost is known any more.");
         }
 
         [TestMethod]
@@ -976,17 +892,17 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void AStudioLedgerThatCouldNotBeRead_LowersConfidence_RatherThanReadingAsZeroCost()
+        public void AStudioLedgerThatCouldNotBeRead_IsSaid_ButNoLongerLowersTheReturn_WhoseCostIsLicencesOnly()
         {
             var input = Input(new List<CopilotInvestmentPerson> { Holder(1, 10) }, Assumptions());
             input.Studio = new StudioFacts { FailureCode = "studioUnavailable" };
             var summary = CopilotInvestmentCalculator.Calculate(input);
 
             var reason = summary.Trust.Reasons.Single(r => r.Code == CopilotInvestmentTrustCodes.StudioUnavailable);
-            Assert.AreEqual("low", reason.Impact, "With a Studio price set, the cost behind the return is missing a part.");
+            Assert.AreEqual("medium", reason.Impact, "Even with a Studio price set, the cost behind the return is licences only: nothing of it is missing.");
             Assert.AreEqual(CopilotInvestmentTrustAreas.Cost, reason.Area);
-            Assert.AreEqual("low", summary.Trust.Areas.Single(a => a.Area == CopilotInvestmentTrustAreas.Cost).Level);
-            Assert.AreEqual("low", summary.Trust.Level);
+            Assert.AreEqual("medium", summary.Trust.Areas.Single(a => a.Area == CopilotInvestmentTrustAreas.Cost).Level);
+            Assert.AreEqual("medium", summary.Trust.Level);
 
             input.Credits = new CreditFacts { FailureCode = "creditsUnavailable" };
             input.Studio = new StudioFacts();
@@ -1082,8 +998,8 @@ namespace Tests.UnitTests
         [TestMethod]
         public void StudioTrend_IsOnlyComparedLikeForLike_AndTheWeeklyTrendOnlyForTheWholeTenant()
         {
-            var input = Input(new List<CopilotInvestmentPerson> { Holder(1, 10, studio: new StudioUserFact { UserId = 1, Credits = 500, PriorCredits = 50 }) }, Assumptions());
-            input.Studio = new StudioFacts { HasData = true, PriorComplete = false };
+            var input = Input(new List<CopilotInvestmentPerson> { Holder(1, 10) }, Assumptions());
+            input.Studio = new StudioFacts { HasData = true, PriorComplete = false, TenantCredits = 500, TenantPriorCredits = 50 };
             var partial = CopilotInvestmentCalculator.Calculate(input);
             Assert.IsNull(partial.Investment.Studio.PriorCredits, "A ledger that starts inside the previous period would read as growth.");
             Assert.IsNull(partial.Findings.Single(f => f.Code == CopilotInvestmentFindingCodes.StudioTrend).Values["prior"]);

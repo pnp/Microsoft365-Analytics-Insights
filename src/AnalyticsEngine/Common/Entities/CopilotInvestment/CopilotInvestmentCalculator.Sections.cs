@@ -46,7 +46,8 @@ namespace Common.Entities.CopilotInvestment
                     ShareOfHolders = holders.Count > 0 ? Math.Round(members.Count / (double)holders.Count, 4) : (double?)null,
                     ShareOfActiveDays = totalDays > 0 ? Math.Round(days / (double)totalDays, 4) : (double?)null,
                     Credits = Math.Round(members.Sum(h => h.Credit?.Credits ?? 0), 6),
-                    StudioCredits = Math.Round(members.Sum(h => h.Studio?.Credits ?? 0), 6),
+                    // Copilot Studio credits name no person any more, so no band of people has any.
+                    StudioCredits = null,
                     Populations = new[]
                     {
                         members.Count,
@@ -147,7 +148,8 @@ namespace Common.Entities.CopilotInvestment
                 ActiveDaysPerHolderMonthly = holders.Count > 0 ? Math.Round(holders.Sum(h => h.ActiveDays) / (double)holders.Count / context.Months, 2) : (double?)null,
                 Credits = Math.Round(people.Sum(p => p.Credit?.Credits ?? 0), 6),
                 CreditConsumers = creditConsumers,
-                StudioCredits = Math.Round(people.Sum(p => p.Studio?.Credits ?? 0), 6),
+                // Copilot Studio credits name no person any more, so no group of people has any.
+                StudioCredits = null,
                 UnlicensedActiveUsers = unlicensedActiveUsers,
             };
             if (context.SeatPrice.HasValue) row.Cost = Money(holders.Sum(h => context.Cost(h) ?? 0));
@@ -205,16 +207,14 @@ namespace Common.Entities.CopilotInvestment
                 People = people.Count,
                 ActiveUsers = people.Count(p => p.ActiveDays > 0),
                 ActiveDays = people.Sum(p => (long)p.ActiveDays),
-                StudioUsers = people.Count(p => (p.Studio?.Credits ?? 0) > 0),
-                StudioCredits = Math.Round(people.Sum(p => p.Studio?.Credits ?? 0), 6),
+                // Copilot Studio credits name no person any more: these people's Studio figures are unknown, not zero.
+                StudioUsers = null,
+                StudioCredits = null,
                 CreditUsers = people.Count(p => (p.Credit?.Credits ?? 0) > 0),
                 Credits = Math.Round(people.Sum(p => p.Credit?.Credits ?? 0), 6),
                 RecommendedCandidates = input.RecommendedCandidates,
             };
-            if (context.StudioPrice.HasValue) metered.StudioWindowValue = Money(metered.StudioCredits * context.StudioPrice.Value);
             if (context.CreditPrice.HasValue) metered.CreditBalanceValue = Money(metered.Credits * context.CreditPrice.Value);
-            if (context.SeatPrice.HasValue && context.StudioPrice.HasValue)
-                metered.StudioAboveSeatPrice = people.Count(context.IsMeteredAboveSeat);
             if (context.SeatPrice.HasValue && context.CreditPrice.HasValue)
                 metered.BalanceAboveSeatPriceIfMonthly = people.Count(p => (p.Credit?.Credits ?? 0) * context.CreditPrice.Value >= context.SeatPrice.Value);
             if (context.BreakEvenDaysPerMonth.HasValue)
@@ -622,8 +622,9 @@ namespace Common.Entities.CopilotInvestment
                 Add(costArea, CopilotInvestmentTrustCodes.SeatsCurrentAssignments, "medium");
             var studio = summary.Sources.Studio;
             if (studio.FailureCode != null)
-                // With a Studio price set, the return's cost is missing a part, so the return may be overstated.
-                Add(costArea, CopilotInvestmentTrustCodes.StudioUnavailable, context.StudioPrice.HasValue ? "low" : "medium");
+                // The return's cost is licences only now that Copilot Studio credits name no person, so an unreadable ledger
+                // leaves its own figures missing, not a part of that cost.
+                Add(costArea, CopilotInvestmentTrustCodes.StudioUnavailable, "medium");
             else if (studio.LastImportFailed) Add(costArea, CopilotInvestmentTrustCodes.StudioImportFailed, "medium");
 
             var assumptions = summary.Assumptions;

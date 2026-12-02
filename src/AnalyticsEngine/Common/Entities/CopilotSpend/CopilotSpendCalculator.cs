@@ -73,13 +73,11 @@ namespace Common.Entities.CopilotSpend
                 .Select(g => g.OrderByDescending(u => u.ObservationDate).ThenBy(u => u.ObjectId).First())
                 .ToDictionary(u => u.UserId.Value);
             var unresolved = input.Filtered ? new List<CreditUserFact>() : credits.Users.Where(u => !u.UserId.HasValue).ToList();
-            var studioByUser = studio.Users.Where(u => u.UserId.HasValue && inScope(u.UserId.Value) && u.Credits > 0)
-                .GroupBy(u => u.UserId.Value)
-                .ToDictionary(g => g.Key, g => g.First());
-            var unmatchedStudio = input.Filtered || !studioAvailable ? (double?)null : Math.Round(studio.Users.Where(u => !u.UserId.HasValue).Sum(u => u.Credits), 6);
 
+            // Copilot Studio credits come from the per-agent ledger, which has no person: they are never on a person's row,
+            // in a group or in a distribution, so a person is listed for their consumed-credit reading only.
             var people = new List<CopilotSpendPersonRow>();
-            foreach (var userId in studioByUser.Keys.Union(balances.Where(b => Consumed(b.Value)).Select(b => b.Key)))
+            foreach (var userId in balances.Where(b => Consumed(b.Value)).Select(b => b.Key))
             {
                 var entry = input.Directory?.Invoke(userId);
                 var row = new CopilotSpendPersonRow
@@ -91,15 +89,9 @@ namespace Common.Entities.CopilotSpend
                     Company = entry?.Company,
                     Country = entry?.Country,
                     Manager = entry?.Manager,
-                    // A readable ledger with no charges for this person is a real zero; an unreadable or absent one is unknown.
-                    StudioCredits = studioAvailable ? 0 : (double?)null,
-                    StudioDays = studioAvailable ? 0 : (int?)null,
+                    StudioCredits = null,
+                    StudioDays = null,
                 };
-                if (studioByUser.TryGetValue(userId, out var used))
-                {
-                    row.StudioCredits = Math.Round(used.Credits, 6);
-                    row.StudioDays = used.ActiveDays;
-                }
                 if (balances.TryGetValue(userId, out var balance))
                 {
                     row.BalanceCredits = balance.Credits.HasValue ? Math.Round(balance.Credits.Value, 6) : (double?)null;
@@ -124,10 +116,9 @@ namespace Common.Entities.CopilotSpend
                 People = CopilotSpendPeople.Sort(people, null, true).ToList(),
                 PeopleCount = people.Count,
             };
-            summary.Studio = Studio(input, studio, studioAvailable, studioByUser.Values.ToList(), unmatchedStudio);
+            summary.Studio = Studio(input, studio, studioAvailable);
             summary.Balances = Balances(input, credits, balancesAvailable, balances.Values.ToList(), unresolved);
-            summary.Organisation = Organisation(input, people, studioAvailable, balancesAvailable);
-            if (studioAvailable) summary.Studio.Distribution = Distribution(people, p => p.StudioCredits, null);
+            summary.Organisation = Organisation(input, people, studioAvailable: false, balancesAvailable);
             if (balancesAvailable)
             {
                 // A plain zero: a reading of nothing consumed, with no amount the source could not state.
@@ -272,7 +263,12 @@ namespace Common.Entities.CopilotSpend
         internal static bool Consumed(CreditUserFact balance) =>
             (balance.Credits ?? 0) > 0 || balance.UnknownConsumptionRows > 0 || balance.OtherUnitRows > 0 || balance.LimitExhaustedRows > 0;
 
-        private static CopilotSpendStudio Studio(CopilotSpendInput input, StudioFacts studio, bool available, List<StudioUserFact> used, double? unmatched)
+        /// <summary>
+        /// The Copilot Studio section, from the per-agent ledger: tenant-wide, by day, environment and agent, with no people.
+        /// A filtered view is not given figures it cannot have - Microsoft's usage reports have no person, so the ledger cannot
+        /// be narrowed to the people in a view - and is told so (<see cref="CopilotSpendStudio.NotAttributableToPeople"/>).
+        /// </summary>
+        private static CopilotSpendStudio Studio(CopilotSpendInput input, StudioFacts studio, bool available)
         {
             var section = new CopilotSpendStudio
             {
@@ -285,13 +281,20 @@ namespace Common.Entities.CopilotSpend
                 LatestDate = studio.LatestDate,
                 CoversWindow = studio.EarliestDate.HasValue && studio.EarliestDate.Value.Date <= input.FromUtc.Date,
                 Available = available,
-                People = available ? used.Count : (int?)null,
-                UnmatchedCredits = unmatched,
-                Credits = available ? Math.Round(used.Sum(u => u.Credits) + (unmatched ?? 0), 6) : (double?)null,
+                People = null,
+                UnmatchedCredits = null,
+                Credits = null,
+                Agents = null,
+                AgentLedgerCredits = null,
             };
             if (!available) return section;
 
             var breakdown = input.StudioBreakdown;
+            if (input.Filtered || breakdown?.NotAttributable == true)
+            {
+                section.NotAttributableToPeople = true;
+                return section;
+            }
             if (breakdown == null || breakdown.FailureCode != null)
             {
                 section.BreakdownFailureCode = breakdown?.FailureCode ?? CopilotSpendErrorCodes.StudioBreakdownUnavailable;
@@ -299,17 +302,9 @@ namespace Common.Entities.CopilotSpend
             }
             section.Days = CalendarDays(input, studio, breakdown.Days);
             section.Environments = breakdown.Environments.OrderByDescending(e => e.Credits).ThenBy(e => e.EnvironmentId, StringComparer.Ordinal).ToList();
-            if (input.Filtered || breakdown.Agents == null)
-            {
-                // Recorded per agent, not per person: a filtered view cannot be shown its share of it.
-                section.Agents = null;
-                section.AgentLedgerCredits = null;
-            }
-            else
-            {
-                section.Agents = breakdown.Agents.OrderByDescending(a => a.Credits).ThenBy(a => a.AgentId, StringComparer.Ordinal).ToList();
-                section.AgentLedgerCredits = Math.Round(section.Agents.Sum(a => a.Credits), 6);
-            }
+            section.Agents = (breakdown.Agents ?? new List<CopilotSpendAgent>()).OrderByDescending(a => a.Credits).ThenBy(a => a.AgentId, StringComparer.Ordinal).ToList();
+            section.Credits = Math.Round(breakdown.Days.Sum(d => d.Credits ?? 0), 6);
+            section.AgentLedgerCredits = Math.Round(section.Agents.Sum(a => a.Credits), 6);
             return section;
         }
 
@@ -331,7 +326,15 @@ namespace Common.Entities.CopilotSpend
             {
                 if (recorded.TryGetValue(day, out var row))
                 {
-                    days.Add(new CopilotSpendDay { Date = day, Status = CopilotSpendDayStatus.Recorded, Credits = row.Credits, People = row.People });
+                    days.Add(new CopilotSpendDay
+                    {
+                        Date = day,
+                        Status = CopilotSpendDayStatus.Recorded,
+                        Credits = row.Credits,
+                        People = row.People,
+                        ShownCredits = row.ShownCredits,
+                        WithheldLines = row.WithheldLines,
+                    });
                     continue;
                 }
                 var stored = earliest.HasValue && latest.HasValue && day >= earliest.Value.Date && day <= latest.Value.Date;
@@ -511,9 +514,12 @@ namespace Common.Entities.CopilotSpend
         public List<CopilotSpendDay> Days { get; set; } = new List<CopilotSpendDay>();
         public List<CopilotSpendEnvironment> Environments { get; set; } = new List<CopilotSpendEnvironment>();
 
-        /// <summary>The tenant agent ledger by agent; null when not read, as for a filtered view.</summary>
+        /// <summary>The per-agent ledger by agent; null when not read, as for a filtered view.</summary>
         public List<CopilotSpendAgent> Agents { get; set; }
         public string FailureCode { get; set; }
+
+        /// <summary>True for a view narrowed to some people: the per-agent ledger has no person, so nothing was read for it.</summary>
+        public bool NotAttributable { get; set; }
     }
 
     /// <summary>Searching and ordering the people list, over every person in view, before it is paged.</summary>

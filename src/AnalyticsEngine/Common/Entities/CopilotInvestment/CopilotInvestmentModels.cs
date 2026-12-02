@@ -540,12 +540,38 @@ namespace Common.Entities.CopilotInvestment
 
     public sealed class CopilotInvestmentStudioSpend
     {
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people.</summary>
         [JsonProperty("users")]
-        public int Users { get; set; }
+        public int? Users { get; set; }
 
-        /// <summary>Billed credits of everyone in view; null when <see cref="CreditsWithheld"/>.</summary>
+        /// <summary>
+        /// The tenant's billed credits from the per-agent ledger, in an unfiltered view; null in a filtered one
+        /// (<see cref="NotAttributableToPeople"/>), when the ledger holds nothing, or when <see cref="CreditsWithheld"/>.
+        /// </summary>
         [JsonProperty("credits")]
         public double? Credits { get; set; }
+
+        /// <summary>
+        /// True in a view narrowed to some people: Microsoft's usage reports have no person, so the tenant's Copilot Studio
+        /// credits cannot be narrowed to them and no Studio figure is given rather than a zero.
+        /// </summary>
+        [JsonProperty("notAttributableToPeople")]
+        public bool NotAttributableToPeople { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, <see cref="Credits"/> leaves out ledger lines whose number of people is
+        /// unknown or below the minimum - the floor of the Agent costs page. Lines from the usage reports have no number of people.
+        /// </summary>
+        [JsonProperty("linesWithheld")]
+        public bool LinesWithheld { get; set; }
+
+        /// <summary>Of <see cref="Credits"/>, the lines a reader without See PII may be given. Never serialised.</summary>
+        [JsonIgnore]
+        internal double? ShownCredits { get; set; }
+
+        /// <summary>Ledger lines in the window withheld from a reader without See PII. Never serialised.</summary>
+        [JsonIgnore]
+        internal int WithheldLines { get; set; }
 
         /// <summary>
         /// True when, for a reader without See PII, <see cref="Credits"/> and <see cref="WindowValue"/> are null: one to four
@@ -1059,7 +1085,7 @@ namespace Common.Entities.CopilotInvestment
         [JsonProperty("credits")]
         public double? Credits { get; set; }
 
-        /// <summary>Null when <see cref="StudioWithheld"/>.</summary>
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioCredits")]
         public double? StudioCredits { get; set; }
 
@@ -1273,8 +1299,9 @@ namespace Common.Entities.CopilotInvestment
         [JsonProperty("creditConsumers")]
         public int CreditConsumers { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioCredits")]
-        public double StudioCredits { get; set; }
+        public double? StudioCredits { get; set; }
 
         [JsonProperty("unlicensedActiveUsers")]
         public int UnlicensedActiveUsers { get; set; }
@@ -1405,13 +1432,15 @@ namespace Common.Entities.CopilotInvestment
         [JsonProperty("activeDaysWithheld")]
         public bool ActiveDaysWithheld { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioUsers")]
-        public int StudioUsers { get; set; }
+        public int? StudioUsers { get; set; }
 
-        /// <summary>Null when <see cref="StudioWithheld"/>.</summary>
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioCredits")]
         public double? StudioCredits { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioWindowValue")]
         public double? StudioWindowValue { get; set; }
 
@@ -1436,7 +1465,7 @@ namespace Common.Entities.CopilotInvestment
         [JsonProperty("creditsWithheld")]
         public bool CreditsWithheld { get; set; }
 
-        /// <summary>People whose billed Studio credits per month already cost at least a seat.</summary>
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioAboveSeatPrice")]
         public int? StudioAboveSeatPrice { get; set; }
 
@@ -1945,9 +1974,11 @@ namespace Common.Entities.CopilotInvestment
         [JsonProperty("creditObservationDate")]
         public DateTime? CreditObservationDate { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioCredits")]
-        public double StudioCredits { get; set; }
+        public double? StudioCredits { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioCost")]
         public double? StudioCost { get; set; }
 

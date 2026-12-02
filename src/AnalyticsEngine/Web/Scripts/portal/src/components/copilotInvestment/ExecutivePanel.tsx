@@ -298,14 +298,18 @@ function spendSources(summary: CopilotInvestmentSummary, t: TFunction): KpiDefin
   }
 
   const studio = summary.investment.studio;
-  if (summary.sources.studio.hasData || (studio.credits ?? 0) > 0 || studio.creditsWithheld) {
+  if (summary.sources.studio.hasData || (studio.credits ?? 0) > 0 || studio.creditsWithheld || studio.notAttributableToPeople) {
     const days = formatNumber(summary.windowDays);
     items.push({
       key: 'studio',
       label: t('copilotInvestment.kpi.studio.label'),
-      value: studio.creditsWithheld ? '\u2014' : formatCredits(studio.credits),
-      hint: studio.creditsWithheld
-        ? withheld
+      value: studio.creditsWithheld || studio.notAttributableToPeople ? '\u2014' : formatCredits(studio.credits),
+      // Microsoft's usage reports bill per agent and name no one: a view of some people has no Studio figure, and a reader
+      // without See PII is given only the lines that report enough people, as on the Agent costs page.
+      hint: studio.notAttributableToPeople
+        ? t('copilotInvestment.kpi.studio.notAttributable')
+        : studio.creditsWithheld
+        ? studio.linesWithheld ? t('copilotInvestment.kpi.studio.linesWithheld', { count: formatNumber(withheldMinimum(summary)) }) : withheld
         : studio.priorCreditsWithheld
           ? t('copilotInvestment.kpi.studio.hintPriorWithheld', { days, count: formatNumber(withheldMinimum(summary)) })
           : studio.priorCredits === null

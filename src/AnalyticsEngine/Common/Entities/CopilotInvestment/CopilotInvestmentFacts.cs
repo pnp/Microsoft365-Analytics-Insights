@@ -112,7 +112,10 @@ namespace Common.Entities.CopilotInvestment
         public string FailureCode { get; set; }
     }
 
-    /// <summary>One person's actual billed Copilot Studio credits from the daily per-user ledger.</summary>
+    /// <summary>
+    /// One person's billed Copilot Studio credits. No longer filled: no supported Microsoft source attributes Copilot Studio
+    /// credits to a person (the per-user routes are withdrawn), so <see cref="StudioFacts.Users"/> is always empty.
+    /// </summary>
     public sealed class StudioUserFact
     {
         public int? UserId { get; set; }
@@ -121,13 +124,35 @@ namespace Common.Entities.CopilotInvestment
         public int ActiveDays { get; set; }
     }
 
+    /// <summary>
+    /// The tenant's billed Copilot Studio credits from the per-agent ledger (<c>copilot_studio_credit_daily</c>), which the
+    /// Copilot Studio import fills from Microsoft's Copilot Credit usage reports. Tenant-wide only: the reports have no
+    /// person, so nothing here can be narrowed to the people in a view.
+    /// </summary>
     public sealed class StudioFacts
     {
         public bool HasData { get; set; }
         public DateTime? LastImportUtc { get; set; }
         public string LastImportError { get; set; }
+
+        /// <summary>Always empty: Copilot Studio credits are no longer attributed to people.</summary>
         public List<StudioUserFact> Users { get; set; } = new List<StudioUserFact>();
         public string FailureCode { get; set; }
+
+        /// <summary>The tenant's billed credits in the window; null when the ledger holds none for it.</summary>
+        public double? TenantCredits { get; set; }
+
+        /// <summary>The tenant's billed credits in the equal-length period before the window; null when it holds none.</summary>
+        public double? TenantPriorCredits { get; set; }
+
+        /// <summary>
+        /// Of <see cref="TenantCredits"/>, the ledger lines a reader without See PII may be given - those whose number of people
+        /// is known and at least five, as on the Agent costs page. Lines from Microsoft's usage reports have no number of people.
+        /// </summary>
+        public double? TenantShownCredits { get; set; }
+
+        /// <summary>Ledger lines in the window withheld from a reader without See PII.</summary>
+        public int TenantWithheldLines { get; set; }
 
         /// <summary>The ledger's first day, whatever the window.</summary>
         public DateTime? EarliestDate { get; set; }
@@ -406,25 +431,19 @@ namespace Common.Entities.CopilotInvestment
             "ORDER BY t.observation_date;";
 
         /// <summary>
-        /// Billed Copilot Studio credits per person in the window and the equal-length period before it, with days counted
-        /// from a per-day aggregate rather than with COUNT(DISTINCT CASE ...), which SQL Server answers with table spools.
-        /// Measured at 200,000 synthetic users (600K ledger rows) while this statement also counted each person's agents:
-        /// 52K logical reads and 0.94 s for 90 days, 50K and 0.26 s for 28. That count has since gone, because the per-user
-        /// ledger never names an agent, so those figures are an upper bound. People the user import never matched share one
-        /// NULL user id.
+        /// The tenant's billed Copilot Studio credits in the window and the equal-length period before it, from the per-agent
+        /// ledger, with the part a reader without See PII may be given (lines with a known number of people of at least
+        /// <c>@minPeople</c>). One range seek on the (usage_date, dimension_hash) index over at most two windows of ledger
+        /// rows: the ledger grows with agents x billing features x days, not with people, so a 200,000-user tenant costs the
+        /// same here as a small one with the same agents.
         /// </summary>
-        public const string StudioUsersSql =
-            "WITH per_day AS (\r\n" +
-            "    SELECT r.user_id, r.usage_date, SUM(r.billed_credits) AS credits\r\n" +
-            "    FROM dbo.copilot_studio_credit_user_daily AS r\r\n" +
-            "    WHERE r.usage_date >= @priorFrom AND r.usage_date < @toExclusive\r\n" +
-            "    GROUP BY r.user_id, r.usage_date)\r\n" +
-            "SELECT p.user_id AS UserId,\r\n" +
-            "       CAST(SUM(CASE WHEN p.usage_date >= @from THEN p.credits ELSE 0 END) AS float) AS Credits,\r\n" +
-            "       CAST(SUM(CASE WHEN p.usage_date < @from THEN p.credits ELSE 0 END) AS float) AS PriorCredits,\r\n" +
-            "       SUM(CASE WHEN p.usage_date >= @from THEN 1 ELSE 0 END) AS ActiveDays\r\n" +
-            "FROM per_day AS p\r\n" +
-            "GROUP BY p.user_id;";
+        public const string StudioTotalsSql =
+            "SELECT CAST(SUM(CASE WHEN d.usage_date >= @from THEN d.billed_credits END) AS float) AS Credits,\r\n" +
+            "       CAST(SUM(CASE WHEN d.usage_date < @from THEN d.billed_credits END) AS float) AS PriorCredits,\r\n" +
+            "       CAST(SUM(CASE WHEN d.usage_date >= @from AND d.distinct_users >= @minPeople THEN d.billed_credits END) AS float) AS ShownCredits,\r\n" +
+            "       SUM(CASE WHEN d.usage_date >= @from AND (d.distinct_users IS NULL OR d.distinct_users < @minPeople) THEN 1 ELSE 0 END) AS WithheldLines\r\n" +
+            "FROM dbo.copilot_studio_credit_daily AS d\r\n" +
+            "WHERE d.usage_date >= @priorFrom AND d.usage_date < @toExclusive;";
 
         public const string StudioImportSql =
             "SELECT TOP (1) l.imported_utc AS ImportedUtc, l.error AS Error\r\n" +
@@ -437,7 +456,7 @@ namespace Common.Entities.CopilotInvestment
         /// The latest stored day is how far the ledger reaches, not proof that every earlier day was imported.
         /// </summary>
         public const string StudioEarliestSql =
-            "SELECT MIN(r.usage_date), MAX(r.usage_date) FROM dbo.copilot_studio_credit_user_daily AS r;";
+            "SELECT MIN(d.usage_date), MAX(d.usage_date) FROM dbo.copilot_studio_credit_daily AS d;";
 
         /// <summary>
         /// One person's Copilot turns per day, host and agent, through their own audit rows. The turns' time, host and agent
@@ -517,19 +536,6 @@ namespace Common.Entities.CopilotInvestment
             "WHERE o.object_id = @objectId AND o.observation_date >= @from AND o.observation_date <= @to\r\n" +
             "GROUP BY o.observation_date, o.quality\r\n" +
             "ORDER BY o.observation_date;";
-
-        /// <summary>
-        /// One person's billed Copilot Studio credits by Power Platform environment in the window (an index seek on user id).
-        /// The per-user ledger names no agent, so environment is the finest breakdown it can give. A renamed environment
-        /// shows one of its names.
-        /// </summary>
-        public const string PersonStudioSql =
-            "SELECT r.environment_id AS EnvironmentId, MAX(r.environment_name) AS EnvironmentName,\r\n" +
-            "       CAST(SUM(r.billed_credits) AS float) AS Credits, COUNT(DISTINCT r.usage_date) AS ActiveDays\r\n" +
-            "FROM dbo.copilot_studio_credit_user_daily AS r\r\n" +
-            "WHERE r.user_id = @userId AND r.usage_date >= @from AND r.usage_date < @toExclusive\r\n" +
-            "GROUP BY r.environment_id\r\n" +
-            "OPTION (RECOMPILE);";
 
         /// <summary>The sample dates for a balance trend: every k-th day back from the snapshot, at most <see cref="MaxTrendPoints"/>.</summary>
         public static List<DateTime> TrendDates(DateTime from, DateTime snapshot)
@@ -755,22 +761,20 @@ namespace Common.Entities.CopilotInvestment
             using (var db = _connection())
             {
                 await db.OpenAsync(cancellationToken).ConfigureAwait(false);
-                using (var cmd = Command(db, CopilotInvestmentSql.StudioUsersSql,
-                    "@from", from.Date, "@toExclusive", toExclusive.Date, "@priorFrom", from.Date.AddDays(-days)))
+                using (var cmd = Command(db, CopilotInvestmentSql.StudioTotalsSql,
+                    "@from", from.Date, "@toExclusive", toExclusive.Date, "@priorFrom", from.Date.AddDays(-days),
+                    "@minPeople", CopilotSpend.CopilotSpendCalculator.DefaultMinGroupSize))
                 using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                     {
-                        facts.Users.Add(new StudioUserFact
-                        {
-                            UserId = reader.IsDBNull(0) ? (int?)null : reader.GetInt32(0),
-                            Credits = reader.IsDBNull(1) ? 0 : reader.GetDouble(1),
-                            PriorCredits = reader.IsDBNull(2) ? 0 : reader.GetDouble(2),
-                            ActiveDays = reader.GetInt32(3),
-                        });
+                        facts.TenantCredits = reader.IsDBNull(0) ? (double?)null : Math.Round(reader.GetDouble(0), 6);
+                        facts.TenantPriorCredits = reader.IsDBNull(1) ? (double?)null : Math.Round(reader.GetDouble(1), 6);
+                        facts.TenantShownCredits = reader.IsDBNull(2) ? (double?)null : Math.Round(reader.GetDouble(2), 6);
+                        facts.TenantWithheldLines = reader.IsDBNull(3) ? 0 : reader.GetInt32(3);
                     }
                 }
-                facts.HasData = facts.Users.Count > 0;
+                facts.HasData = facts.TenantCredits.HasValue || facts.TenantPriorCredits.HasValue;
                 using (var cmd = Command(db, CopilotInvestmentSql.StudioEarliestSql))
                 using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
                 {
@@ -783,7 +787,7 @@ namespace Common.Entities.CopilotInvestment
                 // Only a ledger that reaches back over the whole previous period can be compared with it: a ledger that
                 // starts part-way through would read as growth that is only the import starting.
                 facts.PriorComplete = facts.EarliestDate.HasValue && facts.EarliestDate.Value.Date <= from.Date.AddDays(-days);
-                using (var cmd = Command(db, CopilotInvestmentSql.StudioImportSql, "@name", AgentCostImportNames.CopilotStudioUserCredits))
+                using (var cmd = Command(db, CopilotInvestmentSql.StudioImportSql, "@name", AgentCostImportNames.CopilotStudioCredits))
                 using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
                 {
                     if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -926,23 +930,8 @@ namespace Common.Entities.CopilotInvestment
                     }
                 }
 
-                if (await TableExistsAsync(db, "copilot_studio_credit_user_daily", cancellationToken))
-                {
-                    using (var cmd = Command(db, CopilotInvestmentSql.PersonStudioSql, "@userId", userId, "@from", from.Date, "@toExclusive", lastDay.Date.AddDays(1)))
-                    using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
-                    {
-                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                        {
-                            detail.StudioEnvironments.Add(new PersonStudioEnvironmentRow
-                            {
-                                EnvironmentId = reader.IsDBNull(0) ? null : reader.GetString(0),
-                                EnvironmentName = reader.IsDBNull(1) ? null : reader.GetString(1),
-                                Credits = reader.IsDBNull(2) ? 0 : reader.GetDouble(2),
-                                ActiveDays = reader.GetInt32(3),
-                            });
-                        }
-                    }
-                }
+                // Copilot Studio credits are not attributed to people any more, so a person has no Studio environments:
+                // StudioEnvironments stays empty.
             }
             return detail;
         }

@@ -319,12 +319,13 @@ describe('CopilotInvestmentPage', () => {
     const scenarios = await screen.findByRole('table', { name: 'Three scenarios' });
     expect(within(scenarios).getAllByRole('img', { name: fromCost })).toHaveLength(6);
     const bands = screen.getByRole('table', { name: 'By adoption band' });
-    expect(within(bands).getAllByRole('img', { name: withheld })).toHaveLength(10);
+    expect(within(bands).getAllByRole('img', { name: withheld })).toHaveLength(8);
     expect(within(bands).getByText('4,100')).toBeInTheDocument();
     expect(screen.queryByText(/Not available/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Credits & sources' }));
-    expect(await screen.findAllByText(withheld)).toHaveLength(2);
+    // One: the metered Copilot Studio figure is gone, because those credits are no longer attributed to people.
+    expect(await screen.findAllByText(withheld)).toHaveLength(1);
   });
 
   it('says what is withheld in Spanish too', async () => {
@@ -339,7 +340,7 @@ describe('CopilotInvestmentPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Valor y umbral de rentabilidad' }));
     const bands = await screen.findByRole('table', { name: 'Por nivel de adopción' });
-    expect(within(bands).getAllByRole('img', { name: 'No se muestra: podría identificar a menos de 5 personas' })).toHaveLength(10);
+    expect(within(bands).getAllByRole('img', { name: 'No se muestra: podría identificar a menos de 5 personas' })).toHaveLength(8);
   });
 
   it('shows a quadrant withheld from a reader without See PII by its count alone, never a zero', async () => {

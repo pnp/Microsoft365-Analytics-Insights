@@ -76,7 +76,7 @@ namespace Tests.UnitTests
                 Assert.IsTrue(summaryPanel.DistinctAgents >= 2);
                 Assert.IsTrue(summaryPanel.DistinctEnvironments >= 2);
                 Assert.IsTrue(summaryPanel.DaysWithUsage > 0);
-                Assert.IsTrue(summaryPanel.PeakDistinctUsersOnASlice >= 1);
+                Assert.IsNull(summaryPanel.PeakDistinctUsersOnASlice, "The usage reports give no number of people.");
                 Assert.IsTrue(summaryPanel.UnclassifiedHarnessCredits > 0m,
                     "One feature name is deliberately unrecognised so this figure is exercised, not always zero.");
 

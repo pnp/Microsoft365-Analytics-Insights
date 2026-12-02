@@ -1890,10 +1890,9 @@ namespace Common.Entities.CopilotAdoption
         }
 
         /// <summary>
-        /// Attaches optional Copilot Studio credit data: the tenant capacity snapshot and each user's
-        /// imported usage where per-user rows exist.
+        /// Attaches optional Copilot Studio credit data: the tenant capacity snapshot.
         ///
-        /// <para><b>Neither figure measures Cowork funding, usage or spend.</b> Both are from the separate
+        /// <para><b>It does not measure Cowork funding, usage or spend.</b> It is from the separate
         /// Copilot Studio credit import and must be labelled accordingly.</para>
         /// </summary>
         private async Task AddCoworkCreditsAsync(
@@ -1909,38 +1908,9 @@ namespace Common.Entities.CopilotAdoption
         {
             var summary = analysis.Summary;
 
-            var creditsSql = CopilotAdoptionSql.CoworkUserCreditsSql(seatIds, useLicenceHistory);
-            var parameters = new Dictionary<string, object> { { "@from", windowStart }, { "@toExclusive", toExclusive } };
-            if (useLicenceHistory) parameters["@historyStart"] = licenceHistoryStartUtc.Value;
-            var creditRows = await SafeAsync(
-                () => QueryAsync<UserCreditRow>(
-                    creditsSql, cancellationToken, ToSqlParameters(parameters)),
-                CopilotAdoptionSteps.CoworkReadiness,
-                CopilotAdoptionQueries.CoworkUserCredits,
-                output,
-                "Copilot Studio per-user credits", cancellationToken);
-
-            if (creditRows != null && creditRows.Count > 0)
-            {
-                output.Sql["coworkUserCredits"] = CopilotAdoptionSql.ForDisplay(
-                    creditsSql, parameters);
-
-                var creditsByUser = new Dictionary<int, decimal>();
-                foreach (var credit in creditRows)
-                {
-                    creditsByUser[credit.UserId] = credit.BilledCredits;
-                }
-
-                foreach (var row in rows)
-                {
-                    if (creditsByUser.TryGetValue(row.UserId, out var credits))
-                    {
-                        row.TotalCopilotCredits = credits;
-                    }
-                }
-
-                summary.CoworkCreditPosition.PerUserCreditsAvailable = true;
-            }
+            // Per-seat-holder Copilot Studio credits are no longer read: Microsoft's usage reports, the only supported source
+            // of Copilot Studio consumption, have no person. PerUserCreditsAvailable stays false and TotalCopilotCredits null,
+            // so the tab shows no per-person credit column. The capacity snapshot below is tenant-wide and still valid.
 
             var capacity = await SafeAsync(
                 () => QueryAsync<CreditCapacityRow>(
@@ -4197,19 +4167,6 @@ namespace Common.Entities.CopilotAdoption
         public class IntValueRow
         {
             public int Value { get; set; }
-        }
-
-        /// <summary>
-        /// One user's Copilot Studio Credits in the window.
-        ///
-        /// Users with no imported rows are absent so the Cowork tab can render "not attributable" rather
-        /// than implying zero Copilot Studio usage.
-        /// </summary>
-        public class UserCreditRow
-        {
-            public int UserId { get; set; }
-
-            public decimal BilledCredits { get; set; }
         }
 
         /// <summary>

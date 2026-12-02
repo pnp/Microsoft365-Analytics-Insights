@@ -64,14 +64,9 @@ namespace Tests.UnitTests
                 Policies = { new CostPolicyContext { Id = "policy-1", DisplayName = "Contoso all users", Type = "#microsoft.graph.allUsersSpendingPolicy", Status = "enabled" } },
                 TenantBalances = { new CostTenantBalance { BillingMethod = "payAsYouGo", ConsumedQuantity = 220, Unit = CopilotInvestmentSql.CreditUnit } },
             };
+            // The per-agent ledger: tenant-wide, with no person. Its lines from the usage reports have no number of people,
+            // so every one of them is withheld from a reader without See PII (WithheldLines).
             var studio = new StudioFacts { HasData = true, EarliestDate = From.AddDays(-60) };
-            studio.Users.AddRange(new[]
-            {
-                new StudioUserFact { UserId = 1, Credits = 10, ActiveDays = 3 },
-                new StudioUserFact { UserId = 5, Credits = 20, ActiveDays = 5 },
-                new StudioUserFact { UserId = 4, Credits = 30, ActiveDays = 2 },
-                new StudioUserFact { UserId = null, Credits = 7, ActiveDays = 1 },
-            });
             return new CopilotSpendInput
             {
                 GeneratedUtc = From.AddDays(28),
@@ -94,16 +89,16 @@ namespace Tests.UnitTests
                 CreditCollectionEnabled = true,
                 StudioBreakdown = new CopilotSpendStudioBreakdown
                 {
-                    Days = { new CopilotSpendDay { Date = From, Credits = 67, People = 3 } },
+                    Days = { new CopilotSpendDay { Date = From, Credits = 67, WithheldLines = 3 } },
                     Environments =
                     {
-                        new CopilotSpendEnvironment { EnvironmentId = "env-2", EnvironmentName = "Contoso " + GreekDepartment, Credits = 17, People = 1, Days = 1 },
-                        new CopilotSpendEnvironment { EnvironmentId = "env-1", EnvironmentName = "Contoso (default)", Credits = 50, People = 3, Days = 1 },
+                        new CopilotSpendEnvironment { EnvironmentId = "env-2", EnvironmentName = "Contoso " + GreekDepartment, Credits = 17, Days = 1, WithheldLines = 1 },
+                        new CopilotSpendEnvironment { EnvironmentId = "env-1", EnvironmentName = "Contoso (default)", Credits = 50, Days = 1, WithheldLines = 2 },
                     },
                     Agents = new List<CopilotSpendAgent>
                     {
-                        new CopilotSpendAgent { AgentId = "agent-1", AgentName = "Contoso helpdesk agent", Credits = 40, Days = 1 },
-                        new CopilotSpendAgent { AgentId = "agent-2", AgentName = null, Credits = 24.5, Days = 1 },
+                        new CopilotSpendAgent { AgentId = "agent-1", AgentName = "Contoso helpdesk agent", Credits = 42.5, Days = 1, WithheldLines = 2 },
+                        new CopilotSpendAgent { AgentId = "agent-2", AgentName = null, Credits = 24.5, Days = 1, WithheldLines = 1 },
                     },
                 },
             };
@@ -114,18 +109,17 @@ namespace Tests.UnitTests
         {
             var summary = CopilotSpendCalculator.Calculate(Input());
 
-            // Billed Studio usage sums over the period: everyone's charges, including the ones no person was matched to.
+            // Billed Studio usage sums over the period, tenant-wide from the per-agent ledger, with no people at all.
             Assert.AreEqual(67, summary.Studio.Credits.Value, 1e-9);
-            Assert.AreEqual(7, summary.Studio.UnmatchedCredits.Value, 1e-9);
-            Assert.AreEqual(3, summary.Studio.People);
+            Assert.IsNull(summary.Studio.UnmatchedCredits, "There is no per-person ledger to leave charges unmatched.");
+            Assert.IsNull(summary.Studio.People, "The usage reports have no people.");
+            Assert.IsNull(summary.Studio.Distribution, "Copilot Studio credits cannot be spread over people.");
+            Assert.IsFalse(summary.Studio.NotAttributableToPeople, "An unfiltered view is the whole tenant.");
             Assert.IsTrue(summary.Studio.CoversWindow);
             CollectionAssert.AreEqual(new[] { "env-1", "env-2" }, summary.Studio.Environments.Select(e => e.EnvironmentId).ToList(), "Largest first.");
-            Assert.AreEqual(summary.Studio.Credits.Value, summary.Studio.Environments.Sum(e => e.Credits).Value, 1e-9, "The per-person ledger by environment adds up.");
-
-            // The agent ledger is a different route: its own total, which need not match and is never added in.
+            Assert.AreEqual(summary.Studio.Credits.Value, summary.Studio.Environments.Sum(e => e.Credits).Value, 1e-9, "The ledger by environment adds up.");
             Assert.AreEqual(2, summary.Studio.Agents.Count);
-            Assert.AreEqual(64.5, summary.Studio.AgentLedgerCredits.Value, 1e-9);
-            Assert.AreEqual(67, summary.Studio.Credits.Value, 1e-9, "Not 131.5: the two Studio ledgers are never added.");
+            Assert.AreEqual(67, summary.Studio.AgentLedgerCredits.Value, 1e-9, "The same ledger by agent adds up too.");
 
             // Balances are each person's latest reading, never added to the Studio figures.
             Assert.AreEqual(220, summary.Balances.Credits.Value, 1e-9, "100 + 70 + the unmatched account's 50; the unknown amount adds nothing.");
@@ -138,14 +132,14 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, summary.Balances.Policies.Count);
             Assert.AreEqual(1, summary.Balances.TenantBalances.Count);
 
-            // People: anyone billed, with a balance, or with an amount the source could not state - not a plain zero.
-            CollectionAssert.AreEquivalent(new[] { 1, 2, 4, 5 }, summary.People.Select(p => p.UserId).ToList());
+            // People: anyone with a balance, or with an amount the source could not state - not a plain zero. Copilot Studio
+            // credits put no one on the list: they are not attributed to people.
+            CollectionAssert.AreEquivalent(new[] { 1, 2, 4 }, summary.People.Select(p => p.UserId).ToList());
             var unknown = summary.People.Single(p => p.UserId == 2);
             Assert.IsNull(unknown.BalanceCredits, "An amount the source did not state is absent, not zero.");
             Assert.IsTrue(unknown.UnknownAmounts);
-            var studioOnly = summary.People.Single(p => p.UserId == 5);
-            Assert.IsNull(studioOnly.BalanceDate, "No reading at all: no balance date either.");
-            Assert.AreEqual(4, summary.PeopleCount);
+            Assert.IsTrue(summary.People.All(p => p.StudioCredits == null && p.StudioDays == null), "No person's Copilot Studio credits, not even zero.");
+            Assert.AreEqual(3, summary.PeopleCount);
         }
 
         [TestMethod]
@@ -153,9 +147,11 @@ namespace Tests.UnitTests
         {
             var summary = CopilotSpendCalculator.Calculate(Input(id => id != 4, filtered: true));
 
-            Assert.AreEqual(30, summary.Studio.Credits.Value, 1e-9, "Only the people in view: 10 + 20.");
-            Assert.IsNull(summary.Studio.UnmatchedCredits, "Charges no person was matched to cannot be shown to belong to this view.");
-            Assert.IsNull(summary.Studio.Agents, "The agent ledger is not kept per person, so a filtered view has no share of it to show.");
+            Assert.IsTrue(summary.Studio.NotAttributableToPeople, "The page says Copilot Studio credits cannot be narrowed to people.");
+            Assert.IsNull(summary.Studio.Credits, "No figure rather than a zero or the tenant's total.");
+            Assert.AreEqual(0, summary.Studio.Days.Count);
+            Assert.AreEqual(0, summary.Studio.Environments.Count);
+            Assert.IsNull(summary.Studio.Agents, "The ledger is not kept per person, so a filtered view has no share of it to show.");
             Assert.IsNull(summary.Studio.AgentLedgerCredits);
             Assert.AreEqual(100, summary.Balances.Credits.Value, 1e-9);
             Assert.IsNull(summary.Balances.UnresolvedAccounts);
@@ -168,14 +164,15 @@ namespace Tests.UnitTests
         [TestMethod]
         public void Groups_SumPeopleWithoutAddingTheSources_AndFoldGroupsTooSmallToShow()
         {
-            var input = Input(department: id => id == 5 ? "Finance" : "Sales");
+            var input = Input(department: id => id == 4 ? "Finance" : "Sales");
             input.MinGroupSize = 2;
             var summary = CopilotSpendCalculator.Calculate(input);
 
             var sales = summary.Organisation.Groups.Single(g => g.Label == "Sales");
-            Assert.AreEqual(3, sales.People);
-            Assert.AreEqual(40, sales.StudioCredits.Value, 1e-9, "Persons 1 and 4: 10 + 30.");
-            Assert.AreEqual(170, sales.BalanceCredits.Value, 1e-9, "Persons 1 and 4: 100 + 70; person 2's amount is unknown.");
+            Assert.AreEqual(2, sales.People);
+            Assert.IsNull(sales.StudioCredits, "Copilot Studio credits are not attributed to people, so to no group of them.");
+            Assert.IsNull(sales.ShareOfStudio);
+            Assert.AreEqual(100, sales.BalanceCredits.Value, 1e-9, "Person 1's 100; person 2's amount is unknown.");
             Assert.AreEqual(1, sales.UnknownAmountPeople);
             var folded = summary.Organisation.Groups.Single(g => g.Label == null);
             Assert.AreEqual(CopilotInvestmentCalculator.GroupKeys.OtherSmallGroups, folded.EmptyKey);
@@ -207,8 +204,10 @@ namespace Tests.UnitTests
             input.Studio.Users.Clear();
             foreach (var p in people)
             {
+                // Copilot Studio credits no longer put a person on the list, so a former Studio maker without a reading is
+                // listed through an amount the source could not state: the group keeps its people.
                 if (p.Balance.HasValue) input.Credits.Users.Add(Balance(p.Id, p.Balance));
-                if (p.Studio.HasValue) input.Studio.Users.Add(new StudioUserFact { UserId = p.Id, Credits = p.Studio.Value, ActiveDays = 1 });
+                else if (p.Studio.HasValue) input.Credits.Users.Add(Balance(p.Id, null, unknownRows: 1));
             }
             var departments = people.ToDictionary(p => p.Id, p => p.Department);
             input.GroupOf = id => departments[id];
@@ -222,27 +221,22 @@ namespace Tests.UnitTests
             var summary = CopilotSpendCalculator.Calculate(DepartmentsInput());
             CopilotSpendGroupRow Group(CopilotSpendSummary s, string label) => s.Organisation.Groups.Single(g => g.Label == label);
 
-            // A reader with See PII is given the cached summary: every group as it always was.
+            // A reader with See PII is given the cached summary: every group as it always was, with no Copilot Studio figure.
             var finance = Group(summary, "Finance");
             Assert.AreEqual(6, finance.People);
-            Assert.AreEqual(1, finance.StudioPeople);
-            Assert.AreEqual(1234.5, finance.StudioCredits.Value, 1e-9);
+            Assert.IsNull(finance.StudioPeople, "Copilot Studio credits are not attributed to people, so to no group of them.");
+            Assert.IsNull(finance.StudioCredits);
             Assert.IsFalse(finance.Withheld || finance.StudioWithheld || finance.BalancesWithheld);
             Assert.AreEqual(777.25, Group(summary, "Marketing").BalanceCredits.Value, 1e-9);
 
             var trimmed = summary.WithoutIndividualData();
 
-            // One Studio maker in a department of six: the department's Studio figures would be theirs.
-            var studioOfOne = Group(trimmed, "Finance");
-            Assert.IsTrue(studioOfOne.StudioWithheld, "A single Studio consumer cannot be isolated by the group's total headcount.");
-            Assert.IsNull(studioOfOne.StudioPeople);
-            Assert.IsNull(studioOfOne.StudioCredits);
-            Assert.IsNull(studioOfOne.ShareOfStudio);
-            Assert.IsFalse(studioOfOne.Withheld, "The row stays: its people and its other source are not about one person.");
-            Assert.AreEqual(6, studioOfOne.People);
-            Assert.IsFalse(studioOfOne.BalancesWithheld);
-            Assert.AreEqual(210, studioOfOne.BalanceCredits.Value, 1e-9, "Six readings, 10 to 60.");
-            Assert.AreEqual(6, studioOfOne.BalancePeople);
+            var sixReadings = Group(trimmed, "Finance");
+            Assert.IsFalse(sixReadings.Withheld);
+            Assert.AreEqual(6, sixReadings.People);
+            Assert.IsFalse(sixReadings.BalancesWithheld);
+            Assert.AreEqual(210, sixReadings.BalanceCredits.Value, 1e-9, "Six readings, 10 to 60.");
+            Assert.AreEqual(6, sixReadings.BalancePeople);
 
             // One reading among nine Studio makers: the readings are withheld, the Studio figures are not.
             var readingOfOne = Group(trimmed, "Marketing");
@@ -251,28 +245,14 @@ namespace Tests.UnitTests
             Assert.IsNull(readingOfOne.BalancePeople);
             Assert.IsNull(readingOfOne.ShareOfBalances);
             Assert.IsNull(readingOfOne.UnknownAmountPeople);
-            Assert.IsFalse(readingOfOne.StudioWithheld);
-            Assert.AreEqual(18, readingOfOne.StudioCredits.Value, 1e-9);
-
-            // Nobody billed for Studio in Legal: an empty population singles no one out, so its zero stays.
-            var nobody = Group(trimmed, "Legal");
-            Assert.IsFalse(nobody.StudioWithheld, "An empty contributor population does not disclose an individual.");
-            Assert.AreEqual(0, nobody.StudioPeople);
-            Assert.AreEqual(0, nobody.StudioCredits.Value, 1e-9);
+            Assert.IsNull(readingOfOne.StudioCredits);
 
             // Nothing withheld reaches the page or the workbook, and the cached rows are never edited.
             var json = JsonConvert.SerializeObject(trimmed);
-            Assert.IsFalse(json.Contains("1234.5") || json.Contains("777.25"), json);
-            StringAssert.Contains(json, "\"studioWithheld\":true");
+            Assert.IsFalse(json.Contains("777.25"), json);
             var workbook = CopilotInvestmentWorkbookLanguageTests.Sheets(CopilotSpendWorkbook.Build(trimmed, false, "test", PortalLanguage.English));
-            Assert.IsFalse(workbook.SelectMany(s => s.Cells).Any(c => c.Value == "1234.5" || c.Value == "777.25"), "The export is never less redacted than the page.");
-            var en = PortalCatalog.For(CopilotSpendWorkbook.CatalogModule, PortalLanguage.English);
-            var texts = CopilotInvestmentWorkbookLanguageTests.Texts(workbook);
-            Assert.IsTrue(texts.Any(t => t.Contains(en.Text("copilotSpend.workbook.org.studioWithheld", ("count", "5")))), "The export says why the cells are empty.");
-            Assert.IsFalse(texts.Any(t => t.Contains(en.Text("copilotSpend.workbook.org.studioNotAvailable"))), "Withheld is not 'not available'.");
-            Assert.AreEqual(1234.5, Group(summary, "Finance").StudioCredits.Value, 1e-9);
-            Assert.IsFalse(Group(summary, "Finance").StudioWithheld);
-            StringAssert.Contains(JsonConvert.SerializeObject(summary.Organisation), "1234.5");
+            Assert.IsFalse(workbook.SelectMany(s => s.Cells).Any(c => c.Value == "777.25"), "The export is never less redacted than the page.");
+            StringAssert.Contains(JsonConvert.SerializeObject(summary.Organisation), "777.25");
         }
 
         [TestMethod]
@@ -283,21 +263,16 @@ namespace Tests.UnitTests
             CopilotSpendGroupRow Cached(string label) => summary.Organisation.AllGroups.Single(g => g.Label == label);
             CopilotSpendGroupRow Trimmed(string label) => trimmed.AllGroups.Single(g => g.Label == label);
 
-            // Finance's one Studio maker is withheld, so the department with the fewest other makers is withheld with it.
-            Assert.IsTrue(Trimmed("Finance").StudioWithheld);
-            Assert.IsTrue(Trimmed(GreekDepartment).StudioWithheld, "Six makers: the fewest of the departments still shown.");
-            Assert.IsFalse(Trimmed("Marketing").StudioWithheld, "Nine makers, and the two withheld already hold seven.");
-            Assert.IsFalse(Trimmed(GreekDepartment).BalancesWithheld, "Each source is protected on its own.");
+            // No group carries Copilot Studio figures, so none is withheld for them.
+            Assert.IsFalse(trimmed.AllGroups.Any(g => g.StudioWithheld));
             // Marketing's one reading is withheld, so the department with the fewest other readings is withheld with it.
             Assert.IsTrue(Trimmed("Marketing").BalancesWithheld);
             Assert.IsTrue(Trimmed("Legal").BalancesWithheld);
-            Assert.IsFalse(Trimmed("Legal").StudioWithheld, "Nobody in Legal was billed for Studio.");
 
             // The arithmetic a reader could do: each source's total (every row's credits, which the shares also give away)
             // less the rows shown is the withheld rows together, never one row on its own, and always five people or more.
             foreach (var source in new (string Name, Func<CopilotSpendGroupRow, double?> Credits, Func<CopilotSpendGroupRow, int?> People, Func<CopilotSpendGroupRow, bool> Withheld)[]
             {
-                ("studio", g => g.StudioCredits, g => g.StudioPeople, g => g.StudioWithheld),
                 ("balances", g => g.BalanceCredits, g => g.BalancePeople, g => g.BalancesWithheld),
             })
             {
@@ -314,7 +289,7 @@ namespace Tests.UnitTests
             foreach (var row in trimmed.Groups.Where(g => g.Label != null))
                 Assert.AreSame(trimmed.AllGroups.Single(g => g.Label == row.Label), row);
             Assert.IsFalse(summary.Organisation.AllGroups.Any(g => g.StudioWithheld || g.BalancesWithheld));
-            Assert.AreEqual(18, Cached(GreekDepartment).StudioCredits.Value, 1e-9, "A reader with See PII still sees every group's figures.");
+            Assert.AreEqual(24, Cached(GreekDepartment).BalanceCredits.Value, 1e-9, "A reader with See PII still sees every group's figures.");
         }
 
         [TestMethod]
@@ -326,10 +301,12 @@ namespace Tests.UnitTests
             var input = DepartmentsInput();
             input.MaxGroups = 3;
             input.Credits.Users.Clear();
-            input.Studio.Users.Clear();
-            foreach (var p in people) input.Studio.Users.Add(new StudioUserFact { UserId = p.Id, Credits = p.Department == "Contoso E" ? 1 : 10 + p.Id, ActiveDays = 1 });
-            input.Credits.Users.Add(Balance(21, 4321.75));
-            foreach (var p in people.Where(p => p.Department == "Contoso A")) input.Credits.Users.Add(Balance(p.Id, 3));
+            // Every department of five has readings except Contoso E, whose only reading is person 21's; its other four are
+            // listed through amounts the source could not state. Contoso E holds the least, so it is beyond the page's three.
+            // Person 1 reads 12 rather than 11, so no total ends with Contoso E's reading and gives it away by its digits.
+            foreach (var p in people.Where(p => p.Department != "Contoso E")) input.Credits.Users.Add(Balance(p.Id, p.Id == 1 ? 12 : 10 + p.Id));
+            input.Credits.Users.Add(Balance(21, 3.4321));
+            foreach (var p in people.Where(p => p.Department == "Contoso E" && p.Id != 21)) input.Credits.Users.Add(Balance(p.Id, null, unknownRows: 1));
             var departments = people.ToDictionary(p => p.Id, p => p.Department);
             input.GroupOf = id => departments[id];
             input.Directory = id => new CopilotInvestmentDirectoryEntry { UserPrincipalName = $"person{id}@contoso.example", Department = departments[id] };
@@ -342,8 +319,7 @@ namespace Tests.UnitTests
             var more = trimmed.Groups.Single(g => g.EmptyKey == CopilotSpendGroupKeys.MoreGroups);
             Assert.IsTrue(more.BalancesWithheld, "Otherwise the combined row less the groups the export shows would give the reading back.");
             Assert.IsNull(more.BalanceCredits);
-            Assert.IsFalse(more.StudioWithheld, "Its Studio makers are all in groups large enough to show.");
-            Assert.IsFalse(JsonConvert.SerializeObject(summary.WithoutIndividualData()).Contains("4321.75"));
+            Assert.IsFalse(JsonConvert.SerializeObject(summary.WithoutIndividualData()).Contains("3.4321"));
         }
 
         [TestMethod]
@@ -398,7 +374,7 @@ namespace Tests.UnitTests
             summary = CopilotSpendCalculator.Calculate(input);
             Assert.IsTrue(summary.Studio.Available);
             Assert.AreEqual(67, summary.Studio.Credits.Value, 1e-9);
-            Assert.AreEqual(0, summary.People.Single(p => p.UserId == 2).StudioCredits, "A person the readable ledger has no charges for: a known zero.");
+            Assert.IsNull(summary.People.Single(p => p.UserId == 2).StudioCredits, "No person's Copilot Studio credits are known: they are not attributed to people.");
 
             // No balance readings at all: balance figures are unknown, the Studio ones unaffected.
             input = Input();
@@ -446,20 +422,22 @@ namespace Tests.UnitTests
         {
             var input = Input();
             input.StudioBreakdown.Environments.Clear();
-            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-1", EnvironmentName = "Contoso (default)", Credits = 50, People = 12, Days = 9 });
-            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-2", EnvironmentName = "Contoso \u2013 " + GreekDepartment + " dev", Credits = 17, People = 1, Days = 3 });
+            // env-1's lines report 5 or more people (older history); env-2's have no number of people (the usage reports).
+            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-1", EnvironmentName = "Contoso (default)", Credits = 50, Days = 9, ShownCredits = 50, ShownDays = 9 });
+            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-2", EnvironmentName = "Contoso \u2013 " + GreekDepartment + " dev", Credits = 17, Days = 3, WithheldLines = 4 });
             var summary = CopilotSpendCalculator.Calculate(input);
 
             var trimmed = summary.WithoutIndividualData();
             Assert.AreEqual(2, summary.Studio.Environments.Count, "The cached summary keeps every environment for a reader with See PII.");
             Assert.IsFalse(trimmed.Studio.Environments.Any(e => e.EnvironmentId == "env-2" || (e.EnvironmentName ?? string.Empty).Contains("dev")),
-                "A one-person environment's name does not reach a reader without See PII.");
+                "An environment none of whose lines may be shown does not reach a reader without See PII by name.");
             var combined = trimmed.Studio.Environments.Single(e => e.EmptyKey == CopilotSpendGroupKeys.OtherEnvironments);
-            Assert.AreEqual(2, combined.Folded,
-                "The one-person environment, and the default one with it: alone, the total less the environment shown would be its charges.");
-            Assert.IsNull(combined.People, "Two environments' counts can overlap, so none is stated.");
+            Assert.AreEqual(1, combined.Folded, "Totals are sums of shown lines only, so no other environment needs to go with it.");
+            Assert.IsNull(combined.People);
             Assert.IsTrue(combined.Withheld && combined.Credits == null && combined.Days == null, "No amount either.");
-            Assert.AreEqual(1, trimmed.Studio.Environments.Count);
+            Assert.AreEqual(50d, trimmed.Studio.Environments.Single(e => e.EnvironmentId == "env-1").Credits);
+            Assert.IsTrue(trimmed.Studio.LinesWithheld);
+            Assert.AreEqual(2, trimmed.Studio.Environments.Count);
             Assert.IsFalse(JsonConvert.SerializeObject(trimmed.Studio.Environments).Contains("17"));
             Assert.IsFalse(CopilotInvestmentWorkbookLanguageTests.Texts(CopilotInvestmentWorkbookLanguageTests.Sheets(
                 CopilotSpendWorkbook.Build(trimmed, false, "test", PortalLanguage.English))).Any(t => t.Contains(" dev")));
@@ -474,26 +452,27 @@ namespace Tests.UnitTests
             // with them, so the period's total less the environments shown is not theirs alone.
             var input = Input();
             input.StudioBreakdown.Environments.Clear();
-            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-0", EnvironmentName = "Contoso production", Credits = 120, People = 40, Days = 20 });
-            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-1", EnvironmentName = "Contoso (default)", Credits = 50, People = 12, Days = 9 });
+            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-0", EnvironmentName = "Contoso production", Credits = 120, Days = 20, ShownCredits = 120, ShownDays = 20 });
+            input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-1", EnvironmentName = "Contoso (default)", Credits = 50, Days = 9, ShownCredits = 30, ShownDays = 5, WithheldLines = 2 });
             foreach (var n in new[] { 2, 3, 4 })
-                input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-" + n, EnvironmentName = "Contoso sandbox " + n, Credits = 7.5, People = 2, Days = 4 });
+                input.StudioBreakdown.Environments.Add(new CopilotSpendEnvironment { EnvironmentId = "env-" + n, EnvironmentName = "Contoso sandbox " + n, Credits = 7.5, Days = 4, WithheldLines = 3 });
             var summary = CopilotSpendCalculator.Calculate(input);
 
             var trimmed = summary.WithoutIndividualData();
 
             var combined = trimmed.Studio.Environments.Single(e => e.EmptyKey == CopilotSpendGroupKeys.OtherEnvironments);
-            Assert.AreEqual(4, combined.Folded, "Three sandboxes, and the default environment, the smallest of the others.");
-            Assert.IsTrue(combined.Withheld, "Six is a sum of three counts that can overlap, not a count of people.");
+            Assert.AreEqual(3, combined.Folded, "The three sandboxes, none of whose lines may be shown.");
+            Assert.IsTrue(combined.Withheld);
             Assert.IsNull(combined.Credits);
             Assert.IsNull(combined.Days);
-            Assert.IsNull(combined.People, "No distinct count of the combination exists, so none is stated.");
-            Assert.IsFalse(trimmed.Studio.Environments.Any(e => (e.EnvironmentName ?? string.Empty).Contains("sandbox")), "No small environment keeps its name.");
-            Assert.IsFalse(trimmed.Studio.Environments.Any(e => e.EnvironmentId == "env-1"));
+            Assert.IsNull(combined.People);
+            Assert.IsFalse(trimmed.Studio.Environments.Any(e => (e.EnvironmentName ?? string.Empty).Contains("sandbox")), "No withheld environment keeps its name.");
+            Assert.AreEqual(30d, trimmed.Studio.Environments.Single(e => e.EnvironmentId == "env-1").Credits, "Only its lines that may be shown.");
+            Assert.AreEqual(5, trimmed.Studio.Environments.Single(e => e.EnvironmentId == "env-1").Days);
 
             var shown = trimmed.Studio.Environments.Single(e => e.EnvironmentId == "env-0");
-            Assert.AreEqual(120d, shown.Credits, "An environment of enough people on its own keeps its name and figures.");
-            Assert.AreEqual(40, shown.People);
+            Assert.AreEqual(120d, shown.Credits, "An environment whose lines all report enough people keeps its name and figures.");
+            Assert.IsNull(shown.People);
             Assert.IsFalse(shown.Withheld);
             Assert.AreEqual(5, summary.Studio.Environments.Count, "The cached summary, which a reader with See PII is given, is never edited.");
 
@@ -528,16 +507,17 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, trimmed.People.Count);
             Assert.IsTrue(trimmed.IndividualDataHidden);
             Assert.IsTrue(trimmed.Organisation.Hidden && trimmed.Organisation.Groups.Count == 0, "A manager grouping names a person in every row.");
-            Assert.AreEqual(4, summary.People.Count, "The cached summary is never edited.");
+            Assert.AreEqual(3, summary.People.Count, "The cached summary is never edited.");
             Assert.IsTrue(summary.Organisation.Groups.Count > 0);
 
-            // Three people billed for Studio and two readings in view: either total would be theirs, so it is withheld on the
-            // copy. The counts stay. The one unmatched account's balance is that account's own, so it is withheld too (#844);
-            // the Studio charges no one was matched to are not withheld here.
+            // Every Copilot Studio line comes from the usage reports, with no number of people, so all of them are withheld on
+            // the copy, as on the Agent costs page. Two readings in view: that total would be theirs, so it is withheld too. The
+            // one unmatched account's balance is that account's own, so it is withheld as well (#844).
             Assert.IsNull(trimmed.Studio.Credits);
             Assert.IsTrue(trimmed.Studio.CreditsWithheld);
-            Assert.AreEqual(3, trimmed.Studio.People);
-            Assert.AreEqual(7, trimmed.Studio.UnmatchedCredits.Value, 1e-9);
+            Assert.IsTrue(trimmed.Studio.LinesWithheld);
+            Assert.IsNull(trimmed.Studio.People);
+            Assert.AreEqual(0, trimmed.Studio.Agents.Count, "No agent keeps a line that may be shown.");
             Assert.IsNull(trimmed.Balances.Credits);
             Assert.IsTrue(trimmed.Balances.CreditsWithheld);
             Assert.IsNull(trimmed.Balances.UnresolvedCredits, "One unmatched account's balance is that account's.");
@@ -545,7 +525,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, trimmed.Balances.UnresolvedAccounts, "The count of accounts stays: it is nobody's balance.");
             Assert.AreEqual(50, summary.Balances.UnresolvedCredits.Value, 1e-9, "The cached summary keeps it for a See PII reader.");
             Assert.IsFalse(summary.Balances.UnresolvedCreditsWithheld);
-            Assert.IsTrue(trimmed.Studio.Days.Single(d => d.Status == CopilotSpendDayStatus.Recorded).Withheld, "Three people billed that day.");
+            Assert.IsTrue(trimmed.Studio.Days.Single(d => d.Status == CopilotSpendDayStatus.Recorded).Withheld, "No line of the day may be shown.");
             Assert.AreEqual(67, summary.Studio.Credits.Value, 1e-9, "A reader with See PII is given the cached totals.");
             Assert.AreEqual(220, summary.Balances.Credits.Value, 1e-9);
             Assert.IsFalse(summary.Studio.CreditsWithheld || summary.Balances.CreditsWithheld || summary.Studio.Days.Any(d => d.Withheld));
@@ -554,35 +534,32 @@ namespace Tests.UnitTests
         [TestMethod]
         public void ADayOfTooFewPeople_IsWithheldFromAReaderWithoutSeePii_WithADayThatKeepsItFromBeingWorkedOut()
         {
-            // Eight people billed in the period, 116 credits: six on Tuesday, seven on Wednesday and one on Saturday.
+            // 116 credits: Tuesday's lines all report six people or more (older history), Wednesday has 30 credits of such lines
+            // beside 7.5 from the usage reports, and Saturday only lines from the usage reports, which give no number of people.
             var input = Input();
-            input.Studio.Users.Clear();
-            foreach (var id in Enumerable.Range(1, 8)) input.Studio.Users.Add(new StudioUserFact { UserId = id, Credits = 10 + id, ActiveDays = 2 });
             input.StudioBreakdown.Days.Clear();
-            input.StudioBreakdown.Days.Add(new CopilotSpendDay { Date = From, Credits = 64.75, People = 6 });
-            input.StudioBreakdown.Days.Add(new CopilotSpendDay { Date = From.AddDays(1), Credits = 37.5, People = 7 });
-            input.StudioBreakdown.Days.Add(new CopilotSpendDay { Date = From.AddDays(4), Credits = 13.75, People = 1 });
+            input.StudioBreakdown.Days.Add(new CopilotSpendDay { Date = From, Credits = 64.75, ShownCredits = 64.75 });
+            input.StudioBreakdown.Days.Add(new CopilotSpendDay { Date = From.AddDays(1), Credits = 37.5, ShownCredits = 30, WithheldLines = 1 });
+            input.StudioBreakdown.Days.Add(new CopilotSpendDay { Date = From.AddDays(4), Credits = 13.75, WithheldLines = 2 });
             var summary = CopilotSpendCalculator.Calculate(input);
             Assert.AreEqual(116, summary.Studio.Credits.Value, 1e-9, "The control: the days add up to the period's total.");
 
             var trimmed = summary.WithoutIndividualData();
-            Assert.AreEqual(116, trimmed.Studio.Credits.Value, 1e-9, "Eight people billed: the total is theirs together, and shown.");
+            Assert.AreEqual(94.75, trimmed.Studio.Credits.Value, 1e-9, "Only the lines that may be shown: 64.75 + 30.");
             Assert.IsFalse(trimmed.Studio.CreditsWithheld);
+            Assert.IsTrue(trimmed.Studio.LinesWithheld, "The page says lines were left out.");
             var days = trimmed.Studio.Days.Where(d => d.Status == CopilotSpendDayStatus.Recorded).ToList();
             var saturday = days.Single(d => d.Date == From.AddDays(4));
-            Assert.IsTrue(saturday.Withheld, "One person billed that day.");
+            Assert.IsTrue(saturday.Withheld, "No line of the day may be shown.");
             Assert.IsNull(saturday.Credits);
-            Assert.AreEqual(1, saturday.People, "How many is a count, not anyone's charges.");
-            Assert.IsTrue(days.Single(d => d.Date == From).Withheld, "The smallest day of five or more people is withheld with it.");
-            Assert.AreEqual(37.5, days.Single(d => d.Date == From.AddDays(1)).Credits.Value, 1e-9);
+            Assert.AreEqual(64.75, days.Single(d => d.Date == From).Credits.Value, 1e-9);
+            Assert.AreEqual(30, days.Single(d => d.Date == From.AddDays(1)).Credits.Value, 1e-9);
             var residual = trimmed.Studio.Credits.Value - days.Where(d => !d.Withheld).Sum(d => d.Credits ?? 0);
-            Assert.AreNotEqual(13.75, residual, 1e-6, "The total less the days shown holds at least the six people of Tuesday.");
+            Assert.AreEqual(0, residual, 1e-9, "The total is the days shown, so nothing withheld can be worked out from it.");
 
-            Assert.IsFalse(JsonConvert.SerializeObject(trimmed).Contains("13.75"));
+            Assert.IsFalse(JsonConvert.SerializeObject(trimmed).Contains("13.75") || JsonConvert.SerializeObject(trimmed).Contains("37.5"));
             var sheets = CopilotInvestmentWorkbookLanguageTests.Sheets(CopilotSpendWorkbook.Build(trimmed, false, "test", PortalLanguage.English));
-            Assert.IsFalse(sheets.SelectMany(s => s.Cells).Any(c => c.Value == "13.75" || c.Value == "64.75"), "The export is never less redacted than the page.");
-            CollectionAssert.Contains(CopilotInvestmentWorkbookLanguageTests.Texts(sheets),
-                PortalCatalog.For(CopilotSpendWorkbook.CatalogModule, PortalLanguage.English).Text("copilotSpend.workbook.dist.figureWithheld", ("count", "5")));
+            Assert.IsFalse(sheets.SelectMany(s => s.Cells).Any(c => c.Value == "13.75" || c.Value == "37.5"), "The export is never less redacted than the page.");
 
             Assert.AreEqual(13.75, summary.Studio.Days.Single(d => d.Date == From.AddDays(4)).Credits.Value, 1e-9, "A reader with See PII sees every day.");
             Assert.IsFalse(summary.Studio.Days.Any(d => d.Withheld));
@@ -677,11 +654,11 @@ namespace Tests.UnitTests
             var people = CopilotSpendCalculator.Calculate(Input()).People;
             List<int> Ids(string key, bool descending) => CopilotSpendPeople.Sort(people, key, descending).Select(p => p.UserId).ToList();
 
-            CollectionAssert.AreEqual(new[] { 4, 5, 1, 2 }, Ids("studioCredits", true), "Billed credits, then the balance as a tie-break.");
-            CollectionAssert.AreEqual(new[] { 1, 4, 2, 5 }, Ids("balanceCredits", true), "No balance sorts last.");
-            CollectionAssert.AreEqual(new[] { 4, 1, 2, 5 }, Ids("balanceCredits", false), "Whichever way the column is read.");
-            CollectionAssert.AreEqual(new[] { 1, 2, 4, 5 }, Ids("user", false));
-            CollectionAssert.AreEquivalent(new[] { 1, 4, 5 }, CopilotSpendPeople.Filter(people, "studio", null).Select(p => p.UserId).ToList());
+            CollectionAssert.AreEqual(new[] { 1, 4, 2 }, Ids("studioCredits", true), "No Studio credits on anyone: the balance decides.");
+            CollectionAssert.AreEqual(new[] { 1, 4, 2 }, Ids("balanceCredits", true), "No balance sorts last.");
+            CollectionAssert.AreEqual(new[] { 4, 1, 2 }, Ids("balanceCredits", false), "Whichever way the column is read.");
+            CollectionAssert.AreEqual(new[] { 1, 2, 4 }, Ids("user", false));
+            Assert.AreEqual(0, CopilotSpendPeople.Filter(people, "studio", null).Count(), "No one's Copilot Studio credits are known.");
             CollectionAssert.AreEquivalent(new[] { 1, 2, 4 }, CopilotSpendPeople.Filter(people, "balances", null).Select(p => p.UserId).ToList());
             CollectionAssert.AreEquivalent(new[] { 2, 4 }, CopilotSpendPeople.Filter(people, null, "sales").Select(p => p.UserId).ToList());
         }
@@ -724,13 +701,15 @@ namespace Tests.UnitTests
             Assert.IsFalse(CopilotInvestmentWorkbookLanguageTests.Texts(aggregates).Any(t => t.Contains("@contoso.example")));
             CollectionAssert.Contains(CopilotInvestmentWorkbookLanguageTests.Texts(aggregates), es.Text("copilotSpend.workbook.summary.personDataExcluded"));
 
-            // A filtered workbook leaves the tenant's own policies, pool balances and agent ledger out, and says so.
+            // A filtered workbook leaves the tenant's own policies and pool balances out, and every Copilot Studio figure, which
+            // can no longer be attributed to people; it says so rather than writing a zero.
             var filtered = CopilotSpendCalculator.Calculate(Input(id => id != 4, filtered: true));
             var filteredTexts = CopilotInvestmentWorkbookLanguageTests.Texts(CopilotInvestmentWorkbookLanguageTests.Sheets(
                 CopilotSpendWorkbook.Build(filtered, true, "test", PortalLanguage.Spanish)));
             CollectionAssert.Contains(filteredTexts, es.Text("copilotSpend.workbook.balances.tenantWithheld"));
-            CollectionAssert.Contains(filteredTexts, es.Text("copilotSpend.workbook.studio.agentsWithheld"));
+            CollectionAssert.Contains(filteredTexts, es.Text("copilotSpend.workbook.studio.notAttributable"));
             CollectionAssert.DoesNotContain(filteredTexts, "Contoso helpdesk agent");
+            CollectionAssert.DoesNotContain(filteredTexts, "Contoso " + GreekDepartment, "Nor any environment.");
         }
 
         [TestMethod]
@@ -811,32 +790,20 @@ namespace Tests.UnitTests
         [TestMethod]
         public void ADistributionThatIsWithheldOrNotAvailable_IsSaidInWords_NeverWrittenAsZero()
         {
-            // Three Studio consumers are too few to describe without See PII, and there are no balance readings at all.
+            // Copilot Studio credits have no distribution over people any more, and there are no balance readings at all.
             var input = Input();
             input.Credits = new CreditFacts { TablesPresent = false };
             var trimmed = CopilotSpendCalculator.Calculate(input).WithoutIndividualData();
-            Assert.IsTrue(trimmed.Studio.Distribution.Withheld);
+            Assert.IsNull(trimmed.Studio.Distribution);
             Assert.IsNull(trimmed.Balances.Distribution);
 
             var es = PortalCatalog.For(CopilotSpendWorkbook.CatalogModule, PortalLanguage.Spanish);
             var cells = CopilotInvestmentWorkbookLanguageTests.Sheets(CopilotSpendWorkbook.Build(trimmed, false, "test", PortalLanguage.Spanish))
                 .Single(s => s.Name == es.Text("copilotSpend.workbook.sheet.distribution")).Cells;
-            AssertClose(new[] { 3d }, cells.Where(c => c.Type == null).Select(c => double.Parse(c.Value, CultureInfo.InvariantCulture)).ToList(),
-                "Only the count of consumers is a number: nothing withheld or unknown is written as 0.");
+            Assert.AreEqual(0, cells.Count(c => c.Type == null), "Nothing withheld or unknown is written as a number, 0 included.");
             var texts = cells.Where(c => c.Text != null).Select(c => c.Text).ToList();
-            CollectionAssert.Contains(texts, es.Text("copilotSpend.workbook.dist.withheld", ("count", "5")));
             CollectionAssert.Contains(texts, es.Text("copilotSpend.workbook.dist.notAvailable"));
             CollectionAssert.DoesNotContain(texts, es.Text("copilotSpend.workbook.dist.total"));
-
-            // A readable ledger with no charges: no one consumed any, a known zero, and every sheet says so.
-            input = Input();
-            input.Studio.Users.Clear();
-            var idle = CopilotSpendCalculator.Calculate(input);
-            Assert.AreEqual(0, idle.Studio.Distribution.Consumers);
-            var idleSheets = CopilotInvestmentWorkbookLanguageTests.Sheets(CopilotSpendWorkbook.Build(idle, true, "test", PortalLanguage.Spanish));
-            foreach (var key in new[] { "distribution", "top", "lowest" })
-                CollectionAssert.Contains(CopilotInvestmentWorkbookLanguageTests.Texts(idleSheets.Where(s => s.Name == es.Text("copilotSpend.workbook.sheet." + key))),
-                    es.Text("copilotSpend.workbook.dist.noConsumers"), key);
         }
 
         [TestMethod]
@@ -1133,30 +1100,21 @@ namespace Tests.UnitTests
         public void TheSummaryForAReaderWithoutSeePii_CarriesAnonymisedDistributions_OnACopy()
         {
             var summary = CopilotSpendCalculator.Calculate(Input());
-            var studio = summary.Studio.Distribution;
+            Assert.IsNull(summary.Studio.Distribution, "Copilot Studio credits are not attributed to people, so there is nothing to spread.");
             var balances = summary.Balances.Distribution;
-            Assert.AreEqual(3, studio.Consumers, "Charges no person was matched to are not anyone's.");
-            Assert.IsNull(studio.ZeroPeople);
-            Assert.AreEqual(60d, studio.Total);
-            CollectionAssert.AreEqual(new[] { 4, 5, 1 }, studio.Top.Select(p => p.UserId).ToList());
             Assert.AreEqual(2, balances.Consumers, "An unknown amount is not a consumer.");
             Assert.AreEqual(1, balances.ZeroPeople, "A reading of zero.");
             CollectionAssert.AreEqual(new[] { 1, 4 }, balances.Top.Select(p => p.UserId).ToList());
 
             var trimmed = summary.WithoutIndividualData();
-            foreach (var d in new[] { trimmed.Studio.Distribution, trimmed.Balances.Distribution })
-            {
-                Assert.IsTrue(d.Withheld, "Fewer than five consumers, whatever the report's own smallest group.");
-                Assert.IsNull(d.Total);
-                Assert.AreEqual(0, d.Top.Count + d.Lowest.Count);
-            }
-            Assert.AreEqual(3, trimmed.Studio.Distribution.Consumers);
+            var d = trimmed.Balances.Distribution;
+            Assert.IsTrue(d.Withheld, "Fewer than five consumers, whatever the report's own smallest group.");
+            Assert.IsNull(d.Total);
+            Assert.AreEqual(0, d.Top.Count + d.Lowest.Count);
+            Assert.IsNull(trimmed.Studio.Distribution);
             Assert.AreEqual(1, trimmed.Balances.Distribution.ZeroPeople);
 
-            Assert.AreSame(studio, summary.Studio.Distribution, "The cached summary is never edited.");
-            Assert.AreSame(balances, summary.Balances.Distribution);
-            Assert.IsFalse(studio.Withheld);
-            Assert.AreEqual(3, studio.Top.Count);
+            Assert.AreSame(balances, summary.Balances.Distribution, "The cached summary is never edited.");
             Assert.AreEqual(2, balances.Top.Count);
         }
 

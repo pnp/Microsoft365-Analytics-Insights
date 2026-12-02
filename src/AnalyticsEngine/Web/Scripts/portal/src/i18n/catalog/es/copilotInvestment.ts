@@ -47,7 +47,7 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.availability.auditDisabled':
     'La importación de auditoría de Copilot está desactivada. La evidencia procede solo del informe de uso de Microsoft, que no tiene detalle diario para el desglose de una persona.',
   'copilotInvestment.availability.studioDisabled':
-    'La importación de créditos de Copilot Studio por usuario está desactivada, así que no se muestran créditos de Studio facturados.',
+    'La importación de créditos de Copilot Studio está desactivada, así que no se muestran créditos de Studio facturados.',
   'copilotInvestment.availability.creditsDisabled':
     'El historial de créditos de Copilot (versión preliminar) no se está recopilando. Las lecturas que aparezcan se conservaron de antes de que se detuviera la recopilación.',
 
@@ -89,7 +89,7 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.kpi.cost.label': 'Coste modelado al mes',
   'copilotInvestment.kpi.cost.hint': '{seats} en licencias + {studio} en créditos de Copilot Studio',
   'copilotInvestment.kpi.cost.hintSeatsOnly': '{holders} licencias analizadas a {price} al mes',
-  'copilotInvestment.kpi.cost.what': 'Lo que cuestan al mes los titulares analizados: sus licencias y, si hay precio de Studio, sus propios créditos facturados de Copilot Studio. La rentabilidad se mide exactamente contra esto.',
+  'copilotInvestment.kpi.cost.what': 'Lo que cuestan al mes los titulares analizados: sus licencias. Sus propios créditos de Copilot Studio ya no se incluyen, porque esos créditos ya no se pueden atribuir a nadie. La rentabilidad se mide exactamente contra esto.',
   'copilotInvestment.kpi.cost.how': 'Los titulares cuyo uso solo se midió en otro periodo, o que no se analizaron, quedan fuera de los dos lados de la rentabilidad; el coste mensual de licencias de abajo sí los cuenta.',
   'copilotInvestment.kpi.cost.formula': '(precio de licencia \u00d7 días con licencia \u00f7 30,44 + créditos de Studio facturados \u00d7 precio de Studio) \u00f7 meses del periodo',
   'copilotInvestment.kpi.net.label': 'Neto al mes (central)',
@@ -146,9 +146,11 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.kpi.studio.hint': '{prior} en los {days} días anteriores',
   'copilotInvestment.kpi.studio.hintNoPrior': 'Nada facturado en los {days} días anteriores',
   'copilotInvestment.kpi.studio.hintNotComparable': 'Sin comparación: el registro no cubre los {days} días anteriores',
-  'copilotInvestment.kpi.studio.what': 'Créditos que Microsoft facturó por agentes de Copilot Studio, por persona y día, en el periodo.',
+  'copilotInvestment.kpi.studio.what': 'Créditos que Microsoft facturó por agentes de Copilot Studio en toda la organización durante el periodo. Los informes de uso de Microsoft facturan por agente, así que nunca se reparten por persona, titular ni grupo.',
+  'copilotInvestment.kpi.studio.notAttributable': 'Los créditos de Copilot Studio ya no se pueden atribuir a personas, así que una vista limitada a algunas personas no tiene cifra. Quite el filtro para ver el total de la organización.',
+  'copilotInvestment.kpi.studio.linesWithheld': 'No se muestra: los informes de uso de Microsoft no indican el número de personas de cada línea facturada, y las líneas con menos de {count} personas solo se muestran a quien tiene el permiso See PII.',
   'copilotInvestment.kpi.studio.how': 'Un registro diario, así que el periodo anterior de la misma duración es una comparación homogénea, siempre que el registro lo cubra entero.',
-  'copilotInvestment.kpi.studio.source': 'Importación de créditos de Copilot Studio por usuario',
+  'copilotInvestment.kpi.studio.source': 'Importación de créditos de Copilot Studio (informes de uso de Copilot Credits de Microsoft)',
 
   // Resumen ejecutivo - secciones
   'copilotInvestment.exec.valueVsCost.title': 'Valor mensual frente a coste mensual',
@@ -761,7 +763,7 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.trust.creditsUnavailable': 'No se pudieron leer los créditos de Copilot consumidos en este momento: faltan, no son cero.',
   'copilotInvestment.trust.shortWindow': 'Un periodo de {days} días: las cifras mensuales se extrapolan de una muestra corta.',
   'copilotInvestment.trust.studioImportFailed': 'La última importación de créditos de Copilot Studio notificó un error.',
-  'copilotInvestment.trust.studioUnavailable': 'No se pudo leer el registro de Copilot Studio, así que el coste de la rentabilidad solo cubre licencias y la rentabilidad puede estar sobrestimada.',
+  'copilotInvestment.trust.studioUnavailable': 'No se pudo leer el registro de Copilot Studio, así que faltan sus créditos facturados, que no son cero. La rentabilidad no se ve afectada: su coste son solo las licencias.',
 
   'copilotInvestment.band.NeverUsed': 'Nunca lo usó',
   'copilotInvestment.band.Dormant': 'Inactivo',
@@ -902,7 +904,6 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.workbook.col.valuePeriod': 'Valor modelado, central (en el periodo)',
   'copilotInvestment.workbook.col.roiBase': 'Rentabilidad (central)',
   'copilotInvestment.workbook.col.credits': 'Créditos consumidos (última lectura)',
-  'copilotInvestment.workbook.col.studioPeriod': 'Créditos de Studio (en el periodo)',
   'copilotInvestment.workbook.sheet.executive': 'Resumen ejecutivo',
   'copilotInvestment.workbook.sheet.value': 'Valor y umbral de rentabilidad',
   'copilotInvestment.workbook.sheet.path': 'Camino y concentración',
@@ -1109,10 +1110,8 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.workbook.path.metered.people': 'Personas del ámbito sin licencia con alguna actividad, consumo de créditos o facturación de Copilot',
   'copilotInvestment.workbook.path.metered.active': 'De ellas, activas en Copilot',
   'copilotInvestment.workbook.path.metered.days': 'Sus días activos',
-  'copilotInvestment.workbook.path.metered.studio': 'Créditos facturados de Copilot Studio',
   'copilotInvestment.workbook.studio.valued': 'Valorado al precio del crédito de Studio',
   'copilotInvestment.workbook.path.metered.balances': 'Últimas lecturas de créditos consumidos',
-  'copilotInvestment.workbook.path.metered.aboveSeat': 'Personas cuya facturación de Studio ya cuesta una licencia al mes',
   'copilotInvestment.workbook.path.metered.evidenced': 'Personas activas los días suficientes para pagar una licencia',
   'copilotInvestment.workbook.path.metered.recommended': 'Recomendadas para una licencia por el análisis de adopción',
   'copilotInvestment.workbook.path.col.week': 'Semana que empieza (UTC)',
@@ -1173,10 +1172,8 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.workbook.credits.col.remaining': 'Restante',
   'copilotInvestment.workbook.credits.col.lastModified': 'Última modificación',
   'copilotInvestment.workbook.credits.studio': 'Registro de Copilot Studio',
-  'copilotInvestment.workbook.credits.studio.users': 'Personas con créditos facturados',
   'copilotInvestment.workbook.credits.studio.credits': 'Créditos facturados en el periodo',
   'copilotInvestment.workbook.credits.studio.prior': 'Créditos facturados, periodo anterior de igual duración',
-  'copilotInvestment.workbook.credits.studio.holders': 'De ellos, de titulares',
   'copilotInvestment.workbook.credits.studio.failed':
     'No se pudo leer el registro de Copilot Studio para este libro; sus cifras faltan, no son cero.',
   'copilotInvestment.workbook.method.col.assumption': 'Supuesto',
@@ -1252,8 +1249,6 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.workbook.people.col.balance': 'Créditos consumidos (última lectura)',
   'copilotInvestment.workbook.people.col.balanceValue': 'Valor de los créditos consumidos',
   'copilotInvestment.workbook.people.col.balanceDate': 'Fecha de la lectura',
-  'copilotInvestment.workbook.people.col.studioCredits': 'Créditos de Studio',
-  'copilotInvestment.workbook.people.col.studioCost': 'Coste de Studio',
   'copilotInvestment.workbook.people.col.seatCost': 'Coste de la licencia',
   'copilotInvestment.workbook.people.col.cost': 'Coste modelado',
   'copilotInvestment.workbook.people.col.hoursBase': 'Horas aprovechadas (central)',

@@ -122,7 +122,12 @@ export interface InvestmentSeats {
 }
 
 export interface InvestmentStudioSpend {
-  users: number;
+  /** Always null: Copilot Studio credits are no longer attributed to people. */
+  users: number | null;
+  /** A view of some people: the tenant's Copilot Studio credits cannot be narrowed to them, so there is no figure. */
+  notAttributableToPeople?: boolean;
+  /** For a reader without See PII: lines with fewer than the minimum, or no, number of people are left out. */
+  linesWithheld?: boolean;
   /** Null when `creditsWithheld`. */
   credits: number | null;
   /**
@@ -326,7 +331,8 @@ export interface InvestmentGroupRow {
   roiBase: number | null;
   credits: number;
   creditConsumers: number;
-  studioCredits: number;
+  /** Always null: Copilot Studio credits can no longer be attributed to people. */
+  studioCredits: number | null;
   unlicensedActiveUsers: number;
 }
 
@@ -362,7 +368,8 @@ export interface InvestmentMetered {
   /** Null when `activeDaysWithheld`. */
   activeDays: number | null;
   activeDaysWithheld?: boolean;
-  studioUsers: number;
+  /** Always null: Copilot Studio credits can no longer be attributed to people. */
+  studioUsers: number | null;
   /** Null when `studioWithheld` (with `studioWindowValue`). */
   studioCredits: number | null;
   studioWindowValue: number | null;
@@ -526,7 +533,8 @@ export interface InvestmentPersonRow {
   credits: number | null;
   creditsValue: number | null;
   creditObservationDate: string | null;
-  studioCredits: number;
+  /** Always null: Copilot Studio credits can no longer be attributed to people. */
+  studioCredits: number | null;
   studioCost: number | null;
   seatCost: number | null;
   cost: number | null;
