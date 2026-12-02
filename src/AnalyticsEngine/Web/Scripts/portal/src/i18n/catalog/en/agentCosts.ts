@@ -168,8 +168,6 @@ export const agentCosts = {
   'agentCosts.pager.next': 'Next',
   'agentCosts.pager.pageOfBilledLines': 'Page {page} of {totalPages} \u00b7 {rows} billed lines',
 
-  // Per-person spend
-
   // Azure spend
   'agentCosts.azureSpend.description': 'Daily costs from Microsoft Cost Management for the scopes this deployment is configured to read. Only the date range applies here - the Copilot filters above do not. Azure bills by resource, so these figures cannot be attributed to individual people.',
   'agentCosts.azureSpend.empty.noCosts': 'No Azure costs stored for this period.',

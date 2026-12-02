@@ -170,8 +170,6 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.pager.next': 'Siguiente',
   'agentCosts.pager.pageOfBilledLines': 'Página {page} de {totalPages} · {rows} líneas facturadas',
 
-  // Gasto por persona
-
   // Gasto de Azure
   'agentCosts.azureSpend.description': 'Costes diarios de Microsoft Cost Management para los ámbitos que esta implementación está configurada para leer. Aquí solo se aplica el intervalo de fechas; los filtros de Copilot anteriores no. Azure factura por recurso, por lo que estas cifras no pueden atribuirse a personas concretas.',
   'agentCosts.azureSpend.empty.noCosts': 'No hay costes de Azure almacenados para este periodo.',
