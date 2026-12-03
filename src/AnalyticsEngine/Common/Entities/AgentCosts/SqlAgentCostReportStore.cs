@@ -48,7 +48,6 @@ namespace Common.Entities.AgentCosts
             using (var db = _dbContextFactory.Create())
             {
                 result.HasCopilotStudioCreditData = await db.CopilotStudioCreditDaily.AnyAsync();
-                result.HasPerUserCreditData = await db.CopilotStudioCreditUserDaily.AnyAsync();
                 result.HasAzureCostData = await db.AzureCostDaily.AnyAsync();
 
                 if (result.HasAzureCostData)
@@ -86,16 +85,8 @@ namespace Common.Entities.AgentCosts
                     }
                 }
 
-                // The per-user and capacity imports are separate runs with their own failure modes: the
-                // per-user read can fail while the per-agent derivation succeeds, or the reverse. Reading only
-                // one log would leave that invisible and let stale rows look current.
-                var userLog = await LatestLogAsync(db, AgentCostImportNames.CopilotStudioUserCredits);
-                if (userLog != null)
-                {
-                    result.PerUserCreditsLastImportUtc = userLog.ImportedUtc;
-                    result.PerUserCreditsLastError = userLog.Error == AgentCostImportNames.ConnectionRequired ? null : userLog.Error;
-                }
-
+                // The capacity import is a separate run with its own failure modes: reading only the consumption log
+                // would leave a stale capacity figure looking current.
                 var capacityLog = await LatestLogAsync(db, AgentCostImportNames.CopilotStudioCapacity);
                 if (capacityLog != null)
                 {
@@ -175,17 +166,6 @@ namespace Common.Entities.AgentCosts
                 }
             }
 
-            // The per-user read is a separate run and fails separately. Surfaced only when the per-agent side
-            // is working, so an authorisation problem that stops everything is reported once, not twice.
-            if (result.CopilotStudioCreditsEnabled
-                && string.IsNullOrEmpty(result.CopilotStudioCreditsLastError)
-                && !string.IsNullOrEmpty(result.PerUserCreditsLastError))
-            {
-                result.Messages.Add("The per-person Copilot Studio figures are not updating: "
-                    + result.PerUserCreditsLastError
-                    + " The per-agent figures above are unaffected, but anything shown per person may be out of date.");
-            }
-
             if (result.CopilotStudioCreditsEnabled
                 && string.IsNullOrEmpty(result.CopilotStudioCreditsLastError)
                 && !string.IsNullOrEmpty(result.CapacityLastError))
@@ -194,12 +174,11 @@ namespace Common.Entities.AgentCosts
                     + " Any remaining-capacity figure shown may be out of date.");
             }
 
-            // The most important caveat on this page, and the reason the two credit views do not add up.
-            result.Messages.Add("Copilot Studio per-agent figures are built from each person's own consumption, which is "
-                + "what Microsoft's permitted APIs expose, so they cover only consumption Microsoft attributes to a "
-                + "person. The tenant's total consumed credits on the capacity view is the authoritative total. The "
-                + "per-agent user counts are how many different people used an agent - those cannot be added together, "
-                + "because the same person appears under every agent they used.");
+            // Where the per-agent figures come from, and what they cannot say.
+            result.Messages.Add("Copilot Studio per-agent figures come from Microsoft's Copilot Credit usage reports (a preview "
+                + "API), the data the Power Platform admin center shows. Each import refreshes the last four weeks with Microsoft's "
+                + "latest figures (a day Microsoft reports nothing for keeps what was stored), so recent days can still change, "
+                + "and the capacity tile's month-to-date total can differ slightly. The report has no breakdown by person, so nothing on this page is per person.");
 
             result.Messages.Add("Azure costs cannot be attributed to individual people. Azure bills by resource, and no "
                 + "Azure billing report - including the full cost export - records who caused a charge.");
@@ -441,14 +420,14 @@ namespace Common.Entities.AgentCosts
 
                 if (query.MinPeoplePerSlice.HasValue)
                 {
-                    // The groups none of whose slices has enough people are in no row above - their slices were left out
-                    // before grouping - so they are counted here, by the busiest slice of each, and given one row without
-                    // figures. MAX skips a slice with no count, so a group of only such slices counts too.
-                    var min = query.MinPeoplePerSlice.Value;
+                    // The groups none of whose slices the floor shows are in no row above - their slices were left out
+                    // before grouping - so they are counted here and given one row without figures.
+                    var shownKeys = Keyed(Filter(db.CopilotStudioCreditDaily, query), dimension, out _).Select(k => k.Key);
                     var withheld = await Keyed(Narrowed(db.CopilotStudioCreditDaily, query), dimension, out _)
-                        .GroupBy(k => k.Key)
-                        .Select(g => g.Max(k => k.Row.DistinctUsers))
-                        .CountAsync(peak => peak == null || peak < min);
+                        .Select(k => k.Key)
+                        .Distinct()
+                        // Spelled out for a group with no key: the context compares with the database's NULL semantics.
+                        .CountAsync(key => !shownKeys.Any(shown => shown == key || (shown == null && key == null)));
                     if (withheld > 0) rows.Add(AgentCostBreakdownRow.WithheldGroups(withheld));
                 }
 
@@ -653,11 +632,11 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
                 // Otherwise selecting an agent would remove every other agent from the picker, and the user
                 // could not change their mind without clearing the filter first.
                 //
-                // For a reader without See PII, only by the slices the floor lets count, too: a value all of whose slices
-                // are small - a personal agent, a developer's own environment - would only ever answer "withheld", and its
-                // name is often the person's.
+                // For a reader without See PII, only by the slices the floor shows, too: a value all of whose slices are
+                // withheld - an agent only a handful of people used, before the usage reports - would only ever answer
+                // "withheld", and its name is often the person's.
                 var inWindow = Floored(db.CopilotStudioCreditDaily
-                    .Where(r => r.UsageDate >= query.FromUtc && r.UsageDate <= query.ToUtc), query);
+                    .Where(r => r.UsageDate >= query.FromUtc && r.UsageDate <= query.ToUtc), db.CopilotStudioCreditDaily, query);
 
                 // Each picker is capped, so WHICH values make the cut is decided here: the biggest spenders in the window,
                 // then by id. Without an order SQL Server is free to return any 500, and on a tenant with more than that
@@ -714,78 +693,6 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
             }
         }
 
-        public async Task<List<AgentCostUserRow>> GetTopUsersAsync(AgentCostQuery query, int top)
-        {
-            top = top <= 0 ? 20 : Math.Min(top, 200);
-
-            using (var db = _dbContextFactory.Create())
-            {
-                var rows = db.CopilotStudioCreditUserDaily
-                    .Where(r => r.UsageDate >= query.FromUtc && r.UsageDate <= query.ToUtc);
-
-                // Only the environment filter applies here. The per-user endpoint reports a user's
-                // consumption per environment and does not carry the agent, feature, model or tool
-                // dimensions, so applying those filters would silently return everything as though the
-                // filter had matched - worse than not offering it.
-                if (!string.IsNullOrWhiteSpace(query.EnvironmentId))
-                {
-                    rows = rows.Where(r => r.EnvironmentId == query.EnvironmentId);
-                }
-
-                // Grouped by the Entra object id ALONE, not by (object id, user id).
-                //
-                // The object id is the person's identity in the billing feed, and it is stable. The link to
-                // dbo.users is not: a row is stored unlinked when its user cannot be resolved and is linked
-                // later by the re-attribution pass. Including the link in the group key would therefore
-                // split one person into two rows - "Alice, 4 credits" next to "Unresolved, 9 credits" -
-                // for the whole window between those two events, on a page whose entire job is to say who
-                // spent what. Grouping on the identity and aggregating the link keeps them as one person.
-                var groupedQuery = rows
-                    .GroupBy(r => r.EntraObjectId)
-                    .Select(g => new
-                    {
-                        EntraObjectId = g.Key,
-                        UserId = g.Max(r => r.UserId),
-                        Credits = g.Sum(r => (decimal?)r.BilledCredits),
-                        ActiveDays = g.Select(r => r.UsageDate).Distinct().Count(),
-                    })
-                    .OrderByDescending(g => g.Credits);
-
-                // Narrowed to the people the administrator's global filter covers BEFORE the top N is taken, so
-                // the list is the biggest consumers in scope rather than the tenant's top N with gaps. The
-                // grouped set has one row per person billed, so it is filtered in memory; someone not yet
-                // linked to a directory user cannot be shown to be in scope, and is left out.
-                var grouped = query.PeopleScope == null
-                    ? await groupedQuery.Take(top).ToListAsync()
-                    : (await groupedQuery.ToListAsync())
-                        .Where(g => g.UserId.HasValue && query.PeopleScope(g.UserId.Value))
-                        .Take(top)
-                        .ToList();
-
-                // The names come from a second, bounded query rather than a navigation property reached
-                // through the group. It is at most `top` (<= 200) ids, and it keeps the aggregation itself
-                // to a shape SQL can always translate.
-                var userIds = grouped.Where(g => g.UserId.HasValue).Select(g => g.UserId.Value).Distinct().ToList();
-                var namesById = userIds.Count == 0
-                    ? new Dictionary<int, string>()
-                    : await db.users
-                        .Where(u => userIds.Contains(u.ID))
-                        .Select(u => new { u.ID, u.UserPrincipalName })
-                        .ToDictionaryAsync(u => u.ID, u => u.UserPrincipalName);
-
-                return grouped
-                    .Select(g => new AgentCostUserRow
-                    {
-                        UserId = g.UserId,
-                        EntraObjectId = g.EntraObjectId,
-                        UserPrincipalName = g.UserId.HasValue && namesById.TryGetValue(g.UserId.Value, out var upn) ? upn : null,
-                        BilledCredits = g.Credits ?? 0m,
-                        ActiveDays = g.ActiveDays,
-                    })
-                    .ToList();
-            }
-        }
-
         /// <summary>
         /// The name each of <paramref name="keys"/> was last reported with in the window - the latest usage date's, then the
         /// latest-imported row's - skipping rows that carried no name. Not the alphabetically greatest: MAX kept an agent
@@ -829,29 +736,53 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
         /// every credit figure is added up from.
         /// </summary>
         private static IQueryable<CopilotStudioCreditDaily> Filter(IQueryable<CopilotStudioCreditDaily> source, AgentCostQuery query)
-            => Floored(Narrowed(source, query), query);
+            => Floored(Narrowed(source, query), source, query);
 
         /// <summary>
-        /// The privacy floor (#844): for a reader without See PII (<see cref="AgentCostQuery.MinPeoplePerSlice"/> set),
-        /// only the slices Microsoft reports at least that many people on. A slice with no count is left out with the
-        /// small ones: SQL's NULL compares false. Every slice for a reader with See PII.
+        /// The privacy floor (#844) of <see cref="CopilotStudioLedgerFloor"/>: for a reader without See PII
+        /// (<see cref="AgentCostQuery.MinPeoplePerSlice"/> set), the slices Microsoft reports at least that many people on,
+        /// and the slices with no count - billing per agent, like Azure costs - unless a slice of the same calendar month
+        /// has 1 to that many - 1 people. The month is decided over the whole <paramref name="ledger"/>, never the
+        /// selection, so narrowing cannot change which slices of a month are shown. Every slice for a reader with See PII.
         /// </summary>
-        internal static IQueryable<CopilotStudioCreditDaily> Floored(IQueryable<CopilotStudioCreditDaily> slices, AgentCostQuery query)
+        /// <remarks>
+        /// Written as two positive comparisons rather than the negation of the withheld test: SQL's NULL compares neither
+        /// true nor false, and a NOT around it would drop a slice with no count from both sides.
+        /// </remarks>
+        internal static IQueryable<CopilotStudioCreditDaily> Floored(IQueryable<CopilotStudioCreditDaily> slices,
+            IQueryable<CopilotStudioCreditDaily> ledger, AgentCostQuery query)
         {
             if (!query.MinPeoplePerSlice.HasValue) return slices;
             var min = query.MinPeoplePerSlice.Value;
-            return slices.Where(r => r.DistinctUsers >= min);
+            var small = SmallSlicesOfTheWindowsMonths(ledger, query, min);
+            return slices.Where(r => r.DistinctUsers >= min
+                || (r.DistinctUsers == null && !small.Any(s => s.UsageDate.Year == r.UsageDate.Year && s.UsageDate.Month == r.UsageDate.Month)));
         }
 
         /// <summary>
-        /// Whether the floor left out any slice of the selection: one of fewer people, or with no count. Only that it did -
-        /// never how many, which in a view narrowed to a small agent would be its number of active days.
+        /// Whether the floor left out any slice of the selection: one of fewer people, or one with no count in a month that
+        /// has one. Only that it did - never how many, which in a view narrowed to a small agent would be its number of
+        /// active days.
         /// </summary>
         private static async Task<bool> AnySlicesWithheldAsync(AnalyticsEntitiesContext db, AgentCostQuery query)
         {
             if (!query.MinPeoplePerSlice.HasValue) return false;
             var min = query.MinPeoplePerSlice.Value;
-            return await Narrowed(db.CopilotStudioCreditDaily, query).AnyAsync(r => r.DistinctUsers == null || r.DistinctUsers < min);
+            var small = SmallSlicesOfTheWindowsMonths(db.CopilotStudioCreditDaily, query, min);
+            return await Narrowed(db.CopilotStudioCreditDaily, query).AnyAsync(r => r.DistinctUsers < min
+                || (r.DistinctUsers == null && small.Any(s => s.UsageDate.Year == r.UsageDate.Year && s.UsageDate.Month == r.UsageDate.Month)));
+        }
+
+        /// <summary>
+        /// The slices of fewer than <paramref name="min"/> people in every calendar month the window touches, whole months
+        /// even where the window takes part of one: a range seek on the (usage_date, dimension_hash) index.
+        /// </summary>
+        private static IQueryable<CopilotStudioCreditDaily> SmallSlicesOfTheWindowsMonths(IQueryable<CopilotStudioCreditDaily> ledger,
+            AgentCostQuery query, int min)
+        {
+            var from = CopilotStudioLedgerFloor.MonthStart(query.FromUtc);
+            var toExclusive = CopilotStudioLedgerFloor.MonthStart(query.ToUtc).AddMonths(1);
+            return ledger.Where(s => s.UsageDate >= from && s.UsageDate < toExclusive && s.DistinctUsers < min);
         }
 
         /// <summary>

@@ -24,7 +24,7 @@ import {
 } from '@fluentui/react-components';
 import { EN_CATALOG, formatDateParts, formatNumber, parseApiDate, plural, useT, type TFunction, type TranslationKey } from '../../i18n';
 import { fetchSpendPerson, type SpendQuery } from '../../api/copilotSpendApi';
-import type { SpendDay, SpendPersonDetail, SpendPersonRow, SpendPersonUsage } from '../../types/copilotSpend';
+import type { SpendPersonDetail, SpendPersonRow, SpendPersonUsage } from '../../types/copilotSpend';
 import {
   LabelledBars,
   REASON_LABEL_KEYS,
@@ -208,18 +208,6 @@ function PersonDetail({ detail }: { detail: SpendPersonDetail }) {
 
       <div className={styles.kpis}>
         <Kpi
-          label={t('copilotSpend.person.kpi.studio')}
-          value={formatCredits(person.studioCredits)}
-          sub={
-            person.studioCredits === null
-              ? t('copilotSpend.person.kpi.unavailable')
-              : t(plural(person.studioDays ?? 0, 'copilotSpend.person.kpi.studioDays.one', 'copilotSpend.person.kpi.studioDays.other'), {
-                  days: formatNumber(person.studioDays ?? 0),
-                })
-          }
-          rank={rankLine(ranks?.studioRank, ranks?.studioConsumers, ranks?.studioShare)}
-        />
-        <Kpi
           label={t('copilotSpend.person.kpi.balance')}
           value={formatCredits(person.balanceCredits)}
           sub={
@@ -255,8 +243,8 @@ function PersonDetail({ detail }: { detail: SpendPersonDetail }) {
         />
       </div>
 
+      {/* No Copilot Studio column: those credits can no longer be attributed to a person (Microsoft's usage reports name no one). */}
       <div className={styles.sources}>
-        <StudioColumn detail={detail} />
         <ReadingsColumn detail={detail} />
       </div>
 
@@ -314,55 +302,6 @@ function SubHeading({ children }: { children: ReactNode }) {
     <Text as="h4" weight="semibold" size={300} className={styles.subheading}>
       {children}
     </Text>
-  );
-}
-
-function studioDayPoint(t: TFunction, day: SpendDay): SpendLinePoint {
-  const date = formatShortDate(day.date);
-  if (day.status === 'recorded') {
-    return { date: day.date, values: [day.credits], label: t('copilotSpend.person.studioDayPoint', { date, credits: formatCredits(day.credits) }) };
-  }
-  if (day.status === 'noneRecorded') return { date: day.date, values: [0], label: t('copilotSpend.studio.dayNoneRecorded', { date }) };
-  return { date: day.date, values: [null], notReported: true, label: t('copilotSpend.studio.dayNotReported', { date }) };
-}
-
-/** Billed Copilot Studio usage: a daily ledger, so it is drawn day by day and adds up over the period. */
-function StudioColumn({ detail }: { detail: SpendPersonDetail }) {
-  const styles = useStyles();
-  const t = useT();
-  const days = detail.studioDays ?? [];
-  const billed = days.some((d) => d.status === 'recorded' && (d.credits ?? 0) > 0);
-  const environments: BarRowData[] = detail.studioEnvironments.map((e, i) => ({
-    key: `${e.environmentId ?? '-'}-${i}`,
-    label: e.environmentName ?? e.environmentId ?? t('copilotSpend.studio.unnamedEnvironment'),
-    value: e.credits,
-    display: t(plural(e.activeDays, 'copilotSpend.person.studioRow.one', 'copilotSpend.person.studioRow.other'), {
-      credits: formatCredits(e.credits),
-      days: formatNumber(e.activeDays),
-    }),
-  }));
-
-  return (
-    <div className={styles.column}>
-      {billed && (
-        <div className={styles.section}>
-          <SectionHeading title={t('copilotSpend.person.studioDaysTitle')} />
-          <SpendLineChart
-            points={days.map((d) => studioDayPoint(t, d))}
-            series={[{ label: t('copilotSpend.person.studioDaysSeries'), colorIndex: 0 }]}
-            ariaLabel={t('copilotSpend.person.studioDaysAria')}
-            listLabel={t('copilotSpend.person.daysList')}
-            height={180}
-            area
-            notReportedLabel={t('copilotSpend.person.notReported')}
-          />
-        </div>
-      )}
-      <div className={styles.section}>
-        <SectionHeading title={t('copilotSpend.person.studioTitle')} />
-        {environments.length === 0 ? <Text size={200}>{t('copilotSpend.person.noStudio')}</Text> : <LabelledBars rows={environments} />}
-      </div>
-    </div>
   );
 }
 

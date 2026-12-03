@@ -21,16 +21,15 @@ namespace Web.AnalyticsWeb.Controllers
     /// they need is not a single number but a path: which agent, on which day, doing what - so the API
     /// exposes the full billing tuple (agent x environment x harness x feature)     rather than a fixed set of pre-canned charts.</para>
     ///
-    /// <para><b>Per-user attribution is available for Copilot Studio only, and comes from Microsoft.</b>
-    /// The per-user entitlement routes Microsoft added in July 2026 report a user's billed credits directly;
-    /// nothing here is apportioned or inferred. <b>Azure spend has no per-user view and cannot have one</b> -
-    /// Azure billing is resource-scoped and no Cost Management surface, including the full cost-details
-    /// export, carries a user identity.</para>
+    /// <para><b>Nothing here is per person.</b> Copilot Studio figures come from Microsoft's Copilot Credit usage reports,
+    /// which are per agent, environment and billing feature and carry no person; the per-person routes this page once read
+    /// were deprecated by Microsoft. <b>Azure spend has no per-user view and cannot have one</b> - Azure billing is
+    /// resource-scoped and no Cost Management surface, including the full cost-details export, carries a user identity.</para>
     ///
     /// <para><b>A reader without See PII is held to the privacy floor (#844)</b> on every Copilot Studio figure: the
     /// summary, trend, breakdowns, billed lines and pickers add up only the slices Microsoft reports five or more people
-    /// on (<see cref="ForReader"/>). An agent or a developer's own environment that one to four people use is one row
-    /// without a name or figures, and narrowing to it gets its figures withheld - never shown as zero.</para>
+    /// on (<see cref="ForReader"/>). The usage report gives no number of people at all, so for such a reader every line it
+    /// supplies is withheld - never shown as zero - and only the capacity tiles and Azure spend remain.</para>
     /// </summary>
     [Authorize]
     [RoutePrefix("api/AgentCosts")]
@@ -40,27 +39,23 @@ namespace Web.AnalyticsWeb.Controllers
         private const int DefaultDays = 30;
 
         /// <summary>
-        /// Widest window the page will load. The Power Platform licensing API only retains around 180 days,
-        /// so a longer request could not be answered completely anyway.
+        /// Widest window the page will load. The import re-reads only the last 30 days on each run, but the days it
+        /// stored before stay, so a longer window shows that history.
         /// </summary>
         private const int MaxDays = 180;
 
         private readonly IAgentCostReportStore _store;
         private readonly Func<ImportTaskSettings> _importSettings;
-        private readonly ReportScopeResolver _scopes;
 
         public AgentCostsAPIController()
-            : this(new SqlAgentCostReportStore(), () => new AppConfig().ImportJobSettings, ReportScopeResolver.Default)
+            : this(new SqlAgentCostReportStore(), () => new AppConfig().ImportJobSettings)
         {
         }
 
-        /// <summary>For tests: no global filter unless <paramref name="scopes"/> supplies one.</summary>
-        internal AgentCostsAPIController(
-            IAgentCostReportStore store, Func<ImportTaskSettings> importSettings, ReportScopeResolver scopes = null)
+        internal AgentCostsAPIController(IAgentCostReportStore store, Func<ImportTaskSettings> importSettings)
         {
             _store = store;
             _importSettings = importSettings;
-            _scopes = scopes ?? new ReportScopeResolver(GlobalFilterProviders.None, CachedUserDirectorySource.Default);
         }
 
         /// <summary>
@@ -159,28 +154,6 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 var query = ForReader(BuildQuery(from, to, null, null, null, null, null));
                 return Ok(await _store.GetFilterOptionsAsync(query));
-            });
-
-        /// <summary>
-        /// The biggest per-user credit consumers in the window. Needs the portal's See PII permission (#661):
-        /// every row is a named person.
-        /// </summary>
-        /// <remarks>
-        /// Only Copilot Studio has this. Azure spend is resource-scoped and carries no user identity on any
-        /// Cost Management surface, so there is no equivalent endpoint for it and there cannot be one.
-        /// </remarks>
-        [HttpGet, Route("users")]
-        [RequirePortalPermission(PortalPermission.SeePii)]
-        public Task<IHttpActionResult> Users(string from = null, string to = null, string environmentId = null, int top = 20)
-            => Execute(async () =>
-            {
-                var query = BuildQuery(from, to, null, environmentId, null, null, null);
-
-                // The one per-person figure on this page, so the one the administrator's global filter narrows.
-                var scope = await _scopes.ResolveAsync(Request, User, null, CancellationToken.None);
-                if (scope.IsRestricted) query.PeopleScope = scope.Includes;
-
-                return Ok(await _store.GetTopUsersAsync(query, top));
             });
 
         /// <summary>

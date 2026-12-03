@@ -66,8 +66,8 @@ namespace Common.Entities.CopilotInvestment
                 words.W("col.activeDays"), words.W("people.col.activeDaysMonth"), words.W("people.col.habitShare"), words.W("people.col.apps"),
                 words.W("people.col.agents"), words.W("people.col.cowork"), words.W("people.col.interactions"), words.W("people.col.lastActivity"),
                 words.T("copilotInvestment.signal.tooNewToJudge"), words.W("people.col.reclaim"), words.W("people.col.recommended"),
-                words.W("people.col.balance"), words.W("people.col.balanceValue"), words.W("people.col.balanceDate"), words.W("people.col.studioCredits"),
-                words.W("people.col.studioCost"), words.W("people.col.seatCost"), words.W("people.col.cost"), words.W("people.col.hoursBase"),
+                words.W("people.col.balance"), words.W("people.col.balanceValue"), words.W("people.col.balanceDate"),
+                words.W("people.col.seatCost"), words.W("people.col.cost"), words.W("people.col.hoursBase"),
                 words.W("people.col.valueConservative"), words.W("people.col.valueBase"), words.W("people.col.valueUpside"), words.W("people.col.valueToCost"),
                 words.W("people.col.breakEvenDays"), words.W("people.col.gapDays"), words.W("people.col.signal"), words.W("people.col.flags"),
             };
@@ -80,7 +80,7 @@ namespace Common.Entities.CopilotInvestment
                     XlsxCell.Number(p.ActiveDays), p.ActiveDaysPerMonth, p.HabitShare.HasValue ? (object)XlsxCell.Percent(p.HabitShare.Value) : null,
                     XlsxCell.Number(p.AppsUsed), XlsxCell.Number(p.AgentsUsed), XlsxCell.Number(p.CoworkInteractions), XlsxCell.Number(p.Interactions),
                     p.LastActivityUtc, p.TooNewToJudge, words.Label(Words.Reclaim, p.ReclaimEligibility), p.RecommendedForLicence, p.Credits, p.CreditsValue,
-                    p.CreditObservationDate, p.StudioCredits, p.StudioCost, p.SeatCost, p.Cost, p.HoursBase, p.ValueConservative, p.ValueBase, p.ValueUpside,
+                    p.CreditObservationDate, p.SeatCost, p.Cost, p.HoursBase, p.ValueConservative, p.ValueBase, p.ValueUpside,
                     p.ValueToCostBase, p.BreakEvenDaysPerMonth, p.BreakEvenGapDaysPerMonth, words.Label(Words.Signal, p.Signal),
                     string.Join(", ", p.Flags.Select(f => words.Label(Words.Flag, f))));
             }

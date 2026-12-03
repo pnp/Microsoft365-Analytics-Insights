@@ -748,22 +748,23 @@ namespace Common.Entities.Config
         public const int DefaultCopilotStudioCreditsIntervalHours = 24;
 
         /// <summary>
-        /// Default trailing window re-read on every Copilot Studio credit run. Seven days balances catching
-        /// restated usage days against the cost of re-reading them; the API's own history is limited (about
-        /// 180 days in community testing, which Microsoft does not document).
+        /// Default trailing window re-read on every Copilot Studio credit run: 28 complete days, ending yesterday. Microsoft
+        /// notes that values within its 30-day refresh window can still change as late data arrives, a run costs one report
+        /// however long the window, and 28 days is the window verified against the live service with this product's own app
+        /// registration.
         /// </summary>
-        public const int DefaultCopilotStudioCreditsTrailingWindowDays = 7;
+        public const int DefaultCopilotStudioCreditsTrailingWindowDays = 28;
 
         /// <summary>
         /// Hard ceiling on the Copilot Studio trailing window.
         /// </summary>
         /// <remarks>
-        /// The import issues at least one request <b>per day</b> in the window, so the setting is a direct
-        /// multiplier on how many calls a cycle makes. 180 matches the API's observed retention horizon -
-        /// asking for more cannot return anything extra, and a mistyped value would otherwise turn one run
-        /// into thousands of requests.
+        /// Microsoft's Copilot Credit usage reports API only accepts a start date within its lookback - "30 days by default" -
+        /// and rejects anything earlier (HTTP 400). Whether a start date exactly 30 days back is accepted is not documented,
+        /// so the ceiling is the 28 days verified against the live service; a larger setting is capped rather than turned
+        /// into a request Microsoft might refuse. Days older than the window keep the figures already stored for them.
         /// </remarks>
-        public const int MaxCopilotStudioCreditsTrailingWindowDays = 180;
+        public const int MaxCopilotStudioCreditsTrailingWindowDays = 28;
 
         /// <summary>
         /// Minimum hours between Copilot Studio credit imports. Override with the

@@ -14,7 +14,9 @@ const outcomes = new Map<string, TranslationKey>([
   ['consentOrPolicy', 'admin.agentCostConnection.consentOrPolicy'],
   ['identityMismatch', 'admin.agentCostConnection.identityMismatch'],
   ['accessDenied', 'admin.agentCostConnection.accessDenied'],
-  ['routeRefused', 'admin.agentCostConnection.routeRefusedOutcome'],
+  ['adminRoleRequired', 'admin.agentCostConnection.adminRoleRequiredOutcome'],
+  ['reportsUnavailable', 'admin.agentCostConnection.reportsUnavailable'],
+  ['reportsBusy', 'admin.agentCostConnection.reportsBusy'],
   ['failed', 'admin.agentCostConnection.failed'],
 ]);
 
@@ -22,13 +24,12 @@ const states: Record<AgentCostConnectionStatus['state'], TranslationKey> = {
   connected: 'admin.agentCostConnection.connected',
   disconnected: 'admin.agentCostConnection.disconnected',
   reconnectNeeded: 'admin.agentCostConnection.reconnectNeeded',
-  routeRefused: 'admin.agentCostConnection.routeRefused',
+  adminRoleRequired: 'admin.agentCostConnection.adminRoleRequired',
   storageNotConfigured: 'admin.agentCostConnection.storageNotConfigured',
 };
 
-// A refused route (HTTP 403) keeps a valid sign-in, so reconnecting is not the obvious next step there.
-const reconnectIsSecondary = new Set<AgentCostConnectionStatus['state']>(['connected', 'routeRefused']);
-const canDisconnect = new Set<AgentCostConnectionStatus['state']>(['connected', 'reconnectNeeded', 'routeRefused']);
+const reconnectIsSecondary = new Set<AgentCostConnectionStatus['state']>(['connected']);
+const canDisconnect = new Set<AgentCostConnectionStatus['state']>(['connected', 'reconnectNeeded', 'adminRoleRequired']);
 
 export default function AgentCostConnectionPage() {
   const t = useT();

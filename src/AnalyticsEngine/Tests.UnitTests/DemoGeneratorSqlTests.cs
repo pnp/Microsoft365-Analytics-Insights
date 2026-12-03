@@ -62,18 +62,15 @@ SELECT user_id,license_type_id FROM dbo.user_license_type_lookups GROUP BY user_
                     // money columns, a real foreign key to dbo.users and two unique upsert indexes - none of
                     // which an in-memory stream can prove.
                     Assert.IsTrue(Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.copilot_studio_credit_daily;") > 0);
-                    Assert.IsTrue(Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.copilot_studio_credit_user_daily;") > 0);
+                    Assert.AreEqual(0L, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.copilot_studio_credit_user_daily;"),
+                        "No supported source attributes Copilot Studio credits to a person, so the demo writes none.");
+                    Assert.AreEqual(0L, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.copilot_studio_credit_daily WHERE distinct_users IS NOT NULL;"),
+                        "The usage reports give no number of people.");
                     Assert.IsTrue(Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.azure_cost_daily;") > 0);
-                    Assert.AreEqual(4L, Scalar(connection, "SELECT COUNT_BIG(DISTINCT import_name) FROM dbo.agent_cost_import_log;"));
+                    Assert.AreEqual(3L, Scalar(connection, "SELECT COUNT_BIG(DISTINCT import_name) FROM dbo.agent_cost_import_log;"));
                     Assert.AreEqual(0L, Scalar(connection, @"SELECT COUNT_BIG(*) FROM dbo.copilot_studio_credit_daily
 WHERE billed_credits <= 0 OR billed_credits <> ROUND(billed_credits,2);"),
                         "A decimal parameter with the wrong scale silently truncates the money column.");
-                    Assert.AreEqual(0L, Scalar(connection, @"SELECT COUNT_BIG(*) FROM dbo.copilot_studio_credit_user_daily c
-JOIN dbo.users u ON u.id = c.user_id WHERE u.azure_ad_id <> c.entra_object_id;"),
-                        "The importer resolves a billing row to a user on azure_ad_id, so the demo must agree.");
-                    Assert.AreEqual(1L, Scalar(connection, @"SELECT COUNT_BIG(DISTINCT entra_object_id)
-FROM dbo.copilot_studio_credit_user_daily WHERE user_id IS NULL;"),
-                        "Exactly one synthetic person has left the directory and must still report their spend.");
                     Assert.IsTrue(Scalar(connection, @"SELECT COUNT_BIG(*) FROM dbo.copilot_studio_credit_daily
 WHERE agent_name LIKE N'%Καλημέρα%';") > 0, "nvarchar agent names must survive the round trip.");
 

@@ -10,7 +10,6 @@ import type {
   AgentCostFilterOptions,
   AgentCostFilters,
   AgentCostSummary,
-  AgentCostUserRow,
   AzureCostBreakdownRow,
   AzureDimension,
   CreditDimension,
@@ -137,20 +136,6 @@ export function fetchAzureBreakdown(
 ): Promise<AzureCostBreakdownRow[]> {
   const qs = new URLSearchParams({ from: filters.from, to: filters.to, dimension, top: String(top) });
   return getJson<AzureCostBreakdownRow[]>(`/azure?${qs}`, 'errors.agentCosts.azureBreakdownFailed', signal);
-}
-
-/**
- * The biggest per-user credit consumers. Copilot Studio only - Azure spend is resource-scoped and has no
- * per-user view on any Cost Management surface.
- */
-export function fetchTopUsers(
-  filters: AgentCostFilters,
-  top = 20,
-  signal?: AbortSignal,
-): Promise<AgentCostUserRow[]> {
-  const qs = new URLSearchParams({ from: filters.from, to: filters.to, top: String(top) });
-  if (filters.environmentId) qs.set('environmentId', filters.environmentId);
-  return getJson<AgentCostUserRow[]>(`/users?${qs}`, 'errors.agentCosts.topUsersFailed', signal);
 }
 
 export function fetchFilterOptions(filters: AgentCostFilters, signal?: AbortSignal): Promise<AgentCostFilterOptions> {

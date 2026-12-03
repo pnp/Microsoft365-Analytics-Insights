@@ -72,11 +72,11 @@ describe('billing administrator connection', () => {
     expect(screen.queryByText('Connected — no action needed')).not.toBeInTheDocument();
   });
 
-  it('shows a refused route as its own state, not as reconnect-needed', async () => {
-    vi.mocked(fetchAgentCostConnection).mockResolvedValue({ state: 'routeRefused' });
+  it('shows a missing administrator role as its own state, not as reconnect-needed', async () => {
+    vi.mocked(fetchAgentCostConnection).mockResolvedValue({ state: 'adminRoleRequired' });
     renderPage();
-    expect(await screen.findByText(/Microsoft is refusing Copilot Studio usage reads/)).toBeVisible();
-    expect(screen.getByText(/marked as deprecated/)).toBeVisible();
+    expect(await screen.findByText(/Microsoft is refusing the Copilot Credit usage reports for this account/)).toBeVisible();
+    expect(screen.getByText(/but it must be a Global Administrator, Power Platform Administrator or Dynamics 365 Administrator/)).toBeVisible();
     expect(screen.queryByText(/Reconnect needed/)).not.toBeInTheDocument();
     expect(screen.queryByText('Connected — no action needed')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Connect or reconnect an administrator' })).toBeEnabled();
@@ -85,8 +85,8 @@ describe('billing administrator connection', () => {
 
   it('explains a probe that Microsoft refused with HTTP 403, in Spanish', async () => {
     vi.mocked(fetchAgentCostConnection).mockResolvedValue({ state: 'disconnected' });
-    renderPage('es', '?connection=routeRefused');
-    expect(await screen.findByText(/rechazó la solicitud de uso de Copilot Studio \(HTTP 403\)/)).toBeVisible();
+    renderPage('es', '?connection=adminRoleRequired');
+    expect(await screen.findByText(/rechazó su solicitud de informe de uso de Copilot Credits \(HTTP 403\)/)).toBeVisible();
     expect(screen.queryByText(/HTTP 401/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Microsoft refused/)).not.toBeInTheDocument();
   });

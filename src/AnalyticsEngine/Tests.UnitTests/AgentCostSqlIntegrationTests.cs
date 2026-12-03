@@ -35,6 +35,8 @@ namespace Tests.UnitTests
         private static readonly DateTime Day1 = new DateTime(2001, 1, 8);
         private static readonly DateTime Day2 = new DateTime(2001, 1, 9);
 
+        private const string GreekAgentName = "Καλημέρα κόσμε";
+
         private SqlAgentCostStore _store;
 
         [TestInitialize]
@@ -49,28 +51,9 @@ namespace Tests.UnitTests
             using (var db = new AnalyticsEntitiesContext())
             {
                 db.CopilotStudioCreditDaily.RemoveRange(db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker));
-                db.CopilotStudioCreditUserDaily.RemoveRange(db.CopilotStudioCreditUserDaily.Where(r => r.EnvironmentId == TestMarker));
                 db.AzureCostDaily.RemoveRange(db.AzureCostDaily.Where(r => r.Scope == TestMarker));
                 db.AgentCostImportLogs.RemoveRange(db.AgentCostImportLogs.Where(l => l.ImportName == TestMarker));
                 db.SaveChanges();
-            }
-        }
-
-        [TestMethod]
-        public async Task UserCredits_ReImportingARestatedDay_UpdatesInPlace()
-        {
-            // The store detects changes once per batch rather than on every Add. That makes a missing
-            // DetectChanges easy to introduce and silent in effect - restated figures would simply never be
-            // saved - so every upsert path needs a test that re-reads a changed value.
-            await _store.UpsertCopilotStudioUserCreditsAsync(new[] { UserCreditRow(Day1, credits: 3m) });
-            await _store.UpsertCopilotStudioUserCreditsAsync(new[] { UserCreditRow(Day1, credits: 4.5m) });
-
-            using (var db = new AnalyticsEntitiesContext())
-            {
-                var stored = await db.CopilotStudioCreditUserDaily.Where(r => r.EnvironmentId == TestMarker).ToListAsync();
-
-                Assert.AreEqual(1, stored.Count, "A re-read of the same person-day must UPDATE, not append.");
-                Assert.AreEqual(4.5m, stored[0].BilledCredits, "The restated figure must be saved.");
             }
         }
 
@@ -116,6 +99,60 @@ namespace Tests.UnitTests
                 Assert.AreEqual(1, stored.Count, "A re-read of the same slice must UPDATE, not append a second row.");
                 Assert.AreEqual(17.5m, stored[0].BilledCredits, "The restated figure must win.");
                 Assert.AreEqual(9, stored[0].DistinctUsers);
+            }
+        }
+
+        /// <summary>
+        /// The usage report is authoritative for each day it has rows for, so the import replaces those whole days. The rows
+        /// an earlier version derived from the deprecated per-user routes carry their own feature names and slices: merged by
+        /// hash, they would survive beside the report's rows for the same day and count the spend twice. A day of the window
+        /// the report has nothing for keeps what was stored, and an empty report changes nothing. Re-reads a CHANGED value,
+        /// which is what proves the batched write (change detection run once) saves anything at all.
+        /// </summary>
+        [TestMethod]
+        public async Task Credits_Replace_ReplacesOnlyTheDaysTheReportHasRowsFor()
+        {
+            var before = new DateTime(1999, 3, 9);
+            var first = new DateTime(1999, 3, 10);
+            var second = new DateTime(1999, 3, 11);
+            var after = new DateTime(1999, 3, 12);
+            await _store.UpsertCopilotStudioCreditsAsync(new[]
+            {
+                CreditRow(before, "agent-1", "Generative answer", credits: 1m, users: 6),
+                CreditRow(first, "agent-1", "Generative answers (per-user route)", credits: 9m, users: 6),
+                CreditRow(second, "agent-2", "Generative answer", credits: 4m, users: 6),
+                CreditRow(after, "agent-1", "Generative answer", credits: 2m, users: 6),
+            });
+
+            var fromReport = CreditRow(first, "agent-1", "Generative answer", credits: 3.25m);
+            fromReport.AgentName = GreekAgentName;
+            fromReport.NonBilledCredits = 0.5m;
+            Assert.AreEqual(1, await _store.ReplaceCopilotStudioCreditsAsync(new[] { fromReport }, first, second));
+
+            fromReport = CreditRow(first, "agent-1", "Generative answer", credits: 4.75m);
+            fromReport.AgentName = GreekAgentName;
+            fromReport.NonBilledCredits = 0.5m;
+            await _store.ReplaceCopilotStudioCreditsAsync(new[] { fromReport }, first, second);
+
+            Assert.AreEqual(0, await _store.ReplaceCopilotStudioCreditsAsync(new CopilotStudioCreditDaily[0], first, second),
+                "An empty report writes nothing.");
+
+            using (var db = new AnalyticsEntitiesContext())
+            {
+                var stored = await db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker).OrderBy(r => r.UsageDate).ToListAsync();
+
+                CollectionAssert.AreEqual(new[] { before, first, second, after }, stored.Select(r => r.UsageDate).ToList(),
+                    "A reported day holds only the report's rows; a day it has nothing for, and days outside the window, are untouched.");
+                Assert.AreEqual(1, stored.Count(r => r.UsageDate == first), "The per-user-route row of a reported day is gone.");
+                Assert.AreEqual(4m, stored.Single(r => r.UsageDate == second).BilledCredits,
+                    "A day the report has nothing for keeps what was stored, and so does every day after an empty report.");
+                var replaced = stored.Single(r => r.UsageDate == first);
+                Assert.AreEqual(4.75m, replaced.BilledCredits, "A restated figure must be saved.");
+                Assert.AreEqual(0.5m, replaced.NonBilledCredits);
+                Assert.AreEqual(GreekAgentName, replaced.AgentName, "Agent names are Unicode tenant data and must round-trip.");
+                Assert.IsNull(replaced.DistinctUsers, "The report has no people.");
+                Assert.AreEqual(1m, stored.Single(r => r.UsageDate == before).BilledCredits);
+                Assert.AreEqual(2m, stored.Single(r => r.UsageDate == after).BilledCredits);
             }
         }
 
@@ -276,7 +313,7 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// Issue #851 (R2-10). The column is "Days with usage": a day with credit use that Microsoft did not bill - billed
-        /// credits of zero - is still a day with usage, in the per-agent breakdown and in the per-person list.
+        /// credits of zero - is still a day with usage in the per-agent breakdown.
         /// </summary>
         [TestMethod]
         public async Task ReportStore_DaysWithUsage_CountDaysWithNothingBilled()
@@ -288,7 +325,6 @@ namespace Tests.UnitTests
                 CreditRow(Day1, "agent-1", "Generative answer", credits: 10m),
                 allowanceDay,
             });
-            await _store.UpsertCopilotStudioUserCreditsAsync(new[] { UserCreditRow(Day1, credits: 3m), UserCreditRow(Day2, credits: 0m) });
 
             var reportStore = new SqlAgentCostReportStore(DefaultAnalyticsDbContextFactory.Instance);
             var query = new AgentCostQuery { FromUtc = Day1, ToUtc = Day2, EnvironmentId = TestMarker };
@@ -297,11 +333,6 @@ namespace Tests.UnitTests
             Assert.AreEqual(10m, agent.BilledCredits);
             Assert.AreEqual(4m, agent.NonBilledCredits);
             Assert.AreEqual(2, agent.ActiveDays, "Day 2's use was not billed, but it is a day with usage.");
-
-            var person = (await reportStore.GetTopUsersAsync(query, 10))
-                .Single(u => u.EntraObjectId == "00000000-0000-0000-0000-0000000000a1");
-            Assert.AreEqual(3m, person.BilledCredits);
-            Assert.AreEqual(2, person.ActiveDays, "A day billed at zero credits is still a day with usage.");
         }
 
         [TestMethod]
@@ -416,94 +447,6 @@ namespace Tests.UnitTests
             }
         }
 
-        [TestMethod]
-        public async Task UserCredits_ReImportingAnUnlinkedRowOnceTheUserIsKnown_LinksIt()
-        {
-            // The re-import is the cheapest moment to attribute a row: it has just resolved the user. The upsert
-            // used to copy only the measures, so a row stored unlinked stayed unlinked however often it was re-read.
-            const string objectId = "00000000-0000-0000-0000-0000000000a1";
-            var user = new User { UserPrincipalName = TestMarker + "-relinked@contoso.onmicrosoft.com", AzureAdId = objectId };
-            using (var db = new AnalyticsEntitiesContext())
-            {
-                db.users.Add(user);
-                await db.SaveChangesAsync();
-            }
-
-            try
-            {
-                await _store.UpsertCopilotStudioUserCreditsAsync(new[] { UserCreditRow(Day1, credits: 3m) });
-
-                var resolved = UserCreditRow(Day1, credits: 3m);
-                resolved.UserId = user.ID;
-                await _store.UpsertCopilotStudioUserCreditsAsync(new[] { resolved });
-
-                Assert.AreEqual(user.ID, await StoredUserIdAsync(), "A re-read that resolved the user must link the stored row.");
-
-                // A later read whose resolution failed (a throttled lookup) must not undo the link.
-                await _store.UpsertCopilotStudioUserCreditsAsync(new[] { UserCreditRow(Day1, credits: 3m) });
-
-                Assert.AreEqual(user.ID, await StoredUserIdAsync(), "An unresolved re-read must never remove an existing link.");
-            }
-            finally
-            {
-                using (var db = new AnalyticsEntitiesContext())
-                {
-                    db.CopilotStudioCreditUserDaily.RemoveRange(db.CopilotStudioCreditUserDaily.Where(r => r.EnvironmentId == TestMarker));
-                    await db.SaveChangesAsync();
-                    db.users.RemoveRange(db.users.Where(u => u.UserPrincipalName.StartsWith(TestMarker)));
-                    await db.SaveChangesAsync();
-                }
-            }
-        }
-
-        private static async Task<int?> StoredUserIdAsync()
-        {
-            using (var db = new AnalyticsEntitiesContext())
-            {
-                return (await db.CopilotStudioCreditUserDaily.SingleAsync(r => r.EnvironmentId == TestMarker)).UserId;
-            }
-        }
-
-        [TestMethod]
-        public async Task UnresolvedObjectIds_AreOfferedMostRecentlyUsedFirst()
-        {
-            // The re-attribution pass is capped, so WHICH ids it takes matters. EF6 drops an OrderBy that comes before
-            // Distinct, so the cap used to take an arbitrary - and, in practice, the same - set of ids every pass.
-            // Ids are chosen so their alphabetical order is the reverse of their recency.
-            const string oldest = "00000000-0000-0000-0000-0000000000b1";
-            const string middle = "77777777-0000-0000-0000-0000000000b2";
-            const string newest = "ffffffff-0000-0000-0000-0000000000b3";
-            await _store.UpsertCopilotStudioUserCreditsAsync(new[]
-            {
-                UnlinkedRow(new DateTime(2099, 1, 1), oldest),
-                UnlinkedRow(new DateTime(2099, 2, 1), middle),
-                UnlinkedRow(new DateTime(2099, 3, 1), newest),
-                UnlinkedRow(new DateTime(2099, 1, 2), newest),
-            });
-
-            var linkStore = new SqlAgentCostUserLinkStore(DefaultAnalyticsDbContextFactory.Instance, NullLogger.Instance);
-            var offered = await linkStore.GetUnresolvedObjectIdsAsync(2);
-
-            CollectionAssert.AreEqual(new[] { newest, middle }, offered.ToList(),
-                "The cap must take the most recently used ids, newest first.");
-
-            // Skipped ids (settled directory misses) are passed over without using up the cap - across a page boundary,
-            // which exercises the keyset paging in SQL.
-            var afterSkipping = await linkStore.GetUnresolvedObjectIdsAsync(1, id => id == newest);
-            CollectionAssert.AreEqual(new[] { middle }, afterSkipping.ToList());
-        }
-
-        private static CopilotStudioCreditUserDaily UnlinkedRow(DateTime day, string objectId) => new CopilotStudioCreditUserDaily
-        {
-            UsageDate = day,
-            EntraObjectId = objectId,
-            EnvironmentId = TestMarker,
-            BilledCredits = 1m,
-            Unit = "Credits",
-            DimensionHash = AgentCostRowHasher.Hash(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), objectId, TestMarker),
-            ImportedUtc = DateTime.UtcNow,
-        };
-
         private static CopilotStudioCreditDaily CreditRow(DateTime day, string agentId, string feature, decimal credits, int? users = null)
         {
             var hash = AgentCostRowHasher.Hash(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), TestMarker, agentId, feature);
@@ -519,22 +462,6 @@ namespace Tests.UnitTests
                 BilledCredits = credits,
                 DistinctUsers = users,
                 DimensionHash = hash,
-                ImportedUtc = DateTime.UtcNow,
-            };
-        }
-
-        private static CopilotStudioCreditUserDaily UserCreditRow(DateTime day, decimal credits)
-        {
-            const string objectId = "00000000-0000-0000-0000-0000000000a1";
-
-            return new CopilotStudioCreditUserDaily
-            {
-                UsageDate = day,
-                EntraObjectId = objectId,
-                EnvironmentId = TestMarker,
-                BilledCredits = credits,
-                Unit = "Credits",
-                DimensionHash = AgentCostRowHasher.Hash(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), objectId, TestMarker),
                 ImportedUtc = DateTime.UtcNow,
             };
         }

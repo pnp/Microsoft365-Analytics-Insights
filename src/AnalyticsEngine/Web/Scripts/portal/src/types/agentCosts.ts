@@ -9,7 +9,6 @@ export interface AgentCostAvailability {
   copilotStudioCreditsEnabled: boolean;
   azureCostsEnabled: boolean;
   hasCopilotStudioCreditData: boolean;
-  hasPerUserCreditData: boolean;
   /** No administrator is connected, so consumption is not imported (capacity still is). Informational, not a failure. */
   copilotStudioConnectionRequired: boolean;
   hasAzureCostData: boolean;
@@ -19,8 +18,6 @@ export interface AgentCostAvailability {
   azureCostsLastImportUtc: string | null;
   copilotStudioCreditsLastError: string | null;
   azureCostsLastError: string | null;
-  perUserCreditsLastImportUtc: string | null;
-  perUserCreditsLastError: string | null;
   capacityLastError: string | null;
   azureDimensionsWithData: string[];
   /** The credit pivots that have data behind them. Same purpose as `azureDimensionsWithData`. */
@@ -67,7 +64,10 @@ export interface AgentCostSummary {
   distinctAgents: number | null;
   distinctEnvironments: number | null;
   daysWithUsage: number | null;
-  /** Busiest single slice. NOT a tenant user total - these counts overlap and cannot be summed. */
+  /**
+   * Busiest single slice. NOT a tenant user total - these counts overlap and cannot be summed. Only rows imported before
+   * the usage reports API carry people, so the page no longer shows it.
+   */
   peakDistinctUsersOnASlice: number | null;
   unclassifiedHarnessCredits: number | null;
   /**
@@ -152,18 +152,6 @@ export interface AzureCostBreakdownRow {
 export interface AgentCostFilterOption {
   id: string;
   label: string;
-}
-
-/** One user's billed Copilot Studio credits over the window, straight from Microsoft. */
-export interface AgentCostUserRow {
-  /** The resolved users-table key, or null when the identifier could not be matched to a person. */
-  userId: number | null;
-  /** The identifier the licensing API reported - an Entra object id. Always present. */
-  entraObjectId: string | null;
-  /** The person's UPN, or null when they are not in the users table. */
-  userPrincipalName: string | null;
-  billedCredits: number;
-  activeDays: number;
 }
 
 export interface AgentCostFilterOptions {

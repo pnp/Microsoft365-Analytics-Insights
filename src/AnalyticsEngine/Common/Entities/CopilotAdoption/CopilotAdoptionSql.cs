@@ -1189,42 +1189,6 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
         }
 
         /// <summary>
-        /// Copilot Studio Credits billed per user inside the window, for the seat holders on the Cowork tab.
-        ///
-        /// <para><b>This is Copilot Studio usage, not a Cowork figure.</b> It comes from the Copilot Studio
-        /// per-user credit import and does not report Cowork funding, usage or spend. Keep it labelled as
-        /// Copilot Studio data wherever it is shown.</para>
-        ///
-        /// <para>Users with no row are absent from the result rather than returned as zero, so the caller
-        /// can render "not attributable" instead of claiming the user costs nothing. The converse matters
-        /// just as much and is why there is no <c>HAVING SUM(...) &gt; 0</c> here: a user whose imported
-        /// rows genuinely total zero is returned <i>as zero</i>. Filtering those out would have collapsed
-        /// them into the same "not attributable" bucket as a user the importer never saw, which is the
-        /// exact conflation of "we do not know" with "it is nothing" that the rest of this tab exists to
-        /// avoid.</para>
-        ///
-        /// <para>A plain <c>SUM</c> is safe here: the per-user importer keys its rows on
-        /// (usage date, user, environment) with no agent grain - <c>CopilotStudioCreditImporter.MapUserRows</c>
-        /// never sets <c>agent_id</c> on this table - so there is no per-agent breakdown sitting alongside a
-        /// per-user total waiting to be double counted. Rows whose Entra object id could not be resolved to
-        /// a <c>dbo.users</c> row are excluded, because an unattributable credit cannot be shown against a
-        /// person; they remain visible on the Agent Costs page, which reports by object id.</para>
-        /// </summary>
-        public static string CoworkUserCreditsSql(IEnumerable<int> seatLicenceTypeIds, bool useLicenceHistory = false)
-        {
-            return
-                "WITH " + SeatUsersCte(seatLicenceTypeIds, useLicenceHistory) + "\r\n" +
-                "SELECT cu.user_id AS UserId,\r\n" +
-                "       CAST(SUM(cu.billed_credits) AS decimal(18,4)) AS BilledCredits\r\n" +
-                "FROM dbo.copilot_studio_credit_user_daily AS cu\r\n" +
-                "WHERE cu.usage_date >= @from\r\n  AND cu.usage_date < @toExclusive\r\n" +
-                "  AND cu.user_id IS NOT NULL\r\n" +
-                "  AND EXISTS (SELECT 1 FROM SeatUsers AS s WHERE s.user_id = cu.user_id)\r\n" +
-                "GROUP BY cu.user_id\r\n" +
-                "OPTION (RECOMPILE);";
-        }
-
-        /// <summary>
         /// The tenant's latest Copilot Studio credit-capacity snapshot, optionally shown on the Cowork tab.
         ///
         /// <para><b>This is not Cowork funding, usage or rollout headroom.</b> It is a Copilot Studio
@@ -1247,7 +1211,8 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
             "ORDER BY cap.snapshot_utc DESC;";
 
         /// <summary>
-        /// Whether the Copilot Studio credit tables exist at all.
+        /// Whether the Copilot Studio credit-capacity table exists at all. Per-seat-holder Copilot Studio credits are no longer
+        /// shown: no supported Microsoft source attributes them to a person any more.
         ///
         /// <para>The Copilot Studio figures on the Cowork tab are optional data from a <i>separate</i>
         /// import, and a database that predates the agent-cost migration simply does not have these
@@ -1258,8 +1223,7 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
         /// the credit block rather than by an error.</para>
         /// </summary>
         public const string HasCreditTablesSql =
-            "SELECT CASE WHEN OBJECT_ID('dbo.copilot_studio_credit_user_daily') IS NOT NULL\r\n" +
-            "             AND OBJECT_ID('dbo.copilot_studio_credit_capacity') IS NOT NULL\r\n" +
+            "SELECT CASE WHEN OBJECT_ID('dbo.copilot_studio_credit_capacity') IS NOT NULL\r\n" +
             "            THEN 1 ELSE 0 END AS Value;";
 
         #endregion

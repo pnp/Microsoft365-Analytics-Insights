@@ -27,12 +27,12 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/insights/reports/calls` and `#/insights/reports/emails` | **Teams calls / Emails** | Existing call-volume/duration and sent-email charts. Teams Explorer remains separate. |
 | `#/insights/copilot-adoption` | **Copilot Adoption** | Which licensed users aren't getting value from their licence, and which unlicensed heavy users have the strongest case for one. |
 | `#/insights/copilot-investment` | **Copilot investment** | What the organisation invests in Copilot and what observed use supports it. The landing page leads with a verdict, the return and break-even, what would change the answer (the shortfall in active days, reclaim and reassignment), actions grouped by kind of decision, the weekly trend and how far to trust each part. The modelled cost is the analysed licensed users' Microsoft 365 Copilot licences plus their own billed Copilot Studio credits for the same window; preview credit balances are reported beside it and never added, because their accounting period is unverified. Every amount is modelled from the administrator's assumptions (or the reader's own browser-only what-if figures), with a conservative/base/upside value range, break-even minutes, sensitivity, cohorts, organisation and concentration. Tabs: Executive, Value & break-even, Organisation, Credits & sources, People (See PII only, sortable by every column, with a per-person evidence drill-down) and Method. With no organisation figures set, **What-if** explains which figures are needed and offers clearly labelled illustrative example figures that apply only in the reader's browser and are never saved. Excel export carries the same scope and is written in the reader's language (the page passes `language`); its People sheet needs See PII. No figure is a measured saving or an invoice. |
-| `#/insights/copilot-spend` | **Copilot spend** | Who consumed Copilot credits, when, from which source and where in the organisation - facts only, with no prices, value or recommendations, so it works before anyone sets the investment assumptions. Two sources kept apart and never added: **Copilot Studio billed usage** (the daily per-person ledger, which adds up over the period; by day and by Power Platform environment, and for an unfiltered view the tenant agent ledger by agent with its own total) and **Copilot credit balances** (each person's latest preview reading, with its reading date, freshness and an accounting period the source does not confirm; never summed across days). Department, company, country and custom-dimension aggregates are for every reader; the People tab (sortable by every column, with a per-person drill-down), manager grouping and the People sheet of the Excel export need See PII. The administrator's filter and the reader's own filter apply to every figure and the export; a filtered view withholds the tenant-only facts (unmatched charges and accounts, policies, pool balances and the agent ledger) and says so. |
+| `#/insights/copilot-spend` | **Copilot spend** | Who consumed Copilot credits, when, from which source and where in the organisation - facts only, with no prices, value or recommendations, so it works before anyone sets the investment assumptions. Two sources kept apart and never added: **Copilot Studio billed usage** (the daily per-agent ledger for the whole organisation, which adds up over the period, by day, Power Platform environment and agent; it names no person, so a filtered view has no Copilot Studio figures and says why) and **Copilot credit balances** (each person's latest preview reading, with its reading date, freshness and an accounting period the source does not confirm; never summed across days). Department, company, country and custom-dimension aggregates are for every reader; the People tab (sortable by every column, with a per-person drill-down), manager grouping and the People sheet of the Excel export need See PII. The administrator's filter and the reader's own filter apply to every figure and the export; a filtered view withholds the tenant-only facts (unmatched charges and accounts, policies, pool balances and the agent ledger) and says so. |
 | `#/insights/teams` | **Teams Explorer** | How Microsoft Teams is actually being used: adoption and reach, engagement segments, meeting load and patterns, team/channel health and governance, conversation insight, and champions. Replaces the archived `reports\Misc\Archive\Teams.pbit`. |
 | `#/insights/web-activity` | **Web activity** | What people do on the SharePoint intranet: visits and visitors, page views, where visitors arrive and give up (entry/exit pages, bounce, page-to-page journeys), geography, search terms and the terms that lead nowhere, and browser/device/load-time technology. Replaces the Power BI web-traffic report. A reader without See PII sees no search terms and no searches by site, and no page, entry/exit/bounce page, step, flow, clicked element, engagement segment, site, place, browser, device or technology row of fewer than five people: each list leaves those out with its smallest row shown, so no total less the rows shown gives one back, and each card says how many rows it left out. Lists that share a figure leave out the same pages, and the Pages tab's tables show this reader no unique page views, entries, exits or bounces. |
 | `#/insights/licence-activity` | **Licence activity** | Whether assigned licences are being used. One sortable table compares every licence - people assigned, a 0-100 adoption score (the share of measured holder-weeks that were active, over the services with a known band) and per-service activity - against the all-licences baseline, with empty and unassigned licences hidden by default. Choosing a licence, or **All licences**, shows each service's activity bands next to the baseline and its rank among the licences, the most and least active people (See PII only, and available for all licences as well as one), and a department and country breakdown. Explanatory notes can be hidden and stay hidden. |
 | `#/insights/activity-analysis` | **Activity analysis** | Microsoft 365 activity week by week from the profiling runbooks' weekly roll-up (`profiling.ActivitiesWeeklyColumns`): a metric slicer over the 58 Teams, Outlook, OneDrive, SharePoint, Copilot and Viva Engage metrics, active people by company and department, metrics by week, and a department results matrix (Sum and Unique per metric) with a pinned total. Filters narrow the people by directory attributes, licences held and min/max ranges on each person's totals - all See PII only, because any condition can be differenced against the unfiltered report to single one person out; durations are entered and shown in hours. A department expands to its people, and a Top people list ranks the champions - both See PII only. Replaces the Power BI "Activity Analysis" and "Filter Settings" views. |
-| `#/insights/agent-costs` | **Agent costs** | What Microsoft charged for Copilot Studio agents, broken down as far as the billing data allows - by agent, environment, harness and billing feature - plus Azure spend for the subscriptions the deployment imports. A breakdown appears only once Microsoft reports the dimension behind it. Per-person credit consumers need See PII; Azure spend has no per-person view. |
+| `#/insights/agent-costs` | **Agent costs** | What Microsoft charged for Copilot Studio agents, broken down as far as the billing data allows - by agent, environment, harness and billing feature - plus Azure spend for the subscriptions the deployment imports. A breakdown appears only once Microsoft reports the dimension behind it. Figures come from Microsoft's Copilot Credit usage reports, which have no per-person view; neither does Azure spend. |
 | `#/insights/dlp` | **DLP impact** | Where Microsoft Purview Data Loss Prevention policies stopped Microsoft 365 Copilot from using content: which agents and people are most affected, and which policies are responsible. The most-affected people need See PII. |
 
 **Administration** — running the service, for an IT operator.
@@ -196,27 +196,46 @@ health status and points to Administration > Agent costs. This is a saved-connec
 live Power Platform token validation. Azure-cost-only tracking does not require this connection
 and does not add the check.
 
-**How per-agent figures are built.** Microsoft restricted the tenant-wide per-agent route
-(`/MCSMessages/resources`) to its own clients
-([Power CAT maintainer clarification](https://github.com/microsoft/Power-CAT-Copilot-Studio-Kit/issues/855)),
-so the importer no longer calls it. Per day it reads `/MCSMessages/users` once, then
-`/MCSMessages/users/{userId}/resources` for every person with consumption, and sums those rows per
-agent/environment/feature. The per-agent user count is the number of distinct contributing people.
-Per-agent figures are tenant-wide (people outside the user-group filter are included, nothing identifying
-is stored); per-person rows still honour the filter.
+**How per-agent figures are built (#914).** Microsoft has marked every Entitlement Insight consumption
+operation deprecated ([Learn](https://learn.microsoft.com/rest/api/power-platform/licensing/entitlement-insight)),
+and a Microsoft collaborator said they are intended for internal Microsoft scenarios such as the Power Platform
+admin center ([Power CAT](https://github.com/microsoft/Power-CAT-Copilot-Studio-Kit/issues/855)). On the test
+tenant they now refuse every identity tried with HTTP 403 and an empty body - including accounts with the Power
+Platform Administrator role, and Microsoft's own Azure CLI - and other customers report the same refusal on a
+related route. Adding roles or reconnecting doesn't bring them back, so the importer no longer calls
+`/MCSMessages/users`, `/users/{id}/resources` or `/resources`. It reads Microsoft's
+[Copilot Credit usage reports API](https://learn.microsoft.com/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports)
+(public preview) instead: `POST /copilotstudio/licensing/reports/FeatureDetailsPerResource` for a `Daily`
+JSON report of the trailing window ending yesterday (UTC; 28 days by default, which is also the cap), then polls the returned `Location` until `status`
+is `Succeeded` (a 200 does not mean ready) and downloads the gzip-compressed file. A report takes minutes, so
+the import never waits inside a cycle: it stores the pending operation and resumes it on later cycles once
+`Retry-After` has passed, never requesting a second report while one is pending. Each finished report
+**replaces** every stored row of the days it has rows for in `copilot_studio_credit_daily` (rows from older
+builds included); a day it has no rows for keeps what was stored, so an empty report changes nothing. Rows are
+summed per day x environment x agent x billing feature; the report's channel, tool, model and
+knowledge-source split is not stored.
 
-**Caveat:** per-agent figures cover only consumption Microsoft attributes to a person. Anything it does not
-attribute to a user is not visible through any permitted API; the capacity tile's tenant "consumed" total
-remains the authoritative total. Microsoft's last-refreshed stamp is not available, and
-`copilot_studio_credit_daily.last_refreshed_utc` is no longer populated.
+**No people.** The report has no person column, so new rows have no `distinct_users`, and there is no
+per-person Copilot Studio view: the per-person panel and `/api/AgentCosts/users` are gone, and
+`copilot_studio_credit_user_daily` keeps only the rows older builds wrote.
 
-**API volume.** Calls per cycle are about *window days (default 7) × daily active Copilot Studio users*,
-plus a few paging calls (10,000 daily active users is roughly 70,000 calls), run with bounded
-concurrency (6) and the existing throttle/retry handling. The cadence is daily.
+**The privacy floor on the per-agent ledger (#844).** One rule for Agent costs, Copilot spend and Copilot
+investment and their exports (`CopilotStudioLedgerFloor`). A line with no number of people - every line from the
+usage reports, and any older line Microsoft reported without a count - is billing per agent with no person in it,
+so like Azure costs it is shown to every signed-in reader. A line Microsoft reported fewer than 5 people on (only
+imports before the usage reports carry a count) is withheld from a reader without See PII, and so is every line
+without a count in the same calendar month: the capacity tiles are month-to-date tenant totals, so those lines are
+what keep the month's total less the lines shown from giving the small line back. Every figure such a reader is
+given adds up shown lines only.
 
-Route access, verified live: capacity, `/users`, `/users/{id}/resources` and
-`/resources/{id}/users` succeed delegated; only capacity succeeds app-only; `/MCSMessages/resources` and
-the environment route are refused for both. The connection is verified by probing `/users`.
+**Limits.** The window is capped at Microsoft's 30-day report lookback. Microsoft's service protection limits
+are tenant-wide: a `429` on a report request starts nothing and the next request waits at least its
+`Retry-After`; a report not ready after 12 hours is abandoned; a failed report is never resumed.
+
+Route access, verified live on a demo tenant (2026-12-02): with the product's own runtime app registration and
+its existing delegated consent, the usage reports accept a Global Administrator; capacity and environments
+still answer; `/users` refused every identity tried. The connection is verified by requesting a one-day `Summary`
+report for yesterday (202 required; it is never downloaded).
 
 Setup for a build containing this page:
 
@@ -244,9 +263,10 @@ Setup for a build containing this page:
 3. Configure the existing `Storage` connection string, Table service reachability and the runtime identity's
    **Storage Table Data Contributor** access. Both portal and importer must use the same Storage and runtime
    credential. Missing/unreachable Storage is explicit; there is no browser-only or in-memory token fallback.
-4. Sign in to the portal with **Portal.Administration**, using an account with **Power Platform Administrator**
-   or equivalent billing read access. Under Administration → Copilot Studio billing connection, connect the
-   **same account**. The server verifies MSAL can renew the credential and read consumption before publishing the connection.
+4. Sign in to the portal with **Portal.Administration**, using an account with the **Global Administrator**,
+   **Power Platform Administrator** or **Dynamics 365 Administrator** role - the usage reports accept no other.
+   Under Administration → Copilot Studio billing connection, connect the **same account**. The server verifies MSAL can
+   renew the credential and that Microsoft accepts a usage report request before publishing the connection.
 5. Keep the Copilot Studio credit import toggle enabled. A successful connection or disconnect changes the
    credit cadence generation, so the next cycle does not wait behind the previous 24-hour stamp.
 
@@ -257,8 +277,10 @@ Setup failures:
 | `AADSTS650057` / Invalid resource | Configure the **Power Platform API** delegated permissions and grant consent on the runtime registration. Power Platform Reader RBAC alone does not configure an Entra requested resource. |
 | `AADSTS50011` / Redirect URI mismatch | Add the exact callback shown in the error to **Authentication → Web**, including the instance's scheme, host, local port and path. A hosted callback does not cover localhost. If a hosted instance sends localhost, correct its `WebAppURL` instead. |
 | Administrator consent required | Grant consent using an authorized Entra administrator, then start a fresh connection attempt. |
-| Account mismatch / billing access refused | Connect the same account signed into the portal; it needs Administration and actual Power Platform billing read access. |
-| Consumption probe denied despite correct consent/account | The per-user read (`/users`) returned 401/403, so the connection is not published. Check the delegated permissions' consent, that the account has Power Platform billing read access and Conditional Access; do not add unrelated roles. |
+| Account mismatch | Connect the same account signed into the portal; it needs the portal's Administration permission. |
+| `adminRoleRequired` (HTTP 403) | The usage report request was refused: the account must be a Global, Power Platform or Dynamics 365 Administrator. The connection is not published. |
+| `reportsBusy` (HTTP 429) | Microsoft's tenant-wide service protection turned the request down; nothing is wrong with the account. Try again later. |
+| `reportsUnavailable` (HTTP 404) | Microsoft says licensing reports aren't available for the tenant (the API is in preview; sovereign clouds aren't supported). |
 
 After fixing registration, retry Connect, refresh status and verify the next credit import succeeds.
 Registration changes alone do not require a deployment or SQL migration; successful sign-in alone
@@ -281,21 +303,21 @@ Security and operational contract:
 - ImportSchedule retains the legacy **CopilotStudioCreditsLastImported** key when no connection has ever
   existed. A changed connection uses **CopilotStudioCreditsLastImported_&lt;generation&gt;**.
   **AzureCostLastImported** is unchanged. To force an existing connection's retry, clear its matching stamp.
+  **CopilotStudioCreditsReportOperation_&lt;generation&gt;** holds the usage report being generated (operation URL, window,
+  next poll); delete it to make the next due run request a new report.
 - Revocation, refresh expiry, consent/Conditional Access challenges or a consumption 401 set
   **Reconnect needed**. A transient token or Storage outage does not erase the connection. Reconnect with
   an account whose access and policies permit unattended refresh; this flow does not bypass Conditional Access.
   Credential replacement can make the saved cache unreadable and require reconnection.
-- A consumption 403 sets **Route refused** instead (#914): the token was accepted, but Microsoft refused the
-  per-user licensing route, which Microsoft Learn now marks as deprecated. Reconnecting signs the same account in
-  again and gets the same answer, so this state does not block token refresh and clears itself after the next
-  successful consumption read. The connect probe reports the same case as the `routeRefused` outcome; a 401
-  there stays `accessDenied`.
-- Import diagnostics `agentCosts.import.reconnectNeeded`, `agentCosts.import.routeRefused` and
-  `agentCosts.import.tokenUnavailable` are stable keys, translated on the cost page. The first requires
-  administrator reconnection; the second means Microsoft refused the route (HTTP 403) and reconnecting alone
-  won't fix it; the third retries on the next due cycle without deleting the connection.
-  `agentCosts.import.userAccessDenied` reports a refused best-effort per-user route without disabling
-  an independently working aggregate connection.
+- A usage-report 403 sets **Administrator role required** instead: the token was accepted, but the account is not
+  a Global, Power Platform or Dynamics 365 Administrator. It does not block token refresh and clears itself after
+  the next request Microsoft accepts; the connect probe reports it as the `adminRoleRequired` outcome (a 401
+  there stays `accessDenied`). A `RouteRefused_<generation>` marker left by builds before #914's fix is ignored
+  and deleted, so it cannot block or mislabel the connection after an upgrade.
+- Import diagnostics `agentCosts.import.reconnectNeeded`, `agentCosts.import.adminRoleRequired`,
+  `agentCosts.import.reportsBusy`, `agentCosts.import.reportsUnavailable` and `agentCosts.import.tokenUnavailable`
+  are stable keys, translated on the cost page. `agentCosts.import.routeRefused` is no longer written; it stays
+  translated for an import-log row an older build left.
 - Disconnect stops new imports using the connection, not an import already in progress; it does not revoke Entra
   consent or erase imported cost data. Manage the consent separately in Entra if that is also required.
 
@@ -434,7 +456,7 @@ auth cookie, so a token in the request body would be ignored.
 | _(none - origin-relative)_ | `api/PortalAccess` | What the signed-in user holds (Administration, See PII), so the SPA leaves out what the server would refuse. Advisory only, and open to every signed-in user. See [Permissions](#permissions). |
 | _(none - origin-relative)_ | `api/Health` | Service health, one independently cached endpoint per section: `/summary` (also plain `GET api/Health`), `/data`, `/liveness`, `/exceptions`, `/components` and `/config`. |
 | _(none - origin-relative)_ | `api/UpdateCheck` | Whether a newer release than the running build exists, for the Service configuration page. Asked on demand, never polled in the background. |
-| _(none - origin-relative)_ | `api/AgentCosts` | Agent costs: `/availability`, `/summary`, `/trend`, `/breakdown`, `/detail`, `/azure` and `/filters` for every reader; `/users` (per-person credits) needs See PII. |
+| _(none - origin-relative)_ | `api/AgentCosts` | Agent costs: `/availability`, `/summary`, `/trend`, `/breakdown`, `/detail`, `/azure` and `/filters` for every reader (Copilot Studio figures held to the privacy floor). |
 | _(none - origin-relative)_ | `api/CopilotSpend` | Copilot spend: `/summary`, `/trend` and `/export/workbook`; `/people` and `/person/{userId}` need See PII. |
 | _(none - origin-relative)_ | `api/CopilotCostHealth` | The state of both Copilot cost sources, behind the warnings on the Copilot investment and Copilot spend pages. |
 | _(none - origin-relative)_ | `api/LicenceActivity` | Licence activity: `/availability`, `/overview` and `/export`; `/users` needs See PII. For a reader without See PII, `/overview` withholds a licence's activity (`withheld`, with `withheldReason`) when fewer than five people hold it (`fewHolders`), or when, set against "Everyone holding a licence" and the other licences, its figures would give back fewer than five people's activity (`revealsFewPeople`); `/export` says the same. |

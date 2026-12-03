@@ -61,7 +61,6 @@ export const errors = {
   'errors.agentCosts.breakdownFailed': "Couldn't load the credit breakdown ({status}).",
   'errors.agentCosts.detailFailed': "Couldn't load the detailed credit rows ({status}).",
   'errors.agentCosts.azureBreakdownFailed': "Couldn't load the Azure cost breakdown ({status}).",
-  'errors.agentCosts.topUsersFailed': "Couldn't load the per-user credit consumption ({status}).",
   'errors.agentCosts.filtersFailed': "Couldn't load the available filters ({status}).",
   'errors.agentCosts.loadFailed': 'The agent cost figures could not be loaded. If this keeps happening, check the database is reachable and that the agent cost imports have run at least once.',
 
