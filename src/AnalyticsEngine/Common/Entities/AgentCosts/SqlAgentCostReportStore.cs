@@ -420,14 +420,14 @@ namespace Common.Entities.AgentCosts
 
                 if (query.MinPeoplePerSlice.HasValue)
                 {
-                    // The groups none of whose slices has enough people are in no row above - their slices were left out
-                    // before grouping - so they are counted here, by the busiest slice of each, and given one row without
-                    // figures. MAX skips a slice with no count, so a group of only such slices counts too.
-                    var min = query.MinPeoplePerSlice.Value;
+                    // The groups none of whose slices the floor shows are in no row above - their slices were left out
+                    // before grouping - so they are counted here and given one row without figures.
+                    var shownKeys = Keyed(Filter(db.CopilotStudioCreditDaily, query), dimension, out _).Select(k => k.Key);
                     var withheld = await Keyed(Narrowed(db.CopilotStudioCreditDaily, query), dimension, out _)
-                        .GroupBy(k => k.Key)
-                        .Select(g => g.Max(k => k.Row.DistinctUsers))
-                        .CountAsync(peak => peak == null || peak < min);
+                        .Select(k => k.Key)
+                        .Distinct()
+                        // Spelled out for a group with no key: the context compares with the database's NULL semantics.
+                        .CountAsync(key => !shownKeys.Any(shown => shown == key || (shown == null && key == null)));
                     if (withheld > 0) rows.Add(AgentCostBreakdownRow.WithheldGroups(withheld));
                 }
 
@@ -632,11 +632,11 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
                 // Otherwise selecting an agent would remove every other agent from the picker, and the user
                 // could not change their mind without clearing the filter first.
                 //
-                // For a reader without See PII, only by the slices the floor lets count, too: a value all of whose slices
-                // are small - a personal agent, a developer's own environment - would only ever answer "withheld", and its
-                // name is often the person's.
+                // For a reader without See PII, only by the slices the floor shows, too: a value all of whose slices are
+                // withheld - an agent only a handful of people used, before the usage reports - would only ever answer
+                // "withheld", and its name is often the person's.
                 var inWindow = Floored(db.CopilotStudioCreditDaily
-                    .Where(r => r.UsageDate >= query.FromUtc && r.UsageDate <= query.ToUtc), query);
+                    .Where(r => r.UsageDate >= query.FromUtc && r.UsageDate <= query.ToUtc), db.CopilotStudioCreditDaily, query);
 
                 // Each picker is capped, so WHICH values make the cut is decided here: the biggest spenders in the window,
                 // then by id. Without an order SQL Server is free to return any 500, and on a tenant with more than that
@@ -736,29 +736,53 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
         /// every credit figure is added up from.
         /// </summary>
         private static IQueryable<CopilotStudioCreditDaily> Filter(IQueryable<CopilotStudioCreditDaily> source, AgentCostQuery query)
-            => Floored(Narrowed(source, query), query);
+            => Floored(Narrowed(source, query), source, query);
 
         /// <summary>
-        /// The privacy floor (#844): for a reader without See PII (<see cref="AgentCostQuery.MinPeoplePerSlice"/> set),
-        /// only the slices Microsoft reports at least that many people on. A slice with no count is left out with the
-        /// small ones: SQL's NULL compares false. Every slice for a reader with See PII.
+        /// The privacy floor (#844) of <see cref="CopilotStudioLedgerFloor"/>: for a reader without See PII
+        /// (<see cref="AgentCostQuery.MinPeoplePerSlice"/> set), the slices Microsoft reports at least that many people on,
+        /// and the slices with no count - billing per agent, like Azure costs - unless a slice of the same calendar month
+        /// has 1 to that many - 1 people. The month is decided over the whole <paramref name="ledger"/>, never the
+        /// selection, so narrowing cannot change which slices of a month are shown. Every slice for a reader with See PII.
         /// </summary>
-        internal static IQueryable<CopilotStudioCreditDaily> Floored(IQueryable<CopilotStudioCreditDaily> slices, AgentCostQuery query)
+        /// <remarks>
+        /// Written as two positive comparisons rather than the negation of the withheld test: SQL's NULL compares neither
+        /// true nor false, and a NOT around it would drop a slice with no count from both sides.
+        /// </remarks>
+        internal static IQueryable<CopilotStudioCreditDaily> Floored(IQueryable<CopilotStudioCreditDaily> slices,
+            IQueryable<CopilotStudioCreditDaily> ledger, AgentCostQuery query)
         {
             if (!query.MinPeoplePerSlice.HasValue) return slices;
             var min = query.MinPeoplePerSlice.Value;
-            return slices.Where(r => r.DistinctUsers >= min);
+            var small = SmallSlicesOfTheWindowsMonths(ledger, query, min);
+            return slices.Where(r => r.DistinctUsers >= min
+                || (r.DistinctUsers == null && !small.Any(s => s.UsageDate.Year == r.UsageDate.Year && s.UsageDate.Month == r.UsageDate.Month)));
         }
 
         /// <summary>
-        /// Whether the floor left out any slice of the selection: one of fewer people, or with no count. Only that it did -
-        /// never how many, which in a view narrowed to a small agent would be its number of active days.
+        /// Whether the floor left out any slice of the selection: one of fewer people, or one with no count in a month that
+        /// has one. Only that it did - never how many, which in a view narrowed to a small agent would be its number of
+        /// active days.
         /// </summary>
         private static async Task<bool> AnySlicesWithheldAsync(AnalyticsEntitiesContext db, AgentCostQuery query)
         {
             if (!query.MinPeoplePerSlice.HasValue) return false;
             var min = query.MinPeoplePerSlice.Value;
-            return await Narrowed(db.CopilotStudioCreditDaily, query).AnyAsync(r => r.DistinctUsers == null || r.DistinctUsers < min);
+            var small = SmallSlicesOfTheWindowsMonths(db.CopilotStudioCreditDaily, query, min);
+            return await Narrowed(db.CopilotStudioCreditDaily, query).AnyAsync(r => r.DistinctUsers < min
+                || (r.DistinctUsers == null && small.Any(s => s.UsageDate.Year == r.UsageDate.Year && s.UsageDate.Month == r.UsageDate.Month)));
+        }
+
+        /// <summary>
+        /// The slices of fewer than <paramref name="min"/> people in every calendar month the window touches, whole months
+        /// even where the window takes part of one: a range seek on the (usage_date, dimension_hash) index.
+        /// </summary>
+        private static IQueryable<CopilotStudioCreditDaily> SmallSlicesOfTheWindowsMonths(IQueryable<CopilotStudioCreditDaily> ledger,
+            AgentCostQuery query, int min)
+        {
+            var from = CopilotStudioLedgerFloor.MonthStart(query.FromUtc);
+            var toExclusive = CopilotStudioLedgerFloor.MonthStart(query.ToUtc).AddMonths(1);
+            return ledger.Where(s => s.UsageDate >= from && s.UsageDate < toExclusive && s.DistinctUsers < min);
         }
 
         /// <summary>

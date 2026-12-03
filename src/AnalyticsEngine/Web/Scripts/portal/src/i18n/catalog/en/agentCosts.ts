@@ -12,8 +12,10 @@ export const agentCosts = {
   'agentCosts.state.withheld': 'Withheld',
 
   // The privacy floor for a reader without See PII (#844)
-  'agentCosts.floor.note': 'Your access doesn’t include the See PII permission, so every Copilot Studio figure on this page leaves out the billed lines that Microsoft reports fewer than {count} people on, or gives no number of people for: a figure for so few people could single someone out. Microsoft’s Copilot Credit usage reports give no number of people, so every line imported from them is left out for you, and the totals are lower than the full spend. The capacity tiles still show the whole tenant’s consumption.',
-  'agentCosts.floor.allWithheld': 'Withheld. Microsoft reports fewer than {count} people on every billed line in this selection, or gives no number of people, so its figures could single someone out. They are shown only to people with the See PII permission.',
+  'agentCosts.floor.note':
+    'Your access doesn’t include the See PII permission, so the Copilot Studio figures on this page leave out every billed line that Microsoft reported fewer than {count} people on: a figure for so few people could single someone out. Only lines imported before Microsoft’s Copilot Credit usage reports carry a number of people. In a month that has such a line, the lines with no number of people are left out too, so that it can’t be worked out from the tenant’s monthly total. Every other line is shown, including those from the usage reports. The capacity tiles still show the whole tenant’s consumption.',
+  'agentCosts.floor.allWithheld':
+    'Withheld. Every billed line in this selection is either one that Microsoft reported fewer than {count} people on, or one with no number of people in a month that has such a line, so its figures could single someone out. They are shown only to people with the See PII permission.',
 
   // Harness values
   'agentCosts.harness.standardOrCopilotChat': 'Standard / Copilot Chat',
@@ -62,7 +64,8 @@ export const agentCosts = {
   'agentCosts.import.adminRoleRequired': 'Microsoft refused the Copilot Credit usage report (HTTP 403): the connected billing administrator must be a Global Administrator, Power Platform Administrator or Dynamics 365 Administrator. Give the account one of those roles, or reconnect in Administration > Copilot Studio billing connection with an account that has one. Copilot Credits capacity and Azure costs are unaffected.',
   'agentCosts.import.reportsBusy': 'Microsoft’s service protection turned down the request for a Copilot Credit usage report (HTTP 429), so no report was started. The import waits at least as long as Microsoft asked before it requests another; nothing needs doing.',
   'agentCosts.import.reportsUnavailable': 'Microsoft says Copilot Credit usage reports aren’t available for this tenant (HTTP 404), so Copilot Studio usage couldn’t be imported. The reports API is in preview and isn’t offered in sovereign clouds. The import tries again at the next scheduled run.',
-  'agentCosts.import.routeRefused': 'Microsoft refused the Copilot Studio usage routes that earlier versions of this product read (HTTP 403): it has withdrawn them for every tenant, so neither a role nor reconnecting changes that. This version reads Microsoft’s Copilot Credit usage reports instead, and the next import replaces this message. Copilot Credits capacity and Azure costs are unaffected.',
+  'agentCosts.import.routeRefused':
+    'Microsoft refused the Copilot Studio usage routes that earlier versions of this product read (HTTP 403). Microsoft has marked these routes deprecated, and where they were tested they refused every identity tried, including accounts with the Power Platform Administrator role and Microsoft’s own Azure CLI; other customers report the same refusal on a related route. Adding roles or reconnecting doesn’t bring them back. This version reads Microsoft’s Copilot Credit usage reports instead, and the next import replaces this message. Copilot Credits capacity and Azure costs are unaffected.',
   'agentCosts.import.tokenUnavailable': 'Microsoft sign-in was temporarily unavailable, so Copilot Studio usage couldn’t be read. It will be tried again at the next scheduled run; the connection is kept.',
   'agentCosts.import.connectionRequired': 'Copilot Studio usage isn’t being imported because no billing administrator is connected. Connect one in Administration > Copilot Studio billing connection. Capacity figures are unaffected.',
   'agentCosts.import.overlappingAzureScopes': 'Azure costs were not imported because AzureCostScopes overlap or cannot be proven disjoint. Configure non-overlapping subscription or resource-group scopes, or one billing or management-group scope. No billing data was changed.',
@@ -116,7 +119,8 @@ export const agentCosts = {
   'agentCosts.trend.empty': 'No credit usage in this period.',
   'agentCosts.trend.barTitle': '{day}: {credits} credits',
   'agentCosts.trend.caption': '{from} to {to}, peak {peak} credits in a day',
-  'agentCosts.trend.smallDaysLeftOut': 'Days on which every billed line had fewer than {count} people, or no number of people, aren’t shown.',
+  'agentCosts.trend.smallDaysLeftOut':
+    'Days on which every billed line was left out aren’t shown: lines that Microsoft reported fewer than {count} people on, and lines with no number of people in the same month.',
 
   // Filters
   'agentCosts.filters.title': 'Narrow the per-agent figures',
@@ -134,8 +138,10 @@ export const agentCosts = {
   // Credit breakdown
   'agentCosts.breakdown.title': 'Where the credits went',
   'agentCosts.breakdown.hiddenRows': 'Showing the top {count} of this period\u0027s spend. Shares are of the full {credits} credits, so they will not add up to 100%.',
-  'agentCosts.breakdown.withheldRow.one': 'One more, with fewer than {min} people, or no number of people, on every billed line',
-  'agentCosts.breakdown.withheldRow.other': '{count} more, each with fewer than {min} people, or no number of people, on every billed line',
+  'agentCosts.breakdown.withheldRow.one':
+    'One more, all of whose billed lines were left out (fewer than {min} people, or no number of people in a month with such a line)',
+  'agentCosts.breakdown.withheldRow.other':
+    '{count} more, each with all of its billed lines left out (fewer than {min} people, or no number of people in a month with such a line)',
 
   // Billed-line detail
   'agentCosts.detail.title': 'Every billed line',
@@ -144,7 +150,8 @@ export const agentCosts = {
   'agentCosts.detail.exporting': 'Exporting...',
   'agentCosts.detail.exportAllRows': 'Export all {rows} rows',
   'agentCosts.detail.empty': 'No billed lines match the current filters.',
-  'agentCosts.detail.smallLinesLeftOut': 'Billed lines with fewer than {count} people, or with no number of people, aren\u2019t listed, counted or exported.',
+  'agentCosts.detail.smallLinesLeftOut':
+    'Billed lines that Microsoft reported fewer than {count} people on, and lines with no number of people in the same month, aren\u2019t listed, counted or exported.',
   'agentCosts.export.pageFilename': 'agent-credits-{from}-to-{to}-page{page}.csv',
   'agentCosts.export.filteredFilename': 'agent-credits-{from}-to-{to}-filtered.csv',
 

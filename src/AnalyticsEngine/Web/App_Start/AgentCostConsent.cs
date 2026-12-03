@@ -138,7 +138,7 @@ namespace Web.AnalyticsWeb
         {
             // Asks the API the import reads - Microsoft's Copilot Credit usage reports (preview) - for the smallest report it
             // offers: a one-day Summary for yesterday. A 202 proves the account may request reports; the report is never
-            // polled or downloaded. The withdrawn per-user licensing route is not used: Microsoft refuses it to everyone.
+            // polled or downloaded. The per-user licensing route is not used: Microsoft has marked it deprecated, and where it was tested it refuses every identity.
             var yesterday = DateTime.UtcNow.Date.AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             using (var request = new HttpRequestMessage(HttpMethod.Post,
                 "https://api.powerplatform.com/copilotstudio/licensing/reports/FeatureDetailsPerResource?api-version=2024-10-01")

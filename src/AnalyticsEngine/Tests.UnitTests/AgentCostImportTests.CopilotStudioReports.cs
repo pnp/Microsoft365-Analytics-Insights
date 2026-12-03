@@ -33,7 +33,7 @@ namespace Tests.UnitTests
         private const string DownloadUrl =
             "https://api.powerplatform.com/copilotstudio/licensing/reports/FeatureDetailsPerResource/files/synthetic-report.json.gz?api-version=2024-10-01";
 
-        private const string WithdrawnPerUserRoute = "/licensing/entitlements/MCSMessages/users";
+        private const string DeprecatedPerUserRoute = "/licensing/entitlements/MCSMessages/users";
 
         /// <summary>
         /// The 18 properties a live tenant returned, in order, with synthetic values: unpopulated text is an empty string,
@@ -263,7 +263,7 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// #914: the whole import - request, poll, download, store - through the real HTTP source, which must never call the
-        /// Entitlement Insight per-user routes Microsoft withdrew.
+        /// Entitlement Insight per-user routes Microsoft deprecated.
         /// </summary>
         [TestMethod]
         public async Task ReportImport_ThroughTheRealSource_UsesOnlyTheUsageReportsApi()
@@ -291,7 +291,7 @@ namespace Tests.UnitTests
             Assert.IsTrue(handler.Requests.All(r =>
                 r.Uri.StartsWith("https://api.powerplatform.com/copilotstudio/licensing/reports/", StringComparison.Ordinal)
                 || r.Uri.StartsWith("https://api.powerplatform.com/environmentmanagement/environments?", StringComparison.Ordinal)));
-            Assert.IsFalse(handler.Requests.Any(r => r.Uri.Contains(WithdrawnPerUserRoute)));
+            Assert.IsFalse(handler.Requests.Any(r => r.Uri.Contains(DeprecatedPerUserRoute)));
             Assert.AreEqual(3.35m, store.Credits.Single(r => r.UsageDate == new DateTime(2026, 11, 18)).BilledCredits);
         }
 
@@ -770,7 +770,7 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// Upgrading from a version that recorded Microsoft's refusal of the withdrawn per-user routes must not leave the
+        /// Upgrading from a version that recorded Microsoft's refusal of the deprecated per-user routes must not leave the
         /// connection looking refused - or stop the new import - and the first accepted request tidies the old marker away.
         /// </summary>
         [TestMethod]

@@ -97,7 +97,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     /// is marked as needing a reconnect. A 403 from the usage reports API means the account lacks a Global, Power Platform
     /// or Dynamics 365 administrator role: the sign-in is valid, so that is recorded as its own state rather than sending the
     /// administrator round a reconnect loop, and the next accepted request clears it - together with any "route refused"
-    /// marker an earlier version recorded when Microsoft withdrew the per-user routes.
+    /// marker an earlier version recorded when Microsoft refused the per-user routes.
     /// </remarks>
     public sealed class DelegatedAgentCostSource : ICopilotStudioCreditSource
     {

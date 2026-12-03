@@ -289,7 +289,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         /// </summary>
         /// <remarks>
         /// Microsoft's usage report is authoritative for each day it has rows for, so such a day's rows are replaced, not
-        /// merged: rows an earlier version of the product derived from the withdrawn per-user routes, or a slice Microsoft
+        /// merged: rows an earlier version of the product derived from the deprecated per-user routes, or a slice Microsoft
         /// has since restated away, cannot survive next to the report's figures and double-count them.
         /// </remarks>
         Task<int> ReplaceCopilotStudioCreditsAsync(IReadOnlyList<CopilotStudioCreditDaily> rows, DateTime from, DateTime to);

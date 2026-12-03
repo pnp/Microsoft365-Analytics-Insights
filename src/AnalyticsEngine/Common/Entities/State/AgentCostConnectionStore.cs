@@ -41,7 +41,7 @@ namespace Common.Entities.State
                 || !await _store.ExistsAsync(CacheKey(head.Version)).ConfigureAwait(false))
                 return "reconnectNeeded";
             // A "RouteRefused_" marker left by an earlier version is deliberately not read: it recorded Microsoft's refusal of
-            // the withdrawn per-user routes, which this version no longer calls, so it says nothing about this connection now.
+            // the deprecated per-user routes, which this version no longer calls, so it says nothing about this connection now.
             if (await IsAdminRoleRequiredAsync(head.Version).ConfigureAwait(false)) return "adminRoleRequired";
             return "connected";
         }
@@ -123,7 +123,7 @@ namespace Common.Entities.State
         private static string ErrorKey(string version) => "Error_" + version;
         private static string AdminRoleRequiredKey(string version) => "AdminRoleRequired_" + version;
 
-        /// <summary>Written by earlier versions when Microsoft refused the withdrawn per-user routes. Only ever deleted now.</summary>
+        /// <summary>Written by earlier versions when Microsoft refused the deprecated per-user routes. Only ever deleted now.</summary>
         internal static string LegacyRouteRefusedKey(string version) => "RouteRefused_" + version;
     }
 

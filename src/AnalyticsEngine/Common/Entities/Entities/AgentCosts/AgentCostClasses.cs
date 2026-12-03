@@ -52,7 +52,7 @@ namespace Common.Entities.Entities.AgentCosts
     ///
     /// <para><b>There is deliberately no user FK on this table.</b> This is the per-AGENT view, and Microsoft's usage
     /// report carries no person. Rows imported before the usage reports API were derived from Microsoft's per-user routes,
-    /// since withdrawn, and carry a distinct-user <i>count</i> (<see cref="DistinctUsers"/>); rows from the report do not.
+    /// since deprecated, and carry a distinct-user <i>count</i> (<see cref="DistinctUsers"/>); rows from the report do not.
     /// The historical per-user figures stay in <see cref="CopilotStudioCreditUserDaily"/>.</para>
     ///
     /// <para>This is <b>billed</b> consumption from Microsoft, and is not the same thing as the per-conversation
@@ -127,7 +127,7 @@ namespace Common.Entities.Entities.AgentCosts
 
         /// <summary>
         /// How many distinct users contributed to this slice. Only rows imported before the usage reports API carry it -
-        /// they were summed from per-user reads Microsoft has since withdrawn. Microsoft's usage report has no people, so
+        /// they were summed from per-user reads of routes Microsoft has since deprecated. Microsoft's usage report has no people, so
         /// this is null on every row imported since, and the privacy floor (#844) treats such a row as one it cannot
         /// show a reader without See PII.
         /// </summary>

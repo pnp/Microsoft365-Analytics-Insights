@@ -23,7 +23,7 @@ namespace Web.AnalyticsWeb.Controllers
     ///
     /// <para><b>Nothing here is per person.</b> Copilot Studio figures come from Microsoft's Copilot Credit usage reports,
     /// which are per agent, environment and billing feature and carry no person; the per-person routes this page once read
-    /// were withdrawn by Microsoft. <b>Azure spend has no per-user view and cannot have one</b> - Azure billing is
+    /// were deprecated by Microsoft. <b>Azure spend has no per-user view and cannot have one</b> - Azure billing is
     /// resource-scoped and no Cost Management surface, including the full cost-details export, carries a user identity.</para>
     ///
     /// <para><b>A reader without See PII is held to the privacy floor (#844)</b> on every Copilot Studio figure: the

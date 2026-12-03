@@ -158,7 +158,8 @@ namespace Tests.UnitTests
             Assert.IsFalse(summary.Investment.Studio.NotAttributableToPeople);
             Assert.AreEqual(Math.Round(10 * 15 / 60d * 0.5 * 60, 2), summary.Value.Scenarios.Single(s => s.Scenario == "base").Value);
 
-            // A reader without See PII: every line from the usage reports has no number of people, so the total is withheld.
+            // A reader without See PII, when every line of the window is withheld under the floor of the Agent costs page (lines
+            // of fewer than five people, and the lines with no people count in their months): the total is withheld.
             var trimmed = summary.WithoutIndividualData();
             Assert.IsTrue(trimmed.Investment.Studio.LinesWithheld);
             Assert.IsTrue(trimmed.Investment.Studio.CreditsWithheld);
@@ -169,6 +170,57 @@ namespace Tests.UnitTests
             var filtered = CopilotInvestmentCalculator.Calculate(input);
             Assert.IsTrue(filtered.Investment.Studio.NotAttributableToPeople);
             Assert.IsNull(filtered.Investment.Studio.Credits);
+        }
+
+        /// <summary>
+        /// For a reader without See PII the Copilot Studio totals keep only the ledger lines the floor of the Agent costs page
+        /// shows (<see cref="Common.Entities.AgentCosts.CopilotStudioLedgerFloor"/>), in the window and in the period before it
+        /// alike, so no total less another figure gives back a withheld line. With none withheld - the usage reports' lines,
+        /// which have no people count - every reader is given the same figures.
+        /// </summary>
+        [TestMethod]
+        public void TheStudioTotals_KeepTheLinesTheFloorShows_InTheWindowAndThePeriodBefore_ForAReaderWithoutSeePii()
+        {
+            var input = Input(new List<CopilotInvestmentPerson> { Holder(1, 10) }, Assumptions());
+            CopilotInvestmentStudioSpend Trimmed(StudioFacts facts, out CopilotInvestmentSummary calculated)
+            {
+                facts.HasData = true;
+                facts.PriorComplete = true;
+                input.Studio = facts;
+                calculated = CopilotInvestmentCalculator.Calculate(input);
+                return calculated.WithoutIndividualData().Investment.Studio;
+            }
+
+            var shown = Trimmed(new StudioFacts { TenantCredits = 4321.25, TenantShownCredits = 4321.25, TenantPriorCredits = 3333.75,
+                TenantPriorShownCredits = 3333.75 }, out _);
+            Assert.AreEqual(4321.25, shown.Credits, "Billing per agent with no person in it is shown, like Azure costs.");
+            Assert.AreEqual(3333.75, shown.PriorCredits);
+            Assert.IsFalse(shown.LinesWithheld || shown.CreditsWithheld || shown.PriorCreditsWithheld);
+
+            var window = Trimmed(new StudioFacts { TenantCredits = 4321.25, TenantShownCredits = 1200.5, TenantWithheldLines = 2,
+                TenantPriorCredits = 3333.75, TenantPriorShownCredits = 3333.75 }, out var full);
+            Assert.AreEqual(4321.25, full.Investment.Studio.Credits, "A reader with See PII is given every line.");
+            Assert.AreEqual(1200.5, window.Credits);
+            Assert.AreEqual(3333.75, window.PriorCredits, "Nothing of the period before was withheld.");
+            Assert.IsTrue(window.LinesWithheld);
+            var json = JsonConvert.SerializeObject(full.WithoutIndividualData());
+            Assert.IsFalse(json.Contains("4321.25"), "The window's full total is not in the copy.");
+            Assert.IsTrue(full.Findings.Any(f => f.Code == CopilotInvestmentFindingCodes.StudioTrend), "The control: the finding is there.");
+            Assert.IsFalse(full.WithoutIndividualData().Findings.Any(f => f.Code == CopilotInvestmentFindingCodes.StudioTrend),
+                "No finding quotes a total this reader may not see.");
+
+            var prior = Trimmed(new StudioFacts { TenantCredits = 1500.75, TenantShownCredits = 1500.75, TenantPriorCredits = 2222.25,
+                TenantPriorShownCredits = 1111.5, TenantPriorWithheldLines = 1 }, out full);
+            Assert.AreEqual(1500.75, prior.Credits);
+            Assert.AreEqual(1111.5, prior.PriorCredits, "The period before is floored as the window is, never given whole.");
+            Assert.IsTrue(prior.LinesWithheld);
+            Assert.IsFalse(JsonConvert.SerializeObject(full.WithoutIndividualData()).Contains("2222.25"));
+
+            var priorWithheld = Trimmed(new StudioFacts { TenantCredits = 1500.75, TenantShownCredits = 1500.75, TenantPriorCredits = 2222.25,
+                TenantPriorShownCredits = 0, TenantPriorWithheldLines = 3 }, out _);
+            Assert.IsTrue(priorWithheld.PriorCreditsWithheld, "A period whose every line is withheld is withheld, never zero.");
+            Assert.IsNull(priorWithheld.PriorCredits);
+            Assert.AreEqual(1500.75, priorWithheld.Credits);
         }
 
         [TestMethod]
@@ -609,8 +661,9 @@ namespace Tests.UnitTests
         [TestMethod]
         public void TheWorkbookWithoutSeePii_SaysWhyWhereThePageWithholds_AndCarriesNoWithheldFigure()
         {
-            // The tenant's Copilot Studio credits, every line from the usage reports with no number of people: the privacy floor
-            // of the Agent costs page withholds them from a reader without See PII, in the workbook as on the page.
+            // The tenant's Copilot Studio credits, every line of them withheld under the floor of the Agent costs page (fewer than
+            // five people, or no people count in a month with such a line): withheld from a reader without See PII, in the
+            // workbook as on the page.
             var people = Enumerable.Range(1, 20).Select(id => Holder(id, 10)).ToList();
             var input = Input(people, Assumptions());
             input.Studio = new StudioFacts { HasData = true, TenantCredits = 4321.75, TenantShownCredits = 0, TenantWithheldLines = 4 };

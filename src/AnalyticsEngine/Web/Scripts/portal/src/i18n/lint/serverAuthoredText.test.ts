@@ -2700,7 +2700,7 @@ describe('Copilot Adoption server warning text', () => {
 
     // A floor, so a broken pattern cannot pass by finding nothing. Five since the Cowork usage-report date
     // and period probes went with the import of a Graph function that does not exist (#692); four since the
-    // per-seat-holder Copilot Studio credits query went with the per-person credits Microsoft withdrew (#914).
+    // per-seat-holder Copilot Studio credits query went with the per-person credits of the routes Microsoft deprecated (#914).
     expect(coworkQueries.length, 'Cowork queries not found in the service').toBeGreaterThanOrEqual(4);
     expect(
       coworkQueries.filter((query) => !isCoworkWarning({ key: 'couldNotLoad', values: { query, description: '', message: '' } })),

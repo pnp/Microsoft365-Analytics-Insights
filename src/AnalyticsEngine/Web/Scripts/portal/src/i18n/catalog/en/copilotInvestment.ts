@@ -85,18 +85,19 @@ export const copilotInvestment = {
   'copilotInvestment.kpi.runRate.formula': 'licensed users \u00d7 licence price per month',
   'copilotInvestment.kpi.runRate.missing': 'Set a licence price to model this',
   'copilotInvestment.kpi.cost.label': 'Modelled cost a month',
-  'copilotInvestment.kpi.cost.hint': '{seats} in licences + {studio} in Copilot Studio credits',
   'copilotInvestment.kpi.cost.hintSeatsOnly': '{holders} analysed licences at {price} a month',
   'copilotInvestment.kpi.cost.what': 'What the analysed licensed users cost a month: their licences. Their own Copilot Studio credits are no longer included, because those credits can no longer be attributed to anyone. The return is measured against exactly this.',
   'copilotInvestment.kpi.cost.how': 'Holders whose use was measured only in another period, or who were not analysed, are left out of both sides of the return; the licence run rate below still counts them.',
-  'copilotInvestment.kpi.cost.formula': '(licence price \u00d7 licence-days \u00f7 30.44 + holders\u2019 billed Studio credits \u00d7 Studio price) \u00f7 months in period',
+  'copilotInvestment.kpi.cost.formula':
+    'licence price \u00d7 licence-days \u00f7 30.44 \u00f7 months in period',
   'copilotInvestment.kpi.net.label': 'Net a month (base)',
   'copilotInvestment.kpi.net.hint': 'Conservative {low} \u00b7 upside {high}',
   'copilotInvestment.kpi.net.what': 'Modelled value minus modelled cost, a month: what is left over, or missing, in each scenario.',
   'copilotInvestment.kpi.net.how': 'A shortfall is not money lost: it is how much more value the assumptions would need to find for the licences to pay for themselves.',
   'copilotInvestment.kpi.net.formula': '(modelled value \u2212 modelled cost) \u00f7 months in period',
   'copilotInvestment.kpi.secondary': 'Spend and consumption beside the return',
-  'copilotInvestment.kpi.secondary.description': 'Facts from the billing sources, for every licence and person in scope. They are not added to each other; the cost above already includes the analysed holders\u2019 share of licences and Copilot Studio credits.',
+  'copilotInvestment.kpi.secondary.description':
+    'Facts from the billing sources, for every licence and person in scope. They are not added to each other; the cost above already includes the analysed holders\u2019 licences.',
 
   'copilotInvestment.kpi.active.label': 'Licences in active use',
   'copilotInvestment.kpi.active.hint': '{active} of {holders} analysed licensed users used Copilot in the period',
@@ -123,8 +124,9 @@ export const copilotInvestment = {
   'copilotInvestment.kpi.roi.hint': 'Conservative {low} \u00b7 upside {high}',
   'copilotInvestment.kpi.roi.what': 'Modelled value for every analysed licensed user divided by those same holders\u2019 modelled cost.',
   'copilotInvestment.kpi.roi.how':
-    'Numerator and denominator cover the same people and the same period. The cost is their licences plus their own billed Copilot Studio credits when a Studio price is set; preview consumed-credit readings are never in it.',
-  'copilotInvestment.kpi.roi.formula': 'modelled value \u00f7 (licence cost for the period + holders\u2019 billed Studio credits \u00d7 Studio price)',
+    'Numerator and denominator cover the same people and the same period. The cost is their licences: Copilot Studio credits can no longer be attributed to anyone, and preview consumed-credit readings are never in it.',
+  'copilotInvestment.kpi.roi.formula':
+    'modelled value \u00f7 licence cost for the period',
 
   'copilotInvestment.kpi.breakEven.label': 'Break-even',
   'copilotInvestment.kpi.breakEven.hint': 'You assume {assumed} \u00b7 margin of safety {margin}',
@@ -146,7 +148,10 @@ export const copilotInvestment = {
   'copilotInvestment.kpi.studio.hintNotComparable': 'No comparison: the ledger does not reach back over the previous {days} days',
   'copilotInvestment.kpi.studio.what': 'Credits Microsoft billed for Copilot Studio agents across the organisation in the period. Microsoft’s usage reports bill per agent, so this is never split by person, seat holder or group.',
   'copilotInvestment.kpi.studio.notAttributable': 'Copilot Studio credits can no longer be attributed to people, so a view narrowed to some people has no figure. Clear the filter to see the organisation’s total.',
-  'copilotInvestment.kpi.studio.linesWithheld': 'Not shown: Microsoft’s usage reports give no number of people for a billed line, and lines with fewer than {count} people are only shown to people with the See PII permission.',
+  'copilotInvestment.kpi.studio.linesWithheld':
+    'Not shown: every billed line in the period is either one that Microsoft reported fewer than {count} people on, or one with no number of people in a month that has such a line. These are shown only to people with the See PII permission.',
+  'copilotInvestment.kpi.studio.hintLinesWithheld':
+    'Leaves out billed lines of fewer than {count} people, and lines with no number of people in the same month: they are shown only with the See PII permission.',
   'copilotInvestment.kpi.studio.how': 'A daily ledger, so the previous period of equal length is a like-for-like comparison - when the ledger covers all of it.',
   'copilotInvestment.kpi.studio.source': 'Copilot Studio credits import (Microsoft’s Copilot Credit usage reports)',
 
@@ -523,7 +528,6 @@ export const copilotInvestment = {
   'copilotInvestment.metered.balances': 'Consumed credits (latest reading)',
   'copilotInvestment.metered.evidenced': 'Use as often as a licence needs',
   'copilotInvestment.metered.recommended': 'Recommended for a licence',
-  'copilotInvestment.metered.studioAboveSeat': 'Billed more than a licence',
 
   'copilotInvestment.quality.title': 'Data quality',
   'copilotInvestment.quality.partial': 'Partial readings',
@@ -566,7 +570,6 @@ export const copilotInvestment = {
   'copilotInvestment.people.col.cost': 'Modelled cost (period)',
   'copilotInvestment.people.col.need': 'Days a month to break even',
   'copilotInvestment.people.col.credits': 'Consumed credits (latest reading)',
-  'copilotInvestment.people.col.studio': 'Studio credits',
   'copilotInvestment.people.col.signal': 'Signal',
   'copilotInvestment.people.seatHeld': 'Licensed',
   'copilotInvestment.people.noSeat': 'Not licensed',
@@ -676,11 +679,12 @@ export const copilotInvestment = {
   'copilotInvestment.method.formulas': 'Formulas',
   'copilotInvestment.method.formula.value': 'Modelled value = active days \u00d7 minutes per active day \u00f7 60 \u00d7 realisation \u00d7 hourly cost',
   'copilotInvestment.method.formula.cost':
-    'Modelled cost = licence price \u00d7 days the licence was held \u00f7 30.44 (+ the holder\u2019s own billed Studio credits \u00d7 Studio price)',
+    'Modelled cost = licence price \u00d7 days the licence was held \u00f7 30.44',
   'copilotInvestment.method.formula.roi': 'Return = modelled value \u00f7 modelled cost, for the same licensed users and the same period',
   'copilotInvestment.method.formula.breakEven': 'Break-even minutes = modelled cost \u00f7 (active days \u00d7 realisation \u00d7 hourly cost \u00f7 60)',
   'copilotInvestment.method.formula.daysPerSeat': 'Active days a licence needs = licence price \u00f7 (minutes \u00f7 60 \u00d7 realisation \u00d7 hourly cost)',
-  'copilotInvestment.method.formula.personBreakEven': 'A person\u2019s break-even days = (their licence cost + their billed Studio credits \u00d7 Studio price) \u00f7 value of one active day',
+  'copilotInvestment.method.formula.personBreakEven':
+    'A person\u2019s break-even days = their licence cost \u00f7 value of one active day',
   'copilotInvestment.method.formula.path': 'Extra active days to break even = monthly shortfall \u00f7 value of one active day',
   'copilotInvestment.method.rules': 'Rules the model keeps',
   'copilotInvestment.method.rule.activeDays': 'Value is counted per active day. Sending more prompts on the same day earns nothing extra.',
@@ -787,7 +791,7 @@ export const copilotInvestment = {
   'copilotInvestment.whatIf.guide.seatPrice': 'What one Microsoft 365 Copilot licence costs you a month, from your agreement or invoice.',
   'copilotInvestment.whatIf.guide.hourlyCost': 'Salary plus on-costs for an hour of a typical person\u2019s time, from finance.',
   'copilotInvestment.whatIf.guide.studioCreditPrice':
-    'What one billed Copilot Studio credit costs you. Adds the licence holders\u2019 own Studio use to their cost.',
+    'What one billed Copilot Studio credit costs you. It values the organisation\u2019s billed Copilot Studio credits and doesn\u2019t change anyone\u2019s cost or the return: those credits can no longer be attributed to anyone.',
   'copilotInvestment.whatIf.guide.creditPrice': 'What one Copilot credit costs you. Only values the preview consumed-credit readings, which stay outside the return.',
   'copilotInvestment.whatIf.guide.minutes':
     'On a day Copilot is used, 0 to 480, lowest to highest. Base them on your own pilot or survey; there is no measured default.',
@@ -922,11 +926,10 @@ export const copilotInvestment = {
   'copilotInvestment.workbook.exec.windowCost': 'Licence cost in the period',
   'copilotInvestment.workbook.exec.windowCost.basis': 'Licence price x licence-days / average month (modelled)',
   'copilotInvestment.workbook.exec.modelledCost': 'Modelled cost a month behind the return',
-  'copilotInvestment.workbook.exec.modelledCost.basis': 'Analysed holders: licences plus their own billed Copilot Studio credits',
+  'copilotInvestment.workbook.exec.modelledCost.basis':
+    'Analysed holders: their licences',
   'copilotInvestment.workbook.exec.ofSeats': 'of which licences',
   'copilotInvestment.workbook.exec.ofSeats.basis': 'Analysed holders\u2019 licences',
-  'copilotInvestment.workbook.exec.ofStudio': 'of which Copilot Studio credits',
-  'copilotInvestment.workbook.exec.ofStudio.basis': 'Analysed holders\u2019 own billed credits at the Studio price',
   'copilotInvestment.workbook.exec.active': 'Licensed users with Copilot activity',
   'copilotInvestment.workbook.exec.active.basis': 'At least one active day in the period',
   'copilotInvestment.workbook.exec.activeShare': 'Active share of analysed licences',
@@ -948,7 +951,10 @@ export const copilotInvestment = {
   'copilotInvestment.workbook.exec.seatDays': 'Active days a month one licence needs',
   'copilotInvestment.workbook.exec.baseAssumptions': 'Base assumptions',
   'copilotInvestment.workbook.exec.studioCredits': 'Copilot Studio billed credits in the period',
-  'copilotInvestment.workbook.exec.studioCredits.basis': 'Daily ledger, attributed to people',
+  'copilotInvestment.workbook.exec.studioCredits.basis':
+    'Daily per-agent ledger for the whole organisation, not attributed to people',
+  'copilotInvestment.workbook.exec.studioCredits.linesWithheld':
+    'Daily per-agent ledger for the whole organisation. Leaves out billed lines of fewer than {count} people, and lines with no number of people in the same month (shown only with the See PII permission)',
   'copilotInvestment.workbook.exec.studioPrior': 'Copilot Studio credits, previous period',
   'copilotInvestment.workbook.exec.studioPrior.basis': 'Same ledger, equal-length period before',
   'copilotInvestment.workbook.studio.notCompared': 'Not compared: the ledger does not cover the whole previous period',
@@ -1170,10 +1176,10 @@ export const copilotInvestment = {
     'Active days x minutes per active day / 60 x realisation x hourly cost. Counted per active day: more prompts on the same day add nothing.',
   'copilotInvestment.workbook.method.roi': 'Return multiple',
   'copilotInvestment.workbook.method.roi.definition':
-    'Modelled value / modelled cost, for the same analysed licensed users. Cost adds their own billed Copilot Studio credits when a Studio price is set. Licensed users whose use is known only from Microsoft\u2019s usage report (its own period) are counted as licences but left out of value and return.',
+    'Modelled value / modelled cost, for the same analysed licensed users. The cost is their licences. Licensed users whose use is known only from Microsoft\u2019s usage report (its own period) are counted as licences but left out of value and return.',
   'copilotInvestment.workbook.method.breakEven.definition': 'Modelled cost / (total active days x base realisation x hourly cost / 60).',
   'copilotInvestment.workbook.method.seatDays.definition':
-    'Licence price / (base minutes / 60 x base realisation x hourly cost). A person\u2019s own need adds their billed Studio credits to the licence price.',
+    'Licence price / (base minutes / 60 x base realisation x hourly cost).',
   'copilotInvestment.workbook.method.extraDays': 'Extra active days to break even',
   'copilotInvestment.workbook.method.extraDays.definition': '(Monthly modelled cost - monthly base value) / value of one active day.',
   'copilotInvestment.workbook.method.balances': 'Consumed credits (latest reading)',

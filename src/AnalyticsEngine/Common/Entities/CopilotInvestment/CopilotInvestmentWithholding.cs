@@ -52,9 +52,10 @@ namespace Common.Entities.CopilotInvestment
             var showBalanceAnalysed = balances.Shows(BalanceAnalysedHolders);
             var costWithheld = studioPriced && !showStudioAnalysed;
             var priorWithheld = investment.Studio?.PriorCredits != null && SmallPopulations.IsSmall(investment.Studio.PriorContributors, minPeople);
-            // The floor of the Agent costs page: a tenant total with any ledger line of no, or too few, people is not the figure
-            // this reader may see, so nothing quoting it - the Studio trend finding included - goes with the copy.
-            var studioLinesWithheld = investment.Studio?.Credits != null && investment.Studio.WithheldLines > 0;
+            // The floor of the Agent costs page (CopilotStudioLedgerFloor): a tenant total with a withheld ledger line is not the
+            // figure this reader may see, so nothing quoting it - the Studio trend finding included - goes with the copy.
+            var studioLinesWithheld = (investment.Studio?.Credits != null && investment.Studio.WithheldLines > 0)
+                || (investment.Studio?.PriorCredits != null && investment.Studio.PriorWithheldLines > 0);
 
             decisions.StudioPriced = studioPriced;
             decisions.QuadrantTotalWithheld = !balances.Shows(BalanceAnalysedHolders, BalanceWithoutSeat);
@@ -68,9 +69,9 @@ namespace Common.Entities.CopilotInvestment
             if (investment.Studio != null)
             {
                 var s = investment.Studio.Copy();
-                // The floor of the Agent costs page: the tenant total keeps only the ledger lines with a known number of people
-                // of at least the minimum. Lines from Microsoft's usage reports have none, so they are always left out; the prior
-                // period's lines are not split that way, so its total is withheld whenever any line of the window is.
+                // The floor of the Agent costs page (CopilotStudioLedgerFloor): each period's total keeps only the ledger lines it
+                // shows - a known number of people of at least the minimum, or none at all in a month with no line of fewer - so
+                // no total less another figure gives a withheld line back. A period whose lines are all withheld is withheld.
                 if (s.Credits.HasValue && s.WithheldLines > 0)
                 {
                     s.LinesWithheld = true;
@@ -81,7 +82,12 @@ namespace Common.Entities.CopilotInvestment
                         s.CreditsWithheld = true;
                         s.Credits = null;
                     }
-                    if (s.PriorCredits.HasValue)
+                }
+                if (s.PriorCredits.HasValue && s.PriorWithheldLines > 0)
+                {
+                    s.LinesWithheld = true;
+                    s.PriorCredits = s.PriorShownCredits ?? 0;
+                    if (s.PriorCredits <= 0)
                     {
                         s.PriorCreditsWithheld = true;
                         s.PriorCredits = null;

@@ -559,8 +559,10 @@ namespace Common.Entities.CopilotInvestment
         public bool NotAttributableToPeople { get; set; }
 
         /// <summary>
-        /// True when, for a reader without See PII, <see cref="Credits"/> leaves out ledger lines whose number of people is
-        /// unknown or below the minimum - the floor of the Agent costs page. Lines from the usage reports have no number of people.
+        /// True when, for a reader without See PII, <see cref="Credits"/> or <see cref="PriorCredits"/> leaves out ledger lines
+        /// under the floor of the Agent costs page (<see cref="AgentCosts.CopilotStudioLedgerFloor"/>): lines of fewer than the
+        /// minimum number of people, which only imports before the usage reports carry, and lines with no number of people in
+        /// the same month.
         /// </summary>
         [JsonProperty("linesWithheld")]
         public bool LinesWithheld { get; set; }
@@ -572,6 +574,14 @@ namespace Common.Entities.CopilotInvestment
         /// <summary>Ledger lines in the window withheld from a reader without See PII. Never serialised.</summary>
         [JsonIgnore]
         internal int WithheldLines { get; set; }
+
+        /// <summary>Of <see cref="PriorCredits"/>, the lines a reader without See PII may be given. Never serialised.</summary>
+        [JsonIgnore]
+        internal double? PriorShownCredits { get; set; }
+
+        /// <summary>Ledger lines in the period before the window withheld from a reader without See PII. Never serialised.</summary>
+        [JsonIgnore]
+        internal int PriorWithheldLines { get; set; }
 
         /// <summary>
         /// True when, for a reader without See PII, <see cref="Credits"/> and <see cref="WindowValue"/> are null: one to four
@@ -587,7 +597,10 @@ namespace Common.Entities.CopilotInvestment
         [JsonProperty("priorCredits")]
         public double? PriorCredits { get; set; }
 
-        /// <summary>True when, for a reader without See PII, <see cref="PriorCredits"/> is null: one to four people were billed then.</summary>
+        /// <summary>
+        /// True when, for a reader without See PII, <see cref="PriorCredits"/> is null: one to four people were billed then, or
+        /// the floor of the Agent costs page withheld every line of that period.
+        /// </summary>
         [JsonProperty("priorCreditsWithheld")]
         public bool PriorCreditsWithheld { get; set; }
 

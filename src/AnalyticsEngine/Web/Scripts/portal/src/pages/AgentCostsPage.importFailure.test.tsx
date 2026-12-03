@@ -12,7 +12,7 @@ describe('ImportFailureBar', () => {
     ['agentCosts.import.adminRoleRequired', 'administrador global, administrador de Power Platform o administrador de Dynamics 365'],
     ['agentCosts.import.reportsBusy', 'no se inició ningún informe'],
     ['agentCosts.import.reportsUnavailable', 'no están disponibles para este inquilino'],
-    ['agentCosts.import.routeRefused', 'las ha retirado para todos los inquilinos'],
+    ['agentCosts.import.routeRefused', 'Añadir roles o volver a conectar no las recupera'],
     ['agentCosts.import.tokenUnavailable', 'no estaba disponible temporalmente'],
     ['agentCosts.import.connectionRequired', 'ningún administrador de facturación conectado'],
   ])(

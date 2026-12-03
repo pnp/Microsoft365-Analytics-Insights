@@ -90,7 +90,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         /// </summary>
         /// <remarks>
         /// <para>Microsoft's usage report is authoritative for each day it has rows for, so such a day is replaced, not merged.
-        /// That is what stops rows an earlier version derived from the withdrawn per-user routes - whose feature names and
+        /// That is what stops rows an earlier version derived from the deprecated per-user routes - whose feature names and
         /// slices need not match the report's - from surviving beside the report's rows for the same day and double-counting
         /// the spend.</para>
         /// <para><b>A day the report has no rows for keeps what is stored.</b> An empty report (<c>[]</c>, or a CSV with only

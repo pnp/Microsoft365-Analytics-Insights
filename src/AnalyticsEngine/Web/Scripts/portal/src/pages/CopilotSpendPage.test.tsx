@@ -428,7 +428,7 @@ describe('CopilotSpendPage', () => {
     expect(main).toHaveLength(3);
 
     const combined = cellsOf('Other environments (3)');
-    expect(combined[0]).toContain('Not shown: too few people, or no number of people, on every billed line');
+    expect(combined[0]).toContain('Not shown: every billed line was left out (too few people, or no number of people in a month with such a line)');
     expect(combined.slice(1)).toEqual(['\u2014', '\u2014']);
   });
 
@@ -646,7 +646,7 @@ describe('CopilotSpendPage', () => {
     renderWithProvider(<CopilotSpendPage />, { access: { administration: false, seePii: false } });
 
     expect(
-      await screen.findByRole('listitem', { name: '25 Oct 2026: credits not shown, every billed line that day had fewer than 5 people or no number of people' }),
+      await screen.findByRole('listitem', { name: '25 Oct 2026: credits not shown, as every billed line that day was left out (fewer than 5 people, or no number of people in a month with such a line)' }),
     ).toBeInTheDocument();
     expect(await screen.findByRole('listitem', { name: '26 Oct 2026: credits not shown, they could single out fewer than 5 people' })).toBeInTheDocument();
     expect(screen.queryByRole('listitem', { name: /amount not stated/ })).not.toBeInTheDocument();

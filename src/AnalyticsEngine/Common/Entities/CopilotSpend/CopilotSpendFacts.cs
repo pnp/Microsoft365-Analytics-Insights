@@ -1,3 +1,4 @@
+using Common.Entities.AgentCosts;
 using Common.Entities.Copilot;
 using Common.Entities.CopilotAdoption;
 using Common.Entities.PromptCategories;
@@ -20,12 +21,13 @@ namespace Common.Entities.CopilotSpend
     /// </summary>
     /// <remarks>
     /// <para><b>No people.</b> Microsoft's Copilot Credit usage reports, which fill <c>copilot_studio_credit_daily</c>, have no
-    /// person, and the per-person routes the old per-user ledger came from are withdrawn. So Copilot Studio credits cannot be
+    /// person, and the per-person routes the old per-user ledger came from are deprecated. So Copilot Studio credits cannot be
     /// attributed to people: these statements are never read for a filtered view, which is told so instead.</para>
     /// <para><b>The privacy floor of the Agent costs page.</b> Each statement also returns what a reader without See PII may
-    /// be given: <c>ShownCredits</c> sums only the ledger lines (one agent, environment, billing feature and day) whose number
-    /// of people is known and at least <c>@minPeople</c>, and <c>WithheldLines</c> counts the rest. A line imported from the
-    /// usage reports has no number of people, so it is always withheld from such a reader.</para>
+    /// be given, under <see cref="CopilotStudioLedgerFloor"/>: <c>ShownCredits</c> sums only the ledger lines (one agent,
+    /// environment, billing feature and day) it shows - a known number of people of at least <c>@minPeople</c>, or no number
+    /// of people (billing per agent, like Azure costs, as every line of the usage reports is) in a month with no line of
+    /// fewer - and <c>WithheldLines</c> counts the rest.</para>
     /// <para><b>Cost at 200,000 users.</b> The ledger grows with agents x billing features x days, never with people: a tenant
     /// of 200,000 users with 500 active agents and 5 features holds about 2,500 rows a day, 225,000 over 90 days. Each
     /// statement is one range seek on the (usage_date, dimension_hash) index for the window followed by a hash aggregate of
@@ -38,13 +40,13 @@ namespace Common.Entities.CopilotSpend
         /// people count: the ledger has none to give. See the class remarks for the floor columns and the cost.
         /// </summary>
         public const string StudioDaysSql =
-            ReportScopeSql.TenantWideMarker + "SELECT d.usage_date AS UsageDate, CAST(SUM(d.billed_credits) AS float) AS Credits,\r\n" +
-            "       CAST(SUM(CASE WHEN d.distinct_users >= @minPeople THEN d.billed_credits ELSE 0 END) AS float) AS ShownCredits,\r\n" +
-            "       SUM(CASE WHEN d.distinct_users >= @minPeople THEN 0 ELSE 1 END) AS WithheldLines\r\n" +
-            "FROM dbo.copilot_studio_credit_daily AS d\r\n" +
-            "WHERE d.usage_date >= @from AND d.usage_date < @toExclusive\r\n" +
-            "GROUP BY d.usage_date\r\n" +
-            "ORDER BY d.usage_date;";
+            ReportScopeSql.TenantWideMarker + "WITH " + CopilotStudioLedgerFloor.LinesCte +
+            "SELECT l.usage_date AS UsageDate, CAST(SUM(l.billed_credits) AS float) AS Credits,\r\n" +
+            "       CAST(SUM(CASE WHEN l.shown = 1 THEN l.billed_credits ELSE 0 END) AS float) AS ShownCredits,\r\n" +
+            "       SUM(1 - l.shown) AS WithheldLines\r\n" +
+            "FROM ledger AS l\r\n" +
+            "GROUP BY l.usage_date\r\n" +
+            "ORDER BY l.usage_date;";
 
         /// <summary>
         /// Billed credits per Power Platform environment from the same per-agent ledger as the days, so the two add up to the
@@ -52,15 +54,15 @@ namespace Common.Entities.CopilotSpend
         /// class remarks for the cost.
         /// </summary>
         public const string StudioEnvironmentsSql =
-            ReportScopeSql.TenantWideMarker + "SELECT d.environment_id AS EnvironmentId, MAX(d.environment_name) AS EnvironmentName,\r\n" +
-            "       CAST(SUM(d.billed_credits) AS float) AS Credits, COUNT(DISTINCT d.usage_date) AS Days,\r\n" +
-            "       CAST(SUM(CASE WHEN d.distinct_users >= @minPeople THEN d.billed_credits ELSE 0 END) AS float) AS ShownCredits,\r\n" +
-            "       SUM(CASE WHEN d.distinct_users >= @minPeople THEN 0 ELSE 1 END) AS WithheldLines,\r\n" +
-            "       COUNT(DISTINCT CASE WHEN d.distinct_users >= @minPeople THEN d.usage_date END) AS ShownDays\r\n" +
-            "FROM dbo.copilot_studio_credit_daily AS d\r\n" +
-            "WHERE d.usage_date >= @from AND d.usage_date < @toExclusive\r\n" +
-            "GROUP BY d.environment_id\r\n" +
-            "ORDER BY Credits DESC, d.environment_id;";
+            ReportScopeSql.TenantWideMarker + "WITH " + CopilotStudioLedgerFloor.LinesCte +
+            "SELECT l.environment_id AS EnvironmentId, MAX(l.environment_name) AS EnvironmentName,\r\n" +
+            "       CAST(SUM(l.billed_credits) AS float) AS Credits, COUNT(DISTINCT l.usage_date) AS Days,\r\n" +
+            "       CAST(SUM(CASE WHEN l.shown = 1 THEN l.billed_credits ELSE 0 END) AS float) AS ShownCredits,\r\n" +
+            "       SUM(1 - l.shown) AS WithheldLines,\r\n" +
+            "       COUNT(DISTINCT CASE WHEN l.shown = 1 THEN l.usage_date END) AS ShownDays\r\n" +
+            "FROM ledger AS l\r\n" +
+            "GROUP BY l.environment_id\r\n" +
+            "ORDER BY Credits DESC, l.environment_id;";
 
         /// <summary>
         /// Billed credits per agent from the same per-agent ledger, with each agent's newest name in the window, read only for
@@ -68,20 +70,16 @@ namespace Common.Entities.CopilotSpend
         /// reads, 0.02 s for 28 days and 0.35 s for 90, before the floor columns were added to the same aggregate.
         /// </summary>
         public const string LedgerAgentsSql =
-            ReportScopeSql.TenantWideMarker + "WITH win AS (\r\n" +
-            "    SELECT d.agent_id, d.agent_name, d.usage_date, d.billed_credits,\r\n" +
-            "           CASE WHEN d.distinct_users >= @minPeople THEN 1 ELSE 0 END AS shown\r\n" +
-            "    FROM dbo.copilot_studio_credit_daily AS d\r\n" +
-            "    WHERE d.usage_date >= @from AND d.usage_date < @toExclusive),\r\n" +
+            ReportScopeSql.TenantWideMarker + "WITH " + CopilotStudioLedgerFloor.LinesCte + ",\r\n" +
             "totals AS (\r\n" +
             "    SELECT agent_id, SUM(billed_credits) AS credits, COUNT(DISTINCT usage_date) AS days,\r\n" +
             "           SUM(CASE WHEN shown = 1 THEN billed_credits ELSE 0 END) AS shown_credits,\r\n" +
             "           SUM(1 - shown) AS withheld_lines,\r\n" +
             "           COUNT(DISTINCT CASE WHEN shown = 1 THEN usage_date END) AS shown_days\r\n" +
-            "    FROM win GROUP BY agent_id),\r\n" +
+            "    FROM ledger GROUP BY agent_id),\r\n" +
             "names AS (\r\n" +
             "    SELECT agent_id, agent_name, ROW_NUMBER() OVER (PARTITION BY agent_id ORDER BY usage_date DESC, agent_name) AS newest\r\n" +
-            "    FROM win WHERE agent_name IS NOT NULL)\r\n" +
+            "    FROM ledger WHERE agent_name IS NOT NULL)\r\n" +
             "SELECT t.agent_id AS AgentId, n.agent_name AS AgentName, CAST(t.credits AS float) AS Credits, t.days AS Days,\r\n" +
             "       CAST(t.shown_credits AS float) AS ShownCredits, t.withheld_lines AS WithheldLines, t.shown_days AS ShownDays\r\n" +
             "FROM totals AS t\r\n" +
@@ -626,10 +624,14 @@ namespace Common.Entities.CopilotSpend
             return cmd;
         }
 
-        /// <summary>A command for the tenant-wide ledger statements: the window, and the floor's smallest number of people.</summary>
+        /// <summary>
+        /// A command for the tenant-wide ledger statements: the window, the start of the lines the floor reads (the window's,
+        /// see <see cref="CopilotStudioLedgerFloor.LinesCte"/>) and the floor's smallest number of people.
+        /// </summary>
         private static SqlCommand LedgerCommand(SqlConnection db, string sql, DateTime from, DateTime toExclusive, int minPeople)
         {
             var cmd = Command(db, sql, from, toExclusive, ReportUserScope.Everyone);
+            cmd.Parameters.Add(new SqlParameter("@ledgerFrom", SqlDbType.DateTime) { Value = from.Date });
             cmd.Parameters.Add(new SqlParameter("@minPeople", SqlDbType.Int) { Value = minPeople });
             return cmd;
         }

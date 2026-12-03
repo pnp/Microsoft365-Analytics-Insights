@@ -14,8 +14,10 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.state.withheld': 'Oculto',
 
   // El umbral de privacidad para quien no tiene See PII (#844)
-  'agentCosts.floor.note': 'Su acceso no incluye el permiso See PII, así que todas las cifras de Copilot Studio de esta página excluyen las líneas facturadas en las que Microsoft informa de menos de {count} personas, o en las que no indica el número de personas: una cifra sobre tan pocas personas podría identificar a alguien. Los informes de uso de Copilot Credits de Microsoft no indican el número de personas, así que para usted se excluyen todas las líneas importadas de ellos y los totales son inferiores al gasto completo. Las tarjetas de capacidad siguen mostrando el consumo de todo el inquilino.',
-  'agentCosts.floor.allWithheld': 'Oculto. Microsoft informa de menos de {count} personas en cada línea facturada de esta selección, o no indica el número de personas, así que sus cifras podrían identificar a alguien. Solo se muestran a quienes tienen el permiso See PII.',
+  'agentCosts.floor.note':
+    'Su acceso no incluye el permiso See PII, así que las cifras de Copilot Studio de esta página excluyen cada línea facturada en la que Microsoft informó de menos de {count} personas: una cifra sobre tan pocas personas podría identificar a alguien. Solo las líneas importadas antes de los informes de uso de Copilot Credits de Microsoft indican un número de personas. En un mes que tenga una línea así, también se excluyen las líneas sin número de personas, para que no pueda deducirse del total mensual del inquilino. Todas las demás líneas se muestran, incluidas las de los informes de uso. Las tarjetas de capacidad siguen mostrando el consumo de todo el inquilino.',
+  'agentCosts.floor.allWithheld':
+    'Oculto. Cada línea facturada de esta selección es una línea en la que Microsoft informó de menos de {count} personas, o una línea sin número de personas en un mes que tiene una línea así, así que sus cifras podrían identificar a alguien. Solo se muestran a quienes tienen el permiso See PII.',
 
   // Valores de arnés
   'agentCosts.harness.standardOrCopilotChat': 'Estándar / Copilot Chat',
@@ -64,7 +66,8 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.import.adminRoleRequired': 'Microsoft rechazó el informe de uso de Copilot Credits (HTTP 403): el administrador de facturación conectado debe ser administrador global, administrador de Power Platform o administrador de Dynamics 365. Asigne a la cuenta uno de esos roles o vuelva a conectar en Administración > Conexión de facturación de Copilot Studio con una cuenta que lo tenga. La capacidad de Copilot Credits y los costes de Azure no se ven afectados.',
   'agentCosts.import.reportsBusy': 'La protección del servicio de Microsoft rechazó la solicitud de un informe de uso de Copilot Credits (HTTP 429), así que no se inició ningún informe. La importación espera al menos el tiempo que indicó Microsoft antes de solicitar otro; no hay que hacer nada.',
   'agentCosts.import.reportsUnavailable': 'Microsoft indica que los informes de uso de Copilot Credits no están disponibles para este inquilino (HTTP 404), así que no se pudo importar el uso de Copilot Studio. La API de informes está en versión preliminar y no se ofrece en las nubes soberanas. La importación se volverá a intentar en la próxima ejecución programada.',
-  'agentCosts.import.routeRefused': 'Microsoft rechazó las rutas de uso de Copilot Studio que leían las versiones anteriores de este producto (HTTP 403): las ha retirado para todos los inquilinos, así que ni un rol ni volver a conectar lo cambian. Esta versión lee en su lugar los informes de uso de Copilot Credits de Microsoft, y la próxima importación sustituirá este mensaje. La capacidad de Copilot Credits y los costes de Azure no se ven afectados.',
+  'agentCosts.import.routeRefused':
+    'Microsoft rechazó las rutas de uso de Copilot Studio que leían las versiones anteriores de este producto (HTTP 403). Microsoft ha marcado estas rutas como obsoletas y, donde se probaron, rechazaron todas las identidades que se intentaron, incluidas cuentas con el rol de administrador de Power Platform y la propia CLI de Azure de Microsoft; otros clientes informan del mismo rechazo en una ruta relacionada. Añadir roles o volver a conectar no las recupera. Esta versión lee en su lugar los informes de uso de Copilot Credits de Microsoft, y la próxima importación sustituirá este mensaje. La capacidad de Copilot Credits y los costes de Azure no se ven afectados.',
   'agentCosts.import.tokenUnavailable': 'El inicio de sesión de Microsoft no estaba disponible temporalmente, así que no se pudo leer el uso de Copilot Studio. Se volverá a intentar en la próxima ejecución programada; la conexión se conserva.',
   'agentCosts.import.connectionRequired': 'El uso de Copilot Studio no se está importando porque no hay ningún administrador de facturación conectado. Conecte uno en Administración > Conexión de facturación de Copilot Studio. Las cifras de capacidad no se ven afectadas.',
 
@@ -118,7 +121,8 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.trend.empty': 'No hay consumo de créditos en este periodo.',
   'agentCosts.trend.barTitle': '{day}: {credits} créditos',
   'agentCosts.trend.caption': '{from} a {to}, pico de {peak} créditos en un día',
-  'agentCosts.trend.smallDaysLeftOut': 'No se muestran los días en los que todas las líneas facturadas tenían menos de {count} personas o no indicaban el número de personas.',
+  'agentCosts.trend.smallDaysLeftOut':
+    'No se muestran los días en los que se excluyeron todas las líneas facturadas: las líneas en las que Microsoft informó de menos de {count} personas y las líneas sin número de personas del mismo mes.',
 
   // Filtros
   'agentCosts.filters.title': 'Acotar las cifras por agente',
@@ -136,8 +140,10 @@ const agentCosts: Record<keyof typeof en, string> = {
   // Desglose de créditos
   'agentCosts.breakdown.title': 'Dónde se consumieron los créditos',
   'agentCosts.breakdown.hiddenRows': 'Se muestran los {count} principales del gasto de este periodo. Los porcentajes son sobre el total de {credits} créditos, por lo que no sumarán el 100 %.',
-  'agentCosts.breakdown.withheldRow.one': 'Uno más, con menos de {min} personas, o sin número de personas, en cada línea facturada',
-  'agentCosts.breakdown.withheldRow.other': '{count} más, cada uno con menos de {min} personas, o sin número de personas, en cada línea facturada',
+  'agentCosts.breakdown.withheldRow.one':
+    'Uno más, con todas sus líneas facturadas excluidas (menos de {min} personas, o sin número de personas en un mes con una línea así)',
+  'agentCosts.breakdown.withheldRow.other':
+    '{count} más, cada uno con todas sus líneas facturadas excluidas (menos de {min} personas, o sin número de personas en un mes con una línea así)',
 
   // Detalle de líneas facturadas
   'agentCosts.detail.title': 'Cada línea facturada',
@@ -146,7 +152,8 @@ const agentCosts: Record<keyof typeof en, string> = {
   'agentCosts.detail.exporting': 'Exportando...',
   'agentCosts.detail.exportAllRows': 'Exportar las {rows} filas',
   'agentCosts.detail.empty': 'No hay líneas facturadas que coincidan con los filtros actuales.',
-  'agentCosts.detail.smallLinesLeftOut': 'Las líneas facturadas con menos de {count} personas, o sin número de personas, no se muestran, no se cuentan y no se exportan.',
+  'agentCosts.detail.smallLinesLeftOut':
+    'Las líneas facturadas en las que Microsoft informó de menos de {count} personas, y las líneas sin número de personas del mismo mes, no se muestran, no se cuentan y no se exportan.',
   'agentCosts.export.pageFilename': 'creditos-agentes-{from}-a-{to}-pagina{page}.csv',
   'agentCosts.export.filteredFilename': 'creditos-agentes-{from}-a-{to}-filtrado.csv',
 

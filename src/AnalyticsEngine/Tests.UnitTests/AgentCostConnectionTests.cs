@@ -328,7 +328,7 @@ namespace Tests.UnitTests
         [DataRow((HttpStatusCode)429, "reportsBusy")]
         [DataRow(HttpStatusCode.OK, "failed")]
         [DataRow(HttpStatusCode.InternalServerError, "failed")]
-        public async Task ConsentVerification_RequestsTheSmallestUsageReport_NotTheWithdrawnPerUserRoute(HttpStatusCode status, string expectedCode)
+        public async Task ConsentVerification_RequestsTheSmallestUsageReport_NotTheDeprecatedPerUserRoute(HttpStatusCode status, string expectedCode)
         {
             var probe = new ProbeHandler(status);
             var original = AgentCostConsent.VerificationClient;
@@ -343,7 +343,7 @@ namespace Tests.UnitTests
                 var request = probe.Requests.Single();
                 Assert.AreEqual(HttpMethod.Post, request.Method);
                 Assert.AreEqual("https://api.powerplatform.com/copilotstudio/licensing/reports/FeatureDetailsPerResource?api-version=2024-10-01", request.Uri);
-                Assert.IsFalse(request.Uri.Contains("/licensing/entitlements/MCSMessages/users"), "Microsoft refuses the withdrawn per-user routes to everyone.");
+                Assert.IsFalse(request.Uri.Contains("/licensing/entitlements/MCSMessages/users"), "The per-user route is deprecated, and where it was tested Microsoft refuses it to every identity.");
                 Assert.AreEqual("Bearer synthetic-token", request.Authorization);
                 var body = Newtonsoft.Json.Linq.JObject.Parse(request.Body);
                 var yesterday = DateTime.UtcNow.Date.AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);

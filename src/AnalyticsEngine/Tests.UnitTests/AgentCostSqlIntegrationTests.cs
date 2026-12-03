@@ -104,7 +104,7 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// The usage report is authoritative for each day it has rows for, so the import replaces those whole days. The rows
-        /// an earlier version derived from the withdrawn per-user routes carry their own feature names and slices: merged by
+        /// an earlier version derived from the deprecated per-user routes carry their own feature names and slices: merged by
         /// hash, they would survive beside the report's rows for the same day and count the spend twice. A day of the window
         /// the report has nothing for keeps what was stored, and an empty report changes nothing. Re-reads a CHANGED value,
         /// which is what proves the batched write (change detection run once) saves anything at all.

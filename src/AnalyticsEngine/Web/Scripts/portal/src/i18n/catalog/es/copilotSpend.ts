@@ -64,7 +64,8 @@ const copilotSpend: Record<keyof typeof en, string> = {
   'copilotSpend.studio.col.environment': 'Entorno',
   'copilotSpend.studio.unnamedEnvironment': 'Nombre del entorno no disponible',
   'copilotSpend.studio.otherEnvironments': 'Otros entornos ({count})',
-  'copilotSpend.studio.environmentsWithheld': 'No se muestra: muy pocas personas, o sin número de personas, en cada línea facturada',
+  'copilotSpend.studio.environmentsWithheld':
+    'No se muestra: se excluyeron todas sus líneas facturadas (muy pocas personas, o sin número de personas en un mes con una línea así)',
   'copilotSpend.studio.agentsTitle': 'Por agente (registro de agentes del inquilino)',
   'copilotSpend.studio.agentsDescription':
     'Créditos facturados por cada agente de Copilot Studio, del mismo registro por agente que los días y los entornos, así que suman el total del periodo de {credits} créditos.',
@@ -216,10 +217,12 @@ const copilotSpend: Record<keyof typeof en, string> = {
   'copilotSpend.balances.trendAtLimit': '{people} en el límite de créditos',
   'copilotSpend.balances.trendPointUnknown': '{date}: importe no indicado',
   'copilotSpend.balances.trendPointWithheld': '{date}: créditos no mostrados, podrían identificar a menos de {count} personas',
-  'copilotSpend.studio.dayWithheld': '{date}: créditos no mostrados, cada línea facturada ese día tenía menos de {count} personas o no indicaba el número de personas',
+  'copilotSpend.studio.dayWithheld':
+    '{date}: créditos no mostrados, porque se excluyeron todas las líneas facturadas de ese día (menos de {count} personas, o sin número de personas en un mes con una línea así)',
   'copilotSpend.studio.dayCredits': '{date}: {credits} créditos',
   'copilotSpend.studio.notAttributable': 'Los créditos de Copilot Studio ya no se pueden atribuir a personas: los informes de uso de Microsoft facturan por agente y no identifican a nadie, así que una vista limitada a algunas personas no tiene cifras de Copilot Studio. Quite el filtro para ver el total de la organización.',
-  'copilotSpend.studio.linesWithheld': 'Su acceso no incluye el permiso See PII, así que estas cifras de Copilot Studio omiten cada línea facturada con menos de {count} personas o sin número de personas, que son todas las líneas de los informes de uso de Microsoft.',
+  'copilotSpend.studio.linesWithheld':
+    'Su acceso no incluye el permiso See PII, así que estas cifras de Copilot Studio excluyen las líneas facturadas en las que Microsoft informó de menos de {count} personas, y las líneas sin número de personas del mismo mes. Solo las líneas importadas antes de los informes de uso de Microsoft indican un número de personas; todas las demás líneas se muestran.',
   'copilotSpend.figureWithheld': 'No se muestra: podría identificar a menos de {count} personas',
   'copilotSpend.distribution.title': 'Cómo se reparte el consumo entre las personas',
   'copilotSpend.distribution.description':
@@ -398,7 +401,7 @@ const copilotSpend: Record<keyof typeof en, string> = {
   'copilotSpend.workbook.studio.notAttributable':
     'No se incluye: los créditos de Copilot Studio ya no se pueden atribuir a personas (los informes de uso de Microsoft facturan por agente y no identifican a nadie), así que un libro filtrado no tiene cifras de Copilot Studio. Exporte sin filtro para ver el total de la organización.',
   'copilotSpend.workbook.studio.linesWithheld':
-    'Sin el permiso See PII, estas cifras omiten cada línea facturada con menos de {count} personas o sin número de personas, que son todas las líneas de los informes de uso de Microsoft.',
+    'Sin el permiso See PII, estas cifras excluyen las líneas facturadas en las que Microsoft informó de menos de {count} personas, y las líneas sin número de personas del mismo mes. Solo las líneas importadas antes de los informes de uso de Microsoft indican un número de personas.',
   'copilotSpend.workbook.studio.earliest': 'Inicio del registro',
   'copilotSpend.workbook.studio.latest': 'Último día del registro',
   'copilotSpend.workbook.studio.latestNote': 'Hasta dónde llega el registro; no prueba que se importaran todos los días anteriores',

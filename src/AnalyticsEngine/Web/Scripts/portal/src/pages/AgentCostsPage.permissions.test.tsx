@@ -159,7 +159,7 @@ describe('AgentCostsPage - See PII', () => {
     expect(screen.getByText('Copilot Credits billed')).toBeInTheDocument();
   });
 
-  // Microsoft withdrew the per-person Copilot Studio routes (#914) and its usage reports have no people, so there is no
+  // Microsoft deprecated the per-person Copilot Studio routes (#914) and its usage reports have no people, so there is no
   // per-person panel - and no people column or "busiest slice" figure that could only ever be blank - for anyone.
   it('shows no per-person panel or people figures, even to a reader with See PII', async () => {
     renderWithProvider(<AgentCostsPage />, { access: { administration: false, seePii: true } });

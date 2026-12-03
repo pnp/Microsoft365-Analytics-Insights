@@ -1,3 +1,4 @@
+using Common.Entities.AgentCosts;
 using Common.Entities.CopilotCosts;
 using Common.Entities.Entities.AgentCosts;
 using Common.Entities.UserFilters;
@@ -114,7 +115,7 @@ namespace Common.Entities.CopilotInvestment
 
     /// <summary>
     /// One person's billed Copilot Studio credits. No longer filled: no supported Microsoft source attributes Copilot Studio
-    /// credits to a person (the per-user routes are withdrawn), so <see cref="StudioFacts.Users"/> is always empty.
+    /// credits to a person (the per-user routes are deprecated), so <see cref="StudioFacts.Users"/> is always empty.
     /// </summary>
     public sealed class StudioUserFact
     {
@@ -146,13 +147,20 @@ namespace Common.Entities.CopilotInvestment
         public double? TenantPriorCredits { get; set; }
 
         /// <summary>
-        /// Of <see cref="TenantCredits"/>, the ledger lines a reader without See PII may be given - those whose number of people
-        /// is known and at least five, as on the Agent costs page. Lines from Microsoft's usage reports have no number of people.
+        /// Of <see cref="TenantCredits"/>, the ledger lines a reader without See PII may be given under the floor of the Agent
+        /// costs page (<see cref="CopilotStudioLedgerFloor"/>): a known number of people of at least five, or none at all in a
+        /// month with no line of fewer.
         /// </summary>
         public double? TenantShownCredits { get; set; }
 
         /// <summary>Ledger lines in the window withheld from a reader without See PII.</summary>
         public int TenantWithheldLines { get; set; }
+
+        /// <summary>As <see cref="TenantShownCredits"/>, of <see cref="TenantPriorCredits"/>.</summary>
+        public double? TenantPriorShownCredits { get; set; }
+
+        /// <summary>Ledger lines in the period before the window withheld from a reader without See PII.</summary>
+        public int TenantPriorWithheldLines { get; set; }
 
         /// <summary>The ledger's first day, whatever the window.</summary>
         public DateTime? EarliestDate { get; set; }
@@ -432,18 +440,21 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>
         /// The tenant's billed Copilot Studio credits in the window and the equal-length period before it, from the per-agent
-        /// ledger, with the part a reader without See PII may be given (lines with a known number of people of at least
-        /// <c>@minPeople</c>). One range seek on the (usage_date, dimension_hash) index over at most two windows of ledger
-        /// rows: the ledger grows with agents x billing features x days, not with people, so a 200,000-user tenant costs the
-        /// same here as a small one with the same agents.
+        /// ledger, each with the part a reader without See PII may be given under the floor of the Agent costs page
+        /// (<see cref="CopilotStudioLedgerFloor"/>, read from <c>@ledgerFrom</c>, the start of the period before). One range
+        /// seek on the (usage_date, dimension_hash) index over at most two windows of ledger rows and the months they touch:
+        /// the ledger grows with agents x billing features x days, not with people, so a 200,000-user tenant costs the same
+        /// here as a small one with the same agents.
         /// </summary>
         public const string StudioTotalsSql =
-            "SELECT CAST(SUM(CASE WHEN d.usage_date >= @from THEN d.billed_credits END) AS float) AS Credits,\r\n" +
-            "       CAST(SUM(CASE WHEN d.usage_date < @from THEN d.billed_credits END) AS float) AS PriorCredits,\r\n" +
-            "       CAST(SUM(CASE WHEN d.usage_date >= @from AND d.distinct_users >= @minPeople THEN d.billed_credits END) AS float) AS ShownCredits,\r\n" +
-            "       SUM(CASE WHEN d.usage_date >= @from AND (d.distinct_users IS NULL OR d.distinct_users < @minPeople) THEN 1 ELSE 0 END) AS WithheldLines\r\n" +
-            "FROM dbo.copilot_studio_credit_daily AS d\r\n" +
-            "WHERE d.usage_date >= @priorFrom AND d.usage_date < @toExclusive;";
+            "WITH " + CopilotStudioLedgerFloor.LinesCte +
+            "SELECT CAST(SUM(CASE WHEN l.usage_date >= @from THEN l.billed_credits END) AS float) AS Credits,\r\n" +
+            "       CAST(SUM(CASE WHEN l.usage_date < @from THEN l.billed_credits END) AS float) AS PriorCredits,\r\n" +
+            "       CAST(SUM(CASE WHEN l.usage_date >= @from AND l.shown = 1 THEN l.billed_credits END) AS float) AS ShownCredits,\r\n" +
+            "       SUM(CASE WHEN l.usage_date >= @from AND l.shown = 0 THEN 1 ELSE 0 END) AS WithheldLines,\r\n" +
+            "       CAST(SUM(CASE WHEN l.usage_date < @from AND l.shown = 1 THEN l.billed_credits END) AS float) AS PriorShownCredits,\r\n" +
+            "       SUM(CASE WHEN l.usage_date < @from AND l.shown = 0 THEN 1 ELSE 0 END) AS PriorWithheldLines\r\n" +
+            "FROM ledger AS l;";
 
         public const string StudioImportSql =
             "SELECT TOP (1) l.imported_utc AS ImportedUtc, l.error AS Error\r\n" +
@@ -762,7 +773,7 @@ namespace Common.Entities.CopilotInvestment
             {
                 await db.OpenAsync(cancellationToken).ConfigureAwait(false);
                 using (var cmd = Command(db, CopilotInvestmentSql.StudioTotalsSql,
-                    "@from", from.Date, "@toExclusive", toExclusive.Date, "@priorFrom", from.Date.AddDays(-days),
+                    "@from", from.Date, "@toExclusive", toExclusive.Date, "@ledgerFrom", from.Date.AddDays(-days),
                     "@minPeople", CopilotSpend.CopilotSpendCalculator.DefaultMinGroupSize))
                 using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
                 {
@@ -772,6 +783,8 @@ namespace Common.Entities.CopilotInvestment
                         facts.TenantPriorCredits = reader.IsDBNull(1) ? (double?)null : Math.Round(reader.GetDouble(1), 6);
                         facts.TenantShownCredits = reader.IsDBNull(2) ? (double?)null : Math.Round(reader.GetDouble(2), 6);
                         facts.TenantWithheldLines = reader.IsDBNull(3) ? 0 : reader.GetInt32(3);
+                        facts.TenantPriorShownCredits = reader.IsDBNull(4) ? (double?)null : Math.Round(reader.GetDouble(4), 6);
+                        facts.TenantPriorWithheldLines = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
                     }
                 }
                 facts.HasData = facts.TenantCredits.HasValue || facts.TenantPriorCredits.HasValue;

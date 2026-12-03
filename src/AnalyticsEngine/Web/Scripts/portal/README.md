@@ -27,7 +27,7 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/insights/reports/calls` and `#/insights/reports/emails` | **Teams calls / Emails** | Existing call-volume/duration and sent-email charts. Teams Explorer remains separate. |
 | `#/insights/copilot-adoption` | **Copilot Adoption** | Which licensed users aren't getting value from their licence, and which unlicensed heavy users have the strongest case for one. |
 | `#/insights/copilot-investment` | **Copilot investment** | What the organisation invests in Copilot and what observed use supports it. The landing page leads with a verdict, the return and break-even, what would change the answer (the shortfall in active days, reclaim and reassignment), actions grouped by kind of decision, the weekly trend and how far to trust each part. The modelled cost is the analysed licensed users' Microsoft 365 Copilot licences plus their own billed Copilot Studio credits for the same window; preview credit balances are reported beside it and never added, because their accounting period is unverified. Every amount is modelled from the administrator's assumptions (or the reader's own browser-only what-if figures), with a conservative/base/upside value range, break-even minutes, sensitivity, cohorts, organisation and concentration. Tabs: Executive, Value & break-even, Organisation, Credits & sources, People (See PII only, sortable by every column, with a per-person evidence drill-down) and Method. With no organisation figures set, **What-if** explains which figures are needed and offers clearly labelled illustrative example figures that apply only in the reader's browser and are never saved. Excel export carries the same scope and is written in the reader's language (the page passes `language`); its People sheet needs See PII. No figure is a measured saving or an invoice. |
-| `#/insights/copilot-spend` | **Copilot spend** | Who consumed Copilot credits, when, from which source and where in the organisation - facts only, with no prices, value or recommendations, so it works before anyone sets the investment assumptions. Two sources kept apart and never added: **Copilot Studio billed usage** (the daily per-person ledger, which adds up over the period; by day and by Power Platform environment, and for an unfiltered view the tenant agent ledger by agent with its own total) and **Copilot credit balances** (each person's latest preview reading, with its reading date, freshness and an accounting period the source does not confirm; never summed across days). Department, company, country and custom-dimension aggregates are for every reader; the People tab (sortable by every column, with a per-person drill-down), manager grouping and the People sheet of the Excel export need See PII. The administrator's filter and the reader's own filter apply to every figure and the export; a filtered view withholds the tenant-only facts (unmatched charges and accounts, policies, pool balances and the agent ledger) and says so. |
+| `#/insights/copilot-spend` | **Copilot spend** | Who consumed Copilot credits, when, from which source and where in the organisation - facts only, with no prices, value or recommendations, so it works before anyone sets the investment assumptions. Two sources kept apart and never added: **Copilot Studio billed usage** (the daily per-agent ledger for the whole organisation, which adds up over the period, by day, Power Platform environment and agent; it names no person, so a filtered view has no Copilot Studio figures and says why) and **Copilot credit balances** (each person's latest preview reading, with its reading date, freshness and an accounting period the source does not confirm; never summed across days). Department, company, country and custom-dimension aggregates are for every reader; the People tab (sortable by every column, with a per-person drill-down), manager grouping and the People sheet of the Excel export need See PII. The administrator's filter and the reader's own filter apply to every figure and the export; a filtered view withholds the tenant-only facts (unmatched charges and accounts, policies, pool balances and the agent ledger) and says so. |
 | `#/insights/teams` | **Teams Explorer** | How Microsoft Teams is actually being used: adoption and reach, engagement segments, meeting load and patterns, team/channel health and governance, conversation insight, and champions. Replaces the archived `reports\Misc\Archive\Teams.pbit`. |
 | `#/insights/web-activity` | **Web activity** | What people do on the SharePoint intranet: visits and visitors, page views, where visitors arrive and give up (entry/exit pages, bounce, page-to-page journeys), geography, search terms and the terms that lead nowhere, and browser/device/load-time technology. Replaces the Power BI web-traffic report. A reader without See PII sees no search terms and no searches by site, and no page, entry/exit/bounce page, step, flow, clicked element, engagement segment, site, place, browser, device or technology row of fewer than five people: each list leaves those out with its smallest row shown, so no total less the rows shown gives one back, and each card says how many rows it left out. Lists that share a figure leave out the same pages, and the Pages tab's tables show this reader no unique page views, entries, exits or bounces. |
 | `#/insights/licence-activity` | **Licence activity** | Whether assigned licences are being used. One sortable table compares every licence - people assigned, a 0-100 adoption score (the share of measured holder-weeks that were active, over the services with a known band) and per-service activity - against the all-licences baseline, with empty and unassigned licences hidden by default. Choosing a licence, or **All licences**, shows each service's activity bands next to the baseline and its rank among the licences, the most and least active people (See PII only, and available for all licences as well as one), and a department and country breakdown. Explanatory notes can be hidden and stay hidden. |
@@ -197,10 +197,13 @@ live Power Platform token validation. Azure-cost-only tracking does not require 
 and does not add the check.
 
 **How per-agent figures are built (#914).** Microsoft has marked every Entitlement Insight consumption
-operation deprecated and refuses them (HTTP 403, empty body) to customer tokens
-([Learn](https://learn.microsoft.com/rest/api/power-platform/licensing/entitlement-insight);
-[Power CAT maintainer](https://github.com/microsoft/Power-CAT-Copilot-Studio-Kit/issues/855)), so the
-importer no longer calls `/MCSMessages/users`, `/users/{id}/resources` or `/resources`. It reads Microsoft's
+operation deprecated ([Learn](https://learn.microsoft.com/rest/api/power-platform/licensing/entitlement-insight)),
+and a Microsoft collaborator said they are intended for internal Microsoft scenarios such as the Power Platform
+admin center ([Power CAT](https://github.com/microsoft/Power-CAT-Copilot-Studio-Kit/issues/855)). On the test
+tenant they now refuse every identity tried with HTTP 403 and an empty body - including accounts with the Power
+Platform Administrator role, and Microsoft's own Azure CLI - and other customers report the same refusal on a
+related route. Adding roles or reconnecting doesn't bring them back, so the importer no longer calls
+`/MCSMessages/users`, `/users/{id}/resources` or `/resources`. It reads Microsoft's
 [Copilot Credit usage reports API](https://learn.microsoft.com/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports)
 (public preview) instead: `POST /copilotstudio/licensing/reports/FeatureDetailsPerResource` for a `Daily`
 JSON report of the trailing window ending yesterday (UTC; 28 days by default, which is also the cap), then polls the returned `Location` until `status`
@@ -214,9 +217,16 @@ knowledge-source split is not stored.
 
 **No people.** The report has no person column, so new rows have no `distinct_users`, and there is no
 per-person Copilot Studio view: the per-person panel and `/api/AgentCosts/users` are gone, and
-`copilot_studio_credit_user_daily` keeps only the rows older builds wrote. Because the privacy floor (#844)
-leaves out any line without a number of people, a reader without See PII sees no per-agent Copilot Studio
-lines from the report - only the capacity tiles and Azure spend.
+`copilot_studio_credit_user_daily` keeps only the rows older builds wrote.
+
+**The privacy floor on the per-agent ledger (#844).** One rule for Agent costs, Copilot spend and Copilot
+investment and their exports (`CopilotStudioLedgerFloor`). A line with no number of people - every line from the
+usage reports, and any older line Microsoft reported without a count - is billing per agent with no person in it,
+so like Azure costs it is shown to every signed-in reader. A line Microsoft reported fewer than 5 people on (only
+imports before the usage reports carry a count) is withheld from a reader without See PII, and so is every line
+without a count in the same calendar month: the capacity tiles are month-to-date tenant totals, so those lines are
+what keep the month's total less the lines shown from giving the small line back. Every figure such a reader is
+given adds up shown lines only.
 
 **Limits.** The window is capped at Microsoft's 30-day report lookback. Microsoft's service protection limits
 are tenant-wide: a `429` on a report request starts nothing and the next request waits at least its
@@ -224,7 +234,7 @@ are tenant-wide: a `429` on a report request starts nothing and the next request
 
 Route access, verified live on a demo tenant (2026-12-02): with the product's own runtime app registration and
 its existing delegated consent, the usage reports accept a Global Administrator; capacity and environments
-still answer; `/users` refuses every identity. The connection is verified by requesting a one-day `Summary`
+still answer; `/users` refused every identity tried. The connection is verified by requesting a one-day `Summary`
 report for yesterday (202 required; it is never downloaded).
 
 Setup for a build containing this page:

@@ -526,6 +526,8 @@ namespace Common.Entities.CopilotInvestment
             if (tenantStudio && studio.PriorComplete)
             {
                 spend.Studio.PriorCredits = Math.Round(studio.TenantPriorCredits ?? 0, 6);
+                spend.Studio.PriorShownCredits = Math.Round(studio.TenantPriorShownCredits ?? 0, 6);
+                spend.Studio.PriorWithheldLines = studio.TenantPriorWithheldLines;
             }
             if (context.StudioPrice.HasValue && spend.Studio.Credits.HasValue)
             {

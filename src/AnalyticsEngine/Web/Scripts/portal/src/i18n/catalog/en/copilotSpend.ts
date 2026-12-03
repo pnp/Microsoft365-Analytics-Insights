@@ -59,7 +59,8 @@ export const copilotSpend = {
   'copilotSpend.studio.col.environment': 'Environment',
   'copilotSpend.studio.unnamedEnvironment': 'Environment name not available',
   'copilotSpend.studio.otherEnvironments': 'Other environments ({count})',
-  'copilotSpend.studio.environmentsWithheld': 'Not shown: too few people, or no number of people, on every billed line',
+  'copilotSpend.studio.environmentsWithheld':
+    'Not shown: every billed line was left out (too few people, or no number of people in a month with such a line)',
   'copilotSpend.studio.agentsTitle': 'By agent (tenant agent ledger)',
   'copilotSpend.studio.agentsDescription':
     'Billed credits per Copilot Studio agent, from the same per-agent ledger as the days and the environments, so they add up to the period\u2019s total of {credits} credits.',
@@ -208,10 +209,12 @@ export const copilotSpend = {
   'copilotSpend.balances.trendAtLimit': '{people} at a credit limit',
   'copilotSpend.balances.trendPointUnknown': '{date}: amount not stated',
   'copilotSpend.balances.trendPointWithheld': '{date}: credits not shown, they could single out fewer than {count} people',
-  'copilotSpend.studio.dayWithheld': '{date}: credits not shown, every billed line that day had fewer than {count} people or no number of people',
+  'copilotSpend.studio.dayWithheld':
+    '{date}: credits not shown, as every billed line that day was left out (fewer than {count} people, or no number of people in a month with such a line)',
   'copilotSpend.studio.dayCredits': '{date}: {credits} credits',
   'copilotSpend.studio.notAttributable': 'Copilot Studio credits can no longer be attributed to people: Microsoft’s usage reports bill per agent and name no one, so a view narrowed to some people has no Copilot Studio figures. Clear the filter to see the organisation’s total.',
-  'copilotSpend.studio.linesWithheld': 'Your access doesn’t include the See PII permission, so these Copilot Studio figures leave out every billed line with fewer than {count} people or no number of people - which is every line from Microsoft’s usage reports.',
+  'copilotSpend.studio.linesWithheld':
+    'Your access doesn’t include the See PII permission, so these Copilot Studio figures leave out billed lines that Microsoft reported fewer than {count} people on, and lines with no number of people in the same month. Only lines imported before Microsoft’s usage reports carry a number of people; every other line is shown.',
   'copilotSpend.figureWithheld': 'Not shown: it could single out fewer than {count} people',
   'copilotSpend.distribution.title': 'How consumption is spread across people',
   'copilotSpend.distribution.description':
@@ -386,7 +389,7 @@ export const copilotSpend = {
   'copilotSpend.workbook.studio.notAttributable':
     'Not included: Copilot Studio credits can no longer be attributed to people (Microsoft\u2019s usage reports bill per agent and name no one), so a filtered workbook has no Copilot Studio figures. Export without a filter to see the organisation\u2019s total.',
   'copilotSpend.workbook.studio.linesWithheld':
-    'Without the See PII permission, these figures leave out every billed line with fewer than {count} people or no number of people - which is every line from Microsoft\u2019s usage reports.',
+    'Without the See PII permission, these figures leave out billed lines that Microsoft reported fewer than {count} people on, and lines with no number of people in the same month. Only lines imported before Microsoft\u2019s usage reports carry a number of people.',
   'copilotSpend.workbook.studio.earliest': 'Ledger starts',
   'copilotSpend.workbook.studio.latest': 'Latest day in the ledger',
   'copilotSpend.workbook.studio.latestNote': 'How far the ledger reaches; not proof that every earlier day was imported',

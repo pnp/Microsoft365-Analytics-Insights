@@ -103,7 +103,7 @@ namespace Tests.FakeDataGen.Demo
     /// or not anyone talks to the agent, so its fixed meters are billed every day and only the token meters
     /// follow usage.</para>
     ///
-    /// <para><b>No per-person Copilot Studio rows.</b> Microsoft has withdrawn the per-user routes and no supported
+    /// <para><b>No per-person Copilot Studio rows.</b> Microsoft has deprecated the per-user routes and no supported
     /// source attributes Copilot Studio credits to a person, so <c>copilot_studio_credit_user_daily</c> is left empty,
     /// as a tenant's would be for every day after the upgrade.</para>
     ///

@@ -22,8 +22,8 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     /// (202, with <c>Location</c> and <c>Retry-After</c>); <c>GET</c> on that Location returns its status (200 with
     /// <c>status</c> Running, Succeeded or Failed - a 200 does not mean ready); on success its Location is the download,
     /// a gzip-compressed file. Microsoft documents delegated user tokens only, from a Global, Power Platform or Dynamics 365
-    /// administrator, so these calls need the billing connection. The withdrawn Entitlement Insight per-user routes
-    /// (<c>/licensing/entitlements/MCSMessages/users</c>) are not called: Microsoft marks them deprecated and refuses them.
+    /// administrator, so these calls need the billing connection. The Entitlement Insight per-user routes
+    /// (<c>/licensing/entitlements/MCSMessages/users</c>) are not called: Microsoft marks them deprecated, and where they were tested they refuse every identity (HTTP 403).
     /// See https://learn.microsoft.com/rest/api/power-platform/copilotstudio/licensing-reports/generate-licensing-report and
     /// https://learn.microsoft.com/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports.</para>
     /// <para><b>Requests are never retried here.</b> A 429 on submission means "wait at least Retry-After"; resubmitting in
