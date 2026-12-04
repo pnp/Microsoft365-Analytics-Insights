@@ -68,7 +68,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// Interactions returned. Transient - holds real prompt/response text, so must be projected via
-        /// <see cref="InteractionStatsExtractor"/> and dropped, never stored or logged.
+        /// <see cref="InteractionStatsExtractor"/> and dropped, never logged, and stored only by the opt-in
+        /// conversation content capture.
         /// </summary>
         public IReadOnlyList<AiInteraction> Interactions { get; set; } = Array.Empty<AiInteraction>();
 

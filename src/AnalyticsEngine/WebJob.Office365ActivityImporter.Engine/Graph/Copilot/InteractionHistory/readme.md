@@ -25,8 +25,11 @@ joins back to the audit-derived accessed resources for the same conversation.
 ## What we store - and what we deliberately don't
 
 **The Graph payload contains the user's literal prompt and Copilot's literal answer.** That is the most
-sensitive data this product can see, so the importer reads each body, derives statistics from it, and throws
-it away. There is no column anywhere in this feature capable of holding a message body.
+sensitive data this product can see, so by default the importer reads each body, derives statistics from it,
+and throws it away. No table this import writes outside the `conversation_content` schema can hold a message
+body. Keeping the full text, or a model-written summary of each response, is a separate opt-in with a role, an
+access audit and a retention period of its own, and both are off by default: see
+[Conversation content](#conversation-content).
 
 Stored for every interaction (no cognitive services needed):
 
@@ -195,10 +198,280 @@ is intentionally a **non-cascading** foreign key: users already reach interactio
 `users -> copilot_interaction_sessions -> copilot_interactions`, and adding a second cascade path to the same
 table is something SQL Server rejects outright.
 
+## Conversation content
+
+Everything above keeps statistics only. **Conversation content** is the opt-in exception: the full text of prompts
+and responses, and a short model-written summary of each response, kept in the reporting database in a schema of
+its own (`conversation_content`). Reading it needs a role of its own, in the portal and in SQL. Every read is
+recorded without its text, and everything is deleted after a retention period, 30 days by default. The two kinds
+are switched on separately, and **both are off by default**:
+
+| Kind | Switch | What is kept |
+|---|---|---|
+| Prompts and responses | `ConversationContentFullCaptureEnabled` | The whole message as Graph returned it, **not** cut to the length the analysis above uses |
+| Response summaries | `ConversationContentSummariesEnabled` | At most 1,000 characters per response, written by an Azure OpenAI deployment you choose for this purpose |
+
+Summaries don't need full capture, so an organisation can keep summaries without the text they summarise. Prompts,
+responses and summaries are all conversation content: the same role, audit, retention and purge apply to each.
+
+### What is captured, and what isn't
+
+* **Forward only.** A message is kept only if it was *created* at or after the moment the importer recorded the
+  switch as on (`full_capture_since_utc` and `summaries_since_utc` in `conversation_content.capture_state`). The
+  database enforces this. The importer applies it again before any text is sent to the summary model. Nothing is
+  backfilled: not the first-run lookback, not the overlap window, not responses imported before summaries were
+  switched on. Switching off and on again starts a new period, so messages created while it was off are never kept.
+* **The original, in its own format.** A body is stored as Graph sent it, flagged as text, HTML or an *envelope*. A
+  Microsoft 365 Copilot Chat response's `body` can be nothing but an `<attachment id="…"></attachment>` marker,
+  with the answer in that attachment's inline `content`: an Adaptive Card, as a JSON string. Storing the body alone
+  would keep only the marker. So such a message is stored as a versioned JSON envelope of the body plus every
+  attachment that has inline content. An attachment that is only a link (`contentUrl`) is never fetched.
+* **Shown as text, never as HTML.** The portal and the summary model get a plain-text rendering: HTML converted to
+  text, and each attachment marker replaced by the card's text. Direct SQL readers get the stored original
+  (`body_format` 1 text, 2 HTML, 3 envelope).
+* **Compressed, not truncated.** The importer gzips each body (UTF-16LE) before it leaves the process.
+  `CAST(DECOMPRESS(body) AS nvarchar(max))` reads it back in SQL.
+* **Same scope as the import.** Content is captured only for the interactions this import reads, so only for the
+  users in its scope (content has no scope of its own), and never for Copilot Studio agents, which the API
+  excludes.
+* **Summaries are bounded.** Plain chat completion with no tools, temperature 0, the first 12,000 characters of the
+  response in, at most 200 tokens out, and at most `ConversationContentSummariesMaxPerCycle` responses within
+  `ConversationContentSummariesBudgetSeconds` per cycle.
+  * A response the model finds nothing to summarise in, or that the content filter refuses, is recorded as such
+    and never retried.
+  * A response that wasn't attempted (the cap or the time budget) or failed isn't retried either. It is recorded as
+    a gap (below).
+  * The summary is untrusted model output: it is stored and shown as text only.
+
+### Switching it on
+
+Set these in the installer's config file, in its `ConversationContent` object; the wizard has no page for them. The
+installer writes them as App Service application settings, and the config file is the source of truth: a switch
+turned on directly on the App Service is turned off again by the next installer run whose config has it off.
+These are deliberately not a portal setting: keeping everyone's conversations is a decision for whoever deploys
+the solution, not something any portal administrator can switch on.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `ConversationContentFullCaptureEnabled` | `false` | Keep the full text of prompts and responses |
+| `ConversationContentRetentionDays` | `30` | 1-3650. One retention for bodies and summaries |
+| `ConversationContentAuditRetentionDays` | `365` | 0 (keep for ever) or 30-3650. How long the access audit is kept |
+| `ConversationContentSummariesEnabled` | `false` | Summarise each new response |
+| `FoundryResponseSummaryEndpoint` | none | `https://<name>.openai.azure.com/` or `https://<name>.cognitiveservices.azure.com/` |
+| `FoundryResponseSummaryDeployment` | none | The model deployment that writes summaries |
+| `ConversationContentSummariesMaxPerCycle` | `1000` | 0-100000. Responses summarised per cycle |
+
+The summary model has its own endpoint, deployment and key. It **never falls back** to the prompt-categorisation
+model; with no valid endpoint and deployment, summaries are logged as misconfigured and recorded as off. These three
+are App Service settings only. The installer never writes them, so they survive an installer run:
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `FoundryResponseSummaryKey` | none | Optional. Without it, the importer signs in as the solution's app registration, which then needs **Cognitive Services OpenAI User** on that resource. The installer doesn't grant it. |
+| `ConversationContentSummariesBudgetSeconds` | `600` | 30-7200. Time budget for summarising, per cycle |
+| `ConversationContentExpiryBudgetSeconds` | `120` | 10-3600. Time budget for deleting expired content, per cycle |
+
+An invalid value is logged as a warning, and its default is used instead.
+
+Summarising sends response text to that Azure OpenAI resource. Make sure it's one your organisation controls, in
+the region you need, with your content-filter and data-handling policy. Treat it as part of your data-protection
+impact assessment.
+
+### Who can read it
+
+**In the portal**, the *Copilot conversations* page (Insights) needs the **`Portal.ConversationContent`** app role.
+Define it on the solution's runtime app registration, next to `Portal.Administration` and `Portal.SeePII`, and
+assign it only to the people approved to read conversations.
+* It is **refused to everyone without it, even when `EnforcePortalRoles` is off**, the setting that otherwise lets
+  every signed-in user see everything.
+* **Names need See PII as well.** Without an actual `Portal.SeePII` assignment, people are shown as pseudonymous
+  labels (8 hex characters, which change when the web app restarts), and the page browses by date range only, with
+  no person search.
+* **Every read asks for a reason:** investigation, legal hold or eDiscovery, compliance review, request from the
+  person, or other. It can also take a case reference of at most 100 characters.
+* The reason travels in the request body, never the URL. Responses are sent with `Cache-Control: no-store`.
+* The global filter bar doesn't narrow conversation content: a search covers the period and the person chosen.
+  What is captured at all is decided by the import's user scope.
+
+**In SQL**, a DBA adds the person to the **`conversation_content_reader`** database role:
+
+```sql
+ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
+```
+
+They read through the one procedure that audits, from SSMS or sqlcmd:
+
+```sql
+DECLARE @audit_id bigint, @more bit;
+EXEC conversation_content.read_conversations
+    @reason_code = 1,                  -- 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other
+    @case_reference = N'CASE-0000',    -- optional, at most 100 characters; never message text
+    @from_utc = '2026-01-01', @to_utc = '2026-01-08',   -- at most 92 days
+    @user_id = 42,                     -- optional: dbo.users.id
+    @kinds = 7,                        -- add up: 1 prompts, 2 responses, 4 summaries
+    @max_rows = 200,                   -- 1-1000
+    @audit_id = @audit_id OUTPUT, @more_available = @more OUTPUT;
+```
+
+* **Paging.** Rows come oldest first, one per message. For the next page, pass the last row's `created_utc` and
+  `interaction_id` as `@after_created_utc` and `@after_interaction_id`. A page can end between a prompt and its
+  response, and stops early at about 16 MB of text.
+* **Agent filter.** `@agent_id` returns messages from threads where that agent was used, by the user who used it.
+  That is attribution at thread level, through `copilot_chats.thread_id`, and the join hasn't yet been verified
+  against agent conversations. The portal doesn't offer it.
+* **Not inside a transaction.** The procedure refuses to run in one (error 51110, and the caller's transaction is
+  left as it was), so its audit row can't be rolled back.
+* **Power BI isn't supported for reading content** in this release. Aggregate reporting is unaffected.
+  * Any export or Power BI import of content is a copy outside retention and outside the audit.
+  * SQL audits the identity that refreshes a dataset, not the people who view the report.
+
+**Check a grant works.** Membership is checked with `IS_MEMBER`, which supports Entra groups except one: the group
+that is the server's Microsoft Entra administrator
+([IS_MEMBER](https://learn.microsoft.com/sql/t-sql/functions/is-member-transact-sql)). Anything other than a yes is
+refused, so a grant that doesn't work fails closed. After granting, have the person, or a member of the group, run
+`EXEC conversation_content.get_content_status;`. It returns `caller_is_reader = 1` when the grant works, and error
+51161 for someone in none of the conversation-content roles. A group change can need a new connection.
+
+`conversation_content_auditor` reads the access audit (`read_access_audit`), not content. The analytics service
+identity is a member of **`conversation_content_service`**, which stores, expires and, for the portal, reads
+content. `db_datawriter` is not enough.
+* The installer adds the App Service's managed identity to that role.
+* If you upgrade the database by hand, add it yourself: `ALTER ROLE conversation_content_service ADD MEMBER
+  [contoso-analytics-web];`. Until then the importer logs that it is not in the role, and captures nothing.
+* With SQL authentication, the service connects as `dbo` and needs nothing.
+
+### How the database enforces it
+
+* **Readers can't query the tables.** `DENY SELECT, INSERT, UPDATE, DELETE ON SCHEMA::conversation_content TO
+  public`. A DENY overrides the database-wide `SELECT` that `db_datareader` gives, so people who report straight
+  from the database see none of it ([DENY](https://learn.microsoft.com/sql/t-sql/statements/deny-transact-sql)).
+* **The procedures are the only way in.** The schema is owned by `conversation_content_owner`, a user without login,
+  so its procedures reach its tables through an ownership chain
+  ([ownership chains](https://learn.microsoft.com/sql/relational-databases/tutorial-ownership-chains-and-context-switching)).
+  A view or procedure someone creates in `dbo` has a different owner, so the chain breaks and the DENY applies.
+* **No cost per query.** There is no row-level security, so other queries pay no predicate. Aggregate queries over
+  `copilot_interactions` never touch the content tables.
+* **Proven on LocalDB** with synthetic principals. Tests pin it:
+  * `db_datareader`, report readers, `db_ddladmin`, `db_securityadmin`, the auditor role and `db_owner` members
+    are all refused a direct `SELECT` on every content table;
+  * readers read only through the procedure, and every read is audited;
+  * a `db_datawriter`-only identity can't store, expire or read for the portal;
+  * a read inside a transaction is refused;
+  * cascading deletes still work for an identity that is denied the tables.
+
+**Administrators are trusted, and can lift these controls.** That is how SQL Server works, not something this
+schema can prevent:
+
+| Who | What they can do |
+|---|---|
+| `dbo`, the Azure SQL server admin and the Microsoft Entra admin | Read the tables directly: a DENY doesn't apply to the database owner. Their reads through the procedure are audited. |
+| `db_owner` and `db_securityadmin` members | Grant themselves access in two steps that are visible in metadata: revoke the DENY, or join the reader role. They are then audited on every procedure read. |
+| `db_ddladmin` members, **including the App Service managed identity this installer creates** | Create a procedure inside the schema and read without an audit row, alter the read procedure, or truncate the audit. Issue #962 proposes narrowing that identity's rights. |
+
+Where this matters, enable [Azure SQL auditing](https://learn.microsoft.com/azure/azure-sql/database/auditing-overview).
+It records administrators' activity, including schema and permission changes, outside the database.
+* With SQL authentication, the portal and importers connect as `dbo`. The portal still reads only through the
+  audited procedure, but the database can't enforce anything against the solution's own login.
+* The installer's "additional database users" are made `db_owner`. For people who report from the database but
+  must not see content, grant `db_datareader` instead.
+
+### The access audit
+
+`conversation_content.read_audit` gets one row per call to `read_conversations`. The row is committed **before**
+anything is read, then completed with what the call materialised. It never holds message text. It records:
+* **Who:** `original_login` and `database_user`, as SQL Server knows them. For a portal read, those are the
+  service's identity, and the signed-in person's UPN and object ID are recorded as asserted by the service.
+  `client_app` and `client_host` are recorded too, but the client sets them.
+* **When:** `requested_utc`, and `materialized_utc` once the rows were materialised. If the latter is empty, the
+  read failed part-way.
+* **Why:** a reason code and an optional case reference.
+* **Scope:** the user, agent, date range and kinds asked for, and the page boundary: the cursor in and out.
+* **How much:** `rows_materialized` and `content_items_materialized`.
+
+* **Reading the audit.** Members of `conversation_content_auditor` call
+  `EXEC conversation_content.read_access_audit @from_utc = ..., @to_utc = ..., @max_rows = 1000;`. There is no
+  portal viewer in this release (issue #963).
+* **Kept for** `ConversationContentAuditRetentionDays` (365 days by default, 0 for ever). A user purge keeps the
+  audit rows about that person: they identify the person only by a numeric user id.
+* **Leave `DELAYED_DURABILITY` at `DISABLED`.** `FORCED` makes every commit lazy, including the audit row's, so a
+  server crash just after a read could lose the record of content that was already returned
+  ([transaction durability](https://learn.microsoft.com/sql/relational-databases/logs/control-transaction-durability)).
+
+### Retention, expiry and switching off
+
+* **Expiry runs every cycle, whatever the import is doing.** It runs before the Graph import, outside every import
+  gate, so content still expires when the interaction import is off or failing. The stage:
+  1. records the configured policy;
+  2. deletes content past `ConversationContentRetentionDays` in batches of 2,000, oldest first, each batch its own
+     short transaction, within `ConversationContentExpiryBudgetSeconds`;
+  3. deletes access-audit rows past their own retention the same way.
+
+  What's left over is picked up next cycle.
+* **Reads apply retention too.** A read never returns content older than the retention period, even before expiry
+  has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
+* **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
+  transaction. What is already stored is kept until it expires.
+* **Deleting everything now.** As `dbo`, a `db_owner` member or a member of `conversation_content_service`:
+
+  ```sql
+  DECLARE @more bit = 1;
+  WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 0, @batch_size = 2000, @more_remaining = @more OUTPUT;
+  ```
+
+  The schema and the access audit stay.
+* **Rolling back.** The migration's `Down()` deliberately drops nothing. An older build ignores the schema, but also
+  stops expiring content, so use the command above if you roll back.
+* **The upgrade needs a brief schema lock** on `dbo.copilot_interactions`, to link the new tables to it. If a
+  running import holds that table too long, the upgrade stops with error 51150 and stamps nothing. Stop the
+  Office 365 importer WebJob, run the upgrade again (what it already created is kept), then start the importer.
+
+### User purge
+
+Both content tables reference `dbo.copilot_interactions` with `ON DELETE CASCADE`. So everything that deletes a
+person's interactions deletes their conversation content too: the user-scope purge, `CleanDataByUser`, and
+`Clean Old Data Data.sql`. This works for the service identity even though it is denied the tables, because
+cascading deletes aren't permission-checked on the referencing table. Access-audit rows are kept, as above.
+
+### What stays outside the governed tables
+
+The role governs the **full text**. The derived analytics described above stay in the ordinary reporting tables,
+readable by anyone with `db_datareader`: sentiment, language, key phrases, prompt categories, and the character and
+word counts. A key phrase can be a whole short prompt, word for word. Issue #965 tracks suppressing or moving
+phrases like that.
+
+### Telling "not captured" from "no activity"
+
+Before the portal says a period had no activity, it checks the period was fully covered. That means capture was
+on, the period is inside retention, and no gaps were recorded.
+* `capture_state` records the switches and when they changed.
+* `capture_gaps` records, by time range and without any text, the messages that couldn't be stored, and the
+  summaries that weren't attempted or failed.
+* `get_content_status` reports both, with how far behind expiry is.
+
+One gap isn't recorded: if the importer stops between saving interactions and storing their bodies, those messages
+are imported without content, and they aren't retried.
+
+### Scale and sizing
+
+These are preliminary figures, from 1 million synthetic interactions on LocalDB. The performance gate replaces
+them before release.
+* **Size.** Prompts averaged about 380 characters and compressed to about 270 bytes. Responses averaged about
+  2,400 characters and compressed to about 1,250 bytes. Allow about 0.9 KB per stored message and 0.6 KB per summary,
+  including row overhead.
+* **Rows stay in-row.** Almost all bodies (99.5%) are small enough to stay in the row, rather than in separate
+  large-object pages.
+* **Aggregate queries over `copilot_interactions` are unchanged**, because the content is in other tables.
+* **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is about 12 million stored messages:
+  roughly 11 GB, plus 3.6 GB of summaries. Size the database for your volume.
+* **Id range.** `copilot_interactions.id` is an `int`, and the content tables key on it. Starting from empty, it
+  runs out in about a year and a half at 4 million interactions a day, and in about nine months at 8 million
+  (issue #964).
+
 ## Retention
 
-These rows describe how individual people used Copilot, turn by turn. No prompt or response text is stored,
-but it is still personal usage data and should not be kept forever.
+These rows describe how individual people used Copilot, turn by turn. They hold no prompt or response text (that
+is [conversation content](#conversation-content), which has its own, much shorter retention), but they are still
+personal usage data and should not be kept forever.
 
 * `src/Clean Old Data Data.sql` ages out interactions, their key phrases, now-empty sessions and the import
   log, then removes any keyword left referenced by nothing (an extracted key phrase can amount to a whole

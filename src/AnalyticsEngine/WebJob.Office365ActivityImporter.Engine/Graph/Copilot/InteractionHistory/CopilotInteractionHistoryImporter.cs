@@ -45,7 +45,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
     /// <b>Privacy.</b> The Graph payload contains real prompt and response text. It is projected to counts by
     /// <see cref="InteractionStatsExtractor"/> and, for prompts only and only when cognitive services are
     /// configured, to a sentiment score, detected language and key phrases. The text itself is never written
-    /// to the database or the log.
+    /// to the log, and reaches the database only through the opt-in conversation content capture
+    /// (<see cref="ConversationContentCapture"/>), into the governed <c>conversation_content</c> schema.
     /// </para>
     /// </remarks>
     public class CopilotInteractionHistoryImporter : AbstractApiLoader
