@@ -1958,6 +1958,9 @@ function Invoke-PurgeRun([int[]]$Users, [int]$Window, [string]$Label) {
     $dt = New-Object System.Data.DataTable; [void]$dt.Columns.Add("user_id", [int]); foreach ($u in $Users) { [void]$dt.Rows.Add($u) }
     $bulk = New-Object System.Data.SqlClient.SqlBulkCopy($conn); $bulk.DestinationTableName = "#purge_candidates"; $bulk.WriteToServer($dt); $bulk.Close()
     $held = (Invoke-Rows $conn "SELECT (SELECT COUNT(*) FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id JOIN #purge_candidates c ON c.user_id = i.user_id) AS bodies, (SELECT COUNT(*) FROM conversation_content.response_summaries s JOIN dbo.copilot_interactions i ON i.id = s.interaction_id JOIN #purge_candidates c ON c.user_id = i.user_id) AS summaries").Rows[0]
+    # Every run starts from a flushed buffer pool, so no run pays for the previous run's dirty pages
+    # (the "without content" runs already got one from Remove-M7Content; the "with content" runs did not).
+    Invoke-NonQuery $conn "CHECKPOINT;"
     $after = 0; $windows = 0; $affected = 0; $winMs = @(); $winLog = @(); $stmtLog = [int64]0
     $total = [System.Diagnostics.Stopwatch]::StartNew()
     while ($true) {
@@ -2052,7 +2055,7 @@ SELECT c.user_id FROM c CROSS JOIN m WHERE c.user_id % 100 <> 0 AND c.n BETWEEN 
     $waits = Receive-Job $monitor -Wait -AutoRemoveJob
     $raw.m7 = @{ windows = $m7; single = $single; cleanOld = $cleanOld; writer = (Format-Latency $wSamples); waits = $waits; group_size = $groupSize }; Save-Raw
     Write-Report "## M7 - purge with and without content (round 1 quiet; round 2 under concurrent capture, 250-pair chunks every 200 ms)`n"
-    Write-Report "UserScopePurgeEngine window statement (DELETE TOP (4000) per statement, repeated within a key window of copilot_interactions), purging $groupSize typical users per run. Every run walks the whole key range, so it includes the same fixed scan cost; the content cost is in the deleted rows. Log is each DELETE statement's own (sys.dm_tran_database_transactions: the cascades to content included; background ghost cleanup, which follows every delete, and the concurrent writer excluded). "Content rows" is what the purged users held in interaction_bodies / response_summaries before the run.`n"
+    Write-Report "UserScopePurgeEngine window statement (DELETE TOP (4000) per statement, repeated within a key window of copilot_interactions), purging $groupSize typical users per run. Every run walks the whole key range, so it includes the same fixed scan cost; the content cost is in the deleted rows. Log is each DELETE statement's own (sys.dm_tran_database_transactions: the cascades to content included; background ghost cleanup, which follows every delete, and the concurrent writer excluded). "Content rows" is what the purged users held in interaction_bodies / response_summaries before the run. Each run starts right after a CHECKPOINT, so it does not pay for an earlier run's dirty pages.`n"
     Write-Report "| Run | Window | Windows | Rows deleted | Content rows (bodies / summaries) | Seconds | ms per 1,000 rows | Median window ms | Longest window ms | Log MB | Log bytes per row | Largest window log MB |"
     Write-Report "|---|---|---|---|---|---|---|---|---|---|---|"
     foreach ($r in $m7) {
