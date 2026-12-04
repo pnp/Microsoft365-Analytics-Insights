@@ -366,9 +366,14 @@ namespace DataUtils
             foreach (var dataItem in validInputById.Values)
             {
                 // Don't bother getting cognitive stats for anything we can't detect language on
-                if (languagesById.ContainsKey(dataItem.Id))
+                if (languagesById.TryGetValue(dataItem.Id, out var detected))
                 {
-                    sentimentBatchInput.Add(new TextDocumentInput(dataItem.Id, dataItem.Text));
+                    // Analysed in the detected language. With no language the service assumes English, and scores a
+                    // Spanish or Greek message with the English model. No usable detection keeps that default.
+                    sentimentBatchInput.Add(new TextDocumentInput(dataItem.Id, dataItem.Text)
+                    {
+                        Language = detected.HasError ? null : CognitiveLanguage.ForAnalysis(detected.PrimaryLanguage.Iso6391Name)
+                    });
                 }
             }
 
@@ -401,6 +406,7 @@ namespace DataUtils
                 {
                     logger.LogInformation($"Sentiment results for chat messages: {allAnalyzeSentimentResults.Count} documents processed");
 
+                    var unsupportedLanguage = 0;
                     foreach (var sentimentResult in allAnalyzeSentimentResults)
                     {
                         languagesById.TryGetValue(sentimentResult.Id, out var langResult);
@@ -417,6 +423,12 @@ namespace DataUtils
 
                                 analysisResults.Add(new TextAnalysisResult<T> { Parent = originalInput.Parent, CognitiveStat = stat });
                             }
+                            else if (sentimentResult.HasError && sentimentResult.Error.ErrorCode == TextAnalyticsErrorCode.UnsupportedLanguageCode)
+                            {
+                                // Detection can name languages sentiment analysis does not support. Expected, so it is
+                                // counted rather than logged as an error per message, and never retried: a retry is billed.
+                                unsupportedLanguage++;
+                            }
                             else
                             {
                                 // Never the text itself: it is a Teams message or a page comment. The id, the
@@ -428,6 +440,11 @@ namespace DataUtils
                         {
                             logger.LogWarning($"Error in sentiment analysis for message {sentimentResult.Id}. Original message not found.");
                         }
+                    }
+
+                    if (unsupportedLanguage > 0)
+                    {
+                        logger.LogInformation($"Sentiment analysis: {unsupportedLanguage} message(s) left unscored because their detected language is not supported for sentiment analysis.");
                     }
                 }
             }

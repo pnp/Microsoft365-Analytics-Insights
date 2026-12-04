@@ -1,0 +1,167 @@
+using System;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory
+{
+    /// <summary>
+    /// Text handling that decides what a prompt costs to analyse: the cut, the trivial-prompt check and the key
+    /// that finds a prompt already analysed this cycle.
+    /// </summary>
+    internal static class CognitiveTextPreparer
+    {
+        /// <summary>Characters in one Azure AI Language text record, the unit every operation is billed by.</summary>
+        internal const int CharactersPerTextRecord = 1000;
+
+        /// <summary>
+        /// Cuts <paramref name="text"/> to at most <paramref name="maxChars"/> UTF-16 characters, ending on a whole
+        /// word, and never between the two halves of a surrogate pair (an emoji, or a rarer CJK character).
+        /// </summary>
+        /// <remarks>
+        /// The search for a word boundary stops halfway back through the window. A long unbroken run (a pasted URL,
+        /// or a language written without spaces) keeps the hard cut instead of losing most of the text.
+        /// </remarks>
+        internal static string Cut(string text, int maxChars)
+        {
+            if (string.IsNullOrEmpty(text) || maxChars <= 0 || text.Length <= maxChars)
+                return text;
+
+            // text[cut] is the first character left out. If it is the second half of a pair, the first half
+            // would be the last one kept, and half a character is not valid text, so leave both out.
+            var cut = maxChars;
+            if (char.IsLowSurrogate(text[cut]) && char.IsHighSurrogate(text[cut - 1]))
+                cut--;
+
+            for (var i = cut; i > cut / 2; i--)
+            {
+                if (char.IsWhiteSpace(text[i]))
+                {
+                    var atWord = text.Substring(0, i).TrimEnd();
+                    if (atWord.Length > 0)
+                        return atWord;
+                    break;
+                }
+            }
+
+            return text.Substring(0, cut);
+        }
+
+        /// <summary>
+        /// Counts words, stopping once <paramref name="stopAt"/> is reached. A word is a whitespace-separated run
+        /// holding at least one letter or digit, so punctuation and emoji alone ("?", "👍") are not words.
+        /// </summary>
+        /// <remarks>
+        /// Chinese, Japanese, Thai, Lao, Khmer and Myanmar are written without spaces between words, so there each
+        /// character counts as a word. That over-counts rather than under-counts: a short prompt in those scripts is
+        /// analysed rather than skipped, which costs a record but never loses a real question.
+        /// </remarks>
+        internal static int CountWords(string text, int stopAt)
+        {
+            if (string.IsNullOrEmpty(text) || stopAt <= 0)
+                return 0;
+
+            var words = 0;
+            var tokenHasWord = false;
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (char.IsWhiteSpace(c))
+                {
+                    if (tokenHasWord && ++words >= stopAt)
+                        return words;
+                    tokenHasWord = false;
+                    continue;
+                }
+
+                var isPair = char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
+                var codePoint = isPair ? char.ConvertToUtf32(c, text[i + 1]) : c;
+
+                if (IsWrittenWithoutSpaces(codePoint))
+                {
+                    if (++words >= stopAt)
+                        return words;
+                }
+                else if (char.IsLetterOrDigit(text, i))
+                {
+                    tokenHasWord = true;
+                }
+
+                if (isPair)
+                    i++;
+            }
+
+            return tokenHasWord ? words + 1 : words;
+        }
+
+        private static bool IsWrittenWithoutSpaces(int codePoint) =>
+            (codePoint >= 0x0E00 && codePoint <= 0x0EFF)        // Thai, Lao
+            || (codePoint >= 0x1000 && codePoint <= 0x109F)     // Myanmar
+            || (codePoint >= 0x1780 && codePoint <= 0x17FF)     // Khmer
+            || (codePoint >= 0x3040 && codePoint <= 0x30FF)     // Hiragana, Katakana
+            || (codePoint >= 0x31F0 && codePoint <= 0x31FF)     // Katakana phonetic extensions
+            || (codePoint >= 0x3400 && codePoint <= 0x4DBF)     // CJK extension A
+            || (codePoint >= 0x4E00 && codePoint <= 0x9FFF)     // CJK unified ideographs
+            || (codePoint >= 0xF900 && codePoint <= 0xFAFF)     // CJK compatibility ideographs
+            || (codePoint >= 0xFF66 && codePoint <= 0xFF9D)     // Half-width katakana
+            || (codePoint >= 0x20000 && codePoint <= 0x3FFFF);  // CJK extensions B onwards
+
+        /// <summary>
+        /// The form two prompts are compared in: trimmed, whitespace runs collapsed to one space, Unicode NFC (so
+        /// a composed and a decomposed "é" match) and case-folded.
+        /// </summary>
+        internal static string NormaliseForDedupe(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
+
+            var collapsed = new StringBuilder(text.Length);
+            var pendingSpace = false;
+            foreach (var c in text)
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    pendingSpace = collapsed.Length > 0;
+                    continue;
+                }
+
+                if (pendingSpace)
+                {
+                    collapsed.Append(' ');
+                    pendingSpace = false;
+                }
+                collapsed.Append(c);
+            }
+
+            var normalised = collapsed.ToString();
+            try
+            {
+                normalised = normalised.Normalize(NormalizationForm.FormC);
+            }
+            catch (ArgumentException)
+            {
+                // Malformed text (a lone surrogate) cannot be normalised; it is still compared, just as it is.
+            }
+
+            return normalised.ToUpperInvariant();
+        }
+
+        /// <summary>
+        /// Key that identifies a prompt's text without holding it: a SHA-256 of its normalised form. Results are
+        /// cached under this key, so no cache entry ever contains prompt text.
+        /// </summary>
+        internal static string TextKey(string text)
+        {
+            using (var sha = SHA256.Create())
+            {
+                return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(NormaliseForDedupe(text))));
+            }
+        }
+
+        /// <summary>
+        /// Text records one operation is billed for this document: one per started 1,000 characters. Counted in
+        /// UTF-16 units, which can only overstate the service's own count, so the estimate is an upper bound.
+        /// </summary>
+        internal static int BilledRecords(int characters) =>
+            characters <= 0 ? 0 : (characters + CharactersPerTextRecord - 1) / CharactersPerTextRecord;
+    }
+}
