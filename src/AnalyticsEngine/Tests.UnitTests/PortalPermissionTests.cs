@@ -841,9 +841,11 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task ARefusal_IsJsonForAScript_WhateverItAsksFor()
         {
-            // Left to content negotiation, a caller preferring XML - a browser navigation among them - would get
-            // the body serialised as XML, because the XML formatter is still registered. The SPA's own download
-            // calls ask for the file type, and must still get the JSON it parses into the permission message.
+            // The test host keeps Web API's default formatters, XML among them, so left to content negotiation a
+            // caller preferring XML - a browser navigation among them - would get the body serialised as XML. The
+            // production configuration is JSON only (WebApiConfig.Register); the refusal must not depend on that.
+            // The SPA's own download calls ask for the file type, and must still get the JSON it parses into the
+            // permission message.
             var accepts = new[] { "application/xml", "text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
             using (var host = new PortalTestHost(PortalTestHost.WebControllers(), PortalTestHost.SignedIn(), PortalAccessPolicy.Enforcing))
             {
