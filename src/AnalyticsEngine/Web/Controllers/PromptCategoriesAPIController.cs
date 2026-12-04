@@ -1,12 +1,14 @@
 using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.PromptCategories;
+using Common.Entities.State;
 using Common.Entities.UserFilters;
 using Microsoft.Data.SqlClient;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -31,6 +33,7 @@ namespace Web.AnalyticsWeb.Controllers
 
         private readonly PromptCategoryConfigurationStore _store;
         private readonly PromptCategoryRunStore _runStore;
+        private readonly IKeyValueStore _scheduleStore;
         private readonly AppConfig _settings;
         private readonly Func<IPromptCategoryBackend> _backendFactory;
         private static readonly SemaphoreSlim TestGate = new SemaphoreSlim(2);
@@ -42,13 +45,15 @@ namespace Web.AnalyticsWeb.Controllers
             _backendFactory = () => new AzureFoundryPromptCategoryBackend(settings);
             _store = PromptCategoryConfigurationStore.Open(settings);
             _runStore = PromptCategoryRunStore.Open(settings);
+            _scheduleStore = StateStore.TryOpen(settings, StatePartitions.ImportSchedule);
         }
         internal PromptCategoriesAPIController(PromptCategoryConfigurationStore store, PromptCategoryRunStore runStore = null,
-            AppConfig settings = null, Func<IPromptCategoryBackend> backendFactory = null)
+            AppConfig settings = null, Func<IPromptCategoryBackend> backendFactory = null, IKeyValueStore scheduleStore = null)
         {
             _store = store;
             _runStore = runStore ?? new PromptCategoryRunStore(null);
             _settings = settings ?? new AppConfig();
+            _scheduleStore = scheduleStore;
             _backendFactory = backendFactory ?? (() => new AzureFoundryPromptCategoryBackend(_settings));
         }
 
@@ -182,6 +187,38 @@ namespace Web.AnalyticsWeb.Controllers
                 }
                 catch (Exception ex) { return Failure(ex, timeout); }
             }
+        }
+
+        [HttpGet, Route("schedule")]
+        [RequirePortalPermission(PortalPermission.Administration)]
+        public async Task<IHttpActionResult> Schedule()
+        {
+            var importEnabled = _settings.ImportJobSettings.CopilotInteractionHistory;
+            var intervalHours = _settings.CopilotInteractionHistoryIntervalHours;
+            var cadenceBypassed = _settings.ForceGraphMetadataImport || intervalHours <= 0;
+            DateTime? lastCompletedUtc = null;
+            DateTime? nextEligibleUtc = null;
+            if (importEnabled && !cadenceBypassed)
+            {
+                if (_scheduleStore == null) return Error(HttpStatusCode.ServiceUnavailable, "storageNotConfigured");
+                using (var timeout = new CancellationTokenSource(StorageTimeout))
+                {
+                    try
+                    {
+                        var raw = await _scheduleStore.GetStringAsync(ImportScheduleKeys.CopilotInteractionHistory, timeout.Token);
+                        if (!string.IsNullOrEmpty(raw))
+                        {
+                            if (!DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var completed))
+                                return Error(HttpStatusCode.ServiceUnavailable, "scheduleUnavailable");
+                            // The gate is anchored to successful completion, not the historical counter's start time.
+                            lastCompletedUtc = completed.UtcDateTime;
+                            nextEligibleUtc = lastCompletedUtc.Value.AddHours(intervalHours);
+                        }
+                    }
+                    catch (Exception ex) { return Failure(ex, timeout); }
+                }
+            }
+            return NoStore(new { importEnabled, intervalHours, cadenceBypassed, lastCompletedUtc, nextEligibleUtc });
         }
 
         /// <summary>

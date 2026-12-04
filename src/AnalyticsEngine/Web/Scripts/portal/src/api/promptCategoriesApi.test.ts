@@ -1,9 +1,18 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { apiFetch } from './http';
-import { fetchPromptCategoryAdmin, resetPromptCategories, savePromptCategories, testPromptCategory } from './promptCategoriesApi';
+import { fetchPromptCategoryAdmin, fetchPromptCategorySchedule, resetPromptCategories, savePromptCategories, testPromptCategory } from './promptCategoriesApi';
 import { loadCatalog, setActiveLanguage } from '../i18n';
 vi.mock('./http', () => ({ apiFetch: vi.fn() }));
 beforeEach(() => { vi.clearAllMocks(); setActiveLanguage('en'); });
+
+it('reads the administrative import schedule with the same-origin helper', async () => {
+  const schedule = { importEnabled: true, intervalHours: 6, cadenceBypassed: false,
+    lastCompletedUtc: '2000-01-03T12:00:00Z', nextEligibleUtc: '2000-01-03T18:00:00Z' };
+  vi.mocked(apiFetch).mockResolvedValue(new Response(JSON.stringify(schedule), { status: 200 }));
+  await expect(fetchPromptCategorySchedule()).resolves.toEqual(schedule);
+  expect(apiFetch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/PromptCategories\/schedule$/),
+    expect.objectContaining({ method: 'GET' }));
+});
 
 it('uses the same-origin helper and POSTs opt-in and reset, each with the revision it was made against', async () => {
   vi.mocked(apiFetch).mockImplementation(async () => new Response('{}', { status: 200 }));
