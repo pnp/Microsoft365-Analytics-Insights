@@ -243,6 +243,33 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// copilot_interactions is purged in batches of its own size (#968 performance gate). One unbatched statement
+        /// escalated to a table lock, blocked the importer's content capture for as long as it ran and wrote the whole
+        /// purge to the log as one transaction. It must not reuse @copilotBatch: every interaction cascades to its
+        /// conversation-content body and summary, and 10,000 is past SQL Server's 5,000-lock escalation threshold.
+        /// </summary>
+        [TestMethod]
+        public void CleanupScript_BatchesTheInteractionsDelete()
+        {
+            var executable = StripSqlCommentsAndLiterals(File.ReadAllText(GetCleanOldDataSqlPath()));
+
+            var interactionDeletes = Regex.Matches(executable,
+                    @"\bdelete\s+(?:top\s*\(\s*(?<batch>@\w+)\s*\)\s+)?from\s+(?:\[?dbo\]?\s*\.\s*)?\[?copilot_interactions\b\]?",
+                    RegexOptions.IgnoreCase)
+                .Cast<Match>()
+                .ToList();
+
+            Assert.AreEqual(1, interactionDeletes.Count, "Expected exactly one DELETE from copilot_interactions in Clean Old Data Data.sql.");
+            Assert.AreEqual("@interactionBatch", interactionDeletes[0].Groups["batch"].Value,
+                "The interactions purge must delete TOP (@interactionBatch) rows at a time: not everything in one statement, and not @copilotBatch.");
+            StringAssert.Matches(executable, new Regex(@"while\s+@interactionsDeleted\s*=\s*@interactionBatch\b", RegexOptions.IgnoreCase),
+                "The loop must stop on a short batch by comparing with the same @interactionBatch the DELETE uses.");
+            var declared = Regex.Match(executable, @"declare\s+@interactionBatch\s+int\s*=\s*(?<size>\d+)", RegexOptions.IgnoreCase);
+            Assert.IsTrue(declared.Success && int.Parse(declared.Groups["size"].Value) <= 4000,
+                "@interactionBatch must stay well under the 5,000-lock escalation threshold, because each interaction also deletes its body and summary.");
+        }
+
+        /// <summary>
         /// #848 R10-9: <c>hits</c> is one of the largest tables, and the script purged it in one DELETE: one long
         /// exclusive lock, escalated to a table lock that blocked the App Insights importer and the reports, and the
         /// whole purge in the log as one transaction. It is now batched like the Copilot deletes, with the batch size
