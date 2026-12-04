@@ -72,7 +72,8 @@
 .PARAMETER Measurements
     Which of M0..M7 and F7, F11..F14 to run. F7 state (a) and F11 need a database without the migration
     (a fresh fixture, or one after bench.drop_content). M7 is destructive (it purges users), so it always
-    runs last.
+    runs last. COD (not in the default list) compares Clean Old Data's interaction delete as it shipped
+    with the batched loop #968 replaces it with; it deletes and commits four days of history with content.
 
 .PARAMETER NoAdr
     Create the database without accelerated database recovery. Azure SQL Database always has it on, so
@@ -1931,6 +1932,139 @@ if ('F14' -in $Measurements) {
         foreach ($r in $f14Ab) { Write-Report ("| {0} | {1} | {2:N0} | {3} | {4:N0} | {5:N1} | {10:N0} | {11:N0} | {6:N1} / {7:N1} | {8:N1} | {9} |" -f $r.Proc, $r.BudgetMB, $r.Rows, $r.Captured, $r.SendMs, $r.MBps, $r.TempdbUserMB, $r.TempdbInternalMB, $r.LogMB, $r.Ops, $r.Reads, $r.GrantKB) }
         Write-Report ""
     }
+}
+
+# ------------------------------------------------------------------------------------------------
+# COD - Clean Old Data's copilot_interactions delete as it shipped (one unbatched statement) against the loop
+# #968 replaces it with (DELETE TOP (@interactionBatch = 2000) until a short batch), each on its own day of
+# history that still holds content, under concurrent capture. The statements are the script's, with a lower
+# bound added so that each run covers exactly one day. Destructive: every run deletes and COMMITS its day, so the
+# runs go unbatched, batched, batched, unbatched over four consecutive days, and drift on a shared machine
+# favours neither. The keyword and classification deletes that precede it in the script are unchanged by #968:
+# they run first for the day, unmeasured.
+# ------------------------------------------------------------------------------------------------
+$codPreludeSql = @"
+declare @archiveDateMax datetime
+set @archiveDateMax = @cut
+delete k from copilot_interaction_keywords k
+    inner join copilot_interactions i on i.id = k.interaction_id
+    where i.created_utc < @archiveDateMax and i.created_utc >= @fromDay
+delete c from dbo.copilot_prompt_classifications c
+    inner join dbo.copilot_interactions i on i.id = c.interaction_id
+    where i.created_utc < @archiveDateMax and i.created_utc >= @fromDay
+"@
+# The explicit transactions only let each statement's own log be read; each holds one statement, as autocommit does.
+$codUnbatchedSql = @"
+declare @archiveDateMax datetime
+set @archiveDateMax = @cut
+declare @n int, @log bigint
+begin transaction
+delete from copilot_interactions where created_utc < @archiveDateMax and created_utc >= @fromDay
+set @n = @@ROWCOUNT
+select @log = isnull(sum(database_transaction_log_bytes_used), 0) from sys.dm_tran_database_transactions where transaction_id = CURRENT_TRANSACTION_ID() and database_id = DB_ID()
+commit transaction
+select @n as deleted, 1 as statements, @log as log_bytes, @log as max_statement_log_bytes
+"@
+$codBatchedSql = @"
+declare @archiveDateMax datetime
+set @archiveDateMax = @cut
+declare @interactionBatch int = 2000
+declare @interactionsDeleted int
+declare @total int = 0, @statements int = 0, @log bigint = 0, @maxLog bigint = 0, @b bigint
+set @interactionsDeleted = @interactionBatch
+while @interactionsDeleted = @interactionBatch
+begin
+	begin transaction
+	delete top (@interactionBatch) from copilot_interactions where created_utc < @archiveDateMax and created_utc >= @fromDay
+	set @interactionsDeleted = @@ROWCOUNT
+	select @b = isnull(sum(database_transaction_log_bytes_used), 0) from sys.dm_tran_database_transactions where transaction_id = CURRENT_TRANSACTION_ID() and database_id = DB_ID()
+	commit transaction
+	set @total += @interactionsDeleted; set @statements += 1; set @log += @b; if @b > @maxLog set @maxLog = @b
+end
+select @total as deleted, @statements as statements, @log as log_bytes, @maxLog as max_statement_log_bytes
+"@
+$codEscalationSql = @"
+SELECT OBJECT_SCHEMA_NAME(s.object_id) + N'.' + OBJECT_NAME(s.object_id) AS tbl, SUM(s.index_lock_promotion_attempt_count) AS attempts, SUM(s.index_lock_promotion_count) AS escalations
+FROM sys.dm_db_index_operational_stats(DB_ID(), NULL, NULL, NULL) s
+WHERE s.object_id IN (OBJECT_ID(N'dbo.copilot_interactions'), OBJECT_ID(N'conversation_content.interaction_bodies'), OBJECT_ID(N'conversation_content.response_summaries'))
+GROUP BY s.object_id;
+"@
+function Get-CodEscalations {
+    $map = @{}
+    foreach ($row in (Invoke-Rows $conn $codEscalationSql).Rows) { $map[[string]$row.tbl] = @([int64]$row.attempts, [int64]$row.escalations) }
+    return $map
+}
+if ('COD' -in $Measurements) {
+    Log "COD: Clean Old Data's interaction delete, unbatched against batched"
+    $contentOldest = (Invoke-Rows $conn "SELECT MIN(created_utc) AS lo FROM conversation_content.interaction_bodies").Rows[0].lo
+    # Clear of the day M7's Clean Old Data case uses (the oldest content day + 1).
+    $codBase = ([datetime]$contentOldest).Date.AddDays(5)
+    $codState = [hashtable]::Synchronized(@{ Stop = $false })
+    $codCaptureSql = "DECLARE @i int, @c int, @n int; EXEC bench.simulate_capture @pairs = 250, @capture = 1, @tvp_rows = 1000, @insert_ms = @i OUTPUT, @capture_ms = @c OUTPUT, @captured = @n OUTPUT;"
+    $codWriter = Start-Worker $writerScript @($cs, $codState, $codCaptureSql, 200)
+    $baselineFrom = (Get-Date).ToUniversalTime()
+    Start-Sleep -Seconds 15
+    $baselineTo = (Get-Date).ToUniversalTime()
+    $cod = @()
+    $plan = @(@{ Batched = $false; Day = 0 }, @{ Batched = $true; Day = 1 }, @{ Batched = $true; Day = 2 }, @{ Batched = $false; Day = 3 })
+    foreach ($step in $plan) {
+        $day = $codBase.AddDays($step.Day)
+        $p = @{ cut = $day.AddDays(1); fromDay = $day }
+        $held = (Invoke-Rows $conn "SELECT (SELECT COUNT(*) FROM dbo.copilot_interactions WHERE created_utc >= @fromDay AND created_utc < @cut) AS interactions, (SELECT COUNT(*) FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id WHERE i.created_utc >= @fromDay AND i.created_utc < @cut) AS bodies, (SELECT COUNT(*) FROM conversation_content.response_summaries s JOIN dbo.copilot_interactions i ON i.id = s.interaction_id WHERE i.created_utc >= @fromDay AND i.created_utc < @cut) AS summaries" $p).Rows[0]
+        Invoke-NonQuery $conn $codPreludeSql $p
+        Invoke-NonQuery $conn "CHECKPOINT;"
+        $before = Get-CodEscalations
+        $codMonitorState = [hashtable]::Synchronized(@{ Stop = $false })
+        $codMonitor = Start-Worker $monitorScript @($cs, $codMonitorState)
+        Start-Sleep -Milliseconds 500
+        $label = if ($step.Batched) { 'batched, TOP (2000)' } else { 'unbatched (as shipped)' }
+        Log "  COD: $label, day +$($step.Day) ($([int]$held.interactions) interactions)"
+        $from = (Get-Date).ToUniversalTime()
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $t = Invoke-Rows $conn $(if ($step.Batched) { $codBatchedSql } else { $codUnbatchedSql }) $p
+        $sw.Stop()
+        $to = (Get-Date).ToUniversalTime()
+        Start-Sleep -Milliseconds 500
+        $codMonitorState.Stop = $true
+        $lockWaits = Receive-Job $codMonitor -Wait -AutoRemoveJob
+        $after = Get-CodEscalations
+        $attempts = 0; $escalations = 0; $escalatedOn = @()
+        foreach ($k in $after.Keys) {
+            $b0 = if ($before.ContainsKey($k)) { $before[$k] } else { @(0, 0) }
+            $da = $after[$k][0] - $b0[0]; $de = $after[$k][1] - $b0[1]
+            $attempts += $da; $escalations += $de
+            if ($de -gt 0) { $escalatedOn += "$k x$de" }
+        }
+        $longest = $null
+        if ($lockWaits -and $lockWaits.Count) { $longest = $lockWaits.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1 }
+        $cod += [pscustomobject]@{
+            Run = $label; Batched = $step.Batched; Day = $step.Day; FromUtc = $from.ToString('HH:mm:ss'); ToUtc = $to.ToString('HH:mm:ss'); FromUtcFull = $from; ToUtcFull = $to
+            Interactions = [int]$held.interactions; Bodies = [int]$held.bodies; Summaries = [int]$held.summaries
+            Deleted = [int]$t.Rows[0].deleted; Statements = [int]$t.Rows[0].statements; Seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+            LogMB = [Math]::Round([int64]$t.Rows[0].log_bytes / 1MB, 1); MaxStatementLogMB = [Math]::Round([int64]$t.Rows[0].max_statement_log_bytes / 1MB, 2)
+            EscalationAttempts = $attempts; Escalations = $escalations; EscalatedOn = ($escalatedOn -join ', ')
+            LongestLockWaitMs = $(if ($longest) { [int]$longest.Value } else { 0 }); LongestLockWait = $(if ($longest) { ($longest.Name -split '\|')[0..1] -join ' ' } else { 'none' })
+        }
+    }
+    $codState.Stop = $true
+    $codSamples = Receive-Job $codWriter -Wait -AutoRemoveJob
+    function Format-Overlap($Samples, [datetime]$From, [datetime]$To) {
+        $sel = @($Samples | Where-Object { $_.StartUtc -lt $To -and $_.StartUtc.AddMilliseconds($_.Ms) -gt $From })
+        if ($sel.Count -eq 0) { return "n=0" }
+        $ms = @($sel | ForEach-Object { $_.Ms })
+        return ("n={0}, p50={1:N0}, p95={2:N0}, max={3:N0}" -f $sel.Count, (Get-Median $ms), (Get-Percentile $ms 0.95), ($ms | Measure-Object -Maximum).Maximum)
+    }
+    $codBaseline = Format-Overlap $codSamples $baselineFrom $baselineTo
+    foreach ($r in $cod) { $r | Add-Member -NotePropertyName Capture -NotePropertyValue (Format-Overlap $codSamples $r.FromUtcFull $r.ToUtcFull) }
+    $raw.cod = @{ runs = @($cod | Select-Object * -ExcludeProperty FromUtcFull, ToUtcFull); baseline = $codBaseline; base_day = $codBase.ToString('yyyy-MM-dd') }; Save-Raw
+    Write-Report "## COD - Clean Old Data's interaction delete: unbatched (as shipped) against batched TOP (2000) (#968), under concurrent capture`n"
+    Write-Report "One day of history that still holds content per run, deleted and committed (runs in the order unbatched, batched, batched, unbatched over four consecutive days). The statements are the script's with a lower bound added, so each run covers one day; @archiveDateMax is a local variable, as in the script. Log is each statement's own transaction log. Lock escalations are the change in sys.dm_db_index_operational_stats over the run, on copilot_interactions and the two content tables. Concurrent capture: bench.simulate_capture, 250-pair chunks every 200 ms; its latency is over the calls that overlapped the run (baseline, no delete running: $codBaseline ms). Each run starts right after a CHECKPOINT.`n"
+    Write-Report "| Run | UTC | Interactions deleted | Content rows (bodies / summaries) | Statements | Seconds | ms per 1,000 rows | Log MB | Largest transaction log MB | Lock escalations (attempts) | Capture latency during the run, ms | Longest lock wait ms (type, resource) |"
+    Write-Report "|---|---|---|---|---|---|---|---|---|---|---|---|"
+    foreach ($r in $cod) {
+        Write-Report ("| {0} | {1}-{2} | {3:N0} | {4:N0} / {5:N0} | {6:N0} | {7:N1} | {8:N0} | {9:N1} | {10:N2} | {11} ({12}){13} | {14} | {15:N0} ({16}) |" -f $r.Run, $r.FromUtc, $r.ToUtc, $r.Deleted, $r.Bodies, $r.Summaries, $r.Statements, $r.Seconds, ($r.Seconds * 1000000 / [Math]::Max(1, $r.Deleted)), $r.LogMB, $r.MaxStatementLogMB, $r.Escalations, $r.EscalationAttempts, $(if ($r.EscalatedOn) { ": $($r.EscalatedOn)" } else { '' }), $r.Capture, $r.LongestLockWaitMs, $r.LongestLockWait)
+    }
+    Write-Report ""
 }
 
 # ------------------------------------------------------------------------------------------------
