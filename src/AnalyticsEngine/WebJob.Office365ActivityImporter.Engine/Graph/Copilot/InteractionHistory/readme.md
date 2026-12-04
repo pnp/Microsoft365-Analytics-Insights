@@ -43,7 +43,9 @@ Stored for every interaction (no cognitive services needed):
 | `interaction_type_id` | `userPrompt` / `aiResponse` | Authoritative per turn |
 | `created_utc` | `createdDateTime` | Per-turn timestamps |
 
-Stored **only when cognitive services are configured**, and **only for user prompts**:
+Stored **only when cognitive services are configured** and the matching analysis is switched on (see
+[Azure AI Language: what enrichment costs, and its brakes](#azure-ai-language-what-enrichment-costs-and-its-brakes)),
+and **only for user prompts**:
 
 | Column | Notes |
 |---|---|
@@ -80,6 +82,58 @@ These brakes apply, in order:
 4. **A per-user back-off.** Users who return nothing twice in a row (almost always because they lack the
    `M365_COPILOT_BUSINESS_CHAT` service plan) are skipped for `CopilotInteractionHistoryEmptyUserBackOffHours`
    (default 72). The back-off always expires, so a newly-licensed user is picked up again.
+5. **A scope for this import only — optional.** `CopilotInteractionHistoryGroupsFilter` names Entra ID groups
+   (same syntax as `UserGroupsFilter`) that narrow **only this import**. It is resolved group-first in the same
+   way, and when `UserGroupsFilter` is set too, only users in both are taken. `CopilotInteractionHistoryCopilotLicensedOnly`
+   (default off) takes only users who hold a Microsoft 365 Copilot seat in the licence data the user import last
+   loaded - the users the API can return data for. The seat test is an `EXISTS` on `user_license_type_lookups`,
+   answered by its unique `(license_type_id, user_id)` index, so the selection stays one SQL query at directory
+   scale. With no licence data yet, no Copilot seat among the tenant's licence types, or nobody holding one,
+   it imports nobody and logs a warning naming the setting and the reason, rather than silently doing nothing.
+
+### Azure AI Language: what enrichment costs, and its brakes
+
+Azure AI Language bills **per text record, per operation**: one record for every started 1,000 characters of
+every document sent, separately for language detection, sentiment analysis and key phrase extraction
+([pricing](https://azure.microsoft.com/pricing/details/language/),
+[data limits](https://learn.microsoft.com/en-us/azure/ai-services/language-service/concepts/data-limits)).
+A 1,800-character prompt sent to all three costs 2 + 2 + 2 = 6 records. These settings bound what is sent:
+
+| Brake | Setting | Default | What it does |
+|---|---|---|---|
+| Analysis switches | `CopilotInteractionSentimentEnabled`, `CopilotInteractionKeyPhrasesEnabled`, `CopilotInteractionLanguageDetectionEnabled` | all on | Each operation can be switched off on its own; an operation that is off is never called. With all three off nothing is sent, no cognitive configuration is needed, and interaction statistics still import. Independent of every other Copilot setting. |
+| Language | `CopilotInteractionCognitiveDefaultLanguage` | `en` | Sentiment and key phrases are analysed in the language detection found for each prompt (`TextDocumentInput.Language`), not in English for everything. The default is used when detection is off, failed, or found no language. A prompt in a language the service does not support for an operation is left unscored, counted, and **not retried** (a retry is billed and gets the same answer). |
+| Cut | `CopilotInteractionCognitiveMaxChars` | `1000` | A prompt is cut to this many characters before it is sent: one text record. The cut ends on a whole word and never splits a character. Never more than 5,000, the service's own limit. |
+| Scoring window | `CopilotInteractionCognitiveMaxDaysBack` | `7` | Only prompts from the last N days are analysed. Older ones (a new user's 30-day backfill, a user who was deferred or backed off) still import their statistics, unscored. 0 analyses everything. |
+| Trivial prompts | `CopilotInteractionCognitiveMinWords` | `3` | Prompts of fewer than N words ("thanks", "ok", "yes please", a thumbs-up) are not sent. In Chinese, Japanese, Thai and other scripts written without spaces, each character counts as a word, so a short real question is still analysed. 0 sends every prompt. |
+| Duplicates | (always on) | | A text already analysed this cycle (compared after trimming, collapsing whitespace, Unicode normalisation and ignoring case, in the same language) is not sent again: its results are copied to every prompt with that text. Texts are remembered by hash, never by text, and forgotten at the end of the cycle. |
+| Budget | `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` (unlimited) | Once a cycle has sent this many prompts, the remaining due users are left for the next cycle with their watermarks untouched, so they go first next time. It is checked before each chunk of 25 users, so a cycle can overshoot it by one chunk's prompts. It counts prompts actually sent, after the filters above, and applies only while at least one analysis is on. The users are deferred rather than imported unscored because the next cycle starts after the watermark: prompts imported now would never be scored. |
+
+**A worked example, with synthetic numbers.** 2,000 people in scope send 20 prompts a day each: 40,000
+prompts. Their average prompt is about 1,500 characters (pasted text is common), so it bills 2 records per
+operation.
+
+| | Prompts sent | Records per prompt per operation | Operations | Text records a day |
+|---|---|---|---|---|
+| Before these settings | 40,000 | 2 | 3 | 240,000 |
+| Defaults: 30% trivial skipped | 28,000 | 2 | 3 | 168,000 |
+| ... and 10% of the rest duplicates | 25,200 | 2 | 3 | 151,200 |
+| ... and cut to 1,000 characters | 25,200 | 1 | 3 | 75,600 |
+| ... and key phrases switched off | 25,200 | 1 | 2 | 50,400 |
+
+The scoring window matters most when people are added: a new user's first run reads 30 days of history, about
+600 prompts in this example, of which only the last 7 days' 140 are analysed. Adding all 2,000 at once would
+otherwise send 1.2 million prompts on the first night. The budget then caps any one cycle: with
+`CopilotInteractionCognitiveMaxPromptsPerCycle` at 10,000 and all three operations on, a cycle bills at most
+about 30,000 records, plus one chunk's overshoot. Multiply the records by your tier's price on the pricing page.
+
+Every run's finish line reports what was spent and saved (no new columns are stored):
+`Copilot interaction history import finished in 312s: ... 1850 saved, 640 prompt(s) scored. Azure AI Language:
+410 skipped as trivial, 95 deduplicated, 120 outside the scoring window, 3 unsupported language, ~1920 billed
+text record(s) estimated; budget reached; 75 due user(s) deferred.` Here 640 prompts of at most 1,000
+characters each went to all three operations: 640 x 1 x 3 = 1,920 records. "Scored" counts the prompts sent to
+the service, so a deduplicated prompt is not counted again. The estimate counts characters as .NET does (UTF-16
+units), so it is an upper bound.
 
 ### How the user selection scales without a filter
 
@@ -169,6 +223,18 @@ Data is only returned for users licensed with the **`M365_COPILOT_BUSINESS_CHAT`
 | `CopilotInteractionHistoryMaxDaysBackOnFirstRun` | `30` | Backfill window for a newly in-scope user |
 | `CopilotInteractionHistoryEmptyUserBackOffHours` | `72` | Back-off for users returning nothing; 0 disables |
 | `CognitiveEndpoint` / `CognitiveKey` | none | Enables sentiment, language and key phrases. Optional. |
+| `CopilotInteractionSentimentEnabled` | `true` | Sentiment analysis of prompts. Off: never called. |
+| `CopilotInteractionKeyPhrasesEnabled` | `true` | Key phrase extraction from prompts. Off: never called. |
+| `CopilotInteractionLanguageDetectionEnabled` | `true` | Language detection of prompts. Off: prompts are analysed in the default language and no language is stored. |
+| `CopilotInteractionCognitiveDefaultLanguage` | `en` | Language used when detection is off, failed or found none |
+| `CopilotInteractionCognitiveMaxChars` | `1000` | Characters sent per prompt (one text record); capped at 5,000 |
+| `CopilotInteractionCognitiveMinWords` | `3` | Prompts with fewer words are not analysed; 0 analyses all |
+| `CopilotInteractionCognitiveMaxDaysBack` | `7` | Only prompts this recent are analysed; 0 = no limit. Statistics import either way. |
+| `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` | Prompts analysed per cycle before the remaining users are deferred (soft); 0 = unlimited |
+| `CopilotInteractionHistoryGroupsFilter` | none | Entra ID groups that narrow this import only; intersected with `UserGroupsFilter` |
+| `CopilotInteractionHistoryCopilotLicensedOnly` | `false` | Only users holding a Microsoft 365 Copilot seat in the imported licence data |
+
+These are App Service application settings (or `appSettings` keys); the installer does not set them.
 
 ## Data model
 
@@ -217,6 +283,10 @@ but it is still personal usage data and should not be kept forever.
   out, two instances could both pass the gate; a lease (an Azure Table row claimed with an ETag, or `sp_getapplock`) would be needed.
 * **No reports yet.** The data is imported and queryable, but no Reports API endpoint or UI page has been
   added for it.
+* **Duplicate prompts are only found within a cycle.** A text analysed yesterday is analysed again today. The
+  shared `CognitiveCache` table-storage partition the Teams import uses was not reused: its one-day expiry is
+  shorter than this import's daily cadence, it holds Teams-shaped results, it would add a storage read per prompt,
+  and keeping key phrases there would need its own privacy review.
 
 ## Operational notes
 

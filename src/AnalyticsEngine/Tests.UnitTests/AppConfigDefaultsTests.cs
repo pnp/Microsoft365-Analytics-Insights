@@ -36,6 +36,16 @@ namespace Tests.UnitTests
         private const string ImportStartStaggerMinutes = "ImportStartStaggerMinutes";
         private const string UsageReportsDaysBack = "UsageReportsDaysBack";
         private const string CleanUpConcealedIdentityUsers = AppConfig.CleanUpConcealedIdentityUsersSettingName;
+        private const string CopilotInteractionSentimentEnabled = nameof(AppConfig.CopilotInteractionSentimentEnabled);
+        private const string CopilotInteractionKeyPhrasesEnabled = nameof(AppConfig.CopilotInteractionKeyPhrasesEnabled);
+        private const string CopilotInteractionLanguageDetectionEnabled = nameof(AppConfig.CopilotInteractionLanguageDetectionEnabled);
+        private const string CopilotInteractionCognitiveDefaultLanguage = nameof(AppConfig.CopilotInteractionCognitiveDefaultLanguage);
+        private const string CopilotInteractionCognitiveMaxChars = nameof(AppConfig.CopilotInteractionCognitiveMaxChars);
+        private const string CopilotInteractionCognitiveMinWords = nameof(AppConfig.CopilotInteractionCognitiveMinWords);
+        private const string CopilotInteractionCognitiveMaxDaysBack = nameof(AppConfig.CopilotInteractionCognitiveMaxDaysBack);
+        private const string CopilotInteractionCognitiveMaxPromptsPerCycle = nameof(AppConfig.CopilotInteractionCognitiveMaxPromptsPerCycle);
+        private const string CopilotInteractionHistoryGroupsFilter = nameof(AppConfig.CopilotInteractionHistoryGroupsFilter);
+        private const string CopilotInteractionHistoryCopilotLicensedOnly = nameof(AppConfig.CopilotInteractionHistoryCopilotLicensedOnly);
 
 
         private static readonly string[] _trackedKeys =
@@ -56,6 +66,16 @@ namespace Tests.UnitTests
             ImportStartStaggerMinutes,
             UsageReportsDaysBack,
             CleanUpConcealedIdentityUsers,
+            CopilotInteractionSentimentEnabled,
+            CopilotInteractionKeyPhrasesEnabled,
+            CopilotInteractionLanguageDetectionEnabled,
+            CopilotInteractionCognitiveDefaultLanguage,
+            CopilotInteractionCognitiveMaxChars,
+            CopilotInteractionCognitiveMinWords,
+            CopilotInteractionCognitiveMaxDaysBack,
+            CopilotInteractionCognitiveMaxPromptsPerCycle,
+            CopilotInteractionHistoryGroupsFilter,
+            CopilotInteractionHistoryCopilotLicensedOnly,
 
         };
 
@@ -87,6 +107,35 @@ namespace Tests.UnitTests
                 // both empty and missing as "no value" via its TryParse path.
                 ConfigurationManager.AppSettings.Set(kvp.Key, kvp.Value ?? string.Empty);
             }
+        }
+
+        [TestMethod]
+        public void CopilotInteractionCognitiveSettings_ReadAsSet_AndKeepTheirDefaultsForUnusableValues()
+        {
+            ConfigurationManager.AppSettings.Set(CopilotInteractionSentimentEnabled, "false");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionKeyPhrasesEnabled, "garbage");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionLanguageDetectionEnabled, string.Empty);
+            ConfigurationManager.AppSettings.Set(CopilotInteractionCognitiveDefaultLanguage, " es ");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionCognitiveMaxChars, "0");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionCognitiveMinWords, "0");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionCognitiveMaxDaysBack, "garbage");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionCognitiveMaxPromptsPerCycle, "-5");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionHistoryGroupsFilter, "Contoso History");
+            ConfigurationManager.AppSettings.Set(CopilotInteractionHistoryCopilotLicensedOnly, "true");
+
+            var cfg = new AppConfig();
+
+            Assert.IsFalse(cfg.CopilotInteractionSentimentEnabled, "Each analysis can be switched off on its own.");
+            Assert.IsTrue(cfg.CopilotInteractionKeyPhrasesEnabled, "An unreadable value keeps today's behaviour: on.");
+            Assert.IsTrue(cfg.CopilotInteractionLanguageDetectionEnabled, "Not set keeps today's behaviour: on.");
+            Assert.AreEqual("es", cfg.CopilotInteractionCognitiveDefaultLanguage);
+            Assert.AreEqual(AppConfig.DefaultCopilotInteractionCognitiveMaxChars, cfg.CopilotInteractionCognitiveMaxChars,
+                "0 characters would send nothing but still be billed per document, so it is not a valid cut.");
+            Assert.AreEqual(0, cfg.CopilotInteractionCognitiveMinWords, "0 switches the trivial-prompt check off.");
+            Assert.AreEqual(AppConfig.DefaultCopilotInteractionCognitiveMaxDaysBack, cfg.CopilotInteractionCognitiveMaxDaysBack);
+            Assert.AreEqual(0, cfg.CopilotInteractionCognitiveMaxPromptsPerCycle, "A negative budget is not a budget: unlimited.");
+            Assert.AreEqual("Contoso History", cfg.CopilotInteractionHistoryGroupsFilter);
+            Assert.IsTrue(cfg.CopilotInteractionHistoryCopilotLicensedOnly);
         }
 
         [TestMethod]

@@ -48,7 +48,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// Counts words, stopping once <paramref name="stopAt"/> is reached. A word is a whitespace-separated run
-        /// holding at least one letter or digit, so punctuation and emoji alone ("?", "👍") are not words.
+        /// holding at least one letter or digit, so punctuation and emoji alone ("?", a thumbs-up) are not words.
         /// </summary>
         /// <remarks>
         /// Chinese, Japanese, Thai, Lao, Khmer and Myanmar are written without spaces between words, so there each
@@ -107,7 +107,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// The form two prompts are compared in: trimmed, whitespace runs collapsed to one space, Unicode NFC (so
-        /// a composed and a decomposed "é" match) and case-folded.
+        /// a composed and a decomposed e-acute match) and case-folded.
         /// </summary>
         internal static string NormaliseForDedupe(string text)
         {

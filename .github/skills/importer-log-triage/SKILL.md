@@ -1,6 +1,6 @@
 ---
 name: importer-log-triage
-description: Triage a log export (Application Insights traces, exceptions and customEvents, or Kudu/App Service log text) from the Microsoft 365 Analytics Insights importers and web portal. Use when the user hands over logs, a KQL export or "the importer is slow / stuck / failing" and wants to know what is failing or running slowly, per area (user import, Teams, sent email, usage reports, audit and Copilot enrichment, calls, App Insights importer, agent costs, migrations, portal errors).
+description: Triage a log export (Application Insights traces, exceptions and customEvents, or Kudu/App Service log text) from the Microsoft 365 Analytics Insights importers and web portal. Use when the user hands over logs, a KQL export or "the importer is slow / stuck / failing" and wants to know what is failing or running slowly, per area (user import, Teams, sent email, usage reports, audit and Copilot enrichment, calls, App Insights importer, agent costs, migrations, portal errors, Copilot interaction history and its Azure AI Language cost).
 ---
 
 # Importer log triage
@@ -182,6 +182,7 @@ Stage `GraphMainPass`. Prefixes **`TeamsCrawlSummary:`**, **`Teams import:`**, `
 - Deep-analytics tokens: Error `Entra ID no longer accepts the refresh token read for Team '{x}' (...)`; Warning `Deleted the refresh token stored for Team '{x}'. Authorise the Team again ...`; Warning `No Storage connection string found in config. No deep Teams analytics will be possible.`
 - Per-Team: Error `Couldn't load team from Group ...`, `Couldn't save Group ... to SQL`, `Got SQL exception saving Team: ... Will try again next cycle.`
 - A Graph read that came back without its collection fails that Team for the cycle (it keeps what was saved before): `Couldn't load team from Group ...: Graph answered page {n} with no 'value' collection, so the rows on that page are unknown.` for the owner list, the member list, the channel list or a channel's tabs (older builds read these as "none"). Owners are read from `/groups/{id}/owners` page by page (older builds used `$expand=owners`, which Graph cuts short); `... a group's owners went past {n} pages` or `... back to a page it had already returned` is a Graph paging loop.
+- Message sentiment (deep analytics with `CognitiveEndpoint` set): Information `Sentiment analysis: {n} message(s) left unscored because their detected language is not supported for sentiment analysis.` is expected, not a fault. Messages are analysed in their detected language; those the service cannot score are counted and never retried (a retry is billed). Older builds analysed every message as English.
 
 Healthy: one `TeamsCrawlSummary` per cycle at Information, `failed=0`, `topFailure=none`.
 
@@ -531,6 +532,41 @@ exceptions
 | summarize n=count(), sampleErrorId=any(tostring(customDimensions.ErrorId))
     by type, Sql=tostring(customDimensions.SqlErrorNumber), Http=tostring(customDimensions.HttpStatus), cloud_RoleName
 | order by n desc
+```
+
+### 3.11 Copilot interaction history and its Azure AI Language cost
+
+Runs in the Graph import when `ImportJobSettings` -> `CopilotInteractionHistory` is on; cadence-gated (`CopilotInteractionHistoryIntervalHours`, default daily). Prefix **`Copilot interaction history`**. Prompt text and key phrases are never logged.
+
+- Start: `Starting Copilot AI interaction history import...`; Warning `Skipping the Copilot interaction history import: the runtime identity does not hold the AiEnterpriseInteraction.Read.All application permission.` (opt-in permission; expected until granted).
+- Scope: `Copilot interaction history: {n} user(s) in scope (narrowed by ...), calling Graph for {d} of them this cycle (cap {c}, least-recently-run first). Cognitive enrichment is enabled|disabled.` The narrowing names `UserGroupsFilter`, `CopilotInteractionHistoryGroupsFilter` and `Microsoft 365 Copilot seat holders only (CopilotInteractionHistoryCopilotLicensedOnly)`.
+- Empty scope (Warning, nothing imported this cycle): `No users matched CopilotInteractionHistoryGroupsFilter ('...')`; `No user is in both UserGroupsFilter ('...') and CopilotInteractionHistoryGroupsFilter ('...')`; `CopilotInteractionHistoryCopilotLicensedOnly is on, but {no licence data has been imported yet | none of the tenant's {n} licence type(s) is a Microsoft 365 Copilot seat | no user holds a Microsoft 365 Copilot seat in the imported licence data}, so no user is eligible ...`; `Copilot interaction history: CopilotInteractionHistoryGroupsFilter ('...') matches every group, so it is not narrowing anything and is ignored.`
+- Budget (Information): `Copilot interaction history: {n} prompt(s) sent to Azure AI Language reached CopilotInteractionCognitiveMaxPromptsPerCycle ({b}), so the remaining {d} due user(s) are deferred to the next cycle, where they go first.` Deferred users keep their watermarks; they are not failures.
+- Enrichment failures (Warning, per batch, the import continues): `Copilot interaction {language detection|sentiment analysis|key phrase extraction} failed for {n} prompt(s) (HTTP {s}, code '{c}'): ...` or `... ({ExceptionType}). Continuing without scores for this batch. The exception message is withheld because it can contain prompt text.`
+- All three analyses off: Information `Copilot interaction sentiment, key phrases and language detection are all switched off (...), so no prompt is sent to Azure AI Language.` Statistics still import.
+- **Finish line (one per run)**: `Copilot interaction history import finished in {s}s: {n} in scope, {n} called, {n} backed off, {n} failed; {n} interaction(s) read, {n} saved, {n} prompt(s) scored. Azure AI Language: {n} skipped as trivial, {n} deduplicated, {n} outside the scoring window, {n} unsupported language, ~{n} billed text record(s) estimated[; budget reached; {n} due user(s) deferred].` The `Azure AI Language:` part appears only while enrichment is on. `scored` counts prompts sent to the service. The record estimate is an upper bound: one record per started 1,000 characters per document, per analysis switched on. None of these counters is stored in `copilot_interaction_import_log`.
+
+Healthy: one finish line per interval, `0 failed`; `skipped as trivial`, `deduplicated` and `outside the scoring window` are savings, not losses.
+
+| Last evidence | What it proves |
+|---|---|
+| `budget reached; N due user(s) deferred` every run | The budget is smaller than the daily prompt volume, so a backlog builds. Raise `CopilotInteractionCognitiveMaxPromptsPerCycle` or cut what is sent (`MinWords`, `MaxChars`, the analysis switches) |
+| Billed-records estimate higher than expected | Compare with `prompt(s) scored` x analyses on: a ratio above that means prompts longer than 1,000 characters (`CopilotInteractionCognitiveMaxChars` raised) |
+| `unsupported language` rising | Prompts in languages Azure AI Language does not score; they stay unscored by design |
+| `outside the scoring window` large on one run | New users' 30-day backfill: statistics imported, only the last `CopilotInteractionCognitiveMaxDaysBack` days scored |
+| `CopilotInteractionHistoryCopilotLicensedOnly is on, but ...` | Nobody was imported; the user import's licence data is missing or holds no Copilot seat |
+| `failed for N prompt(s) (HTTP 401 ...)` or `(HTTP 403 ...)` on every batch | The Language resource rejects the identity or key; statistics import, scores do not |
+
+```kusto
+traces
+| where timestamp between (startUtc .. endUtc)
+| where message startswith "Copilot interaction" or message startswith "CopilotInteractionHistoryCopilotLicensedOnly"
+    or message startswith "No users matched CopilotInteractionHistoryGroupsFilter" or message startswith "No user is in both"
+| extend scored=toint(extract(@"(\d+) prompt\(s\) scored", 1, message)),
+         records=tolong(extract(@"~(\d+) billed text record", 1, message)),
+         deferred=toint(extract(@"budget reached; (\d+) due user", 1, message))
+| project timestamp, severityLevel, scored, records, deferred, message
+| order by timestamp asc
 ```
 
 ## 4. Triage routine

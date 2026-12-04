@@ -98,6 +98,44 @@ namespace Tests.UnitTests
             Assert.AreEqual(message, SqlErrorMessages.WithoutValues(message));
         }
 
+        /// <summary>
+        /// Teams messages and page comments are scored in the language detection found (#947). Without one, the service
+        /// assumes English and scores a Spanish message with the English model.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow("es", "es")]
+        [DataRow("zh_chs", "zh-hans")]
+        [DataRow("(Unknown)", null)]
+        public async Task TeamsSentiment_IsAnalysedInTheDetectedLanguage(string detected, string analysedIn)
+        {
+            var service = new RecordingTextAnalyticsClient { Detection = text => Tuple.Create("Detected (synthetic)", detected) };
+            var samples = new[] { new TextAnalysisSample<object> { Id = "a", Text = TenantText, Parent = new object() } };
+
+            var results = await samples.GetCognitiveDataStats(new CognitiveServicesClient(service), new CapturingLogger());
+
+            Assert.AreEqual(analysedIn, service.Sent(RecordingTextAnalyticsClient.Sentiment).Single().Language,
+                "No usable detection leaves the language unset, which is the client's default.");
+            Assert.AreEqual(1, results.Count);
+        }
+
+        [TestMethod]
+        public async Task TeamsSentiment_InAnUnsupportedLanguage_IsCountedNotLoggedAsAnError()
+        {
+            var service = new RecordingTextAnalyticsClient { Detection = text => Tuple.Create("Contosan", "qaa") };
+            service.UnsupportedLanguages.Add("qaa");
+            var logger = new CapturingLogger();
+            var samples = new[] { new TextAnalysisSample<object> { Id = "a", Text = TenantText, Parent = new object() } };
+
+            var results = await samples.GetCognitiveDataStats(new CognitiveServicesClient(service), logger);
+
+            var everything = string.Join(" | ", logger.Lines.Select(l => l.Message));
+            Assert.AreEqual(0, results.Count, "Left unscored.");
+            Assert.AreEqual(1, service.Calls(RecordingTextAnalyticsClient.Sentiment), "Not retried: a retry is billed.");
+            Assert.IsFalse(logger.Lines.Any(l => l.Level >= Microsoft.Extensions.Logging.LogLevel.Error), everything);
+            Assert.IsTrue(logger.Lines.Any(l => l.Message.Contains("1 message(s) left unscored")), everything);
+            Assert.IsFalse(everything.Contains(TenantText), "The text was logged: " + everything);
+        }
+
         /// <summary>Detects English for every document except "b", and rejects document "a" in sentiment analysis.</summary>
         private sealed class RejectingTextAnalyticsClient : TextAnalyticsClient
         {
