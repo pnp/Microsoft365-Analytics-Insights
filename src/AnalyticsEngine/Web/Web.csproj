@@ -245,6 +245,7 @@
     <Compile Include="Controllers\ActivityAnalysisAPIController.cs" />
     <Compile Include="Controllers\BaseAPIController.cs" />
     <Compile Include="Controllers\CallDeadLettersAPIController.cs" />
+    <Compile Include="Controllers\ConversationContentAPIController.cs" />
     <Compile Include="Controllers\CopilotAuditBackfillAPIController.cs" />
     <Compile Include="Controllers\LeadershipCohortAPIController.cs" />
     <Compile Include="Controllers\CopilotAdoptionSettingsAPIController.cs" />
@@ -301,6 +302,7 @@
     <Compile Include="Models\LicenceActivity\LicenceActivitySnapshotCache.cs" />
     <Compile Include="Models\LicenceActivity\LicenceActivityTelemetry.cs" />
     <Compile Include="Models\ActivityAnalysis\ActivityAnalysisTelemetry.cs" />
+    <Compile Include="Models\ConversationContent\ConversationContentModels.cs" />
     <Compile Include="Models\CopilotAdoption\CopilotAdoptionAnalysisCoordinator.cs" />
     <Compile Include="Models\CopilotAdoption\CopilotAdoptionScoreSettingsProvider.cs" />
     <Compile Include="Models\CopilotAdoption\CopilotAdoptionSettingsModels.cs" />

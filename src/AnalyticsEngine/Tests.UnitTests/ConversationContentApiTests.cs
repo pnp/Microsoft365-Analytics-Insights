@@ -1,0 +1,542 @@
+extern alias AnalyticsWeb;
+
+using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
+using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
+using AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters;
+using AnalyticsWeb::Web.AnalyticsWeb.Security;
+using Common.Entities.ConversationContent;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json.Linq;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Security.Claims;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Tests.UnitTests
+{
+    /// <summary>
+    /// The conversation content API over HTTP, in memory (milestone 27): who may read the text, what a reader without
+    /// See PII is told about people, what reaches the audited read, and when an empty page may say "no activity".
+    /// All data is synthetic.
+    /// </summary>
+    [TestClass]
+    public class ConversationContentApiTests
+    {
+        private static readonly DateTime Now = new DateTime(2026, 3, 2, 9, 0, 0, DateTimeKind.Utc);
+        private static readonly Guid ViewerObjectId = new Guid("00000000-0000-0000-0000-000000000001");
+        private const string ViewerUpn = "reviewer@contoso.com";
+        private const string Read = "api/ConversationContent/read";
+
+        #region Status
+
+        [TestMethod]
+        public async Task Status_WithoutTheRole_SaysOnlyThatTheCallerIsNotEntitled()
+        {
+            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
+            using (var harness = new Harness(Viewer(PortalRoles.Administration, PortalRoles.SeePii), policy))
+            {
+                var response = await harness.Host.Client.GetAsync("api/ConversationContent/status?from=2026-02-02&to=2026-02-08");
+                var body = await response.Content.ReadAsStringAsync();
+
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, body);
+                var json = JObject.Parse(body);
+                CollectionAssert.AreEqual(new[] { "entitled" }, json.Properties().Select(p => p.Name).ToArray(), body);
+                Assert.IsFalse((bool)json["entitled"]);
+                Assert.AreEqual(0, harness.Source.StatusCalls, "A caller without the role must learn nothing about the store, not even whether it is installed.");
+                Assert.IsTrue(response.Headers.CacheControl.NoStore);
+            }
+        }
+
+        [TestMethod]
+        public async Task Status_ForAReader_GivesThePolicyAndThePeriodsCoverage()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                var json = await harness.Json(await harness.Host.Client.GetAsync("api/ConversationContent/status?from=2026-02-02&to=2026-02-08"));
+
+                Assert.IsTrue((bool)json["entitled"]);
+                Assert.IsFalse((bool)json["namesVisible"]);
+                Assert.IsTrue((bool)json["installed"] && (bool)json["ready"]);
+                Assert.IsTrue((bool)json["policy"]["fullCapture"]);
+                Assert.AreEqual(30, (int)json["policy"]["retentionDays"]);
+                Assert.AreEqual(ConversationCoverageStates.Covered, (string)json["coverage"]["text"]);
+                Assert.AreEqual(new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc), harness.Source.StatusFrom);
+                Assert.AreEqual(new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc), harness.Source.StatusTo, "The last day is included.");
+            }
+        }
+
+        [TestMethod]
+        public async Task Status_WhenThePortalsIdentityHoldsNoContentRole_SaysItIsNotReady()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                harness.Source.Status = new ConversationContentStatus { Installed = true, CallerIsService = false };
+                var json = await harness.Json(await harness.Host.Client.GetAsync("api/ConversationContent/status"));
+
+                Assert.IsTrue((bool)json["installed"]);
+                Assert.IsFalse((bool)json["ready"]);
+                Assert.IsNull(json["policy"], "Without the service role the portal cannot know the policy; it must not guess.");
+            }
+        }
+
+        #endregion
+
+        #region Who may read
+
+        [TestMethod]
+        public async Task Read_WithRoleChecksOff_StillNeedsTheConversationContentRole()
+        {
+            using (var harness = new Harness(Viewer(), PortalAccessPolicy.NotEnforcing))
+            {
+                var response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
+                var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+
+                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+                Assert.AreEqual(PortalPermissionDeniedModel.ErrorCode, (string)json["code"]);
+                Assert.AreEqual("conversationContent", (string)json["permission"]);
+                Assert.AreEqual(PortalRoles.ConversationContent, (string)json["role"]);
+                Assert.AreEqual(0, harness.Source.Reads);
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_WithoutSeePii_LabelsPeoplePseudonymously_AndNeverNamesThem()
+        {
+            // Switching role checks off grants See PII to everyone for the reports, but not here: names need the role itself.
+            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent), policy))
+            {
+                harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt), Row(102, 7, ConversationInteractionKind.Response), Row(103, 8, ConversationInteractionKind.Prompt));
+                var response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
+                var body = await response.Content.ReadAsStringAsync();
+                var json = await harness.Json(response);
+
+                Assert.IsFalse((bool)json["namesVisible"]);
+                var messages = (JArray)json["messages"];
+                Assert.AreEqual(3, messages.Count);
+                Assert.IsTrue(messages.All(m => m["userPrincipalName"] == null), body);
+                Assert.IsTrue(messages.All(m => System.Text.RegularExpressions.Regex.IsMatch((string)m["personKey"], "^[0-9a-f]{8}$")), body);
+                Assert.AreEqual((string)messages[0]["personKey"], (string)messages[1]["personKey"], "One person keeps one label.");
+                Assert.AreNotEqual((string)messages[0]["personKey"], (string)messages[2]["personKey"]);
+                Assert.IsFalse(body.Contains("person1@") || body.Contains("person2@"), body);
+                Assert.AreEqual(0, harness.Source.NameLookups, "Names must not even be looked up for a reader who may not see them.");
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_ChoosingAPerson_NeedsTheSeePiiRoleItself()
+        {
+            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent), policy))
+            {
+                var response = await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" });
+                var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+
+                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode, policy.Enforced.ToString());
+                Assert.AreEqual("seePii", (string)json["permission"]);
+                Assert.AreEqual(0, harness.Source.Reads + harness.Source.UserLookups);
+            }
+
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt));
+                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = " person1@contoso.com " }));
+
+                Assert.AreEqual(7, harness.Source.LastRequest.UserId);
+                Assert.IsTrue((bool)json["namesVisible"]);
+                Assert.AreEqual("person1@contoso.com", (string)json["messages"][0]["userPrincipalName"]);
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_APersonTheDatabaseDoesNotKnow_IsNotFound()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                var response = await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "nobody@contoso.com" });
+
+                Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+                Assert.AreEqual(ConversationContentErrors.UserNotFoundCode, (string)JObject.Parse(await response.Content.ReadAsStringAsync())["code"]);
+                Assert.AreEqual(0, harness.Source.Reads);
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_WithoutTheViewersObjectId_IsRefused_BecauseTheAuditCouldNotSayWhoRead()
+        {
+            var identity = new ClaimsIdentity("synthetic-test");
+            identity.AddClaim(new Claim(ClaimTypes.Upn, ViewerUpn));
+            identity.AddClaim(new Claim("roles", PortalRoles.ConversationContent));
+            using (var harness = new Harness(new ClaimsPrincipal(identity)))
+            {
+                var response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
+
+                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+                Assert.AreEqual(ConversationContentErrors.IdentityUnavailableCode, (string)JObject.Parse(await response.Content.ReadAsStringAsync())["code"]);
+                Assert.AreEqual(0, harness.Source.Reads);
+            }
+        }
+
+        #endregion
+
+        #region What reaches the audited read
+
+        [TestMethod]
+        public async Task Read_PassesTheViewerTheReasonAndThePeriod_ToTheAuditedRead_AndPagesByCursor()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt), Row(102, 7, ConversationInteractionKind.Response));
+                harness.Source.Result.MoreAvailable = true;
+                var first = await harness.Json(await harness.Post(new { reason = "legal", caseReference = "  CASE-0001  ", from = "2026-02-02", to = "2026-02-08" }));
+
+                var request = harness.Source.LastRequest;
+                Assert.AreEqual(ConversationReadReason.LegalOrEDiscovery, request.ReasonCode);
+                Assert.AreEqual("CASE-0001", request.CaseReference);
+                Assert.AreEqual(ViewerUpn, request.PortalUserUpn);
+                Assert.AreEqual(ViewerObjectId, request.PortalUserObjectId);
+                Assert.AreEqual(new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc), request.FromUtc);
+                Assert.AreEqual(new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc), request.ToUtc, "The last day is included.");
+                Assert.AreEqual(ConversationContentKinds.All, request.Kinds);
+                Assert.AreEqual(ConversationContentAPIController.PageSize, request.MaxRows);
+                Assert.IsNull(request.AgentId, "The page has no agent filter; milestone 28 decides whether to use one.");
+                Assert.IsNull(request.AfterCreatedUtc);
+                Assert.AreEqual(42L, (long)first["auditId"]);
+
+                Assert.IsTrue((bool)first["moreAvailable"]);
+                var cursor = (string)first["nextCursor"];
+                Assert.IsFalse(string.IsNullOrEmpty(cursor));
+
+                harness.Source.Result = Page();
+                await harness.Json(await harness.Post(new { reason = "legal", from = "2026-02-02", to = "2026-02-08", cursor }));
+                Assert.AreEqual(Created(102), harness.Source.LastRequest.AfterCreatedUtc);
+                Assert.AreEqual(102, harness.Source.LastRequest.AfterInteractionId);
+                Assert.AreEqual(2, harness.Source.Reads, "Every page is its own audited read.");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(null, null, "2026-02-02", "2026-02-08", null, ConversationContentErrors.ReasonRequiredCode)]
+        [DataRow("curiosity", null, "2026-02-02", "2026-02-08", null, ConversationContentErrors.ReasonRequiredCode)]
+        [DataRow("investigation", "x101", "2026-02-02", "2026-02-08", null, ConversationContentErrors.CaseReferenceTooLongCode)]
+        [DataRow("investigation", null, "2026-02-08", "2026-02-02", null, ConversationContentErrors.RangeInvalidCode)]
+        [DataRow("investigation", null, "2026-01-01", "2026-04-03", null, ConversationContentErrors.RangeInvalidCode)]
+        [DataRow("investigation", null, "02/02/2026", "2026-02-08", null, ConversationContentErrors.RangeInvalidCode)]
+        [DataRow("investigation", null, null, "2026-02-08", null, ConversationContentErrors.RangeInvalidCode)]
+        [DataRow("investigation", null, "2026-02-02", "2026-02-08", "not-a-cursor", ConversationContentErrors.CursorInvalidCode)]
+        [DataRow("investigation", null, "2026-02-02", "2026-02-08", "638000000000000000.0", ConversationContentErrors.CursorInvalidCode)]
+        public async Task Read_RefusesABadRequest_BeforeAnythingIsRead(string reason, string caseReference, string from, string to, string cursor, string code)
+        {
+            if (caseReference == "x101") caseReference = new string('x', 101);
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                var response = await harness.Post(new { reason, caseReference, from, to, cursor });
+                var body = await response.Content.ReadAsStringAsync();
+
+                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, body);
+                Assert.AreEqual(code, (string)JObject.Parse(body)["code"], body);
+                Assert.AreEqual(0, harness.Source.Reads + harness.Source.StatusCalls);
+                Assert.IsTrue(response.Headers.CacheControl.NoStore);
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_AcceptsNinetyTwoDays_AndAHundredCharacterCaseReference()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                await harness.Json(await harness.Post(new { reason = "other", caseReference = new string('x', 100), from = "2026-01-01", to = "2026-04-02" }));
+                Assert.AreEqual(TimeSpan.FromDays(ConversationContentAPIController.MaximumDays), harness.Source.LastRequest.ToUtc - harness.Source.LastRequest.FromUtc);
+            }
+        }
+
+        #endregion
+
+        #region What a page says
+
+        [TestMethod]
+        public async Task Read_RendersHtmlAsText_AndCarriesTheSummary()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                var row = Row(102, 7, ConversationInteractionKind.Response);
+                row.BodyFormat = ConversationContentFormat.Html;
+                row.BodyText = "<p>Contoso <b>quarterly</b> plan<script>alert(1)</script></p>";
+                row.SummaryOutcome = ResponseSummaryOutcome.Summary;
+                row.SummaryText = "A synthetic summary.";
+                harness.Source.Result = Page(row);
+
+                var message = (await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" })))["messages"][0];
+
+                Assert.AreEqual("response", (string)message["kind"]);
+                Assert.AreEqual("html", (string)message["originalFormat"]);
+                StringAssert.Contains((string)message["text"], "Contoso quarterly plan");
+                Assert.IsFalse(((string)message["text"]).Contains("<"), (string)message["text"]);
+                Assert.AreEqual("summary", (string)message["summary"]["outcome"]);
+                Assert.AreEqual("A synthetic summary.", (string)message["summary"]["text"]);
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_SaysNoActivity_OnlyWhenThePeriodIsFullyCovered()
+        {
+            var cases = new (string Name, Action<ConversationContentStatus> Change, string From, string To, string State, string Reason)[]
+            {
+                ("covered", s => { }, "2026-02-02", "2026-02-08", ConversationResultStates.NoActivity, null),
+                ("capture failures", s => s.PeriodBodyGapItems = 3, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.CaptureFailures),
+                ("capture off", s => s.FullCaptureEnabled = false, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.FullCaptureOff),
+                ("before opt-in", s => s.FullCaptureSinceUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc), "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.BeforeFullCapture),
+                ("expired", s => { }, "2026-01-02", "2026-01-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.Expired),
+                ("not yet imported", s => s.LastCycleUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc), "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.PendingImport),
+            };
+
+            foreach (var c in cases)
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                c.Change(harness.Source.Status);
+                harness.Source.Result = Page();
+                var json = await harness.Json(await harness.Post(new { reason = "investigation", from = c.From, to = c.To }));
+
+                Assert.AreEqual(c.State, (string)json["resultState"], c.Name);
+                if (c.Reason != null) CollectionAssert.Contains(json["coverage"]["reasons"].Select(r => (string)r).ToList(), c.Reason, c.Name);
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_WhenTheStoreIsMissingOrThePortalCannotReadIt_SaysWhich()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                harness.Source.Status = new ConversationContentStatus { Installed = false };
+                var response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
+                Assert.AreEqual(HttpStatusCode.PreconditionFailed, response.StatusCode);
+                Assert.AreEqual(ConversationContentErrors.NotInstalledCode, (string)JObject.Parse(await response.Content.ReadAsStringAsync())["code"]);
+
+                harness.Source.Status = new ConversationContentStatus { Installed = true, CallerIsService = false };
+                response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
+                Assert.AreEqual(HttpStatusCode.PreconditionFailed, response.StatusCode);
+                Assert.AreEqual(ConversationContentErrors.ServiceRoleMissingCode, (string)JObject.Parse(await response.Content.ReadAsStringAsync())["code"]);
+                Assert.AreEqual(0, harness.Source.Reads);
+            }
+        }
+
+        [TestMethod]
+        public async Task Read_AFailure_NeverEchoesItsMessage()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                harness.Source.ReadFailure = new InvalidOperationException("synthetic failure naming person1@contoso.com and CASE-0001");
+                var response = await harness.Post(new { reason = "investigation", caseReference = "CASE-0001", from = "2026-02-02", to = "2026-02-08" });
+                var body = await response.Content.ReadAsStringAsync();
+
+                Assert.AreEqual(HttpStatusCode.InternalServerError, response.StatusCode, body);
+                Assert.AreEqual(ConversationContentErrors.FailedCode, (string)JObject.Parse(body)["code"]);
+                Assert.IsFalse(body.Contains("person1") || body.Contains("CASE-0001"), body);
+                Assert.IsTrue(response.Headers.CacheControl.NoStore);
+            }
+        }
+
+        #endregion
+
+        #region Coverage, cursors and labels
+
+        [TestMethod]
+        public void Coverage_JudgesTextAndSummariesSeparately()
+        {
+            var status = Ready();
+            status.SummariesSinceUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc);
+            var coverage = ConversationContentCoverage.Evaluate(status, new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc), Now);
+
+            Assert.AreEqual(ConversationCoverageStates.Covered, coverage.Text);
+            Assert.AreEqual(ConversationCoverageStates.Partial, coverage.Summaries);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.BeforeSummaries }, coverage.Reasons);
+        }
+
+        [TestMethod]
+        public void Coverage_OfAPeriodPartlyExpired_IsPartial_AndOfOneWhollyBeforeTheRetentionCutoff_NotCovered()
+        {
+            var status = Ready();
+            var partly = ConversationContentCoverage.Evaluate(status, new DateTime(2026, 1, 25, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc), Now);
+            Assert.AreEqual(ConversationCoverageStates.Partial, partly.Text);
+            CollectionAssert.Contains(partly.Reasons, ConversationCoverageReasons.Expired);
+
+            var wholly = ConversationContentCoverage.Evaluate(status, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 1, 9, 0, 0, 0, DateTimeKind.Utc), Now);
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, wholly.Text);
+            Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, wholly));
+        }
+
+        [TestMethod]
+        public void Coverage_BeforeTheStoreSaysAnything_IsNotCovered()
+        {
+            var from = new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc);
+            var to = new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc);
+            Assert.AreEqual(ConversationCoverageReasons.NotInstalled, ConversationContentCoverage.Evaluate(new ConversationContentStatus(), from, to, Now).Reasons.Single());
+            Assert.AreEqual(ConversationCoverageReasons.ServiceRoleMissing, ConversationContentCoverage.Evaluate(new ConversationContentStatus { Installed = true }, from, to, Now).Reasons.Single());
+            Assert.AreEqual(ConversationCoverageReasons.NotRecorded,
+                ConversationContentCoverage.Evaluate(new ConversationContentStatus { Installed = true, CallerIsService = true }, from, to, Now).Reasons.Single());
+        }
+
+        [TestMethod]
+        public void Cursors_RoundTrip_AndAnythingElseIsRefused()
+        {
+            var created = new DateTime(2026, 2, 3, 10, 11, 12, 133, DateTimeKind.Utc);
+            Assert.IsTrue(ConversationCursor.TryParse(ConversationCursor.Format(created, 12345), out var at, out var id));
+            Assert.AreEqual(created, at);
+            Assert.AreEqual(12345, id);
+
+            Assert.IsTrue(ConversationCursor.TryParse(null, out at, out id));
+            Assert.IsNull(at);
+            Assert.IsNull(id);
+
+            foreach (var bad in new[] { "1.2.3", "-5.1", "5.-1", "5.0", "abc.1", "99999999999999999999.1", "5", "5.1" })
+            {
+                Assert.IsFalse(ConversationCursor.TryParse(bad, out _, out _), bad);
+            }
+        }
+
+        [TestMethod]
+        public void Pseudonyms_AreStableUnderOneKey_AndUnlinkableAcrossKeys()
+        {
+            var keyA = Enumerable.Repeat((byte)1, 32).ToArray();
+            var keyB = Enumerable.Repeat((byte)2, 32).ToArray();
+
+            Assert.AreEqual(ConversationPseudonyms.For(7, keyA), ConversationPseudonyms.For(7, keyA));
+            Assert.AreNotEqual(ConversationPseudonyms.For(7, keyA), ConversationPseudonyms.For(8, keyA));
+            Assert.AreNotEqual(ConversationPseudonyms.For(7, keyA), ConversationPseudonyms.For(7, keyB));
+            Assert.AreEqual(ConversationPseudonyms.For(7), ConversationPseudonyms.For(7));
+        }
+
+        #endregion
+
+        #region Harness
+
+        private static IPrincipal Viewer(params string[] roles)
+        {
+            var identity = new ClaimsIdentity("synthetic-test");
+            identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, "synthetic-portal-user"));
+            identity.AddClaim(new Claim(PortalViewer.ObjectIdClaimType, ViewerObjectId.ToString()));
+            identity.AddClaim(new Claim(ClaimTypes.Upn, ViewerUpn));
+            foreach (var role in roles) identity.AddClaim(new Claim("roles", role));
+            return new ClaimsPrincipal(identity);
+        }
+
+        private static ConversationContentStatus Ready() => new ConversationContentStatus
+        {
+            Installed = true,
+            StateRecorded = true,
+            CallerIsService = true,
+            FullCaptureEnabled = true,
+            FullCaptureSinceUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            SummariesEnabled = true,
+            SummariesSinceUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            RetentionDays = 30,
+            RetainedFromUtc = Now.AddDays(-30),
+            LastCycleUtc = Now.AddHours(-1),
+            PeriodBodyGapItems = 0,
+            PeriodSummaryGapItems = 0,
+        };
+
+        private static DateTime Created(int interactionId) => new DateTime(2026, 2, 3, 9, 0, 0, DateTimeKind.Utc).AddMinutes(interactionId);
+
+        private static ConversationContentRow Row(int interactionId, int userId, ConversationInteractionKind kind) => new ConversationContentRow
+        {
+            InteractionId = interactionId,
+            CreatedUtc = Created(interactionId),
+            UserId = userId,
+            SessionId = 1,
+            Kind = kind,
+            BodyFormat = ConversationContentFormat.Text,
+            BodyCharCount = 20,
+            BodyText = "Synthetic Contoso text",
+        };
+
+        private static ConversationReadResult Page(params ConversationContentRow[] rows) =>
+            new ConversationReadResult { AuditId = 42, Rows = rows.ToList() };
+
+        private sealed class Harness : IDisposable
+        {
+            internal Harness(IPrincipal viewer, PortalAccessPolicy policy = null)
+            {
+                Host = new PortalTestHost(
+                    new[] { typeof(ConversationContentAPIController) },
+                    viewer,
+                    policy ?? PortalAccessPolicy.Enforcing,
+                    _ => new ConversationContentAPIController(() => Source, () => Now));
+            }
+
+            internal FakeSource Source { get; } = new FakeSource();
+
+            internal PortalTestHost Host { get; }
+
+            internal Task<HttpResponseMessage> Post(object body) =>
+                Host.Client.PostAsync(Read, new StringContent(JObject.FromObject(body).ToString(), Encoding.UTF8, "application/json"));
+
+            internal async Task<JObject> Json(HttpResponseMessage response)
+            {
+                var body = await response.Content.ReadAsStringAsync();
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, body);
+                Assert.IsTrue(response.Headers.CacheControl.NoStore, "Conversation content must never be stored by a browser or a proxy.");
+                return JObject.Parse(body);
+            }
+
+            public void Dispose() => Host.Dispose();
+        }
+
+        private sealed class FakeSource : IConversationContentSource
+        {
+            internal ConversationContentStatus Status { get; set; } = Ready();
+            internal ConversationReadResult Result { get; set; } = Page();
+            internal Exception ReadFailure { get; set; }
+            internal ConversationReadRequest LastRequest { get; private set; }
+            internal int Reads { get; private set; }
+            internal int StatusCalls { get; private set; }
+            internal int UserLookups { get; private set; }
+            internal int NameLookups { get; private set; }
+            internal DateTime? StatusFrom { get; private set; }
+            internal DateTime? StatusTo { get; private set; }
+
+            private readonly Dictionary<string, int> _users = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["person1@contoso.com"] = 7,
+                ["person2@contoso.com"] = 8,
+            };
+
+            public Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, CancellationToken cancellationToken)
+            {
+                StatusCalls++;
+                StatusFrom = fromUtc;
+                StatusTo = toUtc;
+                return Task.FromResult(Status);
+            }
+
+            public Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                LastRequest = request;
+                if (ReadFailure != null) throw ReadFailure;
+                return Task.FromResult(Result);
+            }
+
+            public Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken)
+            {
+                UserLookups++;
+                return Task.FromResult(_users.TryGetValue(userPrincipalName, out var id) ? id : (int?)null);
+            }
+
+            public Task<IReadOnlyDictionary<int, string>> UserPrincipalNamesAsync(IReadOnlyCollection<int> userIds, CancellationToken cancellationToken)
+            {
+                NameLookups++;
+                IReadOnlyDictionary<int, string> names = _users.Where(u => userIds.Contains(u.Value)).ToDictionary(u => u.Value, u => u.Key);
+                return Task.FromResult(names);
+            }
+        }
+
+        #endregion
+    }
+}
