@@ -269,9 +269,16 @@ are App Service settings only. The installer never writes them, so they survive 
 |---|---|---|
 | `FoundryResponseSummaryKey` | none | Optional. Without it, the importer signs in as the solution's app registration, which then needs **Cognitive Services OpenAI User** on that resource. The installer doesn't grant it. |
 | `ConversationContentSummariesBudgetSeconds` | `600` | 30-7200. Time budget for summarising, per cycle |
-| `ConversationContentExpiryBudgetSeconds` | `120` | 10-3600. Time budget for deleting expired content, per cycle |
+| `ConversationContentExpiryBudgetSeconds` | automatic | 10-3600. A fixed time budget for deleting expired content, per cycle. Leave it unset for the automatic budget (below) |
 
 An invalid value is logged as a warning, and its default is used instead.
+
+**The automatic expiry budget** is a tenth of the time since the previous cycle's expiry, at least 2 minutes (all the
+first cycle after a restart gets) and at most an hour: a 4-hour cycle gets 24 minutes. Expiry deleted about 3,400
+rows a second on the benchmark, so a tenth of every day is about 30 million rows a day. That is 2.5 to 3.7 times what
+200,000 users writing 20 prompts a day store. A fixed 2 minutes deletes about 400,000 rows a cycle, which falls behind
+once cycles are hours apart, so content would be kept past its retention period. Set the budget only to cap how long
+expiry may hold up a cycle, and watch for `stopped at its time budget with more to delete` if you do.
 
 Summarising sends response text to that Azure OpenAI resource. Make sure it's one your organisation controls, in
 the region you need, with your content-filter and data-handling policy. Treat it as part of your data-protection
@@ -404,7 +411,7 @@ anything is read, then completed with what the call materialised. It never holds
   gate, so content still expires when the interaction import is off or failing. The stage:
   1. records the configured policy;
   2. deletes content past `ConversationContentRetentionDays` in batches of 2,000, oldest first, each batch its own
-     short transaction, within `ConversationContentExpiryBudgetSeconds`;
+     short transaction, within the expiry budget (automatic unless `ConversationContentExpiryBudgetSeconds` is set);
   3. deletes access-audit rows past their own retention the same way.
 
   What's left over is picked up next cycle.

@@ -22,6 +22,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <summary>When the oldest content is this far past its retention period, the status line becomes a warning.</summary>
         internal const int OverdueWarningHours = 24;
 
+        /// <summary>Started when this process's previous expiry started, so its elapsed time sizes the next automatic budget.
+        /// A run that stops before expiry leaves it alone, so the next budget also covers the cycle that deleted nothing.</summary>
+        private static Stopwatch _sincePreviousExpiry;
+
         public static async Task RunAsync(AppConfig appConfig, ILogger logger, CancellationToken cancellationToken = default(CancellationToken))
         {
             var settings = appConfig?.ConversationContent;
@@ -63,7 +67,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             var clock = Stopwatch.StartNew();
-            var deadline = TimeSpan.FromSeconds(settings.ExpiryBudgetSeconds);
+            var sincePrevious = Interlocked.Exchange(ref _sincePreviousExpiry, clock)?.Elapsed;
+            var deadline = ConversationContentSettings.ExpiryBudget(settings.ExpiryBudgetSeconds, sincePrevious);
+            var budgetKind = settings.ExpiryBudgetSeconds.HasValue ? "fixed" : "automatic";
             long bodies = 0, summaries = 0, gaps = 0, audit = 0;
             bool contentRemaining = false, auditRemaining = false;
             string expiryFailure = null;
@@ -95,6 +101,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             {
                 expiryFailure = ConversationContentStore.Classify(ex);
             }
+            var expiryElapsed = clock.Elapsed;
 
             ConversationContentStatus status = null;
             try
@@ -115,7 +122,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 $", summaries {(settings.SummariesEnabled && settings.SummaryModelConfigured ? "on" : "off")}" +
                 (status?.SummariesSinceUtc != null ? $" since {status.SummariesSinceUtc:u}" : "") +
                 $", retention {settings.RetentionDays} day(s), access audit kept {(settings.AuditRetentionDays == 0 ? "for ever" : settings.AuditRetentionDays + " day(s)")}; " +
-                $"expiry deleted {bodies} bodies, {summaries} summaries, {gaps} gap record(s) and {audit} audit row(s) in {clock.Elapsed.TotalSeconds:N1}s" +
+                $"expiry deleted {bodies} bodies, {summaries} summaries, {gaps} gap record(s) and {audit} audit row(s) in {expiryElapsed.TotalSeconds:N1}s " +
+                $"of a {deadline.TotalSeconds:N0}s {budgetKind} budget" +
                 (contentRemaining || auditRemaining ? " and stopped at its time budget with more to delete" : "") +
                 (expiryFailure != null ? $", then failed ({expiryFailure})" : "") + ".";
             if (status != null)

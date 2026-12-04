@@ -119,7 +119,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(30, defaults.RetentionDays);
             Assert.AreEqual(365, defaults.AuditRetentionDays);
             Assert.AreEqual(1000, defaults.SummariesMaxPerCycle);
-            Assert.AreEqual(120, defaults.ExpiryBudgetSeconds);
+            Assert.IsNull(defaults.ExpiryBudgetSeconds, "Not set, the expiry budget is automatic.");
             Assert.AreEqual(600, defaults.SummariesBudgetSeconds);
             Assert.IsFalse(defaults.SummaryModelConfigured);
             Assert.AreEqual(0, defaults.InvalidSettings.Count);
@@ -129,6 +129,7 @@ namespace Tests.UnitTests
                 [ConversationContentSettings.RetentionDaysName] = "0",
                 [ConversationContentSettings.AuditRetentionDaysName] = "10",
                 [ConversationContentSettings.SummariesBudgetSecondsName] = "5",
+                [ConversationContentSettings.ExpiryBudgetSecondsName] = "5",
                 [ConversationContentSettings.SummaryEndpointName] = "http://contoso.openai.azure.com/",
                 [ConversationContentSettings.SummaryDeploymentName] = "contoso-summary",
             };
@@ -136,15 +137,36 @@ namespace Tests.UnitTests
             Assert.AreEqual(30, invalid.RetentionDays);
             Assert.AreEqual(365, invalid.AuditRetentionDays);
             Assert.AreEqual(600, invalid.SummariesBudgetSeconds);
+            Assert.IsNull(invalid.ExpiryBudgetSeconds, "An invalid expiry budget falls back to the automatic one.");
             Assert.IsFalse(invalid.SummaryModelConfigured, "Only an https endpoint is used.");
             CollectionAssert.IsSubsetOf(new[] { ConversationContentSettings.RetentionDaysName, ConversationContentSettings.AuditRetentionDaysName,
-                ConversationContentSettings.SummariesBudgetSecondsName }, invalid.InvalidSettings.ToList());
+                ConversationContentSettings.SummariesBudgetSecondsName, ConversationContentSettings.ExpiryBudgetSecondsName }, invalid.InvalidSettings.ToList());
 
             values[ConversationContentSettings.AuditRetentionDaysName] = "0";
             values[ConversationContentSettings.SummaryEndpointName] = "https://contoso.openai.azure.com/";
+            values[ConversationContentSettings.ExpiryBudgetSecondsName] = "300";
             var forever = ConversationContentSettings.Read(name => values.TryGetValue(name, out var v) ? v : null);
             Assert.AreEqual(0, forever.AuditRetentionDays, "0 keeps the access audit for ever.");
             Assert.IsTrue(forever.SummaryModelConfigured);
+            Assert.AreEqual(300, forever.ExpiryBudgetSeconds);
+        }
+
+        /// <summary>
+        /// A fixed two minutes a cycle deletes about 400,000 rows, less than a large tenant writes in a day once cycles are
+        /// hours apart, so content would be kept past its retention period (performance gate, #968). Unset, the budget is a
+        /// tenth of the time since the previous run, between two minutes and an hour. Set, it is a fixed cap.
+        /// </summary>
+        [TestMethod]
+        public void ExpiryBudget_IsATenthOfTheTimeSinceThePreviousRun_UnlessSetExplicitly()
+        {
+            Assert.AreEqual(120, ConversationContentSettings.ExpiryBudget(null, null).TotalSeconds, "First run after a start.");
+            Assert.AreEqual(1440, ConversationContentSettings.ExpiryBudget(null, TimeSpan.FromHours(4)).TotalSeconds);
+            Assert.AreEqual(3600, ConversationContentSettings.ExpiryBudget(null, TimeSpan.FromHours(48)).TotalSeconds, "Capped at an hour.");
+            Assert.AreEqual(120, ConversationContentSettings.ExpiryBudget(null, TimeSpan.FromMinutes(10)).TotalSeconds, "Never below two minutes.");
+
+            Assert.AreEqual(300, ConversationContentSettings.ExpiryBudget(300, null).TotalSeconds);
+            Assert.AreEqual(300, ConversationContentSettings.ExpiryBudget(300, TimeSpan.FromMinutes(10)).TotalSeconds);
+            Assert.AreEqual(300, ConversationContentSettings.ExpiryBudget(300, TimeSpan.FromHours(48)).TotalSeconds, "A set budget is a fixed cap.");
         }
 
         /// <summary>
