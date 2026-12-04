@@ -4,7 +4,38 @@ using System.Collections.Generic;
 
 namespace Web.AnalyticsWeb.Models
 {
+    /// <summary>
+    /// What a home-page figure counts, sent as <see cref="NamedCountModel.Kind"/>. These are stable keys, not display
+    /// text: the SPA writes the sentence for each kind in every language, so a value is renamed only together with the
+    /// catalog entry that reads it (<c>serverAuthoredText.test.ts</c> fails when they drift apart).
+    /// </summary>
+    public static class DataFigureKinds
+    {
+        /// <summary>
+        /// A register of things the database knows about now - people, sites, teams, apps. What is held today, not activity
+        /// in a period: an entry stays in the register after its last activity.
+        /// </summary>
+        public const string Inventory = "inventory";
+
+        /// <summary>
+        /// Every activity record still held, from the earliest one retained to the newest. Not necessarily everything since
+        /// the deployment started: data from before an import was switched on was never collected, and a clean-up may
+        /// have deleted older records since.
+        /// </summary>
+        public const string RetainedActivity = "retainedActivity";
+
+        /// <summary>Activity in the last <see cref="NamedCountModel.WindowDays"/> days only.</summary>
+        public const string Window = "window";
+
+        public static readonly IReadOnlyList<string> All = new[] { Inventory, RetainedActivity, Window };
+    }
+
     /// <summary>A named record count for one SQL table, shown in the home page overview.</summary>
+    /// <remarks>
+    /// Beyond the count, the figure carries facts about the data behind it, never sentences: what kind of figure it is,
+    /// and the dates that say how far back and how recent the data is. Each is left out of the JSON when it does not apply
+    /// or could not be read in time, so a missing date is never shown as a wrong one.
+    /// </remarks>
     public class NamedCountModel
     {
         /// <summary>
@@ -30,6 +61,35 @@ namespace Web.AnalyticsWeb.Models
         /// <summary>One short line saying where the number comes from, shown under the figure.</summary>
         [JsonProperty("hint")]
         public string Hint { get; set; }
+
+        /// <summary>One of <see cref="DataFigureKinds"/>: an inventory, all retained activity, or a time window.</summary>
+        [JsonProperty("kind", NullValueHandling = NullValueHandling.Ignore)]
+        public string Kind { get; set; }
+
+        /// <summary>For a <see cref="DataFigureKinds.Window"/> figure, how many days back it counts.</summary>
+        [JsonProperty("windowDays", NullValueHandling = NullValueHandling.Ignore)]
+        public int? WindowDays { get; set; }
+
+        /// <summary>
+        /// For activity, the date of the earliest record still held (UTC): how far back the figure reaches. Read with one
+        /// index seek, and only where an index leads on the date; otherwise absent.
+        /// </summary>
+        [JsonProperty("earliestUtc", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTime? EarliestUtc { get; set; }
+
+        /// <summary>
+        /// For activity, the date of the newest record held (UTC). The date in the data, not when an import last ran: a
+        /// quiet tenant's newest record can be days old while its import ran an hour ago.
+        /// </summary>
+        [JsonProperty("newestUtc", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTime? NewestUtc { get; set; }
+
+        /// <summary>
+        /// When the import that maintains this figure last completed successfully (UTC), from the importer's completion
+        /// stamp. Only for the imports that keep one (users and licences, Teams, Copilot AI interaction history).
+        /// </summary>
+        [JsonProperty("lastRefreshUtc", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTime? LastRefreshUtc { get; set; }
 
         public NamedCountModel() { }
 

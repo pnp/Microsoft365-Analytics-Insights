@@ -3,8 +3,11 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.Health;
+using AnalyticsWeb::Web.AnalyticsWeb.Models.UserDiagnostics;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities;
+using Common.Entities.State;
+using Common.Entities.UserDiagnostics;
 using DataUtils.Sql;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
@@ -169,6 +172,7 @@ namespace Tests.UnitTests
                 SystemStatusAPIController.AllCountDefinitions.Select(d => d.Key).ToList(),
                 figures.Select(f => f.Key).ToList());
             Assert.IsTrue(figures.All(f => f.Count.HasValue && f.Count >= 0));
+            Assert.IsTrue(figures.All(f => DataFigureKinds.All.Contains(f.Kind)), "Each figure says what it counts.");
             Assert.AreEqual(1, recorder.Commands.Count(c => c.Contains("sys.partitions")));
             Assert.IsFalse(recorder.Commands.Any(c => c.Contains("sys.dm_")),
                 "A dynamic management view needs VIEW DATABASE STATE, which the web app's managed identity is not given.");
@@ -440,6 +444,315 @@ namespace Tests.UnitTests
                 Assert.IsTrue(
                     HealthService.ImportLabelsBySettingProperty.Values.Contains(label),
                     $"'{label}' is not one of the shared import labels");
+            }
+        }
+
+        /// <summary>
+        /// "1,234,567 audit events" reads as a measure of something. Each figure says whether it is a register of what
+        /// exists now, every activity record still held, or a window, so the page can say which.
+        /// </summary>
+        [TestMethod]
+        public void EveryFigure_SaysWhatItCounts()
+        {
+            foreach (var figure in SystemStatusAPIController.AllCountDefinitions)
+            {
+                CollectionAssert.Contains(DataFigureKinds.All.ToList(), figure.Kind, figure.Key + " must say what kind of figure it is.");
+                if (figure.DateColumn != null)
+                {
+                    Assert.AreEqual(DataFigureKinds.RetainedActivity, figure.Kind, figure.Key + ": only activity has an earliest record.");
+                }
+                Assert.AreEqual(figure.Kind == DataFigureKinds.Window, figure.WindowDays.HasValue, figure.Key);
+            }
+
+            var byKey = SystemStatusAPIController.AllCountDefinitions.ToDictionary(d => d.Key);
+            Assert.AreEqual(DataFigureKinds.Inventory, byKey["users"].Kind);
+            Assert.AreEqual(DataFigureKinds.Inventory, byKey["sharePointSites"].Kind);
+            Assert.AreEqual(DataFigureKinds.RetainedActivity, byKey["auditEvents"].Kind);
+            Assert.AreEqual("time_stamp", byKey["auditEvents"].DateColumn);
+            Assert.AreEqual("hit_timestamp", byKey["webHits"].DateColumn);
+            Assert.IsNull(byKey["dlpMatches"].DateColumn, "The table holds no date of its own.");
+            Assert.IsNull(byKey["sharePointSites"].RefreshStampKey, "Sites are added by whichever import sees them, so no one import's completion dates them.");
+        }
+
+        [TestMethod]
+        public void AWindow_IsCountedByAQuery_NeverReadFromAWholeTablesRowCount()
+        {
+            var wholeTable = new SystemStatusAPIController.DataCountDefinition("webHits", "Web page hits", "synthetic", "hits");
+            Assert.ThrowsException<InvalidOperationException>(() => wholeTable.Window(28), "A table's row count is all of it, whatever the label says.");
+
+            var counted = new SystemStatusAPIController.DataCountDefinition("recentHits", "Recent hits", "synthetic", (db, ct) => Task.FromResult(0)).Window(28);
+            Assert.AreEqual(DataFigureKinds.Window, counted.Kind);
+            Assert.AreEqual(28, counted.WindowDays);
+            Assert.ThrowsException<ArgumentOutOfRangeException>(
+                () => new SystemStatusAPIController.DataCountDefinition("noDays", "No days", "synthetic", (db, ct) => Task.FromResult(0)).Window(0));
+        }
+
+        /// <summary>
+        /// The dates are read only where an index leads on the date column, so a dated figure whose table has no such index
+        /// in the schema the migrations build would never show its dates. This catches a dropped or reshaped index.
+        /// </summary>
+        [TestMethod]
+        public async Task EveryDatedFigure_HasAnIndexLeadingOnItsDate_InTheMigratedSchema()
+        {
+            var wanted = SystemStatusAPIController.AllCountDefinitions
+                .Where(d => d.DateColumn != null)
+                .Select(d => new SystemStatusAPIController.TableColumn(d.Table, d.DateColumn))
+                .Distinct()
+                .ToList();
+            Assert.IsTrue(wanted.Count >= 5, "The activity figures are dated.");
+
+            List<SystemStatusAPIController.TableColumn> indexed;
+            using (var db = new AnalyticsEntitiesContext())
+            {
+                db.Database.Initialize(false);
+                indexed = await db.Database
+                    .SqlQuery<SystemStatusAPIController.TableColumn>(
+                        SystemStatusAPIController.BuildIndexGuardSql(wanted.Count),
+                        SystemStatusAPIController.IndexGuardParameters(wanted))
+                    .ToListAsync();
+            }
+
+            foreach (var pair in wanted)
+            {
+                Assert.IsTrue(indexed.Contains(pair), $"No usable index leads on [{pair.TableName}].[{pair.ColumnName}], so that figure would never be dated.");
+            }
+        }
+
+        /// <summary>
+        /// The earliest and newest dates come from the largest tables in the database, on the landing page. They are read
+        /// only where an index makes each end one seek: a table without one, or with it partitioned (a minimum can then take
+        /// a seek per partition), goes without its dates rather than being scanned. Read as a db_datareader member, which
+        /// is all the web app's managed identity may be.
+        /// </summary>
+        [TestMethod]
+        [DoNotParallelize]
+        public async Task RetainedDates_AreReadOnlyThroughAnIndexOnTheDate_AsTheWebAppsReader()
+        {
+            const string reader = "s26_systemstatus_reader";
+            const string indexed = "s26_dated_indexed";
+            var tables = new[] { indexed, "s26_dated_unindexed", "s26_dated_partitioned" };
+            var definitions = tables
+                .Select(t => new SystemStatusAPIController.DataCountDefinition(t, t, "synthetic", t).RetainedActivity("happened"))
+                .ToList();
+            var figures = definitions.Select(d => new NamedCountModel(d.Key, d.Name, 3, d.Hint) { Kind = d.Kind }).ToList();
+
+            using (var db = new AnalyticsEntitiesContext())
+            {
+                db.Database.Initialize(false);
+                await AzureSqlTokenAuth.OpenAsync(db.Database.Connection);
+                await DropDatedScratchAsync(db, reader);
+                try
+                {
+                    await ExecuteAsync(db, "CREATE TABLE dbo.s26_dated_indexed (id int NOT NULL PRIMARY KEY, happened datetime NOT NULL); " +
+                        "CREATE NONCLUSTERED INDEX IX_s26_dated_indexed_happened ON dbo.s26_dated_indexed (happened);");
+                    await ExecuteAsync(db, "CREATE TABLE dbo.s26_dated_unindexed (id int NOT NULL PRIMARY KEY, happened datetime NOT NULL);");
+                    await ExecuteAsync(db, "CREATE PARTITION FUNCTION s26_dated_pf (datetime) AS RANGE RIGHT FOR VALUES ('2026-01-01');");
+                    await ExecuteAsync(db, "CREATE PARTITION SCHEME s26_dated_ps AS PARTITION s26_dated_pf ALL TO ([PRIMARY]);");
+                    await ExecuteAsync(db, "CREATE TABLE dbo.s26_dated_partitioned (id int NOT NULL, happened datetime NOT NULL) ON s26_dated_ps (happened); " +
+                        "CREATE CLUSTERED INDEX IX_s26_dated_partitioned_happened ON dbo.s26_dated_partitioned (happened) ON s26_dated_ps (happened);");
+                    foreach (var table in tables)
+                    {
+                        await ExecuteAsync(db, $"INSERT dbo.{table} (id, happened) VALUES (1, '2026-03-15T12:00:00'), (2, '2025-01-31T23:30:00'), (3, '2026-11-30T08:00:00');");
+                    }
+                    await ExecuteAsync(db, $"CREATE USER [{reader}] WITHOUT LOGIN; ALTER ROLE db_datareader ADD MEMBER [{reader}];");
+
+                    await ExecuteAsync(db, $"EXECUTE AS USER = N'{reader}';");
+                    try
+                    {
+                        await SystemStatusAPIController.AddRetainedDatesAsync(db, definitions, figures, CancellationToken.None, CancellationToken.None);
+                    }
+                    finally
+                    {
+                        await ExecuteAsync(db, "REVERT;");
+                    }
+                }
+                finally
+                {
+                    await DropDatedScratchAsync(db, reader);
+                }
+            }
+
+            var dated = figures.Single(f => f.Key == indexed);
+            Assert.AreEqual(new DateTime(2025, 1, 31, 23, 30, 0), dated.EarliestUtc);
+            Assert.AreEqual(DateTimeKind.Utc, dated.EarliestUtc.Value.Kind, "Sent as UTC, so the page shows it in the reader's own time zone.");
+            Assert.AreEqual(new DateTime(2026, 11, 30, 8, 0, 0), dated.NewestUtc);
+            Assert.AreEqual(DateTimeKind.Utc, dated.NewestUtc.Value.Kind);
+
+            foreach (var undated in figures.Where(f => f.Key != indexed))
+            {
+                Assert.IsNull(undated.EarliestUtc, undated.Key + ": without a usable index on the date, the table is not read.");
+                Assert.IsNull(undated.NewestUtc, undated.Key);
+            }
+        }
+
+        private static async Task DropDatedScratchAsync(AnalyticsEntitiesContext db, string reader)
+        {
+            await ExecuteAsync(db,
+                "IF OBJECT_ID(N'dbo.s26_dated_indexed') IS NOT NULL DROP TABLE dbo.s26_dated_indexed; " +
+                "IF OBJECT_ID(N'dbo.s26_dated_unindexed') IS NOT NULL DROP TABLE dbo.s26_dated_unindexed; " +
+                "IF OBJECT_ID(N'dbo.s26_dated_partitioned') IS NOT NULL DROP TABLE dbo.s26_dated_partitioned;");
+            await ExecuteAsync(db, "IF EXISTS (SELECT 1 FROM sys.partition_schemes WHERE name = N's26_dated_ps') DROP PARTITION SCHEME s26_dated_ps;");
+            await ExecuteAsync(db, "IF EXISTS (SELECT 1 FROM sys.partition_functions WHERE name = N's26_dated_pf') DROP PARTITION FUNCTION s26_dated_pf;");
+            await ExecuteAsync(db, $"IF USER_ID(N'{reader}') IS NOT NULL DROP USER [{reader}];");
+        }
+
+        [TestMethod]
+        public void RetainedDates_AreTwoSeeksPerTable_NeverACount()
+        {
+            var sql = SystemStatusAPIController.BuildRetainedDatesSql(new[]
+            {
+                new SystemStatusAPIController.TableColumn("audit_events", "time_stamp"),
+                new SystemStatusAPIController.TableColumn("hits", "hit_timestamp"),
+            });
+
+            StringAssert.Contains(sql, "(SELECT MIN([time_stamp]) FROM [dbo].[audit_events])");
+            StringAssert.Contains(sql, "(SELECT MAX([time_stamp]) FROM [dbo].[audit_events])");
+            StringAssert.Contains(sql, "(SELECT MIN([hit_timestamp]) FROM [dbo].[hits])");
+            StringAssert.Contains(sql, "(SELECT MAX([hit_timestamp]) FROM [dbo].[hits])");
+            StringAssert.Contains(sql, " UNION ALL ");
+            Assert.IsFalse(sql.Contains("COUNT"), "The counts come from the catalog; the dates add no count.");
+            Assert.IsFalse(System.Text.RegularExpressions.Regex.IsMatch(sql, @"MIN\(\[[a-z_]+\]\)\s*,\s*MAX"),
+                "Each end is its own subquery, so each is a seek by construction, not left to the optimiser's plan for a combined MIN and MAX.");
+        }
+
+        [TestMethod]
+        public void RetainedDates_RefuseANameThatIsNotAPlainIdentifier()
+        {
+            Assert.ThrowsException<InvalidOperationException>(() => SystemStatusAPIController.BuildRetainedDatesSql(
+                new[] { new SystemStatusAPIController.TableColumn("hits]; SELECT 1; --", "hit_timestamp") }));
+            Assert.ThrowsException<InvalidOperationException>(() => SystemStatusAPIController.BuildRetainedDatesSql(
+                new[] { new SystemStatusAPIController.TableColumn("hits", "hit timestamp") }));
+        }
+
+        [TestMethod]
+        public void RefreshStamps_DateOnlyTheFiguresWhoseImportIsSwitchedOn()
+        {
+            var all = SystemStatusAPIController.AllCountDefinitions;
+
+            Assert.AreEqual(0, SystemStatusAPIController.RefreshStampsFor(all, null).Count,
+                "Unknown settings say nothing about which imports run, so no figure is dated by one.");
+            Assert.AreEqual(0, SystemStatusAPIController.RefreshStampsFor(all, NothingEnabled()).Count,
+                "An import that is switched off can have left a stamp a year old that still looks current.");
+
+            var users = SystemStatusAPIController.RefreshStampsFor(all, new ImportTaskSettings { GraphUsersMetadata = true });
+            CollectionAssert.AreEquivalent(new[] { "users", "licenceTypes" }, users.Keys.ToArray());
+            Assert.IsTrue(users.Values.All(k => k == ImportScheduleKeys.GraphUsersMetadata));
+
+            var others = SystemStatusAPIController.RefreshStampsFor(all, new ImportTaskSettings { GraphTeams = true, CopilotInteractionHistory = true });
+            CollectionAssert.AreEquivalent(new[] { "teams", "teamsTracked", "copilotAiInteractions" }, others.Keys.ToArray());
+        }
+
+        [TestMethod]
+        public void CacheKey_ChangesWhenAFigureGainsItsRefreshDate()
+        {
+            var applicable = SystemStatusAPIController.AllCountDefinitions.Where(d => d.Key == "users" || d.Key == "auditEvents").ToList();
+
+            var undated = SystemStatusAPIController.DataCountsCacheKey(applicable, new Dictionary<string, string>());
+            var dated = SystemStatusAPIController.DataCountsCacheKey(
+                applicable, SystemStatusAPIController.RefreshStampsFor(applicable, new ImportTaskSettings { GraphUsersMetadata = true }));
+
+            Assert.AreEqual("users,auditEvents", undated);
+            Assert.AreNotEqual(undated, dated, "Switching the users import on must not keep serving figures cached without its date.");
+        }
+
+        [TestMethod]
+        public void RefreshDate_IsTakenOnlyFromAStampThatWasRecorded()
+        {
+            var figures = new[] { "users", "licenceTypes", "teams", "copilotAiInteractions", "auditEvents" }
+                .Select(k => new NamedCountModel(k, k, 3))
+                .ToList();
+            var stampKeyByFigure = new Dictionary<string, string>
+            {
+                ["users"] = ImportScheduleKeys.GraphUsersMetadata,
+                ["licenceTypes"] = ImportScheduleKeys.GraphUsersMetadata,
+                ["teams"] = ImportScheduleKeys.GraphTeams,
+                ["copilotAiInteractions"] = ImportScheduleKeys.CopilotInteractionHistory,
+            };
+            var stamps = new Dictionary<string, ImportStamp>
+            {
+                [ImportScheduleKeys.GraphUsersMetadata] = new ImportStamp(StampStates.Recorded, new DateTime(2026, 11, 30, 6, 15, 0, DateTimeKind.Unspecified)),
+                [ImportScheduleKeys.GraphTeams] = new ImportStamp(StampStates.StorageUnavailable, new DateTime(2026, 11, 29)),
+                [ImportScheduleKeys.CopilotInteractionHistory] = new ImportStamp(StampStates.Recorded, null),
+            };
+
+            SystemStatusAPIController.ApplyRefreshStamps(figures, stampKeyByFigure, stamps);
+
+            Assert.AreEqual(new DateTime(2026, 11, 30, 6, 15, 0), figures[0].LastRefreshUtc);
+            Assert.AreEqual(DateTimeKind.Utc, figures[0].LastRefreshUtc.Value.Kind);
+            Assert.AreEqual(figures[0].LastRefreshUtc, figures[1].LastRefreshUtc, "Licences are refreshed by the same import as users.");
+            Assert.IsNull(figures[2].LastRefreshUtc, "Only a stamp that was read is a date.");
+            Assert.IsNull(figures[3].LastRefreshUtc, "A stamp without a completion is not a date.");
+            Assert.IsNull(figures[4].LastRefreshUtc, "No single import keeps audit events current.");
+        }
+
+        [TestMethod]
+        public async Task RefreshDates_AreWaitedForOnlyBriefly_AndNeverFailThePage()
+        {
+            var never = new TaskCompletionSource<IReadOnlyDictionary<string, ImportStamp>>().Task;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var late = await SystemStatusAPIController.WithinAsync(never, TimeSpan.FromMilliseconds(100), CancellationToken.None);
+            watch.Stop();
+            Assert.AreEqual(0, late.Count);
+            Assert.IsTrue(watch.Elapsed < TimeSpan.FromSeconds(10), "The figures do not wait on the stamps beyond the wait.");
+
+            var failed = Task.FromException<IReadOnlyDictionary<string, ImportStamp>>(new InvalidOperationException("synthetic: storage unreachable"));
+            Assert.AreEqual(0, (await SystemStatusAPIController.WithinAsync(failed, TimeSpan.FromSeconds(3), CancellationToken.None)).Count);
+
+            var read = Task.FromResult<IReadOnlyDictionary<string, ImportStamp>>(new Dictionary<string, ImportStamp>
+            {
+                [ImportScheduleKeys.GraphTeams] = new ImportStamp(StampStates.Recorded, new DateTime(2026, 11, 30)),
+            });
+            Assert.AreEqual(1, (await SystemStatusAPIController.WithinAsync(read, TimeSpan.FromSeconds(3), CancellationToken.None)).Count);
+        }
+
+        /// <summary>
+        /// The API reports facts and the page writes the sentences: each figure's kind is a stable key and its dates are UTC,
+        /// and whatever does not apply - or could not be read in time - is left out rather than sent as a wrong value.
+        /// </summary>
+        [TestMethod]
+        public async Task Figures_SendTheirFactsAsKeysAndUtcDates_AndLeaveOutWhatDoesNotApply()
+        {
+            Func<IReadOnlyList<SystemStatusAPIController.DataCountDefinition>, CancellationToken, Task<List<NamedCountModel>>> count = (figures, ct) =>
+                Task.FromResult(new List<NamedCountModel>
+                {
+                    new NamedCountModel("users", "Users", 200_000, "synthetic")
+                    {
+                        Kind = DataFigureKinds.Inventory,
+                        LastRefreshUtc = new DateTime(2026, 11, 30, 6, 15, 0, DateTimeKind.Utc),
+                    },
+                    new NamedCountModel("auditEvents", "Audit events", 12_345_678, "synthetic")
+                    {
+                        Kind = DataFigureKinds.RetainedActivity,
+                        EarliestUtc = new DateTime(2025, 1, 31, 23, 30, 0, DateTimeKind.Utc),
+                        NewestUtc = new DateTime(2026, 11, 30, 8, 0, 0, DateTimeKind.Utc),
+                    },
+                });
+
+            using (var cache = new MemoryCache("SystemStatusOverviewTests.Facts"))
+            {
+                var shared = new SharedComputation<List<NamedCountModel>>(cache, "test::", TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30));
+                using (var host = new PortalTestHost(
+                    new[] { typeof(SystemStatusAPIController) },
+                    PortalTestHost.SignedIn(),
+                    PortalAccessPolicy.Enforcing,
+                    _ => new SystemStatusAPIController(count, shared)))
+                {
+                    var response = await host.Client.GetAsync("api/SystemStatus");
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                    var json = await response.Content.ReadAsStringAsync();
+
+                    StringAssert.Contains(json, "\"kind\":\"inventory\"");
+                    StringAssert.Contains(json, "\"kind\":\"retainedActivity\"");
+                    StringAssert.Contains(json, "\"lastRefreshUtc\":\"2026-11-30T06:15:00Z\"");
+                    StringAssert.Contains(json, "\"earliestUtc\":\"2025-01-31T23:30:00Z\"");
+                    StringAssert.Contains(json, "\"newestUtc\":\"2026-11-30T08:00:00Z\"");
+
+                    var figures = (JArray)JObject.Parse(json)["dataCounts"];
+                    var users = (JObject)figures[0];
+                    Assert.IsNull(users["earliestUtc"], "An inventory has no earliest record.");
+                    Assert.IsNull(users["windowDays"], "Only a window says how many days it covers.");
+                    Assert.IsNull(figures[1]["lastRefreshUtc"], "No single import keeps audit events current.");
+                }
             }
         }
     }

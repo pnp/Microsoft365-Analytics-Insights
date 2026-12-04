@@ -458,9 +458,7 @@ namespace Web.AnalyticsWeb.Controllers
                 RunCategoryAsync("copilot-key-phrases", "Most common prompt phrases",
                     "Key phrases extracted from Copilot prompts by Azure AI Language, sized by how often they appear.",
                     "Mentions", phrases, from, chartType: "wordcloud", emptyWarning: NoDataWarning, countsPeople: true),
-                RunTimeSeriesAsync("copilot-sentiment", "Prompt sentiment over time",
-                    "Average positive-sentiment confidence of Copilot prompts each week, from 0.0 (negative) through 0.5 (neutral) to 1.0 (positive). Weeks with no scored prompts are left as gaps, not zero.",
-                    "Sentiment", "Average sentiment", sentiment, from, weekSpine, missingValue: null),
+                CopilotSentimentChartAsync(sentiment, from, weekSpine),
                 RunCategoryAsync("copilot-languages", "Prompt languages",
                     "Languages detected in Copilot prompts across the window.",
                     "Prompts", languages, from, emptyWarning: NoDataWarning, countsPeople: true),
@@ -485,18 +483,45 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>
-        /// Weekly mean prompt sentiment. Rows with no score are excluded rather than counted as zero -
-        /// the score is a positive-sentiment CONFIDENCE (0.0-1.0, matching the sent-email import), so 0
-        /// means "confidently negative", not "not scored". Averaging NULLs in as zero would drag every
-        /// week towards negative in proportion to how much of the data was never enriched.
+        /// Weekly mean prompt sentiment, with how many of the week's prompts were scored. Rows with no score are left out of
+        /// the mean rather than counted as zero - the score is Azure AI Language's confidence (0.0-1.0) that the wording is
+        /// POSITIVE, so 0 means "not positively worded" (a plain instruction scores near 0 too), not "not scored". Averaging
+        /// NULLs in as zero would drag every week down in proportion to how much of the data was never enriched.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// <c>Scored</c> and <c>Prompts</c> come from the same pass as the mean - one read of the window, not a second query.
+        /// Only user prompts are ever scored (the enricher skips Copilot's responses), so the denominator is user prompts:
+        /// counting responses would halve the coverage of a tenant that scores every prompt.
+        /// </para>
+        /// <para>
+        /// MEASURED on LocalDB 2019 against 10,000,000 synthetic interactions over 400 days (200,000 users, half of them
+        /// prompts, 60% of the prompts scored; 2.4 GB), medians of seven to nine runs after a discarded one. "Before" is the
+        /// query this replaced, which read only the scored prompts:
+        ///
+        ///   Window     logical reads        CPU, in memory       elapsed, in memory   elapsed, from disk
+        ///   1 month    244,761 / 244,763      531 /   672 ms       544 /   897 ms     10.8 / 10.7 s
+        ///   3 months   244,761 / 244,763      704 /   859 ms       780 /   854 ms     11.5 / 13.1 s
+        ///   6 months   244,761 / 244,763    1,250 / 1,516 ms     1,841 / 1,642 ms      9.9 / 10.1 s
+        ///
+        /// Both are the same clustered scan with a residual date filter: no index covers the score, and at these windows a
+        /// key lookup per row would cost more than the scan. So the reads are the same, apart from the two pages of the
+        /// type table that the hash join adds. The cost is CPU, 20-50% more, from the join and from sorting every prompt
+        /// into its week rather than only the scored ones. That is small beside the scan once the table is not all in
+        /// memory. The machine was shared, so elapsed times varied widely from run to run; reads and CPU are the steadier
+        /// measures.
+        /// </para>
+        /// </remarks>
         internal static string BuildCopilotSentimentQuery()
         {
             var wb = WeekBucket("i.created_utc");
             return
-                $"SELECT {wb} AS WeekStart, AVG(i.sentiment_score) AS Value\r\n" +
+                $"SELECT {wb} AS WeekStart, AVG(i.sentiment_score) AS Value,\r\n" +
+                "  COUNT_BIG(i.sentiment_score) AS Scored, COUNT_BIG(*) AS Prompts\r\n" +
                 "FROM dbo.copilot_interactions AS i\r\n" +
-                "WHERE i.created_utc >= @from AND i.sentiment_score IS NOT NULL" + InteractionUserScope + "\r\n" +
+                "INNER JOIN dbo.copilot_interaction_types AS t ON t.id = i.interaction_type_id\r\n" +
+                "WHERE i.created_utc >= @from AND t.[name] = N'" + Common.Entities.CopilotSpend.CopilotSpendSql.PromptInteractionType + "'"
+                    + InteractionUserScope + "\r\n" +
                 $"GROUP BY {wb} ORDER BY WeekStart\r\n" +
                 "OPTION (RECOMPILE);";
         }
@@ -903,6 +928,69 @@ namespace Web.AnalyticsWeb.Controllers
             }
 
             return chart;
+        }
+
+        /// <summary>
+        /// The weekly prompt-sentiment line, plus how many of the period's prompts were scored at all. The mean alone
+        /// cannot say whether it stands for every prompt or a sliver of them - sentiment can be switched off, and short,
+        /// old, deferred or unsupported-language prompts are never scored - so the chart carries the
+        /// <see cref="ReportChart.Coverage"/> the SPA states beside it. Both come from the one query.
+        /// </summary>
+        private static async Task<ReportChart> CopilotSentimentChartAsync(string body, DateTime from, List<DateTime> weekSpine)
+        {
+            const string key = "copilot-sentiment";
+            var chart = new ReportChart
+            {
+                Key = key,
+                Title = "Prompt sentiment over time",
+                Description = "Weekly average of Azure AI Language's confidence (0 to 1) that each scored Copilot prompt is worded "
+                    + "positively. It is not satisfaction or prompt quality: neutral instructions score near 0, so low averages are "
+                    + "normal. Weeks with no scored prompts are left as gaps, not zero.",
+                Type = "timeseries",
+                ValueLabel = "Sentiment",
+                Sql = DisplaySql(body, from),
+            };
+
+            try
+            {
+                List<SentimentWeekRow> rows;
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    db.Database.CommandTimeout = QueryTimeoutSecs;
+                    rows = await db.Database
+                        .SqlQuery<SentimentWeekRow>(Scoped(body), ScopedParameters(new SqlParameter("@from", from)))
+                        .ToListAsync();
+                }
+
+                // A week whose prompts were all left unscored has no mean: a gap, never a zero (see BuildCopilotSentimentQuery).
+                var means = rows
+                    .Where(r => r.Value.HasValue)
+                    .Select(r => new WeekValueRow { WeekStart = r.WeekStart, Value = r.Value.Value })
+                    .ToList();
+                chart.Series = new List<ReportSeries>
+                {
+                    new ReportSeries { Name = "Average sentiment", Points = FillWeeks(weekSpine, means, missingValue: null) },
+                };
+                chart.Coverage = SentimentCoverage(rows);
+            }
+            catch (Exception ex)
+            {
+                MarkQueryFailed(chart, ex);
+            }
+
+            return chart;
+        }
+
+        /// <summary>How many of the period's prompts have a sentiment score, out of all of them.</summary>
+        internal static ReportChartCoverage SentimentCoverage(IEnumerable<SentimentWeekRow> rows)
+        {
+            var coverage = new ReportChartCoverage();
+            foreach (var row in rows)
+            {
+                coverage.Scored += row.Scored;
+                coverage.Total += row.Prompts;
+            }
+            return coverage;
         }
 
         /// <summary>Runs one weekly query per series and combines them into a single multi-line chart.</summary>
@@ -1635,6 +1723,18 @@ namespace Web.AnalyticsWeb.Controllers
         {
             public DateTime WeekStart { get; set; }
             public double Value { get; set; }
+        }
+
+        /// <summary>
+        /// One week of <see cref="BuildCopilotSentimentQuery"/>: the mean score (null when none of the week's prompts was
+        /// scored), and how many prompts were scored out of how many there were.
+        /// </summary>
+        internal sealed class SentimentWeekRow
+        {
+            public DateTime WeekStart { get; set; }
+            public double? Value { get; set; }
+            public long Scored { get; set; }
+            public long Prompts { get; set; }
         }
 
         /// <summary>

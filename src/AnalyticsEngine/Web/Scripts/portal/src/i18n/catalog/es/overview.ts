@@ -42,6 +42,23 @@ const overview: Record<keyof typeof en, string> = {
   'overview.dataCount.copilotStudioCreditDays.hint': 'Créditos de agente facturados, por agente y día',
   'overview.dataCount.azureCostDays.name': 'Días de coste de Azure',
   'overview.dataCount.azureCostDays.hint': 'Gasto diario de Azure desde Cost Management',
+
+  // Qué cuenta cada cifra y la antigüedad de sus datos. El servidor solo envía hechos (un 'kind' estable,
+  // la duración de una ventana y fechas UTC); estas entradas redactan las frases.
+  'overview.figureKind.inventory': 'Inventario actual',
+  'overview.figureKind.retainedActivity': 'Toda la actividad conservada',
+  'overview.figureKind.window.one': 'Solo el último día',
+  'overview.figureKind.window.other': 'Solo los últimos {count} días',
+  'overview.figureDates.earliest': 'Primer registro conservado: {date}',
+  'overview.figureDates.newest': 'Registro más reciente: {date}',
+  'overview.figureDates.lastRefresh': 'Actualizado por última vez {ago}',
+  'overview.figureHelp.summary': 'Cada cifra indica qué cuenta (lo que existe ahora o toda la actividad que se conserva) y, cuando se sabe, hasta cuándo se remontan los datos y cuándo se actualizaron por última vez.',
+  'overview.figureHelp.toggle': 'Cómo interpretar estas cifras',
+  'overview.figureHelp.inventory': 'Inventario actual: cuántas personas, sitios, equipos o aplicaciones conoce ahora la base de datos. Es un registro, no una medida de actividad: no se limita a un periodo, y una entrada permanece en él después de su última actividad.',
+  'overview.figureHelp.retainedActivity': 'Toda la actividad conservada: todos los registros que se siguen guardando, desde el más antiguo conservado hasta el más reciente. No es todo lo que ha ocurrido: no se recopiló nada anterior a la activación de cada importación, y una limpieza de datos puede haber eliminado registros más antiguos.',
+  'overview.figureHelp.window': 'Solo los últimos N días: la actividad de ese número de días hasta hoy. Puede que se conserven registros más antiguos, pero no se cuentan.',
+  'overview.figureHelp.dates': 'El primer registro conservado y el registro más reciente son fechas de los propios datos. El registro más reciente indica cuándo se produjo la última actividad, no cuándo se ejecutó una importación por última vez: una semana tranquila puede dejarlo con días de antigüedad mientras las importaciones funcionan con normalidad.',
+  'overview.figureHelp.refresh': '«Actualizado por última vez» indica cuándo terminó correctamente por última vez la importación que mantiene la cifra al día. Solo se muestra para las importaciones que lo registran.',
   // Overview page
   'overview.page.loadError': 'No se pudo cargar el resumen de datos.',
   'overview.page.unknownError': 'error desconocido',

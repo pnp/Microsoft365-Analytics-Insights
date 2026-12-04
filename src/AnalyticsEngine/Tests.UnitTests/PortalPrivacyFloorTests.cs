@@ -444,7 +444,8 @@ namespace Tests.UnitTests
                 "Which report areas are switched on."),
             ["ReportsAPIController.Copilot"] = Floored(
                     "Prompt key phrases and languages used by fewer than 5 people are left out of a copy; the other charts are "
-                    + "weekly totals over the reader's whole scope and interactions per Microsoft app.")
+                    + "weekly totals over the reader's whole scope and interactions per Microsoft app. The prompt-sentiment chart's "
+                    + "coverage is a count of prompts over the same scope (how many were scored, out of how many), not of people.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
                 .ProvenBy(
@@ -491,7 +492,9 @@ namespace Tests.UnitTests
                     + "(complementary withholding, #844 S4)."),
 
             ["SystemStatusAPIController.Get"] = NoGroupedFigures(
-                    "Record counts of the main tables, the build label and the enabled imports; the administration fields are left out.")
+                    "Record counts of the main tables, what kind of figure each is, the earliest and newest record dates of the "
+                    + "activity tables and when an import last refreshed a figure - facts about the whole dataset, not about "
+                    + "any group of people - the build label and the enabled imports; the administration fields are left out.")
                 .ProvenBy(Test<PortalPermissionTests>(nameof(PortalPermissionTests.SystemStatus_ForAnInsightsReader_CarriesNoAdminFieldAtAll))),
 
             ["TeamsExplorerAPIController.Availability"] = NoGroupedFigures(

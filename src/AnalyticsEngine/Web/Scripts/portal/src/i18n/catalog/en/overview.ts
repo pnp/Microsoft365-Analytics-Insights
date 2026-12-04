@@ -45,6 +45,25 @@ export const overview = {
   'overview.dataCount.copilotStudioCreditDays.hint': 'Billed agent credits, per agent per day',
   'overview.dataCount.azureCostDays.name': 'Azure cost days',
   'overview.dataCount.azureCostDays.hint': 'Daily Azure spend from Cost Management',
+
+  // What each figure counts, and how old the data behind it is. api/SystemStatus sends facts only - a
+  // stable 'kind' (DataFigureKinds in SystemStatusApiModel.cs), a window length and UTC dates - and
+  // these entries write the sentences (DataKpiTiles.figureKindText). serverAuthoredText.test.ts reads
+  // the C# kinds, so a kind added there without a sentence here fails the build.
+  'overview.figureKind.inventory': 'Current inventory',
+  'overview.figureKind.retainedActivity': 'All retained activity',
+  'overview.figureKind.window.one': 'Last day only',
+  'overview.figureKind.window.other': 'Last {count} days only',
+  'overview.figureDates.earliest': 'Earliest retained: {date}',
+  'overview.figureDates.newest': 'Newest record: {date}',
+  'overview.figureDates.lastRefresh': 'Last refreshed {ago}',
+  'overview.figureHelp.summary': 'Each figure says what it counts - what exists now, or all the activity still held - and, where it is known, how far back the data goes and when it was last refreshed.',
+  'overview.figureHelp.toggle': 'How to read these figures',
+  'overview.figureHelp.inventory': 'Current inventory: how many people, sites, teams or apps the database knows about now. It is a register, not a measure of activity, so it is not limited to a period, and an entry stays in it after its last activity.',
+  'overview.figureHelp.retainedActivity': 'All retained activity: every record still held, from the earliest retained one to the newest. That is not everything that ever happened - nothing from before an import was switched on was collected, and a data clean-up may have deleted older records.',
+  'overview.figureHelp.window': 'Last N days only: activity in that many days up to today. Older records may still be held, but they are not counted.',
+  'overview.figureHelp.dates': 'Earliest retained and Newest record are dates in the data itself. The newest record is when the latest activity happened, not when an import last ran - a quiet week can leave it days old while the imports run normally.',
+  'overview.figureHelp.refresh': 'Last refreshed is when the import that keeps a figure up to date last finished successfully. It is shown only for the imports that record it.',
   // Overview page
   'overview.page.loadError': 'Failed to load the data overview.',
   'overview.page.unknownError': 'unknown error',
