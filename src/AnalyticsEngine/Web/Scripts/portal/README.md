@@ -374,7 +374,7 @@ case and never present one as another:
 | `captureOff` | Content capture is switched off for this deployment. |
 | `roleMissing` | The reader doesn't hold `Portal.ConversationContent`. |
 | `sourceExcludesCopilotStudio` | The agent is a Copilot Studio agent, and Graph's interaction history (`getAllEnterpriseInteractions`) excludes those. The opt-in Dataverse transcript source is follow-up #954. |
-| `cannotAttributeFromSource` | The source's records can't be tied to this agent's key without guessing. `copilot_interactions` has no agent column; its only route to an agent is `session_ref` = `copilot_chats.thread_id`, which is not yet proven to be one agent per thread. |
+| `cannotAttributeFromSource` | The source's records can't be tied to this agent's key without guessing. `copilot_interactions` has no agent column; its only route to an agent is its session's `session_ref` (`copilot_interaction_sessions`), which the importer documents as the audit feed's `copilot_chats.thread_id`, and a thread is not yet proven to involve only one agent. |
 | `noActivity` | Content is available for this agent, but it had no counted turns in the window. Only this state means "no activity". |
 
 ## Permissions
