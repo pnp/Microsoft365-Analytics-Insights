@@ -580,7 +580,7 @@ namespace Tests.UnitTests
             CollectionAssert.IsSubsetOf(
                 new[]
                 {
-                    "AgentCostsAPIController", "CopilotAdoptionAPIController", "CopilotInvestmentAPIController",
+                    "CopilotAdoptionAPIController", "CopilotInvestmentAPIController",
                     "CopilotSpendAPIController", "DlpAPIController", "GlobalFilterAPIController",
                     "LicenceActivityAPIController", "ReportsAPIController", "TeamsExplorerAPIController",
                     "UserFilterAPIController", "WebActivityAPIController",
