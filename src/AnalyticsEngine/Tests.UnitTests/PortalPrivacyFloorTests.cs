@@ -3,6 +3,7 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models;
 using Common.Entities.ActivityAnalysis;
+using Common.Entities.AgentProfile;
 using Common.Entities.CopilotAdoption;
 using Common.Entities.CopilotInvestment;
 using Common.Entities.CopilotSpend;
@@ -153,6 +154,40 @@ namespace Tests.UnitTests
             ["AgentCostsAPIController.Filters"] = NoGroupedFigures(
                 "The agents, environments, harnesses and features that occur in the window, for the pickers: names, no figures. "
                 + "Without See PII, only values with a slice the floor shows, so no agent only one to four people used is offered."),
+
+            ["AgentProfileAPIController.Summary"] = Floored(
+                    "One agent's counted turns, people, active dates, daily trend and departments, never naming a person. When 1-4 "
+                    + "people used the agent in the period every figure is withheld (null, withheld: true), never 0. Otherwise a date "
+                    + "of 1-4 people is withheld, and with it the shown date of fewest people, because one person can be behind "
+                    + "several dates (SmallPopulations.WithholdOverlappingComplement); a department of 1-4 people is left out with "
+                    + "the smallest department still listed, as is the smallest when the list goes on past its top rows "
+                    + "(WebActivitySmallGroups.WithoutSmallRows), so the totals less the rows shown never give back a small one.")
+                .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AReaderWithoutSeePii_GetsEveryFigureWithheld_WhenOneToFourPeopleUsedTheAgent_NeverZero)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateOfOneToFourPeople_IsWithheldWithTheSmallestDateOfFiveOrMore_AndStaysInTheTrend)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.DatesOfOnlyFewPeople_AreAllWithheld_ButNotTheirTotal_WhenTheTotalIsOfFiveOrMore)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentOfOneToFourPeople_IsLeftOut_WithTheSmallestDepartmentListed)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListThatGoesOnPastTheTop_LeavesOutItsSmallestListedDepartmentToo)),
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheSummaryAction_HoldsAReaderWithoutSeePiiToTheFloor_WithoutEditingTheBuildAReaderWithSeePiiIsGiven)))
+                .Refusing("from, to",
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))
+                .WithKnownGap(CreditWindows),
+            ["AgentProfileAPIController.Costs"] = Floored(
+                    "The agent's billed Copilot Studio credits, in total, by date and by environment, add up only the ledger lines "
+                    + "carrying exactly its key that the floor shows (CopilotStudioLedgerFloor, as on the Agent costs page). Lines that "
+                    + "matched but are all withheld give withheld: true and no figure, never 0, and someLinesWithheld says others were "
+                    + "left out, never how many. A line is shown or withheld by its calendar month, never by the period asked for, so "
+                    + "two periods differ only by lines shown. Billing names no person, and no figure divides a cost between people.")
+                .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.Credits))
+                .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
+                .ProvenBy(
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.BilledCredits_AddUpOnlyTheLinesTheLedgerFloorShows_AndSaySomeWereLeftOut)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.BilledCredits_AreWithheld_NeverZero_WhenTheFloorShowsNoneOfTheAgentsLines)),
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheCosts_AreTheLedgerLinesCarryingExactlyTheKey_HeldToTheLedgerFloor_AndNeverPerPerson)))
+                .WithKnownGap("#944 (owner's decision): a ledger line with no people count is billing per agent and is shown to every "
+                    + "reader, as on the Agent costs page. So an agent whose usage the summary withholds, because one to four people "
+                    + "used it, can still show what Microsoft billed for it in a month with no line of 1-4 people."),
 
             ["CallRecordWebhookController.Post"] = NoGroupedFigures(
                 "Microsoft Graph's call-record change notifications: echoes the validation token or accepts a notification."),

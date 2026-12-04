@@ -75,6 +75,9 @@ namespace Tests.UnitTests
             ["AgentCostsAPIController.Detail"] = Any,
             ["AgentCostsAPIController.Azure"] = Any,
             ["AgentCostsAPIController.Filters"] = Any,
+            ["AgentProfileAPIController.Summary"] = Any,               // trims: small groups withheld without See PII; never names a person
+            ["AgentProfileAPIController.People"] = Pii,
+            ["AgentProfileAPIController.Costs"] = Any,                 // trims: the Copilot Studio ledger floor without See PII; never per person
             ["AgentCostConnectionAPIController.Status"] = Admin,
             ["AgentCostConnectionAPIController.Begin"] = Admin,
             ["AgentCostConnectionAPIController.Disconnect"] = Admin,
@@ -797,6 +800,9 @@ namespace Tests.UnitTests
             (HttpMethod.Get, "api/LicenceActivity/overview?departmentId=1", "seePii"),
             (HttpMethod.Get, "api/LicenceActivity/overview?countryId=0", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/people", "seePii"),
+            (HttpMethod.Get, "api/AgentProfile/people?agentKey=CopilotStudio.Declarative.00000000-0000-0000-0000-000000000000", "seePii"),
+            (HttpMethod.Get, "api/AgentProfile/summary?agentKey=CopilotStudio.Declarative.00000000-0000-0000-0000-000000000000&from=2026-09-01&to=2026-09-30", "seePii"),
+            (HttpMethod.Get, "api/AgentProfile/summary?agentKey=CopilotStudio.Declarative.00000000-0000-0000-0000-000000000000&to=2026-09-30", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&userFilter=%5B%7B%22d%22%3A%22userName%22%2C%22v%22%3A%5B%22person1%40contoso.com%22%5D%7D%5D", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&licences=1", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&ranges=teams.calls%3A5%3A", "seePii"),
