@@ -98,9 +98,9 @@ function summary(overrides: Partial<CopilotInvestmentSummary> = {}): CopilotInve
         periodStatus: 'unverified', otherUnitUsers: 20, unknownAmountUsers: 0, limitExhaustedUsers: 4, nearLimitUsers: 6, notEntitledUsers: 10,
       },
       modelledWindowCost: 6713,
-      modelledMonthlyCost: 7300,
+      modelledMonthlyCost: 7200,
       monthlySeatCost: 7200,
-      monthlyStudioCost: 100,
+      monthlyStudioCost: null,
     },
     evidence: {
       holders: 240, analysedHolders: 240, activeHolders: 200, activeShare: 0.8333, idleHolders: 40, idleTooNewToJudge: 2, totalActiveDays: 1800,
@@ -124,8 +124,8 @@ function summary(overrides: Partial<CopilotInvestmentSummary> = {}): CopilotInve
       missing: [],
       scenarios: [
         { scenario: 'conservative', minutesPerActiveDay: 8, realisation: 0.3, assistedHours: 240, realisedHours: 72, value: 3600, monthlyValue: 3900, roiMultiple: 0.54, net: -3113, holdersAtOrAboveBreakEven: 40 },
-        { scenario: 'base', minutesPerActiveDay: 15, realisation: 0.5, assistedHours: 450, realisedHours: 225, value: 11250, monthlyValue: 12200, roiMultiple: 1.68, net: 4537, holdersAtOrAboveBreakEven: 120 },
-        { scenario: 'upside', minutesPerActiveDay: 25, realisation: 0.7, assistedHours: 750, realisedHours: 525, value: 26250, monthlyValue: 28500, roiMultiple: 3.91, net: 19537, holdersAtOrAboveBreakEven: 170 },
+        { scenario: 'base', minutesPerActiveDay: 15, realisation: 0.5, assistedHours: 450, realisedHours: 225, value: 11250, monthlyValue: 12200, roiMultiple: 1.69, net: 4537, holdersAtOrAboveBreakEven: 120 },
+        { scenario: 'upside', minutesPerActiveDay: 25, realisation: 0.7, assistedHours: 750, realisedHours: 525, value: 26250, monthlyValue: 28500, roiMultiple: 3.96, net: 19537, holdersAtOrAboveBreakEven: 170 },
       ],
       valuePerActiveHolderMonthly: 61,
     },
@@ -140,7 +140,7 @@ function summary(overrides: Partial<CopilotInvestmentSummary> = {}): CopilotInve
       roiBaseAfterReclaim: 1.95,
     },
     path: {
-      available: true, monthlyCost: 7300, monthlyValueBase: 12200, monthlyGap: -4900, valuePerActiveDay: 6.25,
+      available: true, monthlyCost: 7200, monthlyValueBase: 12200, monthlyGap: -5000, valuePerActiveDay: 6.25,
       extraActiveDaysPerMonth: null, extraDaysPerActiveHolder: null, activeHolders: 200, minutesNeeded: 8.9, minutesAssumed: 15,
       reclaimable: 38, reclaimMonthly: 1140, roiAfterReclaim: 1.95, evidencedWithoutSeat: 30, reassignable: 30, netNewSeats: 0, netNewMonthly: 0,
     },
@@ -184,7 +184,7 @@ function summary(overrides: Partial<CopilotInvestmentSummary> = {}): CopilotInve
       { code: 'reviewHighSpendThinEvidence', people: 4, monthlyAmount: 42, credits: 4200, roiBaseAfter: null, metric: null, signal: null, flag: 'highSpendThinEvidence', effect: 'balanceIfMonthly', assumesMonthlyBalances: true },
     ],
     findings: [
-      { code: 'valueRange', tone: 'warning', values: { low: 3900, base: 12200, high: 28500, roiLow: 0.54, roiBase: 1.68, roiHigh: 3.91, cost: 7300 } },
+      { code: 'valueRange', tone: 'warning', values: { low: 3900, base: 12200, high: 28500, roiLow: 0.54, roiBase: 1.69, roiHigh: 3.96, cost: 7200 } },
       { code: 'highSpendThinEvidence', tone: 'warning', values: { people: 4, credits: 4200 } },
       { code: 'trajectory', tone: 'good', values: { first: 150, last: 180, change: 0.2, weeks: 3, share: 0.75 } },
     ],
@@ -319,12 +319,13 @@ describe('CopilotInvestmentPage', () => {
     const scenarios = await screen.findByRole('table', { name: 'Three scenarios' });
     expect(within(scenarios).getAllByRole('img', { name: fromCost })).toHaveLength(6);
     const bands = screen.getByRole('table', { name: 'By adoption band' });
-    expect(within(bands).getAllByRole('img', { name: withheld })).toHaveLength(10);
+    expect(within(bands).getAllByRole('img', { name: withheld })).toHaveLength(8);
     expect(within(bands).getByText('4,100')).toBeInTheDocument();
     expect(screen.queryByText(/Not available/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Credits & sources' }));
-    expect(await screen.findAllByText(withheld)).toHaveLength(2);
+    // One: the metered Copilot Studio figure is gone, because those credits are no longer attributed to people.
+    expect(await screen.findAllByText(withheld)).toHaveLength(1);
   });
 
   it('says what is withheld in Spanish too', async () => {
@@ -339,7 +340,7 @@ describe('CopilotInvestmentPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Valor y umbral de rentabilidad' }));
     const bands = await screen.findByRole('table', { name: 'Por nivel de adopción' });
-    expect(within(bands).getAllByRole('img', { name: 'No se muestra: podría identificar a menos de 5 personas' })).toHaveLength(10);
+    expect(within(bands).getAllByRole('img', { name: 'No se muestra: podría identificar a menos de 5 personas' })).toHaveLength(8);
   });
 
   it('shows a quadrant withheld from a reader without See PII by its count alone, never a zero', async () => {
@@ -440,13 +441,14 @@ describe('CopilotInvestmentPage', () => {
     renderWithProvider(<CopilotInvestmentPage />, { access: { administration: false, seePii: false } });
 
     expect(
-      await screen.findByText(/the licences return 1\.68\u00d7 in the base case \(0\.54\u00d7 to 3\.91\u00d7\): \u20ac4,900 a month more than their modelled cost/),
+      await screen.findByText(/the licences return 1\.69\u00d7 in the base case \(0\.54\u00d7 to 3\.96\u00d7\): \u20ac5,000 a month more than their modelled cost/),
     ).toBeInTheDocument();
     expect(screen.getByText('Modelled cost a month')).toBeInTheDocument();
-    expect(screen.getByText('\u20ac7,200 in licences + \u20ac100 in Copilot Studio credits')).toBeInTheDocument();
+    // The licences alone: Copilot Studio credits can no longer be attributed to anyone, so they are in no one's cost.
+    expect(screen.getByText(/^240 analysed licences at \u20ac30(\.00)? a month$/)).toBeInTheDocument();
     expect(screen.getByText('Modelled value (base)')).toBeInTheDocument();
-    expect(screen.getByText('+\u20ac4,900 a month')).toBeInTheDocument();
-    expect(screen.getByText('1.68\u00d7')).toBeInTheDocument();
+    expect(screen.getByText('+\u20ac5,000 a month')).toBeInTheDocument();
+    expect(screen.getByText('1.69\u00d7')).toBeInTheDocument();
     expect(screen.getByText('Break-even')).toBeInTheDocument();
     expect(screen.getAllByText('Modelled').length).toBeGreaterThanOrEqual(6);
     // Balances are reported beside the return, never inside it.
@@ -694,7 +696,7 @@ describe('CopilotInvestmentPage', () => {
 
     expect(await screen.findByText('Coste modelado al mes')).toBeInTheDocument();
     expect(screen.getByText('Rentabilidad modelada (central)')).toBeInTheDocument();
-    expect(screen.getByText('1,68\u00d7')).toBeInTheDocument();
+    expect(screen.getByText('1,69\u00d7')).toBeInTheDocument();
     // The workbook is written in the language the page is read in.
     expect(screen.getByText('Informe de Excel').closest('a')?.getAttribute('href')).toContain('language=es');
     fireEvent.click(screen.getByRole('tab', { name: 'Organización' }));

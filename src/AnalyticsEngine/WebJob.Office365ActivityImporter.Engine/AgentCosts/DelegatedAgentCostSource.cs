@@ -18,10 +18,23 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         public const string TokenUnavailableDiagnostic = "agentCosts.import.tokenUnavailable";
 
         /// <summary>
-        /// The delegated token was accepted but Microsoft refused the licensing route (HTTP 403). Reconnecting alone
-        /// does not fix it, so it is reported separately from <see cref="ReconnectDiagnostic"/> (#914).
+        /// The delegated token was accepted, but the usage reports API refused it (HTTP 403): Microsoft requires the account
+        /// to be a Global, Power Platform or Dynamics 365 administrator. Reconnecting the same account does not fix it, so
+        /// it is reported separately from <see cref="ReconnectDiagnostic"/>.
         /// </summary>
-        public const string RouteRefusedDiagnostic = "agentCosts.import.routeRefused";
+        public const string AdminRoleRequiredDiagnostic = "agentCosts.import.adminRoleRequired";
+
+        /// <summary>
+        /// Written by versions before the usage reports API, when Microsoft refused the deprecated per-user routes (#914).
+        /// Never written now; kept so the portal can still explain an import-log row an earlier version left behind.
+        /// </summary>
+        public const string LegacyRouteRefusedDiagnostic = "agentCosts.import.routeRefused";
+
+        /// <summary>Microsoft's service protection refused a report request (HTTP 429); no report was started.</summary>
+        public const string ReportsBusyDiagnostic = "agentCosts.import.reportsBusy";
+
+        /// <summary>The usage reports API answered 404: licensing reports aren't available for the tenant.</summary>
+        public const string ReportsUnavailableDiagnostic = "agentCosts.import.reportsUnavailable";
 
         /// <summary>
         /// Stored in the import log instead of an error when there is no delegated connection. Kept equal to
@@ -50,8 +63,8 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                // The importer reads per-user pages concurrently. One caller renews the token while the rest
-                // wait for it: concurrent redemptions of a rotating refresh token could invalidate each other.
+                // One caller renews the token while any others wait for it: concurrent redemptions of a rotating refresh
+                // token could invalidate each other.
                 string token;
                 await _tokenGate.WaitAsync(cancellationToken);
                 try
@@ -75,16 +88,24 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         }
     }
 
-    /// <summary>Consumption uses the selected connection; capacity keeps its independently working app identity.</summary>
+    /// <summary>
+    /// Consumption uses the selected billing connection; capacity keeps its independently working application identity.
+    /// Records what Microsoft's answers mean for the connection.
+    /// </summary>
+    /// <remarks>
+    /// A token Microsoft no longer accepts (HTTP 401, or a refresh that fails) means the connection must be renewed, so it
+    /// is marked as needing a reconnect. A 403 from the usage reports API means the account lacks a Global, Power Platform
+    /// or Dynamics 365 administrator role: the sign-in is valid, so that is recorded as its own state rather than sending the
+    /// administrator round a reconnect loop, and the next accepted request clears it - together with any "route refused"
+    /// marker an earlier version recorded when Microsoft refused the per-user routes.
+    /// </remarks>
     public sealed class DelegatedAgentCostSource : ICopilotStudioCreditSource
     {
         private readonly ICopilotStudioCreditSource _consumption;
         private readonly ICopilotStudioCreditSource _capacity;
         private readonly AgentCostConnectionStore _store;
         private readonly string _version;
-        private readonly SemaphoreSlim _routeStateGate = new SemaphoreSlim(1, 1);
-        private bool _routeAnswered;
-        private bool _routeRefused;
+        private bool _answered;
 
         public DelegatedAgentCostSource(ICopilotStudioCreditSource consumption, ICopilotStudioCreditSource capacity,
             AgentCostConnectionStore store, string version)
@@ -100,61 +121,46 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         public Task<CopilotStudioCapacitySnapshot> GetCapacityAsync() => _capacity.GetCapacityAsync();
         public Task<IReadOnlyDictionary<string, string>> GetEnvironmentNamesAsync() => _consumption.GetEnvironmentNamesAsync();
 
-        // Every consumption route is delegated. A token Microsoft no longer accepts (HTTP 401, or a refresh that
-        // fails) means the connection must be renewed. A refused route (HTTP 403) does not: the sign-in is valid,
-        // so it is recorded as its own state rather than sending the administrator round a reconnect loop (#914).
-        public Task<CopilotStudioUserCreditPage> GetUserConsumptionPageAsync(DateTime fromDate, DateTime toDate, string continuationToken) =>
-            WithReconnectAsync(() => _consumption.GetUserConsumptionPageAsync(fromDate, toDate, continuationToken));
+        public Task<CopilotStudioReportSubmission> SubmitUsageReportAsync(DateTime startDate, DateTime endDate) =>
+            WithConnectionStateAsync(() => _consumption.SubmitUsageReportAsync(startDate, endDate));
 
-        public Task<CopilotStudioCreditPage> GetUserResourceConsumptionPageAsync(string userId, DateTime day, string continuationToken) =>
-            WithReconnectAsync(() => _consumption.GetUserResourceConsumptionPageAsync(userId, day, continuationToken));
+        public Task<CopilotStudioReportOperationStatus> GetUsageReportOperationAsync(string operationUrl) =>
+            WithConnectionStateAsync(() => _consumption.GetUsageReportOperationAsync(operationUrl));
 
-        private async Task<T> WithReconnectAsync<T>(Func<Task<T>> read)
+        public Task<int> ReadUsageReportAsync(string downloadUrl, Action<CopilotStudioReportRow> onRow) =>
+            WithConnectionStateAsync(() => _consumption.ReadUsageReportAsync(downloadUrl, onRow));
+
+        private async Task<T> WithConnectionStateAsync<T>(Func<Task<T>> read)
         {
             T result;
             try { result = await read(); }
-            catch (AgentCostRouteRefusedException ex)
+            catch (AgentCostAdminRoleRequiredException ex)
             {
-                await RecordRouteStateAsync(refused: true);
-                throw new AgentCostRouteRefusedException(AgentCostDelegatedHttpClient.RouteRefusedDiagnostic, ex);
+                await FailOpenAsync(() => _store.RequireAdminRoleAsync(_version));
+                throw new AgentCostAdminRoleRequiredException(AgentCostDelegatedHttpClient.AdminRoleRequiredDiagnostic, ex);
             }
             catch (AgentCostAuthorisationException)
             {
                 await _store.RequireReconnectAsync(_version);
                 throw new AgentCostAuthorisationException(AgentCostDelegatedHttpClient.ReconnectDiagnostic);
             }
-            await RecordRouteStateAsync(refused: false);
+
+            if (!_answered)
+            {
+                _answered = true;
+                await FailOpenAsync(() => _store.ClearAdminRoleRequiredAsync(_version));
+            }
             return result;
         }
 
         /// <summary>
-        /// A refusal is recorded every time; a successful read clears an earlier run's refusal once, and only while this
-        /// run has not been refused itself. Per-user reads run concurrently, so both go through one gate: a success that
-        /// finishes after a concurrent refusal must not erase it.
+        /// The role state only guides the administrator, so a Storage outage must neither fail a read that worked nor hide
+        /// the refusal behind a Storage error. The next run records it again.
         /// </summary>
-        private async Task RecordRouteStateAsync(bool refused)
+        private static async Task FailOpenAsync(Func<Task> write)
         {
-            if (!refused && (_routeAnswered || _routeRefused)) return;
-            await _routeStateGate.WaitAsync();
-            try
-            {
-                if (refused)
-                {
-                    _routeRefused = true;
-                    await _store.RefuseRouteAsync(_version);
-                }
-                else if (!_routeAnswered && !_routeRefused)
-                {
-                    _routeAnswered = true;
-                    await _store.ClearRouteRefusedAsync(_version);
-                }
-            }
-            catch (Exception)
-            {
-                // Fail open: the state only guides the administrator, so a Storage outage must neither fail a read
-                // that worked nor hide the refusal behind a Storage error. The next run records it again.
-            }
-            finally { _routeStateGate.Release(); }
+            try { await write(); }
+            catch (Exception) { }
         }
     }
 }

@@ -90,57 +90,69 @@ namespace Tests.UnitTests
             ["AgentCostsAPIController.Availability"] = NoGroupedFigures(
                 "Whether the agent-cost imports are switched on, when they last ran, their last errors and which dimensions hold data."),
             ["AgentCostsAPIController.Summary"] = Floored(
-                    "Billed and non-billed credits, counts and the busiest slice's people add up only the slices Microsoft reports "
-                    + "5 or more people on; a slice of fewer, or with no count, is in no figure, so no total less another gives one "
-                    + "back. Narrowing (agentId, environmentId, harness, feature, search) to slices that are all small gets every "
-                    + "figure withheld (null, withheld: true), never 0.")
+                    "Billed and non-billed credits, counts and the busiest slice's people add up only the slices the floor shows "
+                    + "(CopilotStudioLedgerFloor): those Microsoft reports 5 or more people on, and those with no count - billing per "
+                    + "agent with no person in it, like Azure costs - unless their calendar month has a slice of 1-4 people, so that "
+                    + "the month's tenant total less the figures shown cannot give that slice back. A withheld slice is in no figure, "
+                    + "so no total less another gives one back. Narrowing (agentId, environmentId, harness, feature, search) to "
+                    + "slices that are all withheld gets every figure withheld (null, withheld: true), never 0.")
                 .By(typeof(AgentCostsAPIController), nameof(AgentCostsAPIController.ForReader))
                 .By(typeof(Common.Entities.AgentCosts.SqlAgentCostReportStore), nameof(Common.Entities.AgentCosts.SqlAgentCostReportStore.Floored))
                 .ProvenBy(
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_IsGivenOnlySlicesOfFiveOrMorePeople_WithSmallAgentsAndEnvironmentsCombinedIntoOneRowWithoutFigures)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_NarrowingOrSearchingToAGroupOfFewerThanFivePeople_GetsItsFiguresWithheld_NeverZero)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ForAReaderWithoutSeePii_NoTotalLessTheFiguresShown_GivesBackAWithheldSlice)),
-                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore)))
-                .WithKnownGap("#844: the capacity tiles are the tenant's consumed credits, so in a period that matches theirs, they less the "
-                    + "figures shown give the withheld slices together with any consumption Microsoft attributes to nobody: one to four "
-                    + "people's credits in a tenant whose only small slices are theirs (few consumers)."),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ALineWithNoPeopleCount_IsShownToAReaderWithoutSeePii_LikeAzureCosts_InAMonthWithNoLineOfFewerThanFivePeople)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.InAMonthWithALineOfFewerThanFivePeople_ItsLinesWithNoPeopleCountAreWithheldToo_SoTheMonthsTotalCannotGiveItBack)))
+                .WithKnownGap("#844: the capacity tiles are the tenant's month-to-date consumed credits, so they less the figures shown "
+                    + "give the month's withheld slices together with any consumption Microsoft attributes to nobody. A month with a "
+                    + "slice of 1-4 people withholds every slice without a count with it, so showing those slices gives back nothing "
+                    + "this did not before; in a month whose other slices all have 5 or more people, it is still one to four people's "
+                    + "credits (few consumers). Only imports before Microsoft's usage reports wrote a people count."),
             ["AgentCostsAPIController.Trend"] = Floored(
-                    "Daily credits from slices of 5 or more people only; a day whose slices are all small is left out, never drawn "
-                    + "as 0, and narrowing is floored as the summary is.")
+                    "Daily credits from the slices the floor shows only (as the summary); a day whose slices are all withheld is left "
+                    + "out, never drawn as 0, and narrowing is floored as the summary is.")
                 .By(typeof(AgentCostsAPIController), nameof(AgentCostsAPIController.ForReader))
                 .By(typeof(Common.Entities.AgentCosts.SqlAgentCostReportStore), nameof(Common.Entities.AgentCosts.SqlAgentCostReportStore.Floored))
                 .ProvenBy(
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_IsGivenOnlySlicesOfFiveOrMorePeople_WithSmallAgentsAndEnvironmentsCombinedIntoOneRowWithoutFigures)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_NarrowingOrSearchingToAGroupOfFewerThanFivePeople_GetsItsFiguresWithheld_NeverZero)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ForAReaderWithoutSeePii_NoTotalLessTheFiguresShown_GivesBackAWithheldSlice)),
-                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore))),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ALineWithNoPeopleCount_IsShownToAReaderWithoutSeePii_LikeAzureCosts_InAMonthWithNoLineOfFewerThanFivePeople)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.InAMonthWithALineOfFewerThanFivePeople_ItsLinesWithNoPeopleCountAreWithheldToo_SoTheMonthsTotalCannotGiveItBack))),
             ["AgentCostsAPIController.Breakdown"] = Floored(
-                    "Rows per agent, environment, harness or feature from slices of 5 or more people only; the groups with no such "
-                    + "slice - a personal agent, a developer's own environment - are one last row with their number and no key, "
-                    + "name or figures, and are in no other figure.")
+                    "Rows per agent, environment, harness or feature from the slices the floor shows only (as the summary); the "
+                    + "groups with no such slice - an agent only one to four people used before the usage reports - are one last row "
+                    + "with their number and no key, name or figures, and are in no other figure.")
                 .By(typeof(AgentCostsAPIController), nameof(AgentCostsAPIController.ForReader))
                 .By(typeof(Common.Entities.AgentCosts.SqlAgentCostReportStore), nameof(Common.Entities.AgentCosts.SqlAgentCostReportStore.Floored))
                 .ProvenBy(
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_IsGivenOnlySlicesOfFiveOrMorePeople_WithSmallAgentsAndEnvironmentsCombinedIntoOneRowWithoutFigures)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_NarrowingOrSearchingToAGroupOfFewerThanFivePeople_GetsItsFiguresWithheld_NeverZero)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ForAReaderWithoutSeePii_NoTotalLessTheFiguresShown_GivesBackAWithheldSlice)),
-                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore))),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ALineWithNoPeopleCount_IsShownToAReaderWithoutSeePii_LikeAzureCosts_InAMonthWithNoLineOfFewerThanFivePeople)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.InAMonthWithALineOfFewerThanFivePeople_ItsLinesWithNoPeopleCountAreWithheldToo_SoTheMonthsTotalCannotGiveItBack))),
             ["AgentCostsAPIController.Detail"] = Floored(
-                    "Only the billed slices of 5 or more people are listed, counted and exported (the page's CSV is built from "
-                    + "these rows); smallSlicesWithheld says others were left out, never how many.")
+                    "Only the billed slices the floor shows (as the summary) are listed, counted and exported (the page's CSV is "
+                    + "built from these rows); smallSlicesWithheld says others were left out, never how many.")
                 .By(typeof(AgentCostsAPIController), nameof(AgentCostsAPIController.ForReader))
                 .By(typeof(Common.Entities.AgentCosts.SqlAgentCostReportStore), nameof(Common.Entities.AgentCosts.SqlAgentCostReportStore.Floored))
                 .ProvenBy(
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_IsGivenOnlySlicesOfFiveOrMorePeople_WithSmallAgentsAndEnvironmentsCombinedIntoOneRowWithoutFigures)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithoutSeePii_NarrowingOrSearchingToAGroupOfFewerThanFivePeople_GetsItsFiguresWithheld_NeverZero)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ForAReaderWithoutSeePii_NoTotalLessTheFiguresShown_GivesBackAWithheldSlice)),
-                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore))),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.AReaderWithSeePii_IsGivenEverySlice_AsBefore)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ALineWithNoPeopleCount_IsShownToAReaderWithoutSeePii_LikeAzureCosts_InAMonthWithNoLineOfFewerThanFivePeople)),
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.InAMonthWithALineOfFewerThanFivePeople_ItsLinesWithNoPeopleCountAreWithheldToo_SoTheMonthsTotalCannotGiveItBack))),
             ["AgentCostsAPIController.Azure"] = NoGroupedFigures(
                 "Azure Cost Management spend by meter, service, category, resource, resource group, subscription or tag: "
                 + "resource-scoped billing with no user identity on any row."),
             ["AgentCostsAPIController.Filters"] = NoGroupedFigures(
                 "The agents, environments, harnesses and features that occur in the window, for the pickers: names, no figures. "
-                + "Without See PII, only values with a slice of 5 or more people, so no personal agent's name is offered."),
+                + "Without See PII, only values with a slice the floor shows, so no agent only one to four people used is offered."),
 
             ["CallRecordWebhookController.Post"] = NoGroupedFigures(
                 "Microsoft Graph's call-record change notifications: echoes the validation token or accepts a notification."),
@@ -263,10 +275,14 @@ namespace Tests.UnitTests
             ["CopilotInvestmentAPIController.Summary"] = Floored(
                     "A copy without the people, with every group, contributor population, quadrant, concentration curve, balance "
                     + "and Studio charge of fewer than 5 people withheld, together with enough others that a total less the parts "
-                    + "shown cannot give one back.")
+                    + "shown cannot give one back. The tenant's Copilot Studio totals, of the window and of the period before it, "
+                    + "keep only the ledger lines the Agent costs floor shows.")
                 .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.WithoutIndividualData))
                 .By(typeof(CopilotInvestmentWithholding), nameof(CopilotInvestmentWithholding.Apply))
+                .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
                 .ProvenBy(
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.CopilotSpendAndInvestment_ReadTheLedgerUnderTheSameFloor_AsTheAgentCostsPage)),
+                    Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.TheStudioTotals_KeepTheLinesTheFloorShows_InTheWindowAndThePeriodBefore_ForAReaderWithoutSeePii)),
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.TheCombinedRowOfSmallGroups_ShowsNoFigures_WhenItIsMadeOfFewerPeopleThanTheMinimum)),
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.AGroupWithheldFromAReaderWithoutSeePii_CannotBeWorkedOutFromTheTotalLessTheGroupsShown)),
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.UnmatchedBalancesAndStudioCharges_OfOneToFourAccounts_AreWithheldFromAReaderWithoutSeePii)))
@@ -285,7 +301,9 @@ namespace Tests.UnitTests
                     "The summary's withheld copy without the people sheet; a withheld figure is written as its reason, never as a number.")
                 .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.WithoutIndividualData))
                 .By(typeof(CopilotInvestmentWorkbook), nameof(CopilotInvestmentWorkbook.Build))
+                .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
                 .ProvenBy(
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.CopilotSpendAndInvestment_ReadTheLedgerUnderTheSameFloor_AsTheAgentCostsPage)),
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.TheWorkbookWithoutSeePii_SaysWhyWhereThePageWithholds_AndCarriesNoWithheldFigure)),
                     Test<CopilotInvestmentWorkbookLanguageTests>(nameof(CopilotInvestmentWorkbookLanguageTests.ACombinedRowOfTooFewPeople_IsWrittenAsItsReasonAlone_InEitherLanguage)))
                 .Refusing("userFilter, dimension=manager",
@@ -295,9 +313,12 @@ namespace Tests.UnitTests
 
             ["CopilotSpendAPIController.Summary"] = Floored(
                     "A copy without the people, with groups, environments, ledger days, source totals, balances and distributions "
-                    + "of fewer than 5 people withheld or combined, together with enough others that a total cannot give one back.")
+                    + "of fewer than 5 people withheld or combined, together with enough others that a total cannot give one back. "
+                    + "Copilot Studio days, environments and agents add up only the ledger lines the Agent costs floor shows.")
                 .By(typeof(CopilotSpendSummary), nameof(CopilotSpendSummary.WithoutIndividualData))
+                .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
                 .ProvenBy(
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.CopilotSpendAndInvestment_ReadTheLedgerUnderTheSameFloor_AsTheAgentCostsPage)),
                     Test<CopilotSpendTests>(nameof(CopilotSpendTests.AReaderWithoutSeePii_GetsAggregatesOnly_OnACopy)),
                     Test<CopilotSpendTests>(nameof(CopilotSpendTests.AGroupWithheldFromAReaderWithoutSeePii_CannotBeWorkedOutFromTheTotalLessTheGroupsShown)),
                     Test<CopilotSpendTests>(nameof(CopilotSpendTests.SmallEnvironments_AreCombinedForAReaderWithoutSeePii_OnACopy)),
@@ -319,7 +340,9 @@ namespace Tests.UnitTests
                     + "written as its reason.")
                 .By(typeof(CopilotSpendSummary), nameof(CopilotSpendSummary.WithoutIndividualData))
                 .By(typeof(CopilotSpendWorkbook), nameof(CopilotSpendWorkbook.Build))
+                .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
                 .ProvenBy(
+                    Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.CopilotSpendAndInvestment_ReadTheLedgerUnderTheSameFloor_AsTheAgentCostsPage)),
                     Test<CopilotSpendTests>(nameof(CopilotSpendTests.TheWorkbook_IsWrittenInTheReadersLanguage_WithTheSameTypedCells_AndPeopleOnlyWithSeePii)),
                     Test<CopilotSpendTests>(nameof(CopilotSpendTests.TheDistributionSheet_GivesAReaderWithoutSeePiiTheAnonymisedFigures_AndLeavesAWithheldFigureEmptyWithItsReason)))
                 .Refusing("userFilter, dimension=manager",

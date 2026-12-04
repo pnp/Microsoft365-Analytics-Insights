@@ -88,8 +88,8 @@
        resolves dependencies BEFORE the Inputs/Outputs up-to-date check, so the guard still runs on an
        incremental build where node_modules is already current. -->
   <Target Name="NpmInstall" DependsOnTargets="CheckNodeVersion" Inputs="$(SpaRoot)package.json;$(SpaRoot)package-lock.json" Outputs="$(NpmInstallStampFile)">
-    <Message Importance="high" Text="Restoring portal dependencies using 'npm'. This may take several minutes..." />
-    <Exec Command="npm install" WorkingDirectory="$(SpaRoot)" />
+    <Message Importance="high" Text="Restoring locked portal dependencies using 'npm ci'. This may take several minutes..." />
+    <Exec Command="npm ci" WorkingDirectory="$(SpaRoot)" />
     <Touch Files="$(NpmInstallStampFile)" AlwaysCreate="true" />
   </Target>
 

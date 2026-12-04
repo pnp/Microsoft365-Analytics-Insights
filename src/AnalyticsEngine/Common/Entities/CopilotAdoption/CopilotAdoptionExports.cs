@@ -647,12 +647,6 @@ namespace Common.Entities.CopilotAdoption
                 new CsvColumn<CoworkReadinessRow>("Email score", r => r.EmailScore),
                 new CsvColumn<CoworkReadinessRow>("Document score", r => r.DocumentScore),
 
-                // These figures come from the Copilot Studio per-user credit import, not from Cowork
-                // billing. Empty means not attributable - NOT zero.
-                new CsvColumn<CoworkReadinessRow>(
-                    "Copilot Studio Credits in period (blank = not attributable)",
-                    r => r.TotalCopilotCredits),
-
                 new CsvColumn<CoworkReadinessRow>("Justification", r => r.Rationale),
                 new CsvColumn<CoworkReadinessRow>("Workload evidence unavailable reason", r => r.WorkloadUnavailableReason),
             };

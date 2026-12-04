@@ -121,10 +121,7 @@ namespace Common.Entities.CopilotInvestment
             sheet.AddRow(words.W("path.metered.people"), XlsxCell.Number(metered.People), people);
             sheet.AddRow(words.W("path.metered.active"), XlsxCell.Number(metered.ActiveUsers), people);
             sheet.AddRow(words.W("path.metered.days"), metered.ActiveDaysWithheld ? (object)meteredWithheld : XlsxCell.Number(metered.ActiveDays ?? 0), days);
-            sheet.AddRow(words.W("path.metered.studio"), Shown(metered.StudioCredits, metered.StudioWithheld, meteredWithheld), words.W("unit.credits"));
-            sheet.AddRow(words.W("studio.valued"), Shown(metered.StudioWindowValue, metered.StudioWithheld, meteredWithheld), currency);
             sheet.AddRow(words.W("path.metered.balances"), Shown(metered.Credits, metered.CreditsWithheld, meteredWithheld), words.W("unit.credits"));
-            sheet.AddRow(words.W("path.metered.aboveSeat"), metered.StudioAboveSeatPrice, people);
             sheet.AddRow(words.W("path.metered.evidenced"), metered.EvidencedCandidates, people);
             sheet.AddRow(words.W("path.metered.recommended"), XlsxCell.Number(metered.RecommendedCandidates), people);
             sheet.AddBlankRow();
@@ -143,10 +140,10 @@ namespace Common.Entities.CopilotInvestment
         private static void WriteCohorts(XlsxWriter workbook, CopilotInvestmentSummary summary, Words words)
         {
             var sheet = workbook.AddSheet(words.W("sheet.cohorts"));
-            sheet.SetColumnWidths(16, 12, 14, 14, 14, 16, 16, 16, 14, 14, 14);
+            sheet.SetColumnWidths(16, 12, 14, 14, 14, 16, 16, 16, 14, 14);
             sheet.AddHeaderRow(words.T("copilotInvestment.value.col.band"), words.W("value.col.holders"), words.W("cohort.col.shareOfSeats"),
                 words.W("col.activeDays"), words.T("copilotInvestment.value.col.shareOfDays"), words.T("copilotInvestment.value.col.medianDays"),
-                words.W("col.costPeriod"), words.W("col.valuePeriod"), words.W("col.roiBase"), words.W("col.credits"), words.W("col.studioPeriod"));
+                words.W("col.costPeriod"), words.W("col.valuePeriod"), words.W("col.roiBase"), words.W("col.credits"));
             // A band's figures withheld from a reader without See PII say why in their own cells; its holders are a count and stay.
             var withheld = WithheldText(summary, words);
             foreach (var c in summary.Cohorts)
@@ -154,7 +151,7 @@ namespace Common.Entities.CopilotInvestment
                     c.Withheld ? (object)withheld : XlsxCell.Number(c.ActiveDays ?? 0),
                     Shown(c.ShareOfActiveDays.HasValue ? (object)XlsxCell.Percent(c.ShareOfActiveDays.Value) : null, c.Withheld, withheld),
                     Shown(c.MedianActiveDays, c.Withheld, withheld), Shown(c.Cost, c.CostWithheld, withheld), Shown(c.ValueBase, c.Withheld, withheld),
-                    Shown(c.RoiBase, c.CostWithheld, withheld), Shown(c.Credits, c.CreditsWithheld, withheld), Shown(c.StudioCredits, c.StudioWithheld, withheld));
+                    Shown(c.RoiBase, c.CostWithheld, withheld), Shown(c.Credits, c.CreditsWithheld, withheld));
             sheet.FreezeTopRows(1);
         }
 
@@ -162,7 +159,7 @@ namespace Common.Entities.CopilotInvestment
         {
             var sheet = workbook.AddSheet(words.W("sheet.organisation"));
             var organisation = summary.Organisation;
-            sheet.SetColumnWidths(34, 12, 12, 12, 12, 16, 14, 16, 12, 14, 14, 14, 16);
+            sheet.SetColumnWidths(34, 12, 12, 12, 12, 16, 14, 16, 12, 14, 14, 16);
             sheet.AddRow(words.W("org.groupedBy"), FilterWording.DimensionLabel(organisation.Dimension, organisation.DimensionName, words.Language), null,
                 words.W("org.minGroup", ("count", words.Count(organisation.MinGroupSize))));
             if (organisation.Hidden)
@@ -172,7 +169,7 @@ namespace Common.Entities.CopilotInvestment
             }
             sheet.AddHeaderRow(words.W("col.group"), words.W("value.col.holders"), words.W("org.col.active"), words.W("org.col.idle"), words.W("org.col.activeShare"),
                 words.W("org.col.daysPerHolder"), words.W("col.costPeriod"), words.W("col.valuePeriod"), words.W("col.roiBase"), words.W("col.credits"),
-                words.W("org.col.consumers"), words.W("col.studioPeriod"), words.W("org.col.unlicensed"));
+                words.W("org.col.consumers"), words.W("org.col.unlicensed"));
             var first = sheet.CurrentRow;
             foreach (var g in organisation.Groups)
             {
@@ -185,10 +182,10 @@ namespace Common.Entities.CopilotInvestment
                 sheet.AddRow(g.Label ?? (g.EmptyKey == CopilotInvestmentCalculator.GroupKeys.NotSet ? words.W("org.notSet") : words.W("org.combined")),
                     XlsxCell.Number(g.Holders), XlsxCell.Number(g.ActiveHolders), XlsxCell.Number(g.IdleHolders),
                     g.ActiveShare.HasValue ? (object)XlsxCell.Percent(g.ActiveShare.Value) : null, g.ActiveDaysPerHolderMonthly,
-                    g.Cost, g.ValueBase, g.RoiBase, g.Credits, XlsxCell.Number(g.CreditConsumers), g.StudioCredits, XlsxCell.Number(g.UnlicensedActiveUsers));
+                    g.Cost, g.ValueBase, g.RoiBase, g.Credits, XlsxCell.Number(g.CreditConsumers), XlsxCell.Number(g.UnlicensedActiveUsers));
             }
             sheet.FreezeTopRows(first);
-            if (sheet.CurrentRow > first) sheet.AddAutoFilter(first, sheet.CurrentRow, 1, 13);
+            if (sheet.CurrentRow > first) sheet.AddAutoFilter(first, sheet.CurrentRow, 1, 12);
         }
 
         private static void WriteCredits(XlsxWriter workbook, CopilotInvestmentSummary summary, Words words)
@@ -238,11 +235,9 @@ namespace Common.Entities.CopilotInvestment
             var studio = summary.Investment.Studio;
             var studioWithheld = WithheldText(summary, words);
             sheet.AddHeaderRow(words.W("credits.studio"), words.W("col.value"));
-            sheet.AddRow(words.W("credits.studio.users"), XlsxCell.Number(studio.Users));
             sheet.AddRow(words.W("credits.studio.credits"), Shown(studio.Credits, studio.CreditsWithheld, studioWithheld));
             sheet.AddRow(words.W("credits.studio.prior"), studio.PriorCreditsWithheld ? studioWithheld
                 : studio.PriorCredits.HasValue ? (object)studio.PriorCredits.Value : words.W("studio.notCompared"));
-            sheet.AddRow(words.W("credits.studio.holders"), Shown(studio.HolderCredits, studio.HolderCreditsWithheld, studioWithheld));
             sheet.AddRow(words.W("studio.valued"), Shown(studio.WindowValue, studio.CreditsWithheld, studioWithheld));
             if (summary.Sources.Studio.FailureCode != null)
                 sheet.AddRow(words.W("credits.studio.failed"));

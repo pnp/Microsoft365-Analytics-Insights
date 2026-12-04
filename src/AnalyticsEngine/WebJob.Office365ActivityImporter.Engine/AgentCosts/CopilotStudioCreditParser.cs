@@ -6,67 +6,17 @@ using System.Globalization;
 namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 {
     /// <summary>
-    /// Turns a Power Platform licensing API response into consumption rows.
+    /// Turns the Power Platform licensing API's capacity response, and the environment-management list, into figures.
     ///
-    /// Pure and static so the awkward part of this import - a response shape that is only partly documented -
-    /// can be tested against captured JSON without HTTP, a tenant or a database.
+    /// Pure and static so the awkward part - a response shape that is only partly documented - can be tested
+    /// against captured JSON without HTTP, a tenant or a database. Consumption comes from the usage reports API and
+    /// is read by <see cref="CopilotStudioCreditReportParser"/>.
     /// </summary>
     /// <remarks>
-    /// <para><b>Two envelopes are accepted deliberately.</b> Microsoft's REST reference documents a flat
-    /// <c>value[]</c> of resource snapshots, but a live tenant returns those same rows nested under
-    /// <c>value[].resources[]</c> (here, the rows of <c>/users/{userId}/resources</c>). Only the nested shape
-    /// has been observed, so supporting exactly one of them would be a bet. Both are handled, and
-    /// an envelope that is neither yields no rows rather than an exception - the importer records "read 0
-    /// rows", which is visible in the import log, instead of failing the whole cycle.</para>
-    ///
-    /// <para>Field names are matched case-insensitively. The documented and observed casings already differ
-    /// (<c>continuationtoken</c> vs <c>continuationToken</c>), and this is not a schema we control.</para>
+    /// Field names are matched case-insensitively: this is not a schema we control.
     /// </remarks>
     public static class CopilotStudioCreditParser
     {
-        /// <summary>
-        /// Parses a consumption response. Never throws for a merely unexpected shape; a caller that passes
-        /// malformed JSON will still see the <see cref="Newtonsoft.Json"/> exception from its own parse.
-        /// </summary>
-        public static CopilotStudioCreditPage ParseConsumptionPage(JObject response)
-        {
-            var rows = new List<CopilotStudioCreditRow>();
-            if (response == null)
-            {
-                return new CopilotStudioCreditPage(rows, null);
-            }
-
-            var value = GetProperty(response, "value") as JArray;
-            if (value != null)
-            {
-                foreach (var entry in value)
-                {
-                    var entryObject = entry as JObject;
-                    if (entryObject == null) continue;
-
-                    // Nested envelope: value[] holds groups, each with a resources[] array of the real rows.
-                    var nested = GetProperty(entryObject, "resources") as JArray;
-                    if (nested != null)
-                    {
-                        foreach (var nestedEntry in nested)
-                        {
-                            var row = ParseRow(nestedEntry as JObject);
-                            if (row != null) rows.Add(row);
-                        }
-                        continue;
-                    }
-
-                    // Flat envelope: value[] holds the rows directly.
-                    var flat = ParseRow(entryObject);
-                    if (flat != null) rows.Add(flat);
-                }
-            }
-
-            var continuation = GetString(response, "continuationtoken") ?? GetString(response, "continuationToken");
-
-            return new CopilotStudioCreditPage(rows, continuation);
-        }
-
         /// <summary>
         /// Parses the tenant entitlement response. Returns null when the payload carries no entitlement, so
         /// the caller can tell "no capacity information" from "capacity of zero".
@@ -145,127 +95,6 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
             }
 
             return map;
-        }
-
-        /// <summary>
-        /// Parses a <b>per-user</b> consumption response.
-        /// </summary>
-        /// <remarks>
-        /// The envelope is <c>value[].users[]</c>, not <c>value[].resources[]</c>, so this cannot reuse the
-        /// per-agent parser. A flat <c>value[]</c> of user snapshots is accepted too, on the same reasoning
-        /// as the per-agent read: the documented and observed shapes differ and neither is safe to assume.
-        /// </remarks>
-        public static CopilotStudioUserCreditPage ParseUserConsumptionPage(JObject response)
-        {
-            var rows = new List<CopilotStudioUserCreditRow>();
-            if (response == null)
-            {
-                return new CopilotStudioUserCreditPage(rows, null);
-            }
-
-            var value = GetProperty(response, "value") as JArray;
-            if (value != null)
-            {
-                foreach (var entry in value)
-                {
-                    var entryObject = entry as JObject;
-                    if (entryObject == null) continue;
-
-                    var nested = GetProperty(entryObject, "users") as JArray;
-                    if (nested != null)
-                    {
-                        foreach (var nestedEntry in nested)
-                        {
-                            var row = ParseUserRow(nestedEntry as JObject);
-                            if (row != null) rows.Add(row);
-                        }
-                        continue;
-                    }
-
-                    var flat = ParseUserRow(entryObject);
-                    if (flat != null) rows.Add(flat);
-                }
-            }
-
-            var continuation = GetString(response, "continuationtoken") ?? GetString(response, "continuationToken");
-
-            return new CopilotStudioUserCreditPage(rows, continuation);
-        }
-
-        private static CopilotStudioUserCreditRow ParseUserRow(JObject row)
-        {
-            if (row == null) return null;
-
-            var userId = GetString(row, "userId");
-
-            // A row with no user is not a user row. Storing it under a null identifier would create a
-            // phantom "unknown user" bucket that silently accumulates other people's spend.
-            if (string.IsNullOrWhiteSpace(userId)) return null;
-
-            return new CopilotStudioUserCreditRow
-            {
-                UserId = userId,
-                EnvironmentId = GetString(row, "environmentId"),
-                Consumed = GetDecimal(row, "consumed") ?? 0m,
-                Unit = GetString(row, "unit"),
-                AsOfDate = GetDateTime(row, "asOfDate"),
-                NonBillableQuantity = GetDecimal(GetProperty(row, "metadata") as JObject, "NonBillableQuantity"),
-                ResourceCount = GetDecimal(GetProperty(row, "metadata") as JObject, "Resources"),
-            };
-        }
-
-        private static CopilotStudioCreditRow ParseRow(JObject row)
-        {
-            if (row == null) return null;
-
-            var metadata = GetProperty(row, "metadata") as JObject;
-
-            return new CopilotStudioCreditRow
-            {
-                EnvironmentId = GetString(row, "environmentId"),
-                ResourceId = GetString(row, "resourceId"),
-                Consumed = GetDecimal(row, "consumed") ?? 0m,
-
-                // asOfDate is documented on neither envelope but is what a live tenant returns as the usage
-                // day. The importer falls back to the requested date when it is absent.
-                AsOfDate = GetDateTime(row, "asOfDate") ?? (metadata != null ? GetDateTime(metadata, "AsOfDate") : null),
-
-                // Each of these accepts more than one name because the REST reference and the observed
-                // payload disagree, and matching is case-insensitive only - "Feature" and "FeatureName" are
-                // DIFFERENT names, so reading just one of them silently yields null for ever.
-                //
-                // The reference documents metadata as "Feature, ProductName and nonBillableConsumed"; the
-                // names below on the left are the ones observed in practice. Neither source is safe to treat
-                // as authoritative: the same reference also documents a flat envelope that live tenants do
-                // not return. Accepting both costs nothing and removes a whole class of always-null column.
-                ResourceName = FirstString(metadata, "ResourceName", "ProductName"),
-                NonBillableQuantity = FirstDecimal(metadata, "NonBillableQuantity", "nonBillableConsumed"),
-                FeatureName = FirstString(metadata, "FeatureName", "Feature"),
-            };
-        }
-
-        /// <summary>First non-empty value among several accepted names for the same field.</summary>
-        private static string FirstString(JObject o, params string[] names)
-        {
-            if (o == null) return null;
-            foreach (var n in names)
-            {
-                var v = GetString(o, n);
-                if (v != null) return v;
-            }
-            return null;
-        }
-
-        /// <summary>First present value among several accepted names for the same numeric field.</summary>
-        private static decimal? FirstDecimal(JObject o, params string[] names)
-        {
-            if (o == null) return null;
-            foreach (var n in names)
-            {
-                var v = GetDecimal(o, n);
-                if (v.HasValue) return v;
-            }
-            return null;
         }
 
         /// <summary>Case-insensitive property read, because the response casing is not ours to rely on.</summary>

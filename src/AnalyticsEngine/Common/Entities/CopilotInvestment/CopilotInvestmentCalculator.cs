@@ -219,8 +219,9 @@ namespace Common.Entities.CopilotInvestment
                     CreditsValue = credit?.Credits.HasValue == true && CreditPrice.HasValue ? Money(credit.Credits.Value * CreditPrice.Value) : (double?)null,
                     CreditObservationDate = credit?.ObservationDate,
                     CreditObjectId = credit?.ObjectId,
-                    StudioCredits = Math.Round(person.Studio?.Credits ?? 0, 6),
-                    StudioCost = Money(StudioCost(person)),
+                    // Copilot Studio credits name no person any more: null, never a zero that reads as a measurement.
+                    StudioCredits = null,
+                    StudioCost = null,
                     SeatCost = Money(SeatCost(person)),
                     Cost = Money(person.Licensed ? Cost(person) : null),
                 };
@@ -505,31 +506,32 @@ namespace Common.Entities.CopilotInvestment
                     ? Money(holders.Sum(h => context.SeatCost(h) ?? 0) / context.Months / activeHolders) : null;
             }
 
+            // Copilot Studio credits come from the per-agent ledger, which Microsoft's usage reports fill with no person in
+            // them: the tenant's total for an unfiltered view, never a person's, a seat holder's or a group's share. A view
+            // narrowed to some people has no Studio figures, and says why (NotAttributableToPeople).
             var studio = input.Studio ?? new StudioFacts();
-            var studioPeople = people.Where(p => p.Studio != null).ToList();
+            var tenantStudio = !input.Filtered && studio.HasData && studio.FailureCode == null;
             spend.Studio = new CopilotInvestmentStudioSpend
             {
-                Users = studioPeople.Count(p => p.Studio.Credits > 0),
-                Credits = Math.Round(studioPeople.Sum(p => p.Studio.Credits), 6),
-                HolderCredits = Math.Round(studioPeople.Where(p => p.Licensed).Sum(p => p.Studio.Credits), 6),
-                Contributors = new[]
-                {
-                    studioPeople.Count(p => Context.Matched(p) && p.Studio.Credits != 0),
-                    studioPeople.Count(p => p.Licensed && !Context.Matched(p) && p.Studio.Credits != 0),
-                    studioPeople.Count(p => !p.Licensed && p.Studio.Credits != 0),
-                },
-                PriorContributors = studioPeople.Count(p => p.Studio.PriorCredits != 0),
+                Users = null,
+                NotAttributableToPeople = input.Filtered,
+                Credits = tenantStudio ? Math.Round(studio.TenantCredits ?? 0, 6) : (double?)null,
+                ShownCredits = tenantStudio ? Math.Round(studio.TenantShownCredits ?? 0, 6) : (double?)null,
+                WithheldLines = tenantStudio ? studio.TenantWithheldLines : 0,
+                HolderCredits = null,
+                Contributors = new[] { 0, 0, 0 },
+                PriorContributors = 0,
             };
             // A ledger that does not reach back over the whole previous period has no like-for-like comparison to offer.
-            if (studio.PriorComplete)
+            if (tenantStudio && studio.PriorComplete)
             {
-                spend.Studio.PriorCredits = Math.Round(studioPeople.Sum(p => p.Studio.PriorCredits), 6);
-                spend.Studio.PriorUsers = studioPeople.Count(p => p.Studio.PriorCredits > 0);
+                spend.Studio.PriorCredits = Math.Round(studio.TenantPriorCredits ?? 0, 6);
+                spend.Studio.PriorShownCredits = Math.Round(studio.TenantPriorShownCredits ?? 0, 6);
+                spend.Studio.PriorWithheldLines = studio.TenantPriorWithheldLines;
             }
-            if (context.StudioPrice.HasValue)
+            if (context.StudioPrice.HasValue && spend.Studio.Credits.HasValue)
             {
-                spend.Studio.WindowValue = Money(spend.Studio.Credits * context.StudioPrice.Value);
-                spend.Studio.HolderWindowValue = Money(spend.Studio.HolderCredits * context.StudioPrice.Value);
+                spend.Studio.WindowValue = Money(spend.Studio.Credits.Value * context.StudioPrice.Value);
             }
 
             var observedCredits = ObservedCredits(input);
@@ -563,12 +565,12 @@ namespace Common.Entities.CopilotInvestment
 
             if (spend.Seats.AnalysedWindowCost.HasValue)
             {
-                // The matched holders' own Studio credits - the same people as the seats beside them.
-                var matchedStudio = context.StudioPrice.HasValue ? holders.Sum(h => context.StudioCost(h) ?? 0) : 0;
-                spend.ModelledWindowCost = Money(spend.Seats.AnalysedWindowCost.Value + matchedStudio);
+                // The modelled cost is the analysed holders' seats. Their Copilot Studio credits used to be added, but those can
+                // no longer be attributed to anyone, so the Studio part of the cost is unknown (null), not zero.
+                spend.ModelledWindowCost = Money(spend.Seats.AnalysedWindowCost.Value);
                 spend.ModelledMonthlyCost = Money(spend.ModelledWindowCost.Value / context.Months);
                 spend.MonthlySeatCost = Money(spend.Seats.AnalysedWindowCost.Value / context.Months);
-                spend.MonthlyStudioCost = context.StudioPrice.HasValue ? Money(matchedStudio / context.Months) : null;
+                spend.MonthlyStudioCost = null;
             }
             return spend;
         }

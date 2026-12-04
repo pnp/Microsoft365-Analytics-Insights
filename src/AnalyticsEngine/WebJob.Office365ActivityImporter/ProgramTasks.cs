@@ -47,11 +47,10 @@ namespace WebJob.Office365ActivityImporter
         private readonly IImportLastRunStore _graphLastRunStore;
         private readonly ISentEmailMailboxSkipList _sentEmailMailboxSkipList;
 
-        // Process-lifetime agent-cost state. ProgramTasks is rebuilt every cycle, so these must be static to outlive
-        // it: the per-agent read's resume checkpoint where no Storage account is configured, and the Entra object ids
-        // the directory has said do not exist (so they are neither asked about nor offered for re-linking every pass).
+        // Process-lifetime agent-cost state. ProgramTasks is rebuilt every cycle, so this must be static to outlive it: the
+        // pending Copilot Credit usage report where no Storage account is configured, and a mirror of it where one is, so a
+        // failed Storage write can never turn every cycle into a new report request.
         private static readonly InMemoryKeyValueStore InMemoryAgentCostStateStore = new InMemoryKeyValueStore();
-        private static readonly AgentCostDirectoryMissCache AgentCostDirectoryMisses = new AgentCostDirectoryMissCache();
 
         // Process-lifetime for the same reason: the Copilot cost collector's back-off, and which outcome was last logged. Held
         // on the per-cycle instance, the back-off was lost at every cycle boundary (#847, R8-13).
@@ -284,7 +283,7 @@ namespace WebJob.Office365ActivityImporter
                 AgentCostConnectionStore connectionStore = null;
                 AgentCostConnectionHead connectionHead = null;
 
-                // The ImportSchedule partition, like the cadence stamps: the resume checkpoint is scheduling state.
+                // The ImportSchedule partition, like the cadence stamps: the pending usage report is scheduling state.
                 var agentCostState = StateStore.TryOpen(_settings, StatePartitions.ImportSchedule, _logger) ?? InMemoryAgentCostStateStore;
 
                 var phase = new AgentCostImportPhase(
@@ -318,19 +317,9 @@ namespace WebJob.Office365ActivityImporter
                             store,
                             _settings.CopilotStudioCreditsTrailingWindowDays,
                             clock: null,
-                            // Links per-user credits to dbo.users on the Entra object id the user import
-                            // already stores in azure_ad_id, falling back to a directory lookup for anyone
-                            // not imported yet. The Graph client is the same one the user import uses, so
-                            // this needs no additional permission.
-                            userResolver: new AgentCostUserResolver(
-                                new SqlAgentCostUserLinkStore(DefaultAnalyticsDbContextFactory.Instance, _logger),
-                                _manualGraphCallClient == null ? null : new GraphEntraUserLookup(_manualGraphCallClient, _logger),
-                                _logger,
-                                misses: AgentCostDirectoryMisses),
-                            // Per-user credits for anyone outside UserGroupsFilter are not stored.
-                            userScopeProvider: _userScopeProvider,
-                            // Lets a retry skip the days an unfinished read already stored. Per connection generation.
-                            checkpoint: new CopilotStudioCreditCheckpointStore(agentCostState, connectionHead?.Version, _logger));
+                            // The usage report being generated, per connection generation, so a later cycle resumes it.
+                            operations: new CopilotStudioCreditReportOperationStore(agentCostState, connectionHead?.Version, _logger,
+                                mirror: InMemoryAgentCostStateStore));
                     },
                     creditConnectionVersion: async () =>
                     {

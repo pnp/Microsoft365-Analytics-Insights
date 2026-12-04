@@ -1,3 +1,4 @@
+using Common.Entities.AgentCosts;
 using Common.Entities.Copilot;
 using Common.Entities.CopilotAdoption;
 using Common.Entities.PromptCategories;
@@ -14,72 +15,79 @@ using System.Threading.Tasks;
 namespace Common.Entities.CopilotSpend
 {
     /// <summary>
-    /// The Copilot Spend report's own SQL: billed Copilot Studio usage by day and by environment, narrowed to the reader's
-    /// scope in the statement itself, and, for an unfiltered view only, the tenant's per-agent ledger. Everything else the
-    /// report shows comes from the facts the investment report already reads and caches tenant-wide (latest balances,
-    /// per-person Studio totals), narrowed in memory.
+    /// The Copilot Spend report's own SQL: billed Copilot Studio usage by day, by environment and by agent from the per-agent
+    /// ledger the Copilot Studio import keeps, tenant-wide and only for an unfiltered view. Everything else the report shows
+    /// comes from the facts the investment report already reads and caches tenant-wide (latest balances), narrowed in memory.
     /// </summary>
+    /// <remarks>
+    /// <para><b>No people.</b> Microsoft's Copilot Credit usage reports, which fill <c>copilot_studio_credit_daily</c>, have no
+    /// person, and the per-person routes the old per-user ledger came from are deprecated. So Copilot Studio credits cannot be
+    /// attributed to people: these statements are never read for a filtered view, which is told so instead.</para>
+    /// <para><b>The privacy floor of the Agent costs page.</b> Each statement also returns what a reader without See PII may
+    /// be given, under <see cref="CopilotStudioLedgerFloor"/>: <c>ShownCredits</c> sums only the ledger lines (one agent,
+    /// environment, billing feature and day) it shows - a known number of people of at least <c>@minPeople</c>, or no number
+    /// of people (billing per agent, like Azure costs, as every line of the usage reports is) in a month with no line of
+    /// fewer - and <c>WithheldLines</c> counts the rest.</para>
+    /// <para><b>Cost at 200,000 users.</b> The ledger grows with agents x billing features x days, never with people: a tenant
+    /// of 200,000 users with 500 active agents and 5 features holds about 2,500 rows a day, 225,000 over 90 days. Each
+    /// statement is one range seek on the (usage_date, dimension_hash) index for the window followed by a hash aggregate of
+    /// at most those rows, so its cost is independent of the user count; the result is cached per window.</para>
+    /// </remarks>
     public static class CopilotSpendSql
     {
         /// <summary>
-        /// Billed credits and people per day: a daily ledger, so these add up over the period. People the user import never
-        /// matched share a NULL user id: an unfiltered view counts their credits (the tenant's whole bill) but not as people,
-        /// and a filtered view, which cannot show they belong to it, leaves them out.
-        /// <para>Measured on LocalDB over a synthetic 200,000-user ledger (1.2M rows, 180 days): a clustered index scan of
-        /// 57.6K logical reads whatever the window, 0.16 s for 28 days and 0.59 s for 90; 0.10 s and 0.17 s narrowed to
-        /// 20,000 people. The ledger has no index covering this query, so it reads the table; no index is added for it
-        /// here, as none has been measured.</para>
+        /// Billed credits per day from the per-agent ledger, tenant-wide: a daily ledger, so these add up over the period. No
+        /// people count: the ledger has none to give. See the class remarks for the floor columns and the cost.
         /// </summary>
         public const string StudioDaysSql =
-            "SELECT r.usage_date AS UsageDate, CAST(SUM(r.billed_credits) AS float) AS Credits, COUNT(DISTINCT r.user_id) AS People\r\n" +
-            "FROM dbo.copilot_studio_credit_user_daily AS r\r\n" +
-            "WHERE r.usage_date >= @from AND r.usage_date < @toExclusive\r\n" +
-            "  /*scope: AND r.user_id IN {scopeUsers}*/\r\n" +
-            "GROUP BY r.usage_date\r\n" +
-            "ORDER BY r.usage_date;";
+            ReportScopeSql.TenantWideMarker + "WITH " + CopilotStudioLedgerFloor.LinesCte +
+            "SELECT l.usage_date AS UsageDate, CAST(SUM(l.billed_credits) AS float) AS Credits,\r\n" +
+            "       CAST(SUM(CASE WHEN l.shown = 1 THEN l.billed_credits ELSE 0 END) AS float) AS ShownCredits,\r\n" +
+            "       SUM(1 - l.shown) AS WithheldLines\r\n" +
+            "FROM ledger AS l\r\n" +
+            "GROUP BY l.usage_date\r\n" +
+            "ORDER BY l.usage_date;";
 
         /// <summary>
-        /// Billed credits per Power Platform environment, from the same per-person ledger and scope as the days, so the two
-        /// add up to the same total. The ledger is kept by day, person and environment; it has no agent.
-        /// <para>Two distinct counts (people and days) make SQL Server spool the rows: on the same synthetic 200,000-user
-        /// ledger 626K logical reads (mostly the worktable) and 0.58 s for 28 days, 1.94M and 1.96 s for 90; 97K / 0.14 s and
-        /// 221K / 0.30 s narrowed to 20,000 people. GROUPING SETS, a per-person pre-aggregation and a single distinct count
-        /// were measured too and none was faster (1.9M reads and 4.5 s, 115K reads and 6.2 s, 58K reads and 3.4 s for 90
-        /// days), so this form stays. The result is cached per window and scope.</para>
+        /// Billed credits per Power Platform environment from the same per-agent ledger as the days, so the two add up to the
+        /// same total. Its two distinct day counts spool only the window's ledger rows, which do not grow with people: see the
+        /// class remarks for the cost.
         /// </summary>
         public const string StudioEnvironmentsSql =
-            "SELECT r.environment_id AS EnvironmentId, MAX(r.environment_name) AS EnvironmentName,\r\n" +
-            "       CAST(SUM(r.billed_credits) AS float) AS Credits, COUNT(DISTINCT r.user_id) AS People, COUNT(DISTINCT r.usage_date) AS Days\r\n" +
-            "FROM dbo.copilot_studio_credit_user_daily AS r\r\n" +
-            "WHERE r.usage_date >= @from AND r.usage_date < @toExclusive\r\n" +
-            "  /*scope: AND r.user_id IN {scopeUsers}*/\r\n" +
-            "GROUP BY r.environment_id\r\n" +
-            "ORDER BY Credits DESC, r.environment_id;";
+            ReportScopeSql.TenantWideMarker + "WITH " + CopilotStudioLedgerFloor.LinesCte +
+            "SELECT l.environment_id AS EnvironmentId, MAX(l.environment_name) AS EnvironmentName,\r\n" +
+            "       CAST(SUM(l.billed_credits) AS float) AS Credits, COUNT(DISTINCT l.usage_date) AS Days,\r\n" +
+            "       CAST(SUM(CASE WHEN l.shown = 1 THEN l.billed_credits ELSE 0 END) AS float) AS ShownCredits,\r\n" +
+            "       SUM(1 - l.shown) AS WithheldLines,\r\n" +
+            "       COUNT(DISTINCT CASE WHEN l.shown = 1 THEN l.usage_date END) AS ShownDays\r\n" +
+            "FROM ledger AS l\r\n" +
+            "GROUP BY l.environment_id\r\n" +
+            "ORDER BY Credits DESC, l.environment_id;";
 
         /// <summary>
-        /// Billed credits per agent from the tenant's agent ledger, with each agent's newest name in the window. That ledger
-        /// is recorded per agent and not per person, through a different route from the per-person one, so it is read only
-        /// for an unfiltered view and its total is reported on its own, never added to or reconciled with the people's.
-        /// Measured over a synthetic 86,400-row ledger (40 agents, 4 environments, 180 days): 9.6K logical reads, 0.02 s for
-        /// 28 days and 0.35 s for 90.
+        /// Billed credits per agent from the same per-agent ledger, with each agent's newest name in the window, read only for
+        /// an unfiltered view. Measured over a synthetic 86,400-row ledger (40 agents, 4 environments, 180 days): 9.6K logical
+        /// reads, 0.02 s for 28 days and 0.35 s for 90, before the floor columns were added to the same aggregate.
         /// </summary>
         public const string LedgerAgentsSql =
-            ReportScopeSql.TenantWideMarker + "WITH win AS (\r\n" +
-            "    SELECT d.agent_id, d.agent_name, d.usage_date, d.billed_credits\r\n" +
-            "    FROM dbo.copilot_studio_credit_daily AS d\r\n" +
-            "    WHERE d.usage_date >= @from AND d.usage_date < @toExclusive),\r\n" +
+            ReportScopeSql.TenantWideMarker + "WITH " + CopilotStudioLedgerFloor.LinesCte + ",\r\n" +
             "totals AS (\r\n" +
-            "    SELECT agent_id, SUM(billed_credits) AS credits, COUNT(DISTINCT usage_date) AS days FROM win GROUP BY agent_id),\r\n" +
+            "    SELECT agent_id, SUM(billed_credits) AS credits, COUNT(DISTINCT usage_date) AS days,\r\n" +
+            "           SUM(CASE WHEN shown = 1 THEN billed_credits ELSE 0 END) AS shown_credits,\r\n" +
+            "           SUM(1 - shown) AS withheld_lines,\r\n" +
+            "           COUNT(DISTINCT CASE WHEN shown = 1 THEN usage_date END) AS shown_days\r\n" +
+            "    FROM ledger GROUP BY agent_id),\r\n" +
             "names AS (\r\n" +
             "    SELECT agent_id, agent_name, ROW_NUMBER() OVER (PARTITION BY agent_id ORDER BY usage_date DESC, agent_name) AS newest\r\n" +
-            "    FROM win WHERE agent_name IS NOT NULL)\r\n" +
-            "SELECT t.agent_id AS AgentId, n.agent_name AS AgentName, CAST(t.credits AS float) AS Credits, t.days AS Days\r\n" +
+            "    FROM ledger WHERE agent_name IS NOT NULL)\r\n" +
+            "SELECT t.agent_id AS AgentId, n.agent_name AS AgentName, CAST(t.credits AS float) AS Credits, t.days AS Days,\r\n" +
+            "       CAST(t.shown_credits AS float) AS ShownCredits, t.withheld_lines AS WithheldLines, t.shown_days AS ShownDays\r\n" +
             "FROM totals AS t\r\n" +
             "LEFT JOIN names AS n ON n.agent_id = t.agent_id AND n.newest = 1\r\n" +
             "ORDER BY t.credits DESC, t.agent_id;";
 
         public const string LedgerPresentSql =
-            ReportScopeSql.TenantWideMarker + "SELECT CASE WHEN OBJECT_ID(N'dbo.copilot_studio_credit_user_daily') IS NOT NULL AND OBJECT_ID(N'dbo.copilot_studio_credit_daily') IS NOT NULL THEN 1 ELSE 0 END;";
+            ReportScopeSql.TenantWideMarker + "SELECT CASE WHEN OBJECT_ID(N'dbo.copilot_studio_credit_daily') IS NOT NULL THEN 1 ELSE 0 END;";
 
         #region One person's drill-down
 
@@ -96,10 +104,13 @@ namespace Common.Entities.CopilotSpend
         // less, compile included (the compile is 1-7 ms of that), and the outlier's each stay within about 45K reads and 0.3 s
         // over 90 days.
 
-        /// <summary>Which of the optional tables the drill-down reads exist: one round trip, so a database that never imported them reads "not assessed".</summary>
+        /// <summary>
+        /// Which of the optional tables the drill-down reads exist: one round trip, so a database that never imported them reads
+        /// "not assessed". Copilot Studio is always 0: no supported source attributes its credits to a person any more.
+        /// </summary>
         public const string PersonTablesSql =
             "SELECT\r\n" +
-            "  CASE WHEN OBJECT_ID(N'dbo.copilot_studio_credit_user_daily', N'U') IS NULL THEN 0 ELSE 1 END AS Studio,\r\n" +
+            "  0 AS Studio,\r\n" +
             "  CASE WHEN OBJECT_ID(N'dbo.copilot_interactions', N'U') IS NULL OR OBJECT_ID(N'dbo.copilot_interaction_types', N'U') IS NULL\r\n" +
             "         OR OBJECT_ID(N'dbo.copilot_interaction_app_classes', N'U') IS NULL THEN 0 ELSE 1 END AS Interactions,\r\n" +
             "  CASE WHEN OBJECT_ID(N'dbo.copilot_interaction_keywords', N'U') IS NULL OR OBJECT_ID(N'dbo.keywords', N'U') IS NULL THEN 0 ELSE 1 END AS Keywords,\r\n" +
@@ -107,18 +118,6 @@ namespace Common.Entities.CopilotSpend
             "  CASE WHEN OBJECT_ID(N'dbo.audit_events', N'U') IS NULL OR OBJECT_ID(N'dbo.copilot_chats', N'U') IS NULL\r\n" +
             "         OR OBJECT_ID(N'dbo.copilot_chat_duplicates', N'U') IS NULL OR OBJECT_ID(N'dbo.copilot_event_accessed_resources', N'U') IS NULL\r\n" +
             "         OR OBJECT_ID(N'dbo.copilot_event_accessed_resource_types', N'U') IS NULL THEN 0 ELSE 1 END AS Resources;";
-
-        /// <summary>
-        /// One person's billed Studio credits per day: their own rows of the daily ledger, which sum over the period. A seek
-        /// on user id: 1.4K reads for the outlier's 480 rows, 12 for a typical person.
-        /// </summary>
-        public const string PersonStudioDaysSql =
-            "SELECT r.usage_date AS UsageDate, CAST(SUM(r.billed_credits) AS float) AS Credits\r\n" +
-            "FROM dbo.copilot_studio_credit_user_daily AS r\r\n" +
-            "WHERE r.user_id = @userId AND r.usage_date >= @from AND r.usage_date < @toExclusive\r\n" +
-            "GROUP BY r.usage_date\r\n" +
-            "ORDER BY r.usage_date\r\n" +
-            "OPTION (RECOMPILE);";
 
         /// <summary>
         /// What one person's prompts were like in the window, from the interaction-history import: how many, in how many
@@ -344,6 +343,16 @@ namespace Common.Entities.CopilotSpend
             CancellationToken cancellationToken)
         {
             var breakdown = new CopilotSpendStudioBreakdown();
+
+            // The ledger is kept per agent, never per person, so a view narrowed to some people cannot be given its share of
+            // it: nothing is read for one, and the page says so rather than showing a zero.
+            if (scope != null && scope.IsRestricted)
+            {
+                breakdown.NotAttributable = true;
+                return breakdown;
+            }
+
+            var minPeople = CopilotSpendCalculator.DefaultMinGroupSize;
             using (var db = _connection())
             {
                 await db.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -352,7 +361,7 @@ namespace Common.Entities.CopilotSpend
                     if (Convert.ToInt32(await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1) return breakdown;
                 }
 
-                using (var cmd = Command(db, CopilotSpendSql.StudioDaysSql, from, toExclusive, scope))
+                using (var cmd = LedgerCommand(db, CopilotSpendSql.StudioDaysSql, from, toExclusive, minPeople))
                 using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
                 {
                     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -360,11 +369,12 @@ namespace Common.Entities.CopilotSpend
                         {
                             Date = reader.GetDateTime(0),
                             Credits = Math.Round(reader.IsDBNull(1) ? 0 : reader.GetDouble(1), 6),
-                            People = reader.GetInt32(2),
+                            ShownCredits = Math.Round(reader.IsDBNull(2) ? 0 : reader.GetDouble(2), 6),
+                            WithheldLines = reader.GetInt32(3),
                         });
                 }
 
-                using (var cmd = Command(db, CopilotSpendSql.StudioEnvironmentsSql, from, toExclusive, scope))
+                using (var cmd = LedgerCommand(db, CopilotSpendSql.StudioEnvironmentsSql, from, toExclusive, minPeople))
                 using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
                 {
                     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -373,27 +383,28 @@ namespace Common.Entities.CopilotSpend
                             EnvironmentId = reader.IsDBNull(0) ? null : reader.GetString(0),
                             EnvironmentName = reader.IsDBNull(1) ? null : reader.GetString(1),
                             Credits = Math.Round(reader.IsDBNull(2) ? 0 : reader.GetDouble(2), 6),
-                            People = reader.GetInt32(3),
-                            Days = reader.GetInt32(4),
+                            Days = reader.GetInt32(3),
+                            ShownCredits = Math.Round(reader.IsDBNull(4) ? 0 : reader.GetDouble(4), 6),
+                            WithheldLines = reader.GetInt32(5),
+                            ShownDays = reader.GetInt32(6),
                         });
                 }
 
-                // The agent ledger is not kept per person, so it cannot be narrowed to a filtered view: it is not read for one.
-                if (scope == null || !scope.IsRestricted)
+                breakdown.Agents = new List<CopilotSpendAgent>();
+                using (var cmd = LedgerCommand(db, CopilotSpendSql.LedgerAgentsSql, from, toExclusive, minPeople))
+                using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    breakdown.Agents = new List<CopilotSpendAgent>();
-                    using (var cmd = Command(db, CopilotSpendSql.LedgerAgentsSql, from, toExclusive, ReportUserScope.Everyone))
-                    using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
-                    {
-                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                            breakdown.Agents.Add(new CopilotSpendAgent
-                            {
-                                AgentId = reader.IsDBNull(0) ? null : reader.GetString(0),
-                                AgentName = reader.IsDBNull(1) ? null : reader.GetString(1),
-                                Credits = Math.Round(reader.IsDBNull(2) ? 0 : reader.GetDouble(2), 6),
-                                Days = reader.GetInt32(3),
-                            });
-                    }
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        breakdown.Agents.Add(new CopilotSpendAgent
+                        {
+                            AgentId = reader.IsDBNull(0) ? null : reader.GetString(0),
+                            AgentName = reader.IsDBNull(1) ? null : reader.GetString(1),
+                            Credits = Math.Round(reader.IsDBNull(2) ? 0 : reader.GetDouble(2), 6),
+                            Days = reader.GetInt32(3),
+                            ShownCredits = Math.Round(reader.IsDBNull(4) ? 0 : reader.GetDouble(4), 6),
+                            WithheldLines = reader.GetInt32(5),
+                            ShownDays = reader.GetInt32(6),
+                        });
                 }
             }
             return breakdown;
@@ -418,21 +429,8 @@ namespace Common.Entities.CopilotSpend
                     resources = reader.GetInt32(4) == 1;
                 }
 
-                if (studio)
-                {
-                    using (var cmd = Command(db, CopilotSpendSql.PersonStudioDaysSql, "@userId", userId, "@from", from.Date, "@toExclusive", lastDay.Date.AddDays(1)))
-                    using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
-                    {
-                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                            facts.StudioDays.Add(new CopilotSpendDay
-                            {
-                                Date = DateTime.SpecifyKind(reader.GetDateTime(0).Date, DateTimeKind.Utc),
-                                Credits = Math.Round(reader.IsDBNull(1) ? 0 : reader.GetDouble(1), 6),
-                                People = null,
-                            });
-                    }
-                    facts.StudioAssessed = true;
-                }
+                // Copilot Studio credits are not attributed to people any more (PersonTablesSql reports 0), so a person's
+                // drill-down has no Studio days: StudioAssessed stays false, which the page shows as not available.
 
                 if (interactions)
                 {
@@ -623,6 +621,18 @@ namespace Common.Entities.CopilotSpend
                         throw new ArgumentException("Unsupported parameter type for " + name, nameof(args));
                 }
             }
+            return cmd;
+        }
+
+        /// <summary>
+        /// A command for the tenant-wide ledger statements: the window, the start of the lines the floor reads (the window's,
+        /// see <see cref="CopilotStudioLedgerFloor.LinesCte"/>) and the floor's smallest number of people.
+        /// </summary>
+        private static SqlCommand LedgerCommand(SqlConnection db, string sql, DateTime from, DateTime toExclusive, int minPeople)
+        {
+            var cmd = Command(db, sql, from, toExclusive, ReportUserScope.Everyone);
+            cmd.Parameters.Add(new SqlParameter("@ledgerFrom", SqlDbType.DateTime) { Value = from.Date });
+            cmd.Parameters.Add(new SqlParameter("@minPeople", SqlDbType.Int) { Value = minPeople });
             return cmd;
         }
 

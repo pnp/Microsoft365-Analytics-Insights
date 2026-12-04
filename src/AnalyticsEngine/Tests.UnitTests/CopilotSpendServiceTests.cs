@@ -275,7 +275,7 @@ namespace Tests.UnitTests
                 .BuildAsync(new CopilotSpendRequest { Range = Range(), Scope = ReportScope.Unrestricted }, CancellationToken.None);
             Assert.AreEqual(CopilotSpendGroupingUnavailable.Directory, noDirectory.Organisation.UnavailableCode);
             Assert.AreEqual(0, noDirectory.Organisation.Groups.Count);
-            Assert.AreEqual(3, noDirectory.Studio.Credits.Value, 1e-9, "The consumption itself is still reported.");
+            Assert.IsNotNull(noDirectory.Balances.Credits, "The consumption itself is still reported.");
 
             var unknown = await SpendService(Directory(), new FakeFacts(Credits(1, 2, 3, 4, 5, 6), Studio(1, 2)))
                 .BuildAsync(new CopilotSpendRequest { Range = Range(), Scope = ReportScope.Unrestricted, Dimension = "org:999" }, CancellationToken.None);
@@ -320,8 +320,6 @@ namespace Tests.UnitTests
             {
                 Usage = () => new CopilotSpendPersonFacts
                 {
-                    StudioAssessed = true,
-                    StudioDays = { new CopilotSpendDay { Date = Snapshot, Credits = 1 } },
                     PromptsAssessed = true,
                     PromptTotals = new CopilotSpendPromptTotals { Prompts = 5, Days = 2 },
                     CategoriesAssessed = true,
@@ -335,7 +333,7 @@ namespace Tests.UnitTests
             // The control: read, the person's usage is all there.
             var read = await service.PersonAsync(request, 1, CancellationToken.None);
             Assert.IsNull(read.UsageFailureCode);
-            Assert.IsNotNull(read.StudioDays);
+            Assert.IsNull(read.StudioDays, "Copilot Studio credits are not attributed to people, so a person has no Studio days.");
             Assert.AreEqual(5L, read.Usage.Prompts.Prompts);
             Assert.IsTrue(read.Usage.CategoriesAssessed && read.Usage.PhrasesAssessed && read.Usage.ResourcesAssessed);
 
@@ -358,7 +356,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(5L, detail.Usage.PromptApps.Single().Count);
             Assert.AreEqual(10d, detail.Balances.Single().Credits);
             Assert.AreEqual("chat", detail.Services.Single().Category);
-            Assert.AreEqual(2, detail.Ranks.StudioRank, "Of the two Studio consumers, person 1 has the smaller amount.");
+            Assert.IsNull(detail.Ranks.StudioRank, "Copilot Studio credits are not attributed to people, so no one is ranked by them.");
         }
 
         [TestMethod]

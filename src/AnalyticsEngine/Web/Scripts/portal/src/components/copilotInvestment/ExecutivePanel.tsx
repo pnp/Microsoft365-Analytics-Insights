@@ -32,6 +32,12 @@ import {
   withheldMinimum,
 } from './investmentShared';
 
+/**
+ * The smallest number of people the Copilot Studio ledger floor shows a line for, whatever the page's own minimum: the
+ * server's `CopilotSpendCalculator.DefaultMinGroupSize`, which the Agent costs page uses too.
+ */
+const STUDIO_LEDGER_FLOOR = 5;
+
 const useStyles = makeStyles({
   stack: { display: 'flex', flexDirection: 'column', gap: '20px' },
   kpiGroup: { display: 'flex', flexDirection: 'column', gap: '8px' },
@@ -134,12 +140,10 @@ function headline(summary: CopilotInvestmentSummary, t: TFunction): KpiDefinitio
       ? t('copilotInvestment.withheld.cost', { count })
       : cost === null
         ? t('copilotInvestment.kpi.runRate.missing')
-        : spend.monthlyStudioCost !== null
-          ? t('copilotInvestment.kpi.cost.hint', { seats: formatMoney(spend.monthlySeatCost, currency), studio: formatMoney(spend.monthlyStudioCost, currency) })
-          : t('copilotInvestment.kpi.cost.hintSeatsOnly', {
-              holders: formatNumber(seats.analysedHolders),
-              price: formatPrice(summary.assumptions.values?.seatPricePerMonth ?? null, currency),
-            }),
+        : t('copilotInvestment.kpi.cost.hintSeatsOnly', {
+            holders: formatNumber(seats.analysedHolders),
+            price: formatPrice(summary.assumptions.values?.seatPricePerMonth ?? null, currency),
+          }),
     modelledBadge: modelled,
     info: {
       what: t('copilotInvestment.kpi.cost.what'),
@@ -298,14 +302,20 @@ function spendSources(summary: CopilotInvestmentSummary, t: TFunction): KpiDefin
   }
 
   const studio = summary.investment.studio;
-  if (summary.sources.studio.hasData || (studio.credits ?? 0) > 0 || studio.creditsWithheld) {
+  if (summary.sources.studio.hasData || (studio.credits ?? 0) > 0 || studio.creditsWithheld || studio.notAttributableToPeople) {
     const days = formatNumber(summary.windowDays);
     items.push({
       key: 'studio',
       label: t('copilotInvestment.kpi.studio.label'),
-      value: studio.creditsWithheld ? '\u2014' : formatCredits(studio.credits),
-      hint: studio.creditsWithheld
-        ? withheld
+      value: studio.creditsWithheld || studio.notAttributableToPeople ? '\u2014' : formatCredits(studio.credits),
+      // Microsoft's usage reports bill per agent and name no one: a view of some people has no Studio figure, and a reader
+      // without See PII is given the lines the floor of the Agent costs page shows, which it is told when any is left out.
+      hint: studio.notAttributableToPeople
+        ? t('copilotInvestment.kpi.studio.notAttributable')
+        : studio.creditsWithheld
+        ? studio.linesWithheld ? t('copilotInvestment.kpi.studio.linesWithheld', { count: formatNumber(STUDIO_LEDGER_FLOOR) }) : withheld
+        : studio.linesWithheld
+          ? t('copilotInvestment.kpi.studio.hintLinesWithheld', { count: formatNumber(STUDIO_LEDGER_FLOOR) })
         : studio.priorCreditsWithheld
           ? t('copilotInvestment.kpi.studio.hintPriorWithheld', { days, count: formatNumber(withheldMinimum(summary)) })
           : studio.priorCredits === null

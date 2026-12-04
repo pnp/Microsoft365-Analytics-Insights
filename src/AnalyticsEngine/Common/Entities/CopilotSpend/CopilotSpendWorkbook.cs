@@ -73,12 +73,15 @@ namespace Common.Entities.CopilotSpend
             // A figure withheld from a reader without See PII is an empty cell that says why, as on the distribution sheet.
             var withheld = words.W("dist.figureWithheld", ("count", words.Count(CopilotSpendCalculator.DefaultMinGroupSize)));
             sheet.AddHeaderRow(words.W("summary.col.studio"), words.W("col.value"), words.W("col.unit"), words.W("col.note"));
-            // A source that is not available leaves its cells empty: never a zero the source did not report.
+            // A source that is not available leaves its cells empty: never a zero the source did not report. Copilot Studio
+            // credits name no person, so a filtered workbook has none, and a reader without See PII is told which lines are left out.
+            var floor = ("count", words.Count(CopilotSpendCalculator.DefaultMinGroupSize));
             sheet.AddRow(words.W("studio.credits"), studio.Credits, credits,
                 !studio.Available ? words.W("studio.notAvailable")
+                : studio.NotAttributableToPeople ? words.W("studio.notAttributable")
+                : studio.LinesWithheld ? words.W("studio.linesWithheld", floor)
                 : studio.CreditsWithheld ? withheld
-                : studio.UnmatchedCredits > 0 ? words.W("studio.creditsUnmatched", ("credits", words.Num(studio.UnmatchedCredits))) : words.W("studio.creditsNote"));
-            sheet.AddRow(words.W("studio.people"), Count(studio.People), people);
+                : words.W("studio.creditsNote"));
             sheet.AddRow(words.W("studio.latest"), studio.LatestDate, null, words.W("studio.latestNote"));
             sheet.AddRow(words.W("studio.earliest"), studio.EarliestDate, null,
                 studio.EarliestDate.HasValue && !studio.CoversWindow ? words.W("studio.partialWindow") : null);
@@ -134,7 +137,7 @@ namespace Common.Entities.CopilotSpend
         {
             var sheet = workbook.AddSheet(words.W("sheet.organisation"));
             var organisation = summary.Organisation;
-            sheet.SetColumnWidths(34, 12, 14, 16, 14, 16, 16, 14, 14, 40);
+            sheet.SetColumnWidths(34, 12, 16, 16, 14, 14, 40);
             sheet.AddRow(words.W("org.groupedBy"), FilterWording.DimensionLabel(organisation.Dimension, organisation.DimensionName, words.Language), null,
                 organisation.MinGroupSize > 1 ? words.W("org.minGroup", ("count", words.Count(organisation.MinGroupSize))) : words.W("org.everyGroup"));
             sheet.AddRow(XlsxCell.Wrapped(words.W("org.note")));
@@ -148,16 +151,16 @@ namespace Common.Entities.CopilotSpend
                 sheet.AddRow(XlsxCell.Wrapped(words.W("org.unavailable." + organisation.UnavailableCode)));
                 return;
             }
-            sheet.AddHeaderRow(words.W("org.col.group"), words.W("org.col.people"), words.W("org.col.studioPeople"), words.W("org.col.studioCredits"),
-                words.W("org.col.shareOfStudio"), words.W("org.col.balancePeople"), words.W("org.col.balanceCredits"), words.W("org.col.shareOfBalances"),
-                words.W("org.col.unknown"), words.W("col.note"));
+            // No Copilot Studio columns: those credits can no longer be attributed to people, so to no group of them.
+            sheet.AddHeaderRow(words.W("org.col.group"), words.W("org.col.people"), words.W("org.col.balancePeople"), words.W("org.col.balanceCredits"),
+                words.W("org.col.shareOfBalances"), words.W("org.col.unknown"), words.W("col.note"));
             var first = sheet.CurrentRow;
             // Every group, not the page's top ones: only groups too small to show alone are combined, and that row says so.
             foreach (var g in organisation.AllGroups)
-                sheet.AddRow(GroupLabel(g, words), XlsxCell.Number(g.People), Count(g.StudioPeople), g.StudioCredits, Percent(g.ShareOfStudio),
-                    Count(g.BalancePeople), g.BalanceCredits, Percent(g.ShareOfBalances), Count(g.UnknownAmountPeople), GroupNote(g, organisation, words));
+                sheet.AddRow(GroupLabel(g, words), XlsxCell.Number(g.People), Count(g.BalancePeople), g.BalanceCredits, Percent(g.ShareOfBalances),
+                    Count(g.UnknownAmountPeople), GroupNote(g, organisation, words));
             sheet.FreezeTopRows(first);
-            if (sheet.CurrentRow > first) sheet.AddAutoFilter(first, sheet.CurrentRow, 1, 10);
+            if (sheet.CurrentRow > first) sheet.AddAutoFilter(first, sheet.CurrentRow, 1, 7);
         }
 
         private static string GroupLabel(CopilotSpendGroupRow g, Words words) =>
@@ -173,8 +176,6 @@ namespace Common.Entities.CopilotSpend
             if (g.Withheld) notes.Add(words.W("org.withheld", ("count", words.Count(organisation.MinGroupSize))));
             // A copy for a reader without See PII withholds one source's figures that describe too few people; say so, never "not available".
             var floor = ("count", words.Count(organisation.MinGroupSize));
-            if (g.StudioWithheld) notes.Add(words.W("org.studioWithheld", floor));
-            else if (g.StudioCredits == null && !g.Withheld) notes.Add(words.W("org.studioNotAvailable"));
             if (g.BalancesWithheld) notes.Add(words.W("org.balancesWithheld", floor));
             else if (g.BalanceCredits == null && !g.Withheld) notes.Add(words.W("org.balancesNotAvailable"));
             return notes.Count == 0 ? null : string.Join(" ", notes);
@@ -192,29 +193,36 @@ namespace Common.Entities.CopilotSpend
                 sheet.AddRow(XlsxCell.Wrapped(words.W("studio.notAvailable")));
                 return;
             }
+            if (studio.NotAttributableToPeople)
+            {
+                sheet.AddRow(XlsxCell.Wrapped(words.W("studio.notAttributable")));
+                return;
+            }
             if (studio.BreakdownFailureCode != null)
             {
                 sheet.AddRow(words.W("studio.breakdownUnavailable"));
                 return;
             }
             sheet.AddBlankRow();
+            var floor = ("count", words.Count(CopilotSpendCalculator.DefaultMinGroupSize));
+            if (studio.LinesWithheld) sheet.AddRow(XlsxCell.Wrapped(words.W("studio.linesWithheld", floor)));
             sheet.AddRow(words.W("studio.latest"), studio.LatestDate, null, words.W("studio.latestNote"));
-            sheet.AddHeaderRow(words.W("studio.col.date"), words.W("studio.col.credits"), words.W("studio.col.people"), words.W("col.note"));
+            // No people column: the per-agent ledger has no person.
+            sheet.AddHeaderRow(words.W("studio.col.date"), words.W("studio.col.credits"), words.W("col.note"));
             // Every calendar day: a day the ledger has no charges for is said to be so, and one after its latest day is not reported.
-            var dayWithheld = words.W("dist.figureWithheld", ("count", words.Count(CopilotSpendCalculator.DefaultMinGroupSize)));
+            var dayWithheld = words.W("dist.figureWithheld", floor);
             foreach (var day in studio.Days)
-                sheet.AddRow(XlsxCell.Date(day.Date), day.Credits, Count(day.People),
+                sheet.AddRow(XlsxCell.Date(day.Date), day.Credits,
                     day.Withheld ? dayWithheld : day.Status == CopilotSpendDayStatus.Recorded ? null : words.W("studio.day." + day.Status));
             sheet.AddBlankRow();
             sheet.AddRow(words.W("studio.environmentsTitle"));
-            sheet.AddHeaderRow(words.W("studio.col.environment"), words.W("studio.col.environmentId"), words.W("studio.col.credits"), words.W("studio.col.people"),
-                words.W("studio.col.days"));
+            sheet.AddHeaderRow(words.W("studio.col.environment"), words.W("studio.col.environmentId"), words.W("studio.col.credits"), words.W("studio.col.days"));
             foreach (var environment in studio.Environments)
                 sheet.AddRow(environment.EmptyKey == CopilotSpendGroupKeys.OtherEnvironments
                         ? words.W("studio.otherEnvironments", ("count", words.Count(environment.Folded)))
                         : environment.EnvironmentName ?? words.W("studio.unnamedEnvironment"),
                     environment.Withheld ? words.W("studio.environmentsWithheld") : environment.EnvironmentId, environment.Credits,
-                    Count(environment.People), Count(environment.Days));
+                    Count(environment.Days));
             sheet.AddBlankRow();
             sheet.AddRow(words.W("studio.agentsTitle"));
             if (studio.Agents == null)
@@ -293,7 +301,8 @@ namespace Common.Entities.CopilotSpend
             sheet.SetColumnWidths(48, 18, 14, 80);
             sheet.AddTitle(words.W("dist.title"));
             sheet.AddRow(XlsxCell.Wrapped(words.W("dist.intro")));
-            WriteDistribution(sheet, words.W("summary.col.studio"), summary.Studio.Distribution, false, words);
+            // Copilot Studio credits name no person any more, so there is no Studio spread to write: the section is left out.
+            if (summary.Studio?.Distribution != null) WriteDistribution(sheet, words.W("summary.col.studio"), summary.Studio.Distribution, false, words);
             WriteDistribution(sheet, words.W("summary.col.balances"), summary.Balances.Distribution, true, words);
         }
 
@@ -369,7 +378,8 @@ namespace Common.Entities.CopilotSpend
             sheet.SetColumnWidths(40, 30, 24, 18);
             sheet.AddTitle(words.W(top ? "ranked.topTitle" : "ranked.lowestTitle"));
             sheet.AddRow(XlsxCell.Wrapped(words.W("ranked.intro", ("count", words.Count(CopilotSpendCalculator.DistributionListSize)))));
-            WriteRanked(sheet, words.W("summary.col.studio"), words.W("people.col.studioCredits"), summary.Studio.Distribution, top, words);
+            if (summary.Studio?.Distribution != null)
+                WriteRanked(sheet, words.W("summary.col.studio"), words.W("people.col.studioCredits"), summary.Studio.Distribution, top, words);
             WriteRanked(sheet, words.W("summary.col.balances"), words.W("people.col.balance"), summary.Balances.Distribution, top, words);
         }
 
@@ -398,15 +408,13 @@ namespace Common.Entities.CopilotSpend
             var headers = new[]
             {
                 words.W("people.col.upn"), words.W("people.col.department"), words.W("people.col.jobTitle"), words.W("people.col.company"),
-                words.W("people.col.country"), words.W("people.col.manager"), words.W("people.col.studioCredits"), words.W("people.col.studioDays"),
-                words.W("people.col.balance"), words.W("people.col.balanceDate"), words.W("people.col.partial"),
+                words.W("people.col.country"), words.W("people.col.manager"), words.W("people.col.balance"), words.W("people.col.balanceDate"), words.W("people.col.partial"),
                 words.W("people.col.unknown"), words.W("people.col.otherUnits"), words.W("people.col.limit"), words.W("people.col.notEntitled"),
             };
             sheet.SetColumnWidths(headers.Select(h => (double)Math.Max(12, Math.Min(30, h.Length + 4))).ToArray());
             sheet.AddHeaderRow(headers);
             foreach (var p in CopilotSpendPeople.Sort(summary.People, "user", false))
-                sheet.AddRow(p.UserPrincipalName, p.Department, p.JobTitle, p.Company, p.Country, p.Manager, p.StudioCredits, Count(p.StudioDays),
-                    p.BalanceCredits, p.BalanceDate.HasValue ? (object)XlsxCell.Date(p.BalanceDate.Value) : null,
+                sheet.AddRow(p.UserPrincipalName, p.Department, p.JobTitle, p.Company, p.Country, p.Manager, p.BalanceCredits, p.BalanceDate.HasValue ? (object)XlsxCell.Date(p.BalanceDate.Value) : null,
                     p.BalanceDate.HasValue ? (object)p.BalancePartial : null, p.BalanceDate.HasValue ? (object)p.UnknownAmounts : null,
                     p.BalanceDate.HasValue ? (object)p.OtherUnits : null, p.BalanceDate.HasValue ? (object)p.LimitExhausted : null,
                     p.BalanceDate.HasValue ? (object)p.NotEntitled : null);

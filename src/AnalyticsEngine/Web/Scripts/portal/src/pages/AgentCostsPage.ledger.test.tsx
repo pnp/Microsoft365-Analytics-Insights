@@ -12,7 +12,6 @@ import {
   fetchDetail,
   fetchFilterOptions,
   fetchSummary,
-  fetchTopUsers,
   fetchTrend,
 } from '../api/agentCostsApi';
 import type { AgentCostAvailability, AgentCostSummary } from '../types/agentCosts';
@@ -23,7 +22,6 @@ vi.mock('../api/agentCostsApi', async (importOriginal) => ({
   fetchFilterOptions: vi.fn(),
   fetchSummary: vi.fn(),
   fetchTrend: vi.fn(),
-  fetchTopUsers: vi.fn(),
   fetchBreakdown: vi.fn(),
   fetchDetail: vi.fn(),
   fetchAzureBreakdown: vi.fn(),
@@ -34,7 +32,6 @@ const availability: AgentCostAvailability = {
   copilotStudioCreditsEnabled: true,
   azureCostsEnabled: true,
   hasCopilotStudioCreditData: true,
-  hasPerUserCreditData: true,
   copilotStudioConnectionRequired: false,
   hasAzureCostData: true,
   copilotStudioCreditsHasRunCleanly: true,
@@ -43,8 +40,6 @@ const availability: AgentCostAvailability = {
   azureCostsLastImportUtc: null,
   copilotStudioCreditsLastError: null,
   azureCostsLastError: null,
-  perUserCreditsLastImportUtc: null,
-  perUserCreditsLastError: null,
   capacityLastError: null,
   azureDimensionsWithData: [],
   creditDimensionsWithData: [],
@@ -77,7 +72,6 @@ beforeEach(() => {
     { date: '2026-06-01T00:00:00', billedCredits: 1000, nonBilledCredits: 0 },
     { date: '2026-06-02T00:00:00', billedCredits: 234, nonBilledCredits: 0 },
   ]);
-  vi.mocked(fetchTopUsers).mockResolvedValue([]);
   vi.mocked(fetchBreakdown).mockResolvedValue([]);
   vi.mocked(fetchDetail).mockResolvedValue({
     rows: [{

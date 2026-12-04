@@ -13,7 +13,6 @@ import {
   fetchDetail,
   fetchFilterOptions,
   fetchSummary,
-  fetchTopUsers,
   fetchTrend,
 } from '../api/agentCostsApi';
 import type { AgentCostAvailability, AgentCostBreakdownRow, AgentCostSummary } from '../types/agentCosts';
@@ -24,7 +23,6 @@ vi.mock('../api/agentCostsApi', async (importOriginal) => ({
   fetchFilterOptions: vi.fn(),
   fetchSummary: vi.fn(),
   fetchTrend: vi.fn(),
-  fetchTopUsers: vi.fn(),
   fetchBreakdown: vi.fn(),
   fetchDetail: vi.fn(),
   fetchAzureBreakdown: vi.fn(),
@@ -37,7 +35,6 @@ const availability: AgentCostAvailability = {
   copilotStudioCreditsEnabled: true,
   azureCostsEnabled: true,
   hasCopilotStudioCreditData: true,
-  hasPerUserCreditData: true,
   copilotStudioConnectionRequired: false,
   hasAzureCostData: true,
   copilotStudioCreditsHasRunCleanly: true,
@@ -46,8 +43,6 @@ const availability: AgentCostAvailability = {
   azureCostsLastImportUtc: null,
   copilotStudioCreditsLastError: null,
   azureCostsLastError: null,
-  perUserCreditsLastImportUtc: null,
-  perUserCreditsLastError: null,
   capacityLastError: null,
   azureDimensionsWithData: [],
   creditDimensionsWithData: [],
@@ -90,7 +85,6 @@ beforeEach(() => {
   vi.mocked(fetchFilterOptions).mockResolvedValue({ agents: [], environments: [], harnesses: [], features: [] });
   vi.mocked(fetchSummary).mockResolvedValue(summary);
   vi.mocked(fetchTrend).mockResolvedValue([]);
-  vi.mocked(fetchTopUsers).mockResolvedValue([]);
   vi.mocked(fetchBreakdown).mockResolvedValue([agentRow(617)]);
   vi.mocked(fetchDetail).mockResolvedValue({ rows: [], totalRows: 0, page: 1, pageSize: 50, minPeoplePerSlice: null, smallSlicesWithheld: false });
   vi.mocked(fetchAzureBreakdown).mockResolvedValue([]);
@@ -123,7 +117,7 @@ describe('AgentCostsPage - a failed read', () => {
 
   it('says the figures could not be loaded, never zero spend or imports that are switched off', async () => {
     const outage = new Error('Could not load the agent cost figures (HTTP 500).');
-    for (const fetcher of [fetchAvailability, fetchFilterOptions, fetchSummary, fetchTrend, fetchTopUsers, fetchBreakdown, fetchDetail, fetchAzureBreakdown]) {
+    for (const fetcher of [fetchAvailability, fetchFilterOptions, fetchSummary, fetchTrend, fetchBreakdown, fetchDetail, fetchAzureBreakdown]) {
       vi.mocked(fetcher).mockRejectedValue(outage);
     }
 
@@ -135,8 +129,8 @@ describe('AgentCostsPage - a failed read', () => {
     expect(screen.queryByText('The Azure cost import is switched off.')).not.toBeInTheDocument();
     expect(screen.queryByText('No credit usage in this period.')).not.toBeInTheDocument();
     expect(screen.queryByText('No billed lines match the current filters.')).not.toBeInTheDocument();
-    // Spend, trend, breakdown, billed lines, people and Azure: each card says it has nothing, and why.
-    expect(screen.getAllByText(FAILED)).toHaveLength(6);
+    // Spend, trend, breakdown, billed lines and Azure: each card says it has nothing, and why.
+    expect(screen.getAllByText(FAILED)).toHaveLength(5);
   });
 
   it('keeps the figures that did load when only one request fails', async () => {

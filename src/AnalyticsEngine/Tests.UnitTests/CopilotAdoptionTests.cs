@@ -2345,7 +2345,6 @@ namespace Tests.UnitTests
                 CopilotAdoptionSql.UnlicensedUsageByAppSql(new[] { 1 }),
                 CopilotAdoptionSql.LicenceOpportunitiesSql(new[] { 1 }, options, includeCopilotAudit: true, includeM365Usage: true),
                 CopilotAdoptionSql.CoworkReadinessSql(new[] { 1 }, new int[0], options, includeCopilotAudit: true, includeM365Usage: true),
-                CopilotAdoptionSql.CoworkUserCreditsSql(new[] { 1 }),
             };
 
             foreach (var sql in rollingQueries)
@@ -2364,7 +2363,6 @@ namespace Tests.UnitTests
                 CopilotAdoptionSql.UnlicensedUsageByAppSql(new[] { 1 }, useLicenceHistory: true),
                 CopilotAdoptionSql.LicenceOpportunitiesSql(new[] { 1 }, options, includeCopilotAudit: true, includeM365Usage: true, useLicenceHistory: true),
                 CopilotAdoptionSql.CoworkReadinessSql(new[] { 1 }, new int[0], options, includeCopilotAudit: true, includeM365Usage: true, useLicenceHistory: true),
-                CopilotAdoptionSql.CoworkUserCreditsSql(new[] { 1 }, useLicenceHistory: true),
             };
 
             foreach (var sql in explicitQueries)

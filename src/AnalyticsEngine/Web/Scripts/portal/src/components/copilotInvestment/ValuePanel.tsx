@@ -278,7 +278,6 @@ function Cohorts({ summary }: { summary: CopilotInvestmentSummary }) {
             <TableHeaderCell className={styles.num}>{t('copilotInvestment.value.col.valueMonthly')}</TableHeaderCell>
             <TableHeaderCell className={styles.num}>{t('copilotInvestment.value.col.roi')}</TableHeaderCell>
             <TableHeaderCell className={styles.num}>{t('copilotInvestment.value.col.credits')}</TableHeaderCell>
-            <TableHeaderCell className={styles.num}>{t('copilotInvestment.value.col.studio')}</TableHeaderCell>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -293,7 +292,6 @@ function Cohorts({ summary }: { summary: CopilotInvestmentSummary }) {
               <TableCell className={styles.num}>{c.withheld ? withheld : formatMoney(monthly(c.valueBase), currency)}</TableCell>
               <TableCell className={styles.num}>{c.costWithheld ? withheld : formatMultiple(t, c.roiBase)}</TableCell>
               <TableCell className={styles.num}>{c.creditsWithheld ? withheld : formatCredits(c.credits)}</TableCell>
-              <TableCell className={styles.num}>{c.studioWithheld ? withheld : formatCredits(c.studioCredits)}</TableCell>
             </TableRow>
           ))}
         </TableBody>

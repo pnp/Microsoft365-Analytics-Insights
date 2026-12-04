@@ -99,7 +99,6 @@ namespace Common.Entities.CopilotInvestment
             var costWithheld = summary.Investment.StudioCostWithheld;
             sheet.AddRow(words.W("exec.modelledCost"), Shown(summary.Investment.ModelledMonthlyCost, costWithheld, withheld), currency, words.W("exec.modelledCost.basis"));
             sheet.AddRow(Indent + words.W("exec.ofSeats"), summary.Investment.MonthlySeatCost, currency, words.W("exec.ofSeats.basis"));
-            sheet.AddRow(Indent + words.W("exec.ofStudio"), Shown(summary.Investment.MonthlyStudioCost, costWithheld, withheld), currency, words.W("exec.ofStudio.basis"));
             sheet.AddRow(words.W("exec.active"), XlsxCell.Number(summary.Evidence.ActiveHolders), people, words.W("exec.active.basis"));
             sheet.AddRow(words.W("exec.activeShare"), summary.Evidence.ActiveShare.HasValue ? (object)XlsxCell.Percent(summary.Evidence.ActiveShare.Value) : null,
                 PercentUnit, words.W("exec.observed"));
@@ -120,7 +119,11 @@ namespace Common.Entities.CopilotInvestment
                 costWithheld, withheld), PercentUnit, words.W("exec.margin.basis"));
             sheet.AddRow(words.W("exec.seatDays"), summary.BreakEven.ActiveDaysPerMonthPerSeat, days, words.W("exec.baseAssumptions"));
             var studio = summary.Investment.Studio;
-            sheet.AddRow(words.W("exec.studioCredits"), Shown(studio.Credits, studio.CreditsWithheld, withheld), credits, words.W("exec.studioCredits.basis"));
+            // A total that leaves out lines under the floor of the Agent costs page says so, as the page does.
+            sheet.AddRow(words.W("exec.studioCredits"), Shown(studio.Credits, studio.CreditsWithheld, withheld), credits,
+                studio.LinesWithheld && !studio.CreditsWithheld
+                    ? words.W("exec.studioCredits.linesWithheld", ("count", words.Count(CopilotSpend.CopilotSpendCalculator.DefaultMinGroupSize)))
+                    : words.W("exec.studioCredits.basis"));
             sheet.AddRow(words.W("exec.studioPrior"), Shown(studio.PriorCredits, studio.PriorCreditsWithheld, withheld), credits,
                 studio.PriorCredits.HasValue || studio.PriorCreditsWithheld ? words.W("exec.studioPrior.basis") : words.W("studio.notCompared"));
             var balances = summary.Investment.Credits;

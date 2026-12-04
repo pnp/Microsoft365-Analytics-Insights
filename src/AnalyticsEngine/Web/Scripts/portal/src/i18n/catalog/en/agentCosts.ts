@@ -12,8 +12,10 @@ export const agentCosts = {
   'agentCosts.state.withheld': 'Withheld',
 
   // The privacy floor for a reader without See PII (#844)
-  'agentCosts.floor.note': 'Your access doesn\u2019t include the See PII permission, so every Copilot Studio figure on this page leaves out the billed lines that Microsoft reports fewer than {count} people on, or gives no number of people for: a figure for so few people could single someone out. The totals are lower than the full spend for that reason. The capacity tiles still show the whole tenant\u2019s consumption.',
-  'agentCosts.floor.allWithheld': 'Withheld. Microsoft reports fewer than {count} people on every billed line in this selection, or gives no number of people, so its figures could single someone out. They are shown only to people with the See PII permission.',
+  'agentCosts.floor.note':
+    'Your access doesn’t include the See PII permission, so the Copilot Studio figures on this page leave out every billed line that Microsoft reported fewer than {count} people on: a figure for so few people could single someone out. Only lines imported before Microsoft’s Copilot Credit usage reports carry a number of people. In a month that has such a line, the lines with no number of people are left out too, so that it can’t be worked out from the tenant’s monthly total. Every other line is shown, including those from the usage reports. The capacity tiles still show the whole tenant’s consumption.',
+  'agentCosts.floor.allWithheld':
+    'Withheld. Every billed line in this selection is either one that Microsoft reported fewer than {count} people on, or one with no number of people in a month that has such a line, so its figures could single someone out. They are shown only to people with the See PII permission.',
 
   // Harness values
   'agentCosts.harness.standardOrCopilotChat': 'Standard / Copilot Chat',
@@ -59,7 +61,11 @@ export const agentCosts = {
   'agentCosts.warning.copilotStudioImportFailing': 'Copilot Studio credit import is failing.',
   'agentCosts.warning.azureCostImportFailing': 'Azure cost import is failing.',
   'agentCosts.import.reconnectNeeded': 'The billing administrator needs to reconnect: Microsoft no longer accepts the account’s sign-in. In Administration > Copilot Studio billing connection, check the account isn’t disabled or blocked, including by Conditional Access, then reconnect. Azure costs and capacity figures are unaffected.',
-  'agentCosts.import.routeRefused': 'The billing administrator is still signed in, but Microsoft refused the Copilot Studio usage request (HTTP 403). Either the account has lost the Power Platform Administrator role, or Microsoft has restricted the per-user consumption routes it has marked as deprecated. Reconnecting alone won’t fix this. Copilot Credits capacity and Azure costs are unaffected.',
+  'agentCosts.import.adminRoleRequired': 'Microsoft refused the Copilot Credit usage report (HTTP 403): the connected billing administrator must be a Global Administrator, Power Platform Administrator or Dynamics 365 Administrator. Give the account one of those roles, or reconnect in Administration > Copilot Studio billing connection with an account that has one. Copilot Credits capacity and Azure costs are unaffected.',
+  'agentCosts.import.reportsBusy': 'Microsoft’s service protection turned down the request for a Copilot Credit usage report (HTTP 429), so no report was started. The import waits at least as long as Microsoft asked before it requests another; nothing needs doing.',
+  'agentCosts.import.reportsUnavailable': 'Microsoft says Copilot Credit usage reports aren’t available for this tenant (HTTP 404), so Copilot Studio usage couldn’t be imported. The reports API is in preview and isn’t offered in sovereign clouds. The import tries again at the next scheduled run.',
+  'agentCosts.import.routeRefused':
+    'Microsoft refused the Copilot Studio usage routes that earlier versions of this product read (HTTP 403). Microsoft has marked these routes deprecated, and where they were tested they refused every identity tried, including accounts with the Power Platform Administrator role and Microsoft’s own Azure CLI; other customers report the same refusal on a related route. Adding roles or reconnecting doesn’t bring them back. This version reads Microsoft’s Copilot Credit usage reports instead, and the next import replaces this message. Copilot Credits capacity and Azure costs are unaffected.',
   'agentCosts.import.tokenUnavailable': 'Microsoft sign-in was temporarily unavailable, so Copilot Studio usage couldn’t be read. It will be tried again at the next scheduled run; the connection is kept.',
   'agentCosts.import.connectionRequired': 'Copilot Studio usage isn’t being imported because no billing administrator is connected. Connect one in Administration > Copilot Studio billing connection. Capacity figures are unaffected.',
   'agentCosts.import.overlappingAzureScopes': 'Azure costs were not imported because AzureCostScopes overlap or cannot be proven disjoint. Configure non-overlapping subscription or resource-group scopes, or one billing or management-group scope. No billing data was changed.',
@@ -73,9 +79,8 @@ export const agentCosts = {
   'agentCosts.availability.message.azureImportFailing': 'The Azure cost import is switched on but is failing: {error}',
   'agentCosts.availability.message.azureNoSpend': 'The Azure cost import ran successfully but the query matched no spend. Check the meter filter against a cost export from the same scope - a filter that matches nothing looks exactly like having no spend.',
   'agentCosts.availability.message.azureNotStoredYet': 'The Azure cost import is switched on but has not stored anything yet. Check that a scope is set and allow a cycle before expecting figures.',
-  'agentCosts.availability.message.perUserNotUpdating': 'The per-person Copilot Studio figures are not updating: {error} The per-agent figures above are unaffected, but anything shown per person may be out of date.',
   'agentCosts.availability.message.capacityNotUpdating': 'The Copilot Credits capacity snapshot is not updating: {error} Any remaining-capacity figure shown may be out of date.',
-  'agentCosts.availability.message.perAgentFromPerUser': 'Copilot Studio per-agent figures are built from each person’s own consumption, which is what Microsoft’s permitted APIs expose, so they cover only consumption Microsoft attributes to a person. The tenant’s total consumed credits on the capacity tile is the authoritative total. The per-agent user counts are how many different people used an agent - those cannot be added together, because the same person appears under every agent they used.',
+  'agentCosts.availability.message.perAgentFromUsageReport': 'Copilot Studio per-agent figures come from Microsoft’s Copilot Credit usage reports (a preview API) - the data the Power Platform admin center shows. Each import refreshes the last four weeks with Microsoft’s latest figures (a day Microsoft reports nothing for keeps what was stored), so recent days can still change, and the capacity tile’s month-to-date total can differ slightly. The reports have no breakdown by person, so nothing on this page is per person.',
   'agentCosts.availability.message.connectionRequired': 'Copilot Studio usage isn’t being imported because no billing administrator is connected. Microsoft only lets a signed-in administrator read it. Connect one in Administration > Copilot Studio billing connection. Capacity figures are unaffected.',
   'agentCosts.availability.message.azureNoPeople': 'Azure costs cannot be attributed to individual people. Azure bills by resource, and no Azure billing report - including the full cost export - records who caused a charge.',
   'agentCosts.availability.message.azureEstimates': 'Azure costs are estimates until Microsoft closes the billing period, which can take a few days after month end. Figures marked as estimates can still change.',
@@ -89,8 +94,6 @@ export const agentCosts = {
   'agentCosts.kpi.creditsNotCharged.hint': 'Used but covered by an allowance',
   'agentCosts.kpi.agentsWithSpend': 'Agents with spend',
   'agentCosts.kpi.environments': 'Environments',
-  'agentCosts.kpi.busiestSlice': 'Busiest slice',
-  'agentCosts.kpi.busiestSlice.hint': 'Most people on a single billed line - never a tenant user total',
   'agentCosts.kpi.unclassifiedHarness': 'Unclassified harness',
   'agentCosts.kpi.unclassifiedHarness.hint': 'Microsoft reported a feature we do not recognise',
   'agentCosts.capacity.availableNow': 'Credits available now',
@@ -116,7 +119,8 @@ export const agentCosts = {
   'agentCosts.trend.empty': 'No credit usage in this period.',
   'agentCosts.trend.barTitle': '{day}: {credits} credits',
   'agentCosts.trend.caption': '{from} to {to}, peak {peak} credits in a day',
-  'agentCosts.trend.smallDaysLeftOut': 'Days on which every billed line had fewer than {count} people aren\u2019t shown.',
+  'agentCosts.trend.smallDaysLeftOut':
+    'Days on which every billed line was left out aren’t shown: lines that Microsoft reported fewer than {count} people on, and lines with no number of people in the same month.',
 
   // Filters
   'agentCosts.filters.title': 'Narrow the per-agent figures',
@@ -134,8 +138,10 @@ export const agentCosts = {
   // Credit breakdown
   'agentCosts.breakdown.title': 'Where the credits went',
   'agentCosts.breakdown.hiddenRows': 'Showing the top {count} of this period\u0027s spend. Shares are of the full {credits} credits, so they will not add up to 100%.',
-  'agentCosts.breakdown.withheldRow.one': 'One more, with fewer than {min} people on every billed line',
-  'agentCosts.breakdown.withheldRow.other': '{count} more, each with fewer than {min} people on every billed line',
+  'agentCosts.breakdown.withheldRow.one':
+    'One more, all of whose billed lines were left out (fewer than {min} people, or no number of people in a month with such a line)',
+  'agentCosts.breakdown.withheldRow.other':
+    '{count} more, each with all of its billed lines left out (fewer than {min} people, or no number of people in a month with such a line)',
 
   // Billed-line detail
   'agentCosts.detail.title': 'Every billed line',
@@ -144,7 +150,8 @@ export const agentCosts = {
   'agentCosts.detail.exporting': 'Exporting...',
   'agentCosts.detail.exportAllRows': 'Export all {rows} rows',
   'agentCosts.detail.empty': 'No billed lines match the current filters.',
-  'agentCosts.detail.smallLinesLeftOut': 'Billed lines with fewer than {count} people, or with no number of people, aren\u2019t listed, counted or exported.',
+  'agentCosts.detail.smallLinesLeftOut':
+    'Billed lines that Microsoft reported fewer than {count} people on, and lines with no number of people in the same month, aren\u2019t listed, counted or exported.',
   'agentCosts.export.pageFilename': 'agent-credits-{from}-to-{to}-page{page}.csv',
   'agentCosts.export.filteredFilename': 'agent-credits-{from}-to-{to}-filtered.csv',
 
@@ -155,31 +162,18 @@ export const agentCosts = {
   'agentCosts.table.notCharged': 'Not charged',
   'agentCosts.table.daysWithUsage': 'Days with usage',
   'agentCosts.table.daysWithUsageWhat': 'The number of days on which Microsoft reported any Copilot Studio credit use, including days on which none of it was billed.',
-  'agentCosts.table.busiestSlicePeople': 'Busiest slice (people)',
   'agentCosts.table.day': 'Day',
   'agentCosts.table.agent': 'Agent',
   'agentCosts.table.environment': 'Environment',
   'agentCosts.table.harness': 'Harness',
   'agentCosts.table.billingFeature': 'Billing feature',
   'agentCosts.table.credits': 'Credits',
-  'agentCosts.table.people': 'People',
-  'agentCosts.table.person': 'Person',
   'agentCosts.table.cost': 'Cost',
   'agentCosts.table.quantity': 'Quantity',
   'agentCosts.table.final': 'Final?',
   'agentCosts.pager.previous': 'Previous',
   'agentCosts.pager.next': 'Next',
   'agentCosts.pager.pageOfBilledLines': 'Page {page} of {totalPages} \u00b7 {rows} billed lines',
-
-  // Per-person spend
-  'agentCosts.users.title': 'Who is spending the credits',
-  'agentCosts.users.description': 'Billed Copilot Studio credits per person, reported by Microsoft. Nothing here is estimated or shared out - but it comes from a different Microsoft report than the per-agent figures above, so the two totals will not always match exactly. {strong} - Microsoft\u0027s per-person report does not carry those dimensions, so this panel always shows everyone (narrowed only by environment). Azure spend is not included: Azure bills by resource and never records who caused a charge.',
-  'agentCosts.users.descriptionStrong': 'The agent, feature, model, tool and channel filters do not apply here',
-  'agentCosts.users.empty.importOff': 'The Copilot Studio credit import is switched off.',
-  'agentCosts.users.empty.noUsage': 'No per-person credit usage in this period.',
-  'agentCosts.users.empty.noFigures': 'No per-person figures yet. They appear after the first successful import with an administrator connected.',
-  'agentCosts.users.unresolvedUser': 'Unresolved user',
-  'agentCosts.users.shareCaption': 'Shares are of the {credits} credits shown here, which is the top {people} people - not necessarily every person who used an agent.',
 
   // Azure spend
   'agentCosts.azureSpend.description': 'Daily costs from Microsoft Cost Management for the scopes this deployment is configured to read. Only the date range applies here - the Copilot filters above do not. Azure bills by resource, so these figures cannot be attributed to individual people.',

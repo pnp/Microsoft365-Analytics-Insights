@@ -52,6 +52,10 @@ namespace Common.Entities.CopilotInvestment
             var showBalanceAnalysed = balances.Shows(BalanceAnalysedHolders);
             var costWithheld = studioPriced && !showStudioAnalysed;
             var priorWithheld = investment.Studio?.PriorCredits != null && SmallPopulations.IsSmall(investment.Studio.PriorContributors, minPeople);
+            // The floor of the Agent costs page (CopilotStudioLedgerFloor): a tenant total with a withheld ledger line is not the
+            // figure this reader may see, so nothing quoting it - the Studio trend finding included - goes with the copy.
+            var studioLinesWithheld = (investment.Studio?.Credits != null && investment.Studio.WithheldLines > 0)
+                || (investment.Studio?.PriorCredits != null && investment.Studio.PriorWithheldLines > 0);
 
             decisions.StudioPriced = studioPriced;
             decisions.QuadrantTotalWithheld = !balances.Shows(BalanceAnalysedHolders, BalanceWithoutSeat);
@@ -65,6 +69,30 @@ namespace Common.Entities.CopilotInvestment
             if (investment.Studio != null)
             {
                 var s = investment.Studio.Copy();
+                // The floor of the Agent costs page (CopilotStudioLedgerFloor): each period's total keeps only the ledger lines it
+                // shows - a known number of people of at least the minimum, or none at all in a month with no line of fewer - so
+                // no total less another figure gives a withheld line back. A period whose lines are all withheld is withheld.
+                if (s.Credits.HasValue && s.WithheldLines > 0)
+                {
+                    s.LinesWithheld = true;
+                    s.Credits = s.ShownCredits ?? 0;
+                    s.WindowValue = null;
+                    if (s.Credits <= 0)
+                    {
+                        s.CreditsWithheld = true;
+                        s.Credits = null;
+                    }
+                }
+                if (s.PriorCredits.HasValue && s.PriorWithheldLines > 0)
+                {
+                    s.LinesWithheld = true;
+                    s.PriorCredits = s.PriorShownCredits ?? 0;
+                    if (s.PriorCredits <= 0)
+                    {
+                        s.PriorCreditsWithheld = true;
+                        s.PriorCredits = null;
+                    }
+                }
                 if (!showStudioTotal)
                 {
                     s.CreditsWithheld = true;
@@ -194,7 +222,7 @@ namespace Common.Entities.CopilotInvestment
             // A finding goes with its headline figure; the return's range and break-even are on the value tab, withheld there too.
             copy.Findings = source.Findings?.Where(f =>
                     !(costWithheld && (f.Code == CopilotInvestmentFindingCodes.BreakEven || f.Code == CopilotInvestmentFindingCodes.ValueRange))
-                    && !(f.Code == CopilotInvestmentFindingCodes.StudioTrend && (!showStudioTotal || priorWithheld))
+                    && !(f.Code == CopilotInvestmentFindingCodes.StudioTrend && (!showStudioTotal || priorWithheld || studioLinesWithheld))
                     && !(f.Code == CopilotInvestmentFindingCodes.BalancesUnverified && !balances.ShowsTotal))
                 .Select(f =>
                 {

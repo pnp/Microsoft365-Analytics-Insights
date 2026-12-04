@@ -21,8 +21,7 @@ namespace Common.Entities.LeadershipCohort
     }
 
     /// <summary>
-    /// Matches on <c>dbo.users.azure_ad_id</c>, which the Graph user import fills - the same join the agent-cost import
-    /// uses (<c>SqlAgentCostUserLinkStore</c>), so it needs no schema change.
+    /// Matches on <c>dbo.users.azure_ad_id</c>, which the Graph user import fills, so it needs no schema change.
     /// </summary>
     /// <remarks>
     /// <c>azure_ad_id</c> is <c>nvarchar(max)</c> and so cannot be indexed: each chunk of <see cref="ChunkSize"/> ids is one

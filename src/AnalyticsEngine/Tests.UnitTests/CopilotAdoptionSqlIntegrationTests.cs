@@ -964,13 +964,6 @@ namespace Tests.UnitTests
                         RangeParameters(new SqlParameter("@maxRows", 10)));
                     Assert.IsTrue(cowork.Any(r => r.UserId == 10));
                     Assert.IsFalse(cowork.Any(r => r.UserId == 11), "Cowork readiness must not score someone who had no Copilot seat in the selected range.");
-
-                    var credits = Query<CopilotAdoptionService.UserCreditRow>(
-                        db,
-                        CopilotAdoptionSql.CoworkUserCreditsSql(new[] { 1 }, useLicenceHistory: true),
-                        RangeParameters());
-                    Assert.IsTrue(credits.Any(r => r.UserId == 10));
-                    Assert.IsFalse(credits.Any(r => r.UserId == 11));
                 }
             }
 
@@ -2129,8 +2122,9 @@ namespace Tests.UnitTests
         [TestMethod]
         public void CoworkCreditQueries_RunAgainstTheRealAgentCostSchema()
         {
-            // The mirror case: the tables exist, so both credit queries must bind against their real
-            // column names. These are hand-written SQL, so a typo is a broken panel in a customer browser.
+            // The mirror case: the capacity table exists, so the capacity query must bind against its real column names.
+            // Hand-written SQL, so a typo is a broken panel in a customer browser. Per-seat-holder Copilot Studio credits are
+            // no longer read at all (no supported source attributes them to a person), so the per-user rows below are ignored.
             using (var db = ScratchDatabase.Create("CopilotAdoptCoworkCredits"))
             {
                 CreateUserTables(db);
@@ -2164,30 +2158,6 @@ namespace Tests.UnitTests
 
                 var probe = Query<CopilotAdoptionService.IntValueRow>(db, CopilotAdoptionSql.HasCreditTablesSql);
                 Assert.AreEqual(1, probe[0].Value);
-
-                var credits = Query<CopilotAdoptionService.UserCreditRow>(
-                    db, CopilotAdoptionSql.CoworkUserCreditsSql(new[] { 1 }),
-                    new SqlParameter("@from", DateTime.UtcNow.Date.AddDays(-28)));
-
-                Assert.AreEqual(2, credits.Count,
-                    "The spender and the net-zero user are both attributable. The seat holder with NO rows "
-                    + "must be ABSENT so the UI can render 'not attributable' rather than a zero.");
-
-                var spender = credits.Single(c => c.UserId == 1);
-                Assert.AreEqual(20m, spender.BilledCredits, "12.5 + 7.5 across the two days.");
-
-                // Regression guard. An earlier revision ended this query with HAVING SUM(...) > 0, which
-                // dropped this user and made the UI say "not attributable" about someone the importer had
-                // measured and found to be zero. "We do not know" and "it is nothing" are different claims,
-                // and the whole credit section of this tab is built on keeping them apart.
-                var netZero = credits.SingleOrDefault(c => c.UserId == 3);
-                Assert.IsNotNull(netZero,
-                    "A seat holder whose imported rows total zero must be RETURNED as zero, not filtered "
-                    + "out into the same bucket as a user the importer never saw.");
-                Assert.AreEqual(0m, netZero.BilledCredits);
-
-                Assert.IsFalse(credits.Any(c => c.UserId == 2),
-                    "The seat holder with no imported rows at all stays absent.");
 
                 var capacity = Query<CopilotAdoptionService.CreditCapacityRow>(
                     db, CopilotAdoptionSql.CoworkCreditCapacitySql);

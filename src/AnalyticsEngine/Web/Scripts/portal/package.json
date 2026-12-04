@@ -21,7 +21,7 @@
     "@fluentui/react-icons": "^2.0.330",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-router-dom": "^7.18.5"
+    "react-router-dom": "^7.18.7"
   },
   "overrides": {
     "@csstools/css-syntax-patches-for-csstree": "1.1.7"
@@ -29,7 +29,7 @@
   "devDependencies": {
     "@microsoft/microsoft-graph-types": "^2.43.1",
     "@testing-library/dom": "10.4.2",
-    "@testing-library/jest-dom": "7.0.1",
+    "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "16.3.2",
     "@testing-library/user-event": "14.6.4",
     "@types/node": "24.12.3",

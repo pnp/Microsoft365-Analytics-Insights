@@ -109,9 +109,10 @@ namespace Tests.UnitTests
                 // What is being invested: seats from the assumptions, Studio from its ledger, balances kept apart.
                 var spend = report.Investment;
                 Assert.IsTrue(spend.Seats.Holders > 0 && spend.Seats.AnalysedWindowCost > 0);
-                Assert.IsTrue(spend.Studio.Credits > 0, "The demo's Studio ledger must reach the report.");
-                Assert.AreEqual(Math.Round(spend.Seats.AnalysedWindowCost.Value + (spend.Studio.HolderWindowValue ?? 0), 2), spend.ModelledWindowCost,
-                    "The cost a return is measured against is seats plus the holders' own billed Studio credits - never the balances.");
+                Assert.IsTrue(spend.Studio.Credits > 0, "The demo's per-agent Studio ledger must reach the report, as the tenant's total.");
+                Assert.IsNull(spend.Studio.Users, "Copilot Studio credits are not attributed to people.");
+                Assert.AreEqual(Math.Round(spend.Seats.AnalysedWindowCost.Value, 2), spend.ModelledWindowCost,
+                    "The cost a return is measured against is the seats: no holder's Copilot Studio credits are known, and never the balances.");
                 Assert.IsTrue(spend.Credits.Credits > 0 && spend.Credits.BalanceValue > 0);
                 Assert.AreEqual("unverified", spend.Credits.PeriodStatus);
 
@@ -121,9 +122,8 @@ namespace Tests.UnitTests
                 Assert.AreEqual(new DateTime(2026, 10, 26), credits.SnapshotDate, "The sweep of the 27th is after the window.");
                 Assert.AreEqual(new DateTime(2026, 10, 26), report.ToUtc, "The window says it ends on the 26th.");
                 var sentinelRow = report.People.Single(p => p.UserId == sentinelUser);
-                Assert.IsTrue(sentinelRow.StudioCredits < SentinelCredits && (sentinelRow.Credits ?? 0) < SentinelCredits,
-                    "Neither the Studio charge nor the balance of the 27th belongs to a window ending on the 26th.");
-                Assert.IsTrue(spend.Studio.Credits < SentinelCredits);
+                Assert.IsTrue((sentinelRow.Credits ?? 0) < SentinelCredits, "The balance of the 27th does not belong to a window ending on the 26th.");
+                Assert.IsTrue(spend.Studio.Credits < SentinelCredits, "Nor does the Studio charge of the 27th.");
                 Assert.IsTrue(credits.ObservedUsers >= 380, "Nearly every person is observed on the latest sweep: " + credits.ObservedUsers);
                 Assert.IsTrue(credits.UnresolvedObjects > 0 && credits.UnresolvedCredits > 0);
                 Assert.IsTrue(credits.SweepsInWindow > credits.CompletedSweepsInWindow, "Some sweeps in the window did not complete.");
@@ -202,9 +202,8 @@ namespace Tests.UnitTests
                     range.FromUtc, range.ToExclusiveUtc, lastDay, withCreditEstimate: false, withPromptCategories: true, CancellationToken.None);
                 Assert.IsTrue(sentinelDetail.Balances.Count > 0 && sentinelDetail.Balances.All(b => b.Date <= lastDay),
                     "The drill-down's balance curve stops at the window's last day.");
-                Assert.IsFalse(sentinelDetail.StudioEnvironments.Any(e => e.EnvironmentId == SentinelEnvironment), "Nor does its Studio ledger reach the day after.");
-                Assert.IsTrue(detail.StudioEnvironments.All(e => e.EnvironmentId != null),
-                    "The per-person ledger is kept by environment: the drill-down groups by what it stores.");
+                Assert.AreEqual(0, sentinelDetail.StudioEnvironments.Count + detail.StudioEnvironments.Count,
+                    "No person has Copilot Studio environments: those credits are not attributed to people.");
 
                 // Copilot Spend over the same generated database, through its own SQL and the shared fact cache: no adoption
                 // analysis and no assumptions needed. The two sources stay apart and each adds up the way it should.
@@ -221,10 +220,10 @@ namespace Tests.UnitTests
                 Assert.AreEqual(billed.Credits.Value, billed.Days.Sum(d => d.Credits ?? 0), 0.01, "Billed usage is a daily ledger: the days add up to the period.");
                 Assert.AreEqual(billed.Credits.Value, billed.Environments.Sum(e => e.Credits ?? 0), 0.01, "And so do the environments.");
                 Assert.IsTrue(billed.Environments.All(e => e.EnvironmentName != null), "Each environment keeps the name the import recorded.");
-                Assert.AreEqual(billed.Credits.Value, spendReport.People.Sum(p => p.StudioCredits ?? 0) + (billed.UnmatchedCredits ?? 0), 0.01, "And so do the people.");
+                Assert.IsTrue(spendReport.People.All(p => p.StudioCredits == null) && billed.People == null, "No person's Copilot Studio credits.");
                 Assert.IsFalse(billed.Days.Any(d => d.Date > lastDay), "No billed day after the window's last day.");
                 Assert.IsFalse(billed.Environments.Any(e => e.EnvironmentId == SentinelEnvironment), "Nor the next day's charge.");
-                // The agent ledger is its own route: named agents with its own total, never added to the people's.
+                // The same per-agent ledger by agent: named agents whose total is the period's.
                 Assert.IsTrue(billed.Agents != null && billed.Agents.Count > 1 && billed.Agents.All(a => a.AgentName != null));
                 Assert.IsTrue(billed.Agents.Any(a => a.AgentName.Contains("\u039a\u03b1\u03bb\u03b7\u03bc\u03ad\u03c1\u03b1")), "Agent names keep their Unicode.");
                 Assert.AreEqual(billed.AgentLedgerCredits.Value, billed.Agents.Sum(a => a.Credits), 0.01);
@@ -235,16 +234,16 @@ namespace Tests.UnitTests
                     "Latest balances: the people's readings plus the accounts no user matched - and never a sum of days.");
                 Assert.AreEqual(spendReport.Balances.UnknownAmountPeople, spendReport.People.Count(p => p.UnknownAmounts));
                 Assert.IsTrue(spendReport.Organisation.Groups.Count >= 2);
-                Assert.AreEqual(spendReport.People.Sum(p => p.StudioCredits ?? 0), spendReport.Organisation.Groups.Sum(g => g.StudioCredits ?? 0), 0.01);
+                Assert.IsTrue(spendReport.Organisation.Groups.All(g => g.StudioCredits == null), "Nor any group's.");
                 Assert.IsTrue(spendReport.Balances.Policies.Any(p => p.DisplayName == DemoCopilotCredits.PausedPolicyName), "Tenant context, with its Unicode intact.");
 
                 var spendSales = await spendService.BuildAsync(new CopilotSpendRequest { Range = range, Scope = new ReportScope(null, null, sales, "sales") },
                     CancellationToken.None);
                 Assert.IsTrue(spendSales.Filtered && spendSales.People.Count > 0 && spendSales.People.All(p => p.Department == "Sales"));
-                Assert.IsTrue(spendSales.Studio.Credits < billed.Credits && spendSales.Studio.UnmatchedCredits == null);
-                Assert.AreEqual(spendSales.Studio.Credits.Value, spendSales.Studio.Days.Sum(d => d.Credits ?? 0), 0.01, "The scoped ledger in SQL matches the scoped people.");
-                Assert.AreEqual(spendSales.Studio.Credits.Value, spendSales.Studio.Environments.Sum(e => e.Credits ?? 0), 0.01, "So does its environment breakdown.");
-                Assert.IsNull(spendSales.Studio.Agents, "The agent ledger is not kept per person, so a filtered view cannot have its share of it.");
+                Assert.IsTrue(spendSales.Studio.NotAttributableToPeople, "A scoped view is told Copilot Studio credits cannot be narrowed to its people.");
+                Assert.IsNull(spendSales.Studio.Credits);
+                Assert.AreEqual(0, spendSales.Studio.Days.Count + spendSales.Studio.Environments.Count);
+                Assert.IsNull(spendSales.Studio.Agents, "The ledger is not kept per person, so a filtered view cannot have its share of it.");
                 Assert.IsNull(spendSales.Studio.AgentLedgerCredits);
                 Assert.IsTrue(spendSales.Balances.Policies.Count == 0 && spendSales.Balances.TenantBalances.Count == 0 && spendSales.Balances.UnresolvedAccounts == null);
 
@@ -272,8 +271,9 @@ namespace Tests.UnitTests
 
                 var usage = await new SqlCopilotSpendFactsSource(() => new SqlConnection(connection))
                     .GetPersonUsageAsync(spendPerson.UserId, range.FromUtc, range.ToExclusiveUtc, lastDay, CancellationToken.None);
-                Assert.IsTrue(usage.StudioAssessed && usage.PromptsAssessed && usage.CategoriesAssessed && usage.PhrasesAssessed && usage.ResourcesAssessed,
+                Assert.IsTrue(usage.PromptsAssessed && usage.CategoriesAssessed && usage.PhrasesAssessed && usage.ResourcesAssessed,
                     "Every table the demo writes is read.");
+                Assert.IsFalse(usage.StudioAssessed, "A person has no Copilot Studio days: those credits are not attributed to people.");
                 Assert.AreEqual(expected.Prompts, usage.PromptTotals.Prompts);
                 Assert.AreEqual(Math.Min(SqlCopilotSpendFactsSource.RecentPromptCount, expected.Prompts), usage.Recent.Count);
                 Assert.IsTrue(usage.Recent.Zip(usage.Recent.Skip(1), (newer, older) => newer.CreatedUtc >= older.CreatedUtc).All(ordered => ordered),
@@ -304,12 +304,7 @@ namespace Tests.UnitTests
                 Assert.IsTrue(personDetail.Usage.Recent.All(r => r.CategoryId == null
                     || r.CategoryId == CopilotSpendPersonDetailBuilder.NotClassifiedCategoryId || r.CategoryName != null),
                     "A classified prompt is named from the taxonomy that classified it.");
-                if ((spendPerson.StudioCredits ?? 0) > 0)
-                {
-                    Assert.IsNotNull(personDetail.StudioDays);
-                    Assert.AreEqual(spendPerson.StudioCredits.Value, personDetail.StudioDays.Sum(d => d.Credits ?? 0), 0.01,
-                        "Their billed days add up to their Studio credits.");
-                }
+                Assert.IsNull(personDetail.StudioDays, "No person has Copilot Studio days.");
                 if ((spendPerson.BalanceCredits ?? 0) > 0)
                     Assert.IsTrue(personDetail.Ranks.BalanceRank >= 1 && personDetail.Ranks.BalanceShare > 0);
 

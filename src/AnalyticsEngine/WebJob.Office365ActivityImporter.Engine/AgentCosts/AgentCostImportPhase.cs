@@ -40,9 +40,9 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         public const string CopilotStudioCreditsRetryAfterKey = "CopilotStudioCreditsRetryAfter";
 
         /// <summary>
-        /// How long the Copilot Studio credit import waits after a failure that retrying might fix. A retry is not
-        /// cheap - the per-agent figures are one call per active user per day - so it is not repeated every cycle;
-        /// the days already stored are not re-read (see <see cref="CopilotStudioCreditCheckpointStore"/>).
+        /// How long the Copilot Studio credit import waits after a failure that retrying might fix. Each retry requests a new
+        /// usage report, and Microsoft's service protection limits are tenant-wide, so it is not repeated every cycle. A 429's
+        /// Retry-After lengthens it.
         /// </summary>
         public static readonly TimeSpan CopilotStudioCreditsRetryBackoff = TimeSpan.FromHours(1);
 
@@ -129,44 +129,41 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                 attempted = true;
                 var importer = _creditImporterFactory();
 
-                var consumptionResult = await importer.ImportConsumptionAsync();
-                var consumption = consumptionResult.Agents;
-                var users = consumptionResult.Users;
-                if (!consumption.IsConnectionRequired && !users.IsConnectionRequired)
+                var consumption = await importer.ImportConsumptionAsync();
+                if (consumption.IsPending)
+                {
+                    // Microsoft is generating the usage report. Nothing is finished or failed yet, so the gate is not
+                    // stamped and no back-off is set: a later cycle checks on it, once its Retry-After has passed.
+                    _logger.LogInformation("Copilot Studio credit import: waiting for Microsoft's usage report"
+                        + (consumption.NextCheckUtc.HasValue ? $", next checked after {consumption.NextCheckUtc.Value:u}" : string.Empty)
+                        + ". Other imports carry on meanwhile.");
+                    return;
+                }
+
+                if (!consumption.IsConnectionRequired)
                     await RecordCreditHealth(version,
-                        consumption.IsAuthorisationFailure || users.IsAuthorisationFailure ? "permissionDenied"
-                        : consumption.Succeeded && users.Succeeded ? null : "sourceUnavailable");
+                        consumption.IsAuthorisationFailure ? "permissionDenied"
+                        : consumption.Succeeded ? null : "sourceUnavailable");
                 consumptionFinished = true;
                 var capacity = await importer.ImportCapacityAsync();
 
-                // The per-user read is BEST EFFORT and deliberately excluded from the cadence decision: the
-                // per-agent figures are derived from the same reads, and the failure is not swallowed - it is
-                // written to agent_cost_import_log and surfaced on the Health page and the report.
-                if (!users.Succeeded)
-                {
-                    _logger.LogWarning("The per-user Copilot Studio credit read did not succeed. "
-                        + "See the agent_cost_import_log entry for the reason.");
-                }
-
-                // Rows outside the trailing window are never re-read by the import, so a user who only
-                // appeared in the directory after their credits were first stored would stay unattributed
-                // for ever. This is what makes the nullable link self-healing. It runs whether or not the
-                // read above succeeded - older rows are still worth attributing - and never throws.
-                await importer.LinkOutstandingUsersAsync();
-
                 var parts = new[] { consumption, capacity };
 
-                // Back off ONLY when every failing part was refused. A transient failure alongside a refusal
-                // still deserves a prompt retry, so it must not be absorbed into "refused". "Prompt" is not "next
-                // cycle" for this import, though: a retry repeats thousands of per-user reads, so it waits a short
-                // back-off (never longer than the interval itself) instead of a few minutes.
+                // Back off for the normal interval ONLY when every failing part was refused or rejected: asking again
+                // cannot fix a missing role or a report Microsoft says the tenant doesn't have. A transient failure
+                // alongside one still deserves a prompt retry - "prompt" being a short back-off (never longer than the
+                // interval, and never shorter than a 429's Retry-After), because each attempt requests a new report.
+                var backoff = intervalHours > 0
+                    ? TimeSpan.FromHours(Math.Min(intervalHours, CopilotStudioCreditsRetryBackoff.TotalHours))
+                    : TimeSpan.Zero;
+                if (consumption.RetryAfter.HasValue && consumption.RetryAfter.Value > backoff) backoff = consumption.RetryAfter.Value;
+
                 await StampOrRetry("Copilot Studio credit import", cadenceKey,
                     succeeded: parts.All(p => p.Succeeded),
-                    isAuthorisationFailure: parts.Any(p => p.IsAuthorisationFailure) && !parts.Any(p => p.IsTransientFailure),
+                    isAuthorisationFailure: parts.Any(p => p.IsAuthorisationFailure || p.IsConfigurationFailure)
+                        && !parts.Any(p => p.IsTransientFailure),
                     retryAfterKey: retryAfterKey,
-                    transientBackoff: intervalHours > 0
-                        ? TimeSpan.FromHours(Math.Min(intervalHours, CopilotStudioCreditsRetryBackoff.TotalHours))
-                        : TimeSpan.Zero);
+                    transientBackoff: backoff);
             }
             catch (Exception ex)
             {

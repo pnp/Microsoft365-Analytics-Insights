@@ -199,7 +199,6 @@ namespace Tests.UnitTests
             public Task<AgentCostDetailPage> GetDetailAsync(AgentCostQuery query) => Fail<AgentCostDetailPage>();
             public Task<List<AzureCostBreakdownRow>> GetAzureBreakdownAsync(AgentCostQuery query, string dimension, int top) => Fail<List<AzureCostBreakdownRow>>();
             public Task<AgentCostFilterOptions> GetFilterOptionsAsync(AgentCostQuery query) => Fail<AgentCostFilterOptions>();
-            public Task<List<AgentCostUserRow>> GetTopUsersAsync(AgentCostQuery query, int top) => Fail<List<AgentCostUserRow>>();
         }
     }
 }
