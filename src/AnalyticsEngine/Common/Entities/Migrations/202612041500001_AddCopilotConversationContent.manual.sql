@@ -240,7 +240,6 @@ IF OBJECT_ID(N'conversation_content.read_audit', N'U') IS NULL
   reason_code tinyint NOT NULL,
   case_reference nvarchar(100) NULL,
   scope_user_id int NULL,
-  scope_agent_id int NULL,
   scope_from_utc datetime NOT NULL,
   scope_to_utc datetime NOT NULL,
   kinds tinyint NOT NULL,
@@ -492,7 +491,6 @@ CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @to_utc datetime,
  @case_reference nvarchar(200) = NULL,
  @user_id int = NULL,
- @agent_id int = NULL,
  @kinds tinyint = 7,
  @max_rows int = 200,
  @after_created_utc datetime = NULL,
@@ -511,7 +509,8 @@ BEGIN
  -- rows leave. The audit records a reason code and an optional case reference, never message text.
  -- @kinds adds up what to return: 1 prompts, 2 responses, 4 response summaries.
  -- @reason_code: 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other.
- -- @agent_id: messages in threads where that agent was used, by the user who used it (thread-level attribution).
+ -- @user_id: one person's messages; leave it NULL for everyone's in the date range. There is no agent filter in this
+ -- release: thread-level attribution was imprecise and its cost was not bounded by the page (see issue #966).
  SET NOCOUNT ON;
  SET @audit_id = NULL;
  SET @more_available = 0;
@@ -545,10 +544,10 @@ BEGIN
   THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id from the last row of the previous one.', 1;
 
  INSERT conversation_content.read_audit (access_path, original_login, database_user, asserted_user_upn,
-  asserted_user_object_id, client_app, client_host, reason_code, case_reference, scope_user_id, scope_agent_id,
+  asserted_user_object_id, client_app, client_host, reason_code, case_reference, scope_user_id,
   scope_from_utc, scope_to_utc, kinds, max_rows, cursor_in_created_utc, cursor_in_interaction_id)
  VALUES (@access_path, ORIGINAL_LOGIN(), USER_NAME(), NULLIF(LTRIM(RTRIM(@portal_user_upn)), N''), @portal_user_object_id,
-  APP_NAME(), HOST_NAME(), @reason_code, NULLIF(LTRIM(RTRIM(@case_reference)), N''), @user_id, @agent_id,
+  APP_NAME(), HOST_NAME(), @reason_code, NULLIF(LTRIM(RTRIM(@case_reference)), N''), @user_id,
   @from_utc, @to_utc, @kinds, @max_rows, @after_created_utc, @after_interaction_id);
  SET @audit_id = SCOPE_IDENTITY();
 
@@ -558,34 +557,10 @@ BEGIN
  DECLARE @retained_from datetime = CASE WHEN @retention_days IS NULL THEN @now ELSE DATEADD(DAY, -@retention_days, @now) END;
  DECLARE @from datetime = CASE WHEN @from_utc > @retained_from THEN @from_utc ELSE @retained_from END;
 
- DECLARE @threads TABLE (thread_id nvarchar(450) COLLATE DATABASE_DEFAULT NOT NULL, user_id int NOT NULL);
  DECLARE @page TABLE (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL);
 
  -- Narrow keys first: at most one row more than a page, so we know whether there is another.
- IF @agent_id IS NOT NULL
- BEGIN
-  INSERT @threads (thread_id, user_id)
-  SELECT DISTINCT c.thread_id, c.user_id
-  FROM dbo.copilot_chats c
-  WHERE c.agent_id = @agent_id AND c.thread_id IS NOT NULL AND c.user_id IS NOT NULL
-   AND c.time_stamp >= DATEADD(DAY, -1, @from) AND c.time_stamp < DATEADD(DAY, 1, @to_utc)
-   AND (@user_id IS NULL OR c.user_id = @user_id)
-  OPTION (RECOMPILE);
-  INSERT @page (interaction_id, created_utc)
-  SELECT TOP (@max_rows + 1) i.id, i.created_utc
-  FROM @threads x
-  JOIN dbo.copilot_interaction_sessions s ON s.session_ref = x.thread_id AND s.user_id = x.user_id
-  JOIN dbo.copilot_interactions i ON i.session_id = s.id AND i.user_id = x.user_id
-  WHERE i.created_utc >= @from AND i.created_utc < @to_utc
-   AND (@after_created_utc IS NULL OR i.created_utc > @after_created_utc
-        OR (i.created_utc = @after_created_utc AND i.id > @after_interaction_id))
-   AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = i.id
-                AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2)))
-        OR ((@kinds & 4) = 4 AND EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id)))
-  ORDER BY i.created_utc, i.id
-  OPTION (RECOMPILE);
- END
- ELSE IF @user_id IS NOT NULL
+ IF @user_id IS NOT NULL
   INSERT @page (interaction_id, created_utc)
   SELECT TOP (@max_rows + 1) i.id, i.created_utc
   FROM dbo.copilot_interactions i
@@ -850,7 +825,7 @@ BEGIN
   THROW 51143, N'read_access_audit: @max_rows must be between 1 and 10000.', 1;
  SELECT TOP (@max_rows) id AS audit_id, requested_utc, access_path, original_login, database_user,
   asserted_user_upn, asserted_user_object_id, client_app, client_host, reason_code, case_reference,
-  scope_user_id, scope_agent_id, scope_from_utc, scope_to_utc, kinds, max_rows,
+  scope_user_id, scope_from_utc, scope_to_utc, kinds, max_rows,
   cursor_in_created_utc, cursor_in_interaction_id, materialized_utc, rows_materialized, content_items_materialized,
   cursor_out_created_utc, cursor_out_interaction_id
  FROM conversation_content.read_audit
@@ -930,7 +905,6 @@ BEGIN
   (N'read_audit', N'reason_code', N'tinyint', 1, 0),
   (N'read_audit', N'case_reference', N'nvarchar', 200, 1),
   (N'read_audit', N'scope_user_id', N'int', 4, 1),
-  (N'read_audit', N'scope_agent_id', N'int', 4, 1),
   (N'read_audit', N'scope_from_utc', N'datetime', 8, 0),
   (N'read_audit', N'scope_to_utc', N'datetime', 8, 0),
   (N'read_audit', N'kinds', N'tinyint', 1, 0),
@@ -1020,7 +994,6 @@ BEGIN
   (1, N'dbo.copilot_interactions', N'conversation_content_reader', N'SELECT'),
   (1, N'dbo.copilot_interaction_types', N'conversation_content_reader', N'SELECT'),
   (1, N'dbo.copilot_interaction_sessions', N'conversation_content_reader', N'SELECT'),
-  (1, N'dbo.copilot_chats', N'conversation_content_reader', N'SELECT'),
   (1, N'conversation_content.read_access_audit', N'conversation_content_auditor', N'EXECUTE'),
   (1, N'conversation_content.get_content_status', N'conversation_content_auditor', N'EXECUTE'),
   (1, N'conversation_content.record_capture_state', N'conversation_content_service', N'EXECUTE'),
@@ -1035,7 +1008,6 @@ BEGIN
   (1, N'dbo.copilot_interactions', N'conversation_content_service', N'SELECT'),
   (1, N'dbo.copilot_interaction_types', N'conversation_content_service', N'SELECT'),
   (1, N'dbo.copilot_interaction_sessions', N'conversation_content_service', N'SELECT'),
-  (1, N'dbo.copilot_chats', N'conversation_content_service', N'SELECT'),
   (6, N'conversation_content.interaction_body_list', N'conversation_content_service', N'EXECUTE'),
   (6, N'conversation_content.response_summary_list', N'conversation_content_service', N'EXECUTE');
  SET @first = NULL;
@@ -1066,7 +1038,6 @@ GRANT EXECUTE ON OBJECT::conversation_content.get_content_status TO conversation
 GRANT SELECT ON OBJECT::dbo.copilot_interactions TO conversation_content_reader;
 GRANT SELECT ON OBJECT::dbo.copilot_interaction_types TO conversation_content_reader;
 GRANT SELECT ON OBJECT::dbo.copilot_interaction_sessions TO conversation_content_reader;
-GRANT SELECT ON OBJECT::dbo.copilot_chats TO conversation_content_reader;
 GRANT EXECUTE ON OBJECT::conversation_content.read_access_audit TO conversation_content_auditor;
 GRANT EXECUTE ON OBJECT::conversation_content.get_content_status TO conversation_content_auditor;
 GRANT EXECUTE ON OBJECT::conversation_content.record_capture_state TO conversation_content_service;
@@ -1081,7 +1052,6 @@ GRANT EXECUTE ON OBJECT::conversation_content.read_access_audit TO conversation_
 GRANT SELECT ON OBJECT::dbo.copilot_interactions TO conversation_content_service;
 GRANT SELECT ON OBJECT::dbo.copilot_interaction_types TO conversation_content_service;
 GRANT SELECT ON OBJECT::dbo.copilot_interaction_sessions TO conversation_content_service;
-GRANT SELECT ON OBJECT::dbo.copilot_chats TO conversation_content_service;
 GRANT EXECUTE ON TYPE::conversation_content.interaction_body_list TO conversation_content_service;
 GRANT EXECUTE ON TYPE::conversation_content.response_summary_list TO conversation_content_service;
 GO

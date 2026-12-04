@@ -195,10 +195,8 @@ namespace Common.Entities.ConversationContent
         public string CaseReference { get; set; }
         public DateTime FromUtc { get; set; }
         public DateTime ToUtc { get; set; }
+        /// <summary>One person's messages, or everyone's in the period when null. There is no agent filter (issue #966).</summary>
         public int? UserId { get; set; }
-
-        /// <summary>Thread-level attribution through <c>copilot_chats</c>; not offered by the portal in this release.</summary>
-        public int? AgentId { get; set; }
         public ConversationContentKinds Kinds { get; set; } = ConversationContentKinds.All;
         public int MaxRows { get; set; } = 200;
         public DateTime? AfterCreatedUtc { get; set; }
@@ -504,7 +502,6 @@ namespace Common.Entities.ConversationContent
                 Add(command, "@to_utc", SqlDbType.DateTime, request.ToUtc);
                 Add(command, "@case_reference", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.CaseReference) ? null : request.CaseReference.Trim(), 200);
                 Add(command, "@user_id", SqlDbType.Int, request.UserId);
-                Add(command, "@agent_id", SqlDbType.Int, request.AgentId);
                 Add(command, "@kinds", SqlDbType.TinyInt, (byte)request.Kinds);
                 Add(command, "@max_rows", SqlDbType.Int, request.MaxRows);
                 Add(command, "@after_created_utc", SqlDbType.DateTime, request.AfterCreatedUtc);

@@ -316,9 +316,10 @@ EXEC conversation_content.read_conversations
 * **Paging.** Rows come oldest first, one per message. For the next page, pass the last row's `created_utc` and
   `interaction_id` as `@after_created_utc` and `@after_interaction_id`. A page can end between a prompt and its
   response, and stops early at about 16 MB of text.
-* **Agent filter.** `@agent_id` returns messages from threads where that agent was used, by the user who used it.
-  That is attribution at thread level, through `copilot_chats.thread_id`, and the join hasn't yet been verified
-  against agent conversations. The portal doesn't offer it.
+* **By person and date range.** Conversation content can be read by person and date range. Reading by agent isn't
+  in this release: content can only be tied to an agent through its conversation thread, which can mix several
+  agents' turns, and that read's cost grew with the agent's activity rather than with the page. See
+  [#966](https://github.com/pnp/Microsoft365-Analytics-Insights/issues/966).
 * **Not inside a transaction.** The procedure refuses to run in one (error 51110, and the caller's transaction is
   left as it was), so its audit row can't be rolled back.
 * **Power BI isn't supported for reading content** in this release. Aggregate reporting is unaffected.
@@ -385,7 +386,7 @@ anything is read, then completed with what the call materialised. It never holds
 * **When:** `requested_utc`, and `materialized_utc` once the rows were materialised. If the latter is empty, the
   read failed part-way.
 * **Why:** a reason code and an optional case reference.
-* **Scope:** the user, agent, date range and kinds asked for, and the page boundary: the cursor in and out.
+* **Scope:** the user, date range and kinds asked for, and the page boundary: the cursor in and out.
 * **How much:** `rows_materialized` and `content_items_materialized`.
 
 * **Reading the audit.** Members of `conversation_content_auditor` call
@@ -421,9 +422,11 @@ anything is read, then completed with what the call materialised. It never holds
   The schema and the access audit stay.
 * **Rolling back.** The migration's `Down()` deliberately drops nothing. An older build ignores the schema, but also
   stops expiring content, so use the command above if you roll back.
-* **The upgrade needs a brief schema lock** on `dbo.copilot_interactions`, to link the new tables to it. If a
-  running import holds that table too long, the upgrade stops with error 51150 and stamps nothing. Stop the
-  Office 365 importer WebJob, run the upgrade again (what it already created is kept), then start the importer.
+* **The upgrade needs a brief schema lock** on `dbo.copilot_interactions`, to link the new tables to it. It never
+  queues for that lock for more than a second at a time, so waiting for it doesn't hold up the importer or reports.
+  If a running import or a long report query keeps the table busy for 30 seconds, the upgrade stops with error
+  51150 ("NOT finished") and stamps nothing. Stop the Office 365 importer WebJob, run the upgrade again (what it
+  already created is kept), then start the importer.
 
 ### User purge
 

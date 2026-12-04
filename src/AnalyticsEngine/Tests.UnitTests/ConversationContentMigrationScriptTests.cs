@@ -74,8 +74,6 @@ CREATE TABLE dbo.copilot_interactions (id int IDENTITY PRIMARY KEY, graph_intera
     session_id int NOT NULL REFERENCES dbo.copilot_interaction_sessions (id) ON DELETE CASCADE,
     user_id int NOT NULL REFERENCES dbo.users (id), request_id nvarchar(200) NULL,
     interaction_type_id int NULL REFERENCES dbo.copilot_interaction_types (id), created_utc datetime NOT NULL);
-CREATE TABLE dbo.copilot_chats (id int IDENTITY PRIMARY KEY, agent_id int NULL, thread_id nvarchar(450) NULL,
-    user_id int NULL, time_stamp datetime NULL);
 INSERT dbo.users (user_name) VALUES (N'alex@contoso.com');
 INSERT dbo.copilot_interaction_types (name) VALUES (N'userPrompt'), (N'aiResponse');
 INSERT dbo.copilot_interaction_sessions (session_ref, user_id) VALUES (N'contoso-thread', 1);

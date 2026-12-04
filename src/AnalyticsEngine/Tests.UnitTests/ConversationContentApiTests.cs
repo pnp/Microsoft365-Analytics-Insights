@@ -205,7 +205,6 @@ namespace Tests.UnitTests
                 Assert.AreEqual(new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc), request.ToUtc, "The last day is included.");
                 Assert.AreEqual(ConversationContentKinds.All, request.Kinds);
                 Assert.AreEqual(ConversationContentAPIController.PageSize, request.MaxRows);
-                Assert.IsNull(request.AgentId, "The page has no agent filter; milestone 28 decides whether to use one.");
                 Assert.IsNull(request.AfterCreatedUtc);
                 Assert.AreEqual(42L, (long)first["auditId"]);
 
