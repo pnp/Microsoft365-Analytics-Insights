@@ -89,6 +89,10 @@
 .PARAMETER SkipFixture
     Reuse the database built by an earlier run (with -KeepDatabase).
 
+.PARAMETER CompareReadProc
+    A second read procedure with read_conversations' parameters (e.g. an earlier build's body installed
+    under a bench name). M5 and F13 run it beside the shipped one on the same data and compare the rows.
+
 .EXAMPLE
     .\Invoke-ConversationContentBenchmark.ps1 -Interactions 1000000 -KeepDatabase
 
@@ -114,6 +118,7 @@ param(
     [string]$OutputPath,
     [switch]$SkipFixture,
     [switch]$KeepDatabase,
+    [string]$CompareReadProc,
     # Azure SQL Database always runs with accelerated database recovery; turn it off only to compare.
     [switch]$NoAdr
 )
@@ -1075,6 +1080,10 @@ if (('M4' -in $Measurements -or 'F7' -in $Measurements) -and $stateResults.Count
 # measured on its own; a test-only candidate can be added to $readProcs and is compared row for row.
 # ------------------------------------------------------------------------------------------------
 $readProcs = [ordered]@{ 'shipped' = 'conversation_content.read_conversations' }
+if ($CompareReadProc) {
+    if ($CompareReadProc -notmatch '^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$') { throw "Use a schema-qualified name for -CompareReadProc." }
+    $readProcs['compared'] = $CompareReadProc
+}
 function Get-ReadSql([string]$Proc) {
     return @"
 DECLARE @audit bigint, @more bit;
@@ -1243,19 +1252,24 @@ if ('M5' -in $Measurements -or 'F13' -in $Measurements) {
     )
     foreach ($sc in $sparseScenarios) {
         $p = Get-ReadParams $sc
+        $keys = @{}
         foreach ($proc in $readProcs.Keys) {
             $variant = @{ Name = $proc; Sql = (Get-ReadSql $readProcs[$proc]) }
             $s = Measure-Adaptive $conn $variant.Sql $p 'copilot_interactions'
             $ids = Get-ResultIds $variant.Sql $p
-            $f13Sparse += [pscustomobject]@{ Scenario = $sc.Name; Variant = $variant.Name; Rows = $ids.N; ContentRows = $ids.Content; Reads = $s.Reads; LobReads = $s.LobReads; Ms = $s.ElapsedMs; Cpu = $s.CpuMs; Tables = (Format-Tables $s.PerTable); Plan = $s.Plan }
+            $keys[$proc] = $ids.Key
+            $f13Sparse += [pscustomobject]@{ Scenario = $sc.Name; Variant = $variant.Name; Rows = $ids.N; ContentRows = $ids.Content; Reads = $s.Reads; LobReads = $s.LobReads; Ms = $s.ElapsedMs; Cpu = $s.CpuMs; Tables = (Format-Tables $s.PerTable); Plan = $s.Plan; Same = $null }
             Log ("  {0} [{1}]: rows {2} ({3} with content), reads {4:N0}, {5:N1} ms" -f $sc.Name, $variant.Name, $ids.N, $ids.Content, $s.Reads, $s.ElapsedMs)
         }
+        $same = $true
+        foreach ($proc in $readProcs.Keys) { if ($keys[$proc] -ne $keys['shipped']) { $same = $false } }
+        $f13Sparse | Where-Object { $_.Scenario -eq $sc.Name } | ForEach-Object { $_.Same = $same }
     }
     $raw.f13_sparse = $f13Sparse; Save-Raw
     Write-Report "F13 - sparse capture (1% of interactions keep content, days 8-14 ago), a user with no content, a window older than the retention, and a dense day:`n"
-    Write-Report "| Scenario | Variant | Rows (with content) | Reads (LOB) | ms | CPU ms | Reads per table | Plan |"
-    Write-Report "|---|---|---|---|---|---|---|---|"
-    foreach ($r in $f13Sparse) { Write-Report ("| {0} | {1} | {2} ({3}) | {4:N0} ({5:N0}) | {6:N1} | {7:N0} | {8} | {9} |" -f $r.Scenario, $r.Variant, $r.Rows, $r.ContentRows, $r.Reads, $r.LobReads, $r.Ms, $r.Cpu, $r.Tables, $r.Plan) }
+    Write-Report "| Scenario | Variant | Rows (with content) | Same rows as shipped | Reads (LOB) | ms | CPU ms | Reads per table | Plan |"
+    Write-Report "|---|---|---|---|---|---|---|---|---|"
+    foreach ($r in $f13Sparse) { Write-Report ("| {0} | {1} | {2} ({3}) | {4} | {5:N0} ({6:N0}) | {7:N1} | {8:N0} | {9} | {10} |" -f $r.Scenario, $r.Variant, $r.Rows, $r.ContentRows, $(if ($r.Same) { 'yes' } else { '**NO**' }), $r.Reads, $r.LobReads, $r.Ms, $r.Cpu, $r.Tables, $r.Plan) }
     Write-Report ""
 }
 
