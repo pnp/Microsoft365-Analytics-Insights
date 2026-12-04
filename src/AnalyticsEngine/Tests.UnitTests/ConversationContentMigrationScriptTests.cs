@@ -122,11 +122,12 @@ IF @captured <> 2 THROW 50000, N'expected both bodies to be captured', 1;"));
 
         /// <summary>
         /// Runs <paramref name="action"/> as a database user on a connection of its own. Not pooled: a pooled connection
-        /// that is still impersonating cannot be reset for its next use.
+        /// that is still impersonating cannot be reset for its next use. Without MARS: under MARS the impersonating batch
+        /// and the next one can overlap on the server, which refuses the second with error 15408.
         /// </summary>
         private static T AsUser<T>(ScratchDatabase db, string user, Func<SqlConnection, T> action)
         {
-            var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false };
+            var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false };
             using (var connection = new SqlConnection(unpooled.ConnectionString))
             {
                 connection.Open();
@@ -300,6 +301,43 @@ IF @captured <> 2 THROW 50000, N'expected both bodies to be captured', 1;"));
 
                 Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies"));
                 Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies WHERE interaction_id = 1"));
+            }
+        }
+
+        [TestMethod]
+        public void DeletingContentAtOnceKeepsTheAccessAuditWhichExpiresOnlyAfterItsOwnPeriod()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                AsUser(db, "u_reader", connection => Execute(connection, ReadAsReader));
+                db.Execute(@"INSERT conversation_content.read_audit (read_utc, access_path, original_login, database_user, purpose,
+    scope_from_utc, scope_to_utc, kinds, max_rows)
+VALUES (DATEADD(DAY, -400, SYSUTCDATETIME()), 1, N'contoso\old', N'u_reader', N'Contoso old investigation',
+    DATEADD(DAY, -401, GETUTCDATE()), DATEADD(DAY, -400, GETUTCDATE()), 7, 200);");
+
+                // The documented immediate delete: all content, none of the audit.
+                AsUser(db, "u_runtime", connection => Execute(connection,
+                    "EXEC conversation_content.expire_content @retention_days = 0, @max_batches = 1000;"));
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies"));
+                Assert.AreEqual(2, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+
+                var deleted = AsUser(db, "u_runtime", connection =>
+                {
+                    using (var command = new SqlCommand(@"DECLARE @a int;
+EXEC conversation_content.expire_content @retention_days = 30, @audit_retention_days = 365, @audit_deleted = @a OUTPUT;
+SELECT @a;", connection))
+                    {
+                        return Convert.ToInt32(command.ExecuteScalar());
+                    }
+                });
+                Assert.AreEqual(1, deleted);
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE purpose = N'Contoso old investigation'"));
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+                Assert.AreEqual(1, Count(db, "SELECT last_expired_audit_rows FROM conversation_content.capture_state"));
+
+                var tooShort = Assert.ThrowsException<SqlException>(() => AsUser(db, "u_runtime", connection => Execute(connection,
+                    "EXEC conversation_content.expire_content @retention_days = 30, @audit_retention_days = 7;")));
+                Assert.AreEqual(51126, tooShort.Number, tooShort.Message);
             }
         }
     }

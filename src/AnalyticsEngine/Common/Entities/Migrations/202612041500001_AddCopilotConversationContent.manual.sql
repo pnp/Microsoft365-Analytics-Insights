@@ -139,9 +139,13 @@ IF OBJECT_ID(N'conversation_content.capture_state', N'U') IS NULL
   last_expiry_utc datetime2(0) NULL,
   last_expired_bodies int NULL,
   last_expired_summaries int NULL,
+  audit_retention_days int NULL,
+  last_expired_audit_rows int NULL,
   CONSTRAINT PK_conversation_content_capture_state PRIMARY KEY CLUSTERED (singleton),
   CONSTRAINT CK_conversation_content_capture_state_singleton CHECK (singleton = 1),
-  CONSTRAINT CK_conversation_content_capture_state_retention CHECK (retention_days BETWEEN 1 AND 3650));
+  CONSTRAINT CK_conversation_content_capture_state_retention CHECK (retention_days BETWEEN 1 AND 3650),
+  CONSTRAINT CK_conversation_content_capture_state_audit_retention
+   CHECK (audit_retention_days IS NULL OR audit_retention_days = 0 OR audit_retention_days BETWEEN 30 AND 3650));
 IF OBJECT_ID(N'conversation_content.interaction_bodies', N'U') IS NULL
  CREATE TABLE conversation_content.interaction_bodies (
   interaction_id int NOT NULL,
@@ -224,11 +228,13 @@ CREATE OR ALTER PROCEDURE conversation_content.record_capture_state
  @full_capture_enabled bit,
  @summaries_enabled bit,
  @retention_days int,
- @summary_model_deployment nvarchar(128) = NULL
+ @summary_model_deployment nvarchar(128) = NULL,
+ @audit_retention_days int = NULL
 AS
 BEGIN
  -- The importer records its conversation-content settings here at the start of every cycle, so that a reader
  -- can tell content that was never captured from a conversation that never happened.
+ -- @audit_retention_days: how long the access audit is kept; 0 keeps it for ever.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  IF ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
@@ -237,6 +243,8 @@ BEGIN
   THROW 51132, N'record_capture_state: say whether full capture and response summaries are switched on.', 1;
  IF @retention_days IS NULL OR @retention_days NOT BETWEEN 1 AND 3650
   THROW 51133, N'record_capture_state: @retention_days must be between 1 and 3650.', 1;
+ IF @audit_retention_days IS NOT NULL AND @audit_retention_days <> 0 AND @audit_retention_days NOT BETWEEN 30 AND 3650
+  THROW 51134, N'record_capture_state: @audit_retention_days must be 0 (keep the access audit for ever) or between 30 and 3650.', 1;
  DECLARE @now datetime2(0) = SYSUTCDATETIME();
  DECLARE @deployment nvarchar(128) =
   CASE WHEN @summaries_enabled = 1 THEN NULLIF(LTRIM(RTRIM(@summary_model_deployment)), N'') END;
@@ -250,13 +258,15 @@ BEGIN
      summaries_enabled = @summaries_enabled,
      retention_days = @retention_days,
      summary_model_deployment = @deployment,
+     audit_retention_days = @audit_retention_days,
      last_cycle_utc = @now
  WHERE singleton = 1;
  IF @@ROWCOUNT = 0
   INSERT conversation_content.capture_state (singleton, full_capture_enabled, summaries_enabled, retention_days,
-   full_capture_since_utc, summaries_since_utc, summary_model_deployment, last_cycle_utc)
+   full_capture_since_utc, summaries_since_utc, summary_model_deployment, audit_retention_days, last_cycle_utc)
   VALUES (1, @full_capture_enabled, @summaries_enabled, @retention_days,
-   CASE WHEN @full_capture_enabled = 1 THEN @now END, CASE WHEN @summaries_enabled = 1 THEN @now END, @deployment, @now);
+   CASE WHEN @full_capture_enabled = 1 THEN @now END, CASE WHEN @summaries_enabled = 1 THEN @now END, @deployment,
+   @audit_retention_days, @now);
  COMMIT;
 END;
 GO
@@ -432,15 +442,19 @@ CREATE OR ALTER PROCEDURE conversation_content.expire_content
  @max_batches int = 25,
  @bodies_deleted int = NULL OUTPUT,
  @summaries_deleted int = NULL OUTPUT,
- @more_remaining bit = NULL OUTPUT
+ @more_remaining bit = NULL OUTPUT,
+ @audit_retention_days int = NULL,
+ @audit_deleted int = NULL OUTPUT
 AS
 BEGIN
  -- Deletes content older than the retention period, in small batches that each commit on their own, so the
  -- log only ever holds one batch. Call it again while @more_remaining = 1. @retention_days = 0 deletes it all.
+ -- The access audit is expired only when @audit_retention_days names a period: NULL or 0 keeps all of it, so
+ -- deleting content at once never deletes the record of who read it.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET IMPLICIT_TRANSACTIONS OFF;
- SELECT @bodies_deleted = 0, @summaries_deleted = 0, @more_remaining = 0;
+ SELECT @bodies_deleted = 0, @summaries_deleted = 0, @more_remaining = 0, @audit_deleted = 0;
  IF ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51121, N'expire_content: only the importer identity (db_datawriter) or a database owner can expire conversation content.', 1;
  IF @@TRANCOUNT > 0
@@ -451,9 +465,13 @@ BEGIN
   THROW 51124, N'expire_content: @batch_size must be between 1 and 4000, which keeps each batch below lock escalation.', 1;
  IF @max_batches IS NULL OR @max_batches NOT BETWEEN 1 AND 1000
   THROW 51125, N'expire_content: @max_batches must be between 1 and 1000.', 1;
+ IF @audit_retention_days IS NOT NULL AND @audit_retention_days <> 0 AND @audit_retention_days NOT BETWEEN 30 AND 3650
+  THROW 51126, N'expire_content: @audit_retention_days must be 0 or NULL (keep the access audit) or between 30 and 3650.', 1;
  DECLARE @cutoff datetime = CASE WHEN @retention_days = 0 THEN CONVERT(datetime, '99991231', 112)
                                  ELSE DATEADD(DAY, -@retention_days, SYSUTCDATETIME()) END;
- DECLARE @batch int = 0, @b int, @s int;
+ DECLARE @audit_cutoff datetime2(3) = CASE WHEN ISNULL(@audit_retention_days, 0) = 0 THEN NULL
+                                           ELSE DATEADD(DAY, -@audit_retention_days, SYSUTCDATETIME()) END;
+ DECLARE @batch int = 0, @b int, @s int, @a int;
  WHILE @batch < @max_batches
  BEGIN
   SET @batch += 1;
@@ -461,15 +479,24 @@ BEGIN
   SET @b = @@ROWCOUNT;
   DELETE TOP (@batch_size) FROM conversation_content.response_summaries WHERE created_utc < @cutoff OPTION (RECOMPILE);
   SET @s = @@ROWCOUNT;
+  SET @a = 0;
+  IF @audit_cutoff IS NOT NULL
+  BEGIN
+   DELETE TOP (@batch_size) FROM conversation_content.read_audit WHERE read_utc < @audit_cutoff OPTION (RECOMPILE);
+   SET @a = @@ROWCOUNT;
+  END;
   SET @bodies_deleted += @b;
   SET @summaries_deleted += @s;
-  IF @b < @batch_size AND @s < @batch_size BREAK;
+  SET @audit_deleted += @a;
+  IF @b < @batch_size AND @s < @batch_size AND @a < @batch_size BREAK;
  END;
  IF EXISTS (SELECT 1 FROM conversation_content.interaction_bodies WHERE created_utc < @cutoff)
     OR EXISTS (SELECT 1 FROM conversation_content.response_summaries WHERE created_utc < @cutoff)
+    OR (@audit_cutoff IS NOT NULL AND EXISTS (SELECT 1 FROM conversation_content.read_audit WHERE read_utc < @audit_cutoff))
   SET @more_remaining = 1;
  UPDATE conversation_content.capture_state
- SET last_expiry_utc = SYSUTCDATETIME(), last_expired_bodies = @bodies_deleted, last_expired_summaries = @summaries_deleted
+ SET last_expiry_utc = SYSUTCDATETIME(), last_expired_bodies = @bodies_deleted, last_expired_summaries = @summaries_deleted,
+     last_expired_audit_rows = @audit_deleted
  WHERE singleton = 1;
 END;
 GO
@@ -485,6 +512,7 @@ BEGIN
   CAST(ISNULL(c.summaries_enabled, 0) AS bit) AS summaries_enabled,
   c.retention_days, c.full_capture_since_utc, c.summaries_since_utc, c.summary_model_deployment,
   c.last_cycle_utc, c.last_expiry_utc, c.last_expired_bodies, c.last_expired_summaries,
+  c.audit_retention_days, c.last_expired_audit_rows,
   (SELECT MIN(created_utc) FROM conversation_content.interaction_bodies) AS oldest_body_utc,
   (SELECT MAX(created_utc) FROM conversation_content.interaction_bodies) AS newest_body_utc,
   (SELECT MIN(created_utc) FROM conversation_content.response_summaries) AS oldest_summary_utc,
