@@ -43,17 +43,17 @@ namespace Common.Entities.Entities.AgentCosts
     }
 
     /// <summary>
-    /// One row of billed Microsoft Copilot Studio consumption ("Copilot Credits"), as reported by the
-    /// Power Platform licensing API for the <c>MCSMessages</c> entitlement.
+    /// One row of billed Microsoft Copilot Studio consumption ("Copilot Credits") for one usage day, environment, agent
+    /// and billing feature, from Microsoft's Copilot Credit usage report (<c>FeatureDetailsPerResource</c>).
     ///
-    /// <para><b>Grain:</b> usage date x environment x agent x (feature, channel, model, tool, knowledge
-    /// source). The same agent on the same day produces several rows when those dimensions differ.</para>
+    /// <para><b>Grain:</b> usage date x environment x agent x billing feature. The report also splits consumption by
+    /// channel, knowledge source, tool, model and scenario; those finer rows are summed into this grain, because this
+    /// table has no columns for them.</para>
     ///
-    /// <para><b>There is deliberately no user FK on this table.</b> This is the per-AGENT view: Microsoft
-    /// reports it at the environment and agent level, with a distinct-user <i>count</i>
-    /// (<see cref="DistinctUsers"/>) rather than identities. Per-user figures come from a different endpoint
-    /// and live in <see cref="CopilotStudioCreditUserDaily"/>; a nullable user FK here would suggest this
-    /// table could be attributed per user, which it cannot.</para>
+    /// <para><b>There is deliberately no user FK on this table.</b> This is the per-AGENT view, and Microsoft's usage
+    /// report carries no person. Rows imported before the usage reports API were derived from Microsoft's per-user routes,
+    /// since deprecated, and carry a distinct-user <i>count</i> (<see cref="DistinctUsers"/>); rows from the report do not.
+    /// The historical per-user figures stay in <see cref="CopilotStudioCreditUserDaily"/>.</para>
     ///
     /// <para>This is <b>billed</b> consumption from Microsoft, and is not the same thing as the per-conversation
     /// <c>CopilotCreditEstimation</c> this product derives from audit events. The two will disagree - the
@@ -72,8 +72,8 @@ namespace Common.Entities.Entities.AgentCosts
         public string EnvironmentId { get; set; }
 
         /// <summary>
-        /// Resolved separately - the consumption rows carry only the environment id, so this is populated from
-        /// the environment-management API and stays null when that lookup is unavailable.
+        /// The environment's display name, as the usage report gives it; looked up from the environment-management API only
+        /// for a row that arrives without one, and null when that is unavailable too.
         /// </summary>
         [Column("environment_name")]
         [MaxLength(255)]
@@ -119,24 +119,24 @@ namespace Common.Entities.Entities.AgentCosts
         public decimal BilledCredits { get; set; }
 
         /// <summary>
-        /// Credits consumed but not charged (for example covered by an included allowance). Reported by the
-        /// API as <c>NonBillableQuantity</c>; null when the API did not return it.
+        /// Credits consumed but not charged (for example covered by an included allowance): the report's
+        /// <c>NonBilledCredits</c>. Null only on rows imported before the usage reports API that lacked it.
         /// </summary>
         [Column("non_billed_credits")]
         public decimal? NonBilledCredits { get; set; }
 
         /// <summary>
-        /// How many distinct users contributed to this slice: the number of different users whose per-user
-        /// consumption was summed into it. Null when no user contributed.
+        /// How many distinct users contributed to this slice. Only rows imported before the usage reports API carry it -
+        /// they were summed from per-user reads of routes Microsoft has since deprecated. Microsoft's usage report has no people, so
+        /// this is null on every row imported since, and the privacy floor (#844) treats such a row as one it cannot
+        /// show a reader without See PII.
         /// </summary>
         [Column("distinct_users")]
         public int? DistinctUsers { get; set; }
 
         /// <summary>
-        /// No longer populated. It was Microsoft's own "last recalculated" stamp from the tenant-wide per-agent
-        /// route, which only Microsoft's admin center may call; the per-user route it is rebuilt from does not
-        /// carry one. The column stays (dropping it would need a migration for no benefit) and is always null for
-        /// new rows.
+        /// Not populated: neither the usage report nor the routes before it carry Microsoft's "last recalculated" stamp.
+        /// The column stays (dropping it would need a migration for no benefit) and is always null for new rows.
         /// </summary>
         [Column("last_refreshed_utc")]
         public DateTime? LastRefreshedUtc { get; set; }
@@ -162,13 +162,15 @@ namespace Common.Entities.Entities.AgentCosts
     }
 
     /// <summary>
-    /// Billed Copilot Studio credit consumption attributed to an individual user, per day.
+    /// Billed Copilot Studio credit consumption attributed to an individual user, per day. <b>Historical: no longer
+    /// written.</b>
     ///
-    /// <para>Microsoft added the per-user entitlement routes
-    /// (<c>/licensing/entitlements/{id}/users</c> and friends) in July 2026. Before that, Copilot Studio
-    /// consumption could only be seen per agent and per environment, which is why
-    /// <see cref="CopilotStudioCreditDaily"/> deliberately carries no user column - the two tables come from
-    /// different endpoints and neither is derived from the other.</para>
+    /// <para>Filled from Microsoft's per-user Entitlement Insight routes (<c>/licensing/entitlements/{id}/users</c>),
+    /// which Microsoft has since marked deprecated and stopped answering. No supported Microsoft API reports Copilot Studio
+    /// credits per person any more, so the importer no longer writes this table and the Agent costs page no longer shows
+    /// it. The rows already stored stay - dropping the table would need a migration and would delete data customers may
+    /// still want - and reports that read them (Copilot Spend, Copilot Investment) show them only for the days they
+    /// cover. The user-data purge still removes a person's rows here.</para>
     ///
     /// <para><b>The raw identifier from the API is kept in <c>entra_object_id</c>, and
     /// <c>user_id</c> is a real foreign key to <c>dbo.users</c>.</b> Microsoft documents the licensing
@@ -488,6 +490,11 @@ namespace Common.Entities.Entities.AgentCosts
     {
         public const string CopilotStudioCredits = "CopilotStudioCredits";
         public const string CopilotStudioCapacity = "CopilotStudioCapacity";
+
+        /// <summary>
+        /// The per-user import, which no longer runs (see <see cref="CopilotStudioCreditUserDaily"/>). Kept because reports
+        /// read its last row to say how far the historical per-user figures reach.
+        /// </summary>
         public const string CopilotStudioUserCredits = "CopilotStudioUserCredits";
         public const string AzureCostManagement = "AzureCostManagement";
 

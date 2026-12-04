@@ -102,14 +102,6 @@ namespace Common.Entities.AgentCosts
         public string Direction { get; set; } = "desc";
 
         /// <summary>
-        /// The people a per-person figure may name - the administrator's global filter, resolved for the
-        /// reader, as a predicate on <c>dbo.users.id</c>. <c>null</c> for everyone. Only the per-user credit
-        /// list is about people; agent and Azure figures are tenant billing and are not narrowed.
-        /// </summary>
-        [JsonIgnore]
-        public Func<int, bool> PeopleScope { get; set; }
-
-        /// <summary>
         /// The privacy floor for a reader without See PII (#844): the fewest people Microsoft must report on a slice for it
         /// to count towards any credit figure. <c>null</c>, every slice, for a reader with See PII.
         /// </summary>
@@ -156,13 +148,6 @@ namespace Common.Entities.AgentCosts
         [JsonProperty("azureCostsHaveRunCleanly")]
         public bool AzureCostsHaveRunCleanly { get; set; }
 
-        /// <summary>
-        /// True once any per-user credit row exists. Separate from the per-agent flag because the per-user
-        /// entitlement routes are newer and a tenant can legitimately have one without the other.
-        /// </summary>
-        [JsonProperty("hasPerUserCreditData")]
-        public bool HasPerUserCreditData { get; set; }
-
         [JsonProperty("copilotStudioCreditsLastImportUtc")]
         public DateTime? CopilotStudioCreditsLastImportUtc { get; set; }
 
@@ -175,17 +160,6 @@ namespace Common.Entities.AgentCosts
 
         [JsonProperty("azureCostsLastError")]
         public string AzureCostsLastError { get; set; }
-
-        /// <summary>
-        /// The per-user and capacity reads are separate runs with their own failure modes - the per-user
-        /// route can be refused while the per-agent one succeeds - so they carry their own status rather
-        /// than hiding behind the per-agent result.
-        /// </summary>
-        [JsonProperty("perUserCreditsLastImportUtc")]
-        public DateTime? PerUserCreditsLastImportUtc { get; set; }
-
-        [JsonProperty("perUserCreditsLastError")]
-        public string PerUserCreditsLastError { get; set; }
 
         /// <summary>
         /// The latest consumption import did nothing because no delegated administrator connection exists.
@@ -282,7 +256,8 @@ namespace Common.Entities.AgentCosts
         /// <summary>
         /// The largest distinct-user count seen on any single slice. NOT a tenant-wide unique-user total:
         /// the API reports a count per slice, and the same person appears in many slices, so these cannot be
-        /// added up. Presented as "busiest slice" rather than "users".
+        /// added up. Only rows imported before the usage reports API carry a count - the report has no people - so
+        /// this is null for anything imported since; the portal no longer shows it.
         /// </summary>
         [JsonProperty("peakDistinctUsersOnASlice")]
         public int? PeakDistinctUsersOnASlice { get; set; }
@@ -521,40 +496,6 @@ namespace Common.Entities.AgentCosts
 
         [JsonProperty("includesEstimates")]
         public bool IncludesEstimates { get; set; }
-    }
-
-    /// <summary>One user's billed Copilot Studio credit consumption over the window.</summary>
-    public class AgentCostUserRow
-    {
-        /// <summary>
-        /// The resolved <c>dbo.users</c> key, or null when the identifier could not be matched to a person.
-        /// </summary>
-        [JsonProperty("userId")]
-        public int? UserId { get; set; }
-
-        /// <summary>
-        /// The identifier the licensing API reported - an Entra object id. Always present, so an
-        /// unresolved user can still be identified and chased up.
-        /// </summary>
-        [JsonProperty("entraObjectId")]
-        public string EntraObjectId { get; set; }
-
-        /// <summary>
-        /// The person's user principal name, or null when they are not in <c>dbo.users</c>. Null is shown
-        /// as an explicitly unresolved user rather than as a blank name.
-        /// </summary>
-        [JsonProperty("userPrincipalName")]
-        public string UserPrincipalName { get; set; }
-
-        [JsonProperty("billedCredits")]
-        public decimal BilledCredits { get; set; }
-
-        /// <summary>
-        /// How many distinct usage days Microsoft reported credit use for this user on, including days billed at zero
-        /// credits. Shown as "Days with usage".
-        /// </summary>
-        [JsonProperty("activeDays")]
-        public int ActiveDays { get; set; }
     }
 
     /// <summary>

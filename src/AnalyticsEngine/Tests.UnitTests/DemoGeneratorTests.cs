@@ -701,9 +701,8 @@ namespace Tests.UnitTests
                     "The demo must classify a harness exactly as the importer would.");
                 harnesses.Add((string)row[Col(DemoTables.StudioCredits, "harness")]);
 
-                int users = (int)row[Col(DemoTables.StudioCredits, "distinct_users")];
-                Assert.IsTrue(users >= 1 && users <= traffic[key].Count,
-                    "A slice cannot have been used by more people than used the agent that day.");
+                Assert.IsNull(row[Col(DemoTables.StudioCredits, "distinct_users")],
+                    "Microsoft's usage reports give no number of people for a line, so the demo invents none.");
 
                 var billed = (decimal)row[Col(DemoTables.StudioCredits, "billed_credits")];
                 Assert.IsTrue(billed > 0m, "A zero-credit row is not something the API reports.");
@@ -711,7 +710,7 @@ namespace Tests.UnitTests
                 if (waived != null) Assert.IsTrue((decimal)waived <= billed);
 
                 Assert.IsNull(row[Col(DemoTables.StudioCredits, "last_refreshed_utc")],
-                    "Per-agent figures are derived from per-user reads, which carry no Microsoft refresh stamp.");
+                    "The usage report carries no Microsoft refresh stamp."); 
 
                 // The (usage_date, dimension_hash) unique index is the upsert key: a duplicate here would
                 // fail the insert against the real schema rather than merely look odd.
@@ -737,37 +736,21 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// The demo matches what the import can now know: Microsoft's Copilot Credit usage reports bill per agent and carry
+        /// no person, so there is no per-person Copilot Studio row and no per-agent number of people.
+        /// </summary>
         [TestMethod]
-        public void AgentCostUserRows_AreOnePerPersonPerDayAndResolveToRealUsersExceptTheDepartedOne()
+        public void AgentCosts_HaveNoPerPersonRowsAndNoNumberOfPeople_LikeTheUsageReports()
         {
             var options = Options();
-            var sink = Generate(options, t => t == DemoTables.StudioUserCredits || t == DemoTables.Users);
-            var rows = sink.For(DemoTables.StudioUserCredits);
-            Assert.IsTrue(rows.Count > 0);
+            var sink = Generate(options, t => t == DemoTables.StudioUserCredits || t == DemoTables.StudioCredits);
 
-            var objectIdsByUser = sink.For(DemoTables.Users)
-                .ToDictionary(r => (int)r[Col(DemoTables.Users, "id")], r => (string)r[Col(DemoTables.Users, "azure_ad_id")]);
-            var keys = new HashSet<string>(StringComparer.Ordinal);
-            int unresolved = 0;
-            foreach (var row in rows)
-            {
-                var date = (DateTime)row[Col(DemoTables.StudioUserCredits, "usage_date")];
-                var objectId = (string)row[Col(DemoTables.StudioUserCredits, "entra_object_id")];
-                var userId = (int?)row[Col(DemoTables.StudioUserCredits, "user_id")];
-
-                if (userId.HasValue) Assert.AreEqual(objectIdsByUser[userId.Value], objectId,
-                    "The billing identifier must be the same Entra object id the user import stored.");
-                else { Assert.AreEqual(DemoAgentCosts.DepartedEntraObjectId, objectId); unresolved++; }
-
-                Assert.IsNull(row[Col(DemoTables.StudioUserCredits, "agent_id")],
-                    "The per-user endpoint reports no agent, so inventing one would misrepresent the source.");
-                Assert.AreEqual(DemoAgentCosts.UserCreditUnit, (string)row[Col(DemoTables.StudioUserCredits, "unit")]);
-                Assert.IsTrue((decimal)row[Col(DemoTables.StudioUserCredits, "billed_credits")] > 0m);
-                Assert.IsTrue(keys.Add(date.ToString("yyyy-MM-dd") + "|"
-                    + (string)row[Col(DemoTables.StudioUserCredits, "dimension_hash")]), "Duplicate upsert key.");
-            }
-            Assert.IsTrue(unresolved > 0, "The report has an unresolved-user path; the demo must exercise it.");
-            Assert.IsTrue(rows.Count > unresolved, "Most billed people must still resolve to a user.");
+            Assert.AreEqual(0, sink.For(DemoTables.StudioUserCredits).Count, "No supported source attributes Copilot Studio credits to a person.");
+            var credits = sink.For(DemoTables.StudioCredits);
+            Assert.IsTrue(credits.Count > 0);
+            Assert.IsTrue(credits.All(r => r[Col(DemoTables.StudioCredits, "distinct_users")] == null),
+                "The usage report gives no number of people for a line.");
         }
 
         [TestMethod]
@@ -858,7 +841,7 @@ namespace Tests.UnitTests
             var logs = sink.For(DemoTables.AgentCostImports);
             var names = new[]
             {
-                AgentCostImportNames.CopilotStudioCredits, AgentCostImportNames.CopilotStudioUserCredits,
+                AgentCostImportNames.CopilotStudioCredits,
                 AgentCostImportNames.CopilotStudioCapacity, AgentCostImportNames.AzureCostManagement,
             };
             CollectionAssert.AreEquivalent(names,

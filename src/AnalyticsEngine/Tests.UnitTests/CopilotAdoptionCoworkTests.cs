@@ -1916,15 +1916,12 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void CsvSchema_NeverLabelsCreditsAsCoworkSpend()
+        public void CsvSchema_HasNoPerPersonCopilotStudioCredits()
         {
-            var creditHeader = CopilotAdoptionExports.CoworkReadinessColumns()
-                .Select(c => c.Header)
-                .Single(h => h.IndexOf("not attributable", StringComparison.OrdinalIgnoreCase) >= 0);
-
-            // This is the separate Copilot Studio credit import, not Cowork billing.
-            StringAssert.Contains(creditHeader, "Copilot Studio Credits");
-            StringAssert.Contains(creditHeader, "not attributable");
+            // No supported Microsoft source attributes Copilot Studio credits to a person any more, so the export has no
+            // per-seat-holder credit column at all - and so nothing that could be read as Cowork spend.
+            var headers = CopilotAdoptionExports.CoworkReadinessColumns().Select(c => c.Header).ToList();
+            Assert.IsFalse(headers.Any(h => h.IndexOf("credit", StringComparison.OrdinalIgnoreCase) >= 0), string.Join(", ", headers));
         }
 
         [TestMethod]

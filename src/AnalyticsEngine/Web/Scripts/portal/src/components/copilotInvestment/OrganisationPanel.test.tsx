@@ -93,7 +93,7 @@ describe('OrganisationPanel: the combined row of smaller groups', () => {
     const combined = screen.getByRole('row', { name: /Smaller groups combined/ });
     // The reason sits under the label, and every figure cell says it too: a dash, not a 0 that reads as a measurement.
     expect(within(combined).getByText(WITHHELD)).toBeInTheDocument();
-    expect(within(combined).getAllByRole('img', { name: WITHHELD })).toHaveLength(9);
+    expect(within(combined).getAllByRole('img', { name: WITHHELD })).toHaveLength(8);
     expect(within(combined).queryByText('0')).not.toBeInTheDocument();
     expect(within(combined).queryByText(/[%\u20ac]/)).not.toBeInTheDocument();
     // How many groups were combined is still said, once, under the table.
@@ -128,6 +128,6 @@ describe('OrganisationPanel: the combined row of smaller groups', () => {
     const combined = screen.getByRole('row', { name: /Grupos pequeños combinados/ });
     const withheld = 'Menos de 5 personas contribuyen a alguna cifra: no se muestran las cifras';
     expect(within(combined).getByText(withheld)).toBeInTheDocument();
-    expect(within(combined).getAllByRole('img', { name: withheld })).toHaveLength(9);
+    expect(within(combined).getAllByRole('img', { name: withheld })).toHaveLength(8);
   });
 });

@@ -4,7 +4,10 @@ using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities;
 using Common.Entities.AgentCosts;
+using Common.Entities.CopilotInvestment;
+using Common.Entities.CopilotSpend;
 using Common.Entities.Entities.AgentCosts;
+using Common.Entities.UserFilters;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
@@ -260,10 +263,24 @@ namespace Tests.UnitTests
         private const string SharedEnvironment = "env-contoso-shared";
         private const string DeveloperEnvironment = "env-contoso-dev";
 
+        /// <summary>August 2032: lines with no people count, as Microsoft's usage reports give, and none of fewer than five.</summary>
+        private static readonly DateTime ReportMonthDay1 = new DateTime(2032, 8, 3);
+        private static readonly DateTime ReportMonthDay2 = new DateTime(2032, 8, 4);
+        private static readonly DateTime ReportMonthEnd = new DateTime(2032, 8, 31);
+
+        /// <summary>September 2032: a line with no people count beside an older line of 2 people, late in the month.</summary>
+        private static readonly DateTime MixedMonthStart = new DateTime(2032, 9, 1);
+        private static readonly DateTime MixedMonthUncountedDay = new DateTime(2032, 9, 10);
+        private static readonly DateTime MixedMonthCountedDay = new DateTime(2032, 9, 12);
+        private static readonly DateTime MixedMonthSmallDay = new DateTime(2032, 9, 25);
+        private static readonly DateTime MixedMonthEnd = new DateTime(2032, 9, 30);
+
         /// <summary>
-        /// One agent of 12 people with a quiet day of 2, one of exactly 5, a developer's own agent in their own environment
-        /// (1 person a day) and an agent Microsoft gave no people count for. Seeded with the database: every floor test reads
-        /// these days, and no other test does.
+        /// April 2031: one agent of 12 people with a quiet day of 2, one of exactly 5, a developer's own agent in their own
+        /// environment (1 person a day) and an agent Microsoft gave no people count for, in the same month as those small
+        /// lines. August 2032: the usage reports' lines with no people count, one of them in that developer's environment,
+        /// beside a line of 9 people. September 2032: a line with no count, a line of 6 and an older line of 2. Seeded with
+        /// the database: every floor test reads these months, and no other test does.
         /// </summary>
         private static void SeedFloorRows() =>
             Seed(
@@ -273,7 +290,13 @@ namespace Tests.UnitTests
                 Row(FloorDay1, "agent-sandbox", "Contoso sandbox bot", 3m, DeveloperEnvironment, "Contoso dev sandbox", users: 1),
                 Row(FloorDay2, "agent-sandbox", "Contoso sandbox bot", 2m, DeveloperEnvironment, "Contoso dev sandbox",
                     feature: "Tenant graph grounding", users: 1),
-                Row(FloorDay3, "agent-uncounted", "Contoso uncounted", 8m, SharedEnvironment, "Contoso shared", users: null));
+                Row(FloorDay3, "agent-uncounted", "Contoso uncounted", 8m, SharedEnvironment, "Contoso shared", users: null),
+                Row(ReportMonthDay1, "agent-reports", "Contoso reports agent", 7m, SharedEnvironment, "Contoso shared", users: null),
+                Row(ReportMonthDay2, "agent-planner", "Contoso planner", 5m, DeveloperEnvironment, "Contoso dev sandbox", users: null),
+                Row(ReportMonthDay2, "agent-helpdesk", "Contoso helpdesk", 4m, SharedEnvironment, "Contoso shared", users: 9),
+                Row(MixedMonthUncountedDay, "agent-reports", "Contoso reports agent", 20m, SharedEnvironment, "Contoso shared", users: null),
+                Row(MixedMonthCountedDay, "agent-hr", "Contoso HR", 8m, SharedEnvironment, "Contoso shared", users: 6),
+                Row(MixedMonthSmallDay, "agent-legacy", "Contoso legacy bot", 3m, SharedEnvironment, "Contoso shared", users: 2));
 
         /// <summary>The Agent costs API over the scratch database, for a reader holding <paramref name="roles"/>.</summary>
         private static PortalTestHost AgentCostsHost(params string[] roles) =>
@@ -317,7 +340,8 @@ namespace Tests.UnitTests
             {
                 var summary = await GetAsync(host, "summary");
                 Assert.AreEqual(16m, (decimal)summary["billedCredits"],
-                    "Only the 12- and the 5-person slices count: the helpdesk's quiet day, the sandbox and the uncounted agent are left out.");
+                    "Only the 12- and the 5-person slices count: the helpdesk's quiet day and the sandbox are left out, and so is "
+                    + "the uncounted agent, whose line falls in the same month as theirs.");
                 Assert.AreEqual(2, (int)summary["distinctAgents"]);
                 Assert.AreEqual(1, (int)summary["distinctEnvironments"], "The developer's environment is in no figure.");
                 Assert.AreEqual(1, (int)summary["daysWithUsage"]);
@@ -337,7 +361,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual(6m, (decimal)byAgent[1]["billedCredits"], "Five people is enough.");
                 var combined = byAgent[2];
                 Assert.IsTrue((bool)combined["withheld"]);
-                Assert.AreEqual(2, (int)combined["folded"], "The sandbox agent and the agent with no people count.");
+                Assert.AreEqual(2, (int)combined["folded"], "The sandbox agent, and the agent with no people count in a month with small lines.");
                 Assert.IsNull((string)combined["label"]);
                 foreach (var figure in new[] { "billedCredits", "nonBilledCredits", "activeDays", "peakDistinctUsers" })
                 {
@@ -469,6 +493,149 @@ namespace Tests.UnitTests
             }
         }
 
+        [TestMethod]
+        public async Task ALineWithNoPeopleCount_IsShownToAReaderWithoutSeePii_LikeAzureCosts_InAMonthWithNoLineOfFewerThanFivePeople()
+        {
+            using (var host = AgentCostsHost())
+            using (var seePii = AgentCostsHost(PortalRoles.SeePii))
+            {
+                var summary = await GetAsync(host, "summary", ReportMonthDay1, ReportMonthEnd);
+                Assert.AreEqual(16m, (decimal)summary["billedCredits"], "Every line: the two with no people count and the 9-person one.");
+                Assert.AreEqual(16m, (decimal)(await GetAsync(seePii, "summary", ReportMonthDay1, ReportMonthEnd))["billedCredits"],
+                    "The same figure a reader with See PII is given.");
+                Assert.AreEqual(3, (int)summary["distinctAgents"]);
+                Assert.AreEqual(2, (int)summary["distinctEnvironments"]);
+                Assert.AreEqual(2, (int)summary["daysWithUsage"]);
+                Assert.AreEqual(9, (int)summary["peakDistinctUsersOnASlice"]);
+                Assert.IsFalse((bool)summary["smallSlicesWithheld"], "Nothing was left out, so no note says it was.");
+                Assert.IsFalse((bool)summary["withheld"]);
+
+                var trend = (JArray)await GetAsync(host, "trend", ReportMonthDay1, ReportMonthEnd);
+                CollectionAssert.AreEqual(new[] { 7m, 9m }, trend.Select(p => (decimal)p["billedCredits"]).ToList());
+
+                var byAgent = (JArray)await GetAsync(host, "breakdown?dimension=agent", ReportMonthDay1, ReportMonthEnd);
+                CollectionAssert.AreEqual(new[] { "agent-reports", "agent-planner", "agent-helpdesk" }, byAgent.Select(r => (string)r["key"]).ToList(),
+                    "Billing per agent, with no person in it: no row is combined or withheld.");
+                Assert.IsTrue(byAgent.All(r => !(bool)r["withheld"]));
+
+                var byEnvironment = (JArray)await GetAsync(host, "breakdown?dimension=environment", ReportMonthDay1, ReportMonthEnd);
+                CollectionAssert.AreEquivalent(new[] { SharedEnvironment, DeveloperEnvironment }, byEnvironment.Select(r => (string)r["key"]).ToList());
+                StringAssert.Contains(byEnvironment.ToString(), "Contoso dev sandbox", "Shown under its name, as an Azure resource group is.");
+
+                var detail = await GetAsync(host, "detail", ReportMonthDay1, ReportMonthEnd);
+                Assert.AreEqual(3, (int)detail["totalRows"], "Every billed line is listed, counted and exported.");
+                Assert.AreEqual(16m, detail["rows"].Sum(r => (decimal)r["billedCredits"]));
+                Assert.IsFalse((bool)detail["smallSlicesWithheld"]);
+
+                var options = await GetAsync(host, "filters", ReportMonthDay1, ReportMonthEnd);
+                CollectionAssert.AreEquivalent(new[] { "agent-helpdesk", "agent-planner", "agent-reports" }, options["agents"].Select(a => (string)a["id"]).ToList());
+            }
+        }
+
+        [TestMethod]
+        public async Task InAMonthWithALineOfFewerThanFivePeople_ItsLinesWithNoPeopleCountAreWithheldToo_SoTheMonthsTotalCannotGiveItBack()
+        {
+            using (var host = AgentCostsHost())
+            using (var seePii = AgentCostsHost(PortalRoles.SeePii))
+            {
+                var summary = await GetAsync(host, "summary", MixedMonthStart, MixedMonthEnd);
+                Assert.AreEqual(8m, (decimal)summary["billedCredits"], "Only the 6-person line: the 2-person line, and the line with no count beside it.");
+                Assert.IsTrue((bool)summary["smallSlicesWithheld"]);
+                var month = (decimal)(await GetAsync(seePii, "summary", MixedMonthStart, MixedMonthEnd))["billedCredits"];
+                Assert.AreEqual(31m, month);
+                Assert.AreEqual(23m, month - (decimal)summary["billedCredits"],
+                    "The month's tenant total (the capacity tiles' month to date) less the figures shown is the 2-person line together "
+                    + "with the line with no count - never the 2-person line's 3 credits on their own.");
+
+                var trend = (JArray)await GetAsync(host, "trend", MixedMonthStart, MixedMonthEnd);
+                CollectionAssert.AreEqual(new[] { MixedMonthCountedDay }, trend.Select(p => (DateTime)p["date"]).ToList());
+
+                var byAgent = (JArray)await GetAsync(host, "breakdown?dimension=agent", MixedMonthStart, MixedMonthEnd);
+                CollectionAssert.AreEqual(new[] { "agent-hr", null }, byAgent.Select(r => (string)r["key"]).ToList());
+                Assert.AreEqual(2, (int)byAgent[1]["folded"], "The 2-person agent and the agent with no count, in one row without figures.");
+                AssertWithheld(byAgent[1], "billedCredits", "On the combined row, withheld - never zero:");
+
+                var detail = await GetAsync(host, "detail", MixedMonthStart, MixedMonthEnd);
+                Assert.AreEqual(1, (int)detail["totalRows"]);
+                Assert.IsTrue((bool)detail["smallSlicesWithheld"]);
+                CollectionAssert.AreEqual(new[] { "agent-hr" }, (await GetAsync(host, "filters", MixedMonthStart, MixedMonthEnd))["agents"]
+                    .Select(a => (string)a["id"]).ToList());
+
+                // Decided by the month, never the selection: a window or a narrowing that leaves the small line out still
+                // withholds the line with no count beside it.
+                foreach (var (narrowing, from, to) in new[]
+                {
+                    ("summary", MixedMonthUncountedDay, MixedMonthUncountedDay),
+                    ("summary?agentId=agent-reports", MixedMonthStart, MixedMonthEnd),
+                })
+                {
+                    var narrowed = await GetAsync(host, narrowing, from, to);
+                    Assert.IsTrue((bool)narrowed["withheld"], narrowing);
+                    AssertWithheld(narrowed, "billedCredits", narrowing + ": withheld, never zero:");
+                    Assert.AreEqual(20m, (decimal)(await GetAsync(seePii, narrowing, from, to))["billedCredits"], narrowing + ": the control.");
+                }
+
+                // A month without a small line keeps its lines with no count, whatever month the window also takes.
+                var twoMonths = await GetAsync(host, "summary", ReportMonthDay1, MixedMonthEnd);
+                Assert.AreEqual(24m, (decimal)twoMonths["billedCredits"], "August's 16 and September's 8.");
+            }
+        }
+
+        /// <summary>
+        /// Copilot spend and Copilot investment read the same ledger in SQL of their own (<see cref="CopilotStudioLedgerFloor"/>):
+        /// the part of each figure a reader without See PII may be given is what the Agent costs page shows that reader.
+        /// </summary>
+        [TestMethod]
+        public async Task CopilotSpendAndInvestment_ReadTheLedgerUnderTheSameFloor_AsTheAgentCostsPage()
+        {
+            Func<SqlConnection> connect = () => new SqlConnection(_database.ConnectionString);
+
+            var breakdown = await new SqlCopilotSpendFactsSource(connect).GetStudioBreakdownAsync(ReportMonthDay1, MixedMonthEnd.AddDays(1),
+                ReportUserScope.Everyone, CancellationToken.None);
+            var days = breakdown.Days.ToDictionary(d => d.Date);
+            Assert.AreEqual(5, days.Count);
+            foreach (var shown in new[] { ReportMonthDay1, ReportMonthDay2, MixedMonthCountedDay })
+            {
+                Assert.AreEqual((double)days[shown].Credits, days[shown].ShownCredits, 1e-9, shown + ": every line is shown.");
+                Assert.AreEqual(0, days[shown].WithheldLines, shown.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            }
+            Assert.AreEqual(0d, days[MixedMonthUncountedDay].ShownCredits, "The line with no count, in a month with a small line, is withheld.");
+            Assert.AreEqual(1, days[MixedMonthUncountedDay].WithheldLines);
+            Assert.AreEqual(0d, days[MixedMonthSmallDay].ShownCredits, "The 2-person line is withheld.");
+            Assert.AreEqual(1, days[MixedMonthSmallDay].WithheldLines);
+
+            var developer = breakdown.Environments.Single(e => e.EnvironmentId == DeveloperEnvironment);
+            Assert.AreEqual(5d, developer.ShownCredits, 1e-9, "The usage reports' line in a developer's own environment is shown, as on the Agent costs page.");
+            var shared = breakdown.Environments.Single(e => e.EnvironmentId == SharedEnvironment);
+            Assert.AreEqual(42d, (double)shared.Credits, 1e-9);
+            Assert.AreEqual(19d, shared.ShownCredits, 1e-9, "August's 7 and 4 and September's 8.");
+            Assert.AreEqual(2, shared.WithheldLines);
+            Assert.AreEqual(3, shared.ShownDays);
+
+            var agents = breakdown.Agents.ToDictionary(a => a.AgentId);
+            Assert.AreEqual(27d, agents["agent-reports"].Credits, 1e-9);
+            Assert.AreEqual(7d, agents["agent-reports"].ShownCredits, 1e-9, "August's line is shown; September's is withheld with the small one.");
+            Assert.AreEqual(1, agents["agent-reports"].WithheldLines);
+            Assert.AreEqual(0d, agents["agent-legacy"].ShownCredits);
+            Assert.AreEqual(0, agents["agent-legacy"].ShownDays);
+
+            // Copilot investment: the window's total and the equal-length period's before it, each floored the same way.
+            var facts = new SqlCopilotInvestmentFactsSource(connect);
+            var september = await facts.GetStudioFactsAsync(MixedMonthStart, MixedMonthEnd.AddDays(1), CancellationToken.None);
+            Assert.AreEqual(31d, september.TenantCredits.Value, 1e-9);
+            Assert.AreEqual(8d, september.TenantShownCredits.Value, 1e-9);
+            Assert.AreEqual(2, september.TenantWithheldLines);
+            Assert.AreEqual(16d, september.TenantPriorCredits.Value, 1e-9, "August, the 30 days before.");
+            Assert.AreEqual(16d, september.TenantPriorShownCredits.Value, 1e-9);
+            Assert.AreEqual(0, september.TenantPriorWithheldLines);
+
+            var october = await facts.GetStudioFactsAsync(new DateTime(2032, 10, 1), new DateTime(2032, 10, 31), CancellationToken.None);
+            Assert.IsNull(october.TenantCredits);
+            Assert.AreEqual(31d, october.TenantPriorCredits.Value, 1e-9);
+            Assert.AreEqual(8d, october.TenantPriorShownCredits.Value, 1e-9, "The period before is floored as the window is.");
+            Assert.AreEqual(2, october.TenantPriorWithheldLines);
+        }
+
         #endregion
     }
 
@@ -514,7 +681,6 @@ namespace Tests.UnitTests
             public Task<List<AzureCostBreakdownRow>> GetAzureBreakdownAsync(AgentCostQuery query, string dimension, int top) =>
                 Capture(query, new List<AzureCostBreakdownRow>());
             public Task<AgentCostFilterOptions> GetFilterOptionsAsync(AgentCostQuery query) => Capture(query, new AgentCostFilterOptions());
-            public Task<List<AgentCostUserRow>> GetTopUsersAsync(AgentCostQuery query, int top) => Capture(query, new List<AgentCostUserRow>());
         }
     }
 }

@@ -170,22 +170,39 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("available")]
         public bool Available { get; set; }
 
-        /// <summary>Billed credits in the window for the people in view; unfiltered, also the charges no user matched. Null when not available.</summary>
+        /// <summary>
+        /// The tenant's billed credits in the window, from the per-agent ledger. Null when not available, and in a filtered
+        /// view (<see cref="NotAttributableToPeople"/>).
+        /// </summary>
         [JsonProperty("credits")]
         public double? Credits { get; set; }
 
         /// <summary>
-        /// True when, for a reader without See PII, <see cref="Credits"/> is null because fewer than the minimum number of
-        /// people in view were billed: it would be their own charges (with the unmatched ones, which are stated beside it).
+        /// True when, for a reader without See PII, every ledger line of the window was withheld by the privacy floor, so
+        /// <see cref="Credits"/> describes none of them.
         /// </summary>
         [JsonProperty("creditsWithheld")]
         public bool CreditsWithheld { get; set; }
 
-        /// <summary>People in view with billed credits in the window. Null when not available.</summary>
+        /// <summary>
+        /// True in a view narrowed to some people: Copilot Studio credits can no longer be attributed to people (Microsoft's
+        /// usage reports have no person), so the section has no figures for it rather than a zero.
+        /// </summary>
+        [JsonProperty("notAttributableToPeople")]
+        public bool NotAttributableToPeople { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, the figures leave out ledger lines whose number of people is unknown or
+        /// below the minimum - as on the Agent costs page. Every line from Microsoft's usage reports has no number of people.
+        /// </summary>
+        [JsonProperty("linesWithheld")]
+        public bool LinesWithheld { get; set; }
+
+        /// <summary>Always null: the per-agent ledger has no people. Kept so older clients read "not available", not zero.</summary>
         [JsonProperty("people")]
         public int? People { get; set; }
 
-        /// <summary>Of <see cref="Credits"/>, charges the user import never matched to a person. Null in a filtered view.</summary>
+        /// <summary>Always null: there is no per-person ledger to leave unmatched charges.</summary>
         [JsonProperty("unmatchedCredits")]
         public double? UnmatchedCredits { get; set; }
 
@@ -193,17 +210,13 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("days")]
         public List<CopilotSpendDay> Days { get; set; } = new List<CopilotSpendDay>();
 
-        /// <summary>
-        /// Billed credits per Power Platform environment for the people in view. The per-user ledger is kept by day, person
-        /// and environment, so this is its finest "what": Microsoft's per-user consumption does not name the agent.
-        /// </summary>
+        /// <summary>Billed credits per Power Platform environment, tenant-wide, from the per-agent ledger.</summary>
         [JsonProperty("environments")]
         public List<CopilotSpendEnvironment> Environments { get; set; } = new List<CopilotSpendEnvironment>();
 
         /// <summary>
-        /// Billed credits per agent from the tenant's agent ledger, a different Microsoft route recorded per agent and not
-        /// per person. Its total stands on its own: it need not equal <see cref="Credits"/> and is never added to it. Null in
-        /// a filtered view, which it cannot be narrowed to, and when the agent ledger was not read.
+        /// Billed credits per agent from the same per-agent ledger, so its total is <see cref="Credits"/>. Null in a filtered
+        /// view, which it cannot be narrowed to, and when the ledger was not read.
         /// </summary>
         [JsonProperty("agents")]
         public List<CopilotSpendAgent> Agents { get; set; } = new List<CopilotSpendAgent>();
@@ -216,10 +229,7 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("breakdownFailureCode")]
         public string BreakdownFailureCode { get; set; }
 
-        /// <summary>
-        /// How the billed credits matched to people in view are spread across them. Null when the ledger is not available.
-        /// Credits no imported user matched are not in it, so its total can be below <see cref="Credits"/>.
-        /// </summary>
+        /// <summary>Always null: Copilot Studio credits cannot be spread across people, who are not in the ledger.</summary>
         [JsonProperty("distribution")]
         public CopilotSpendDistribution Distribution { get; set; }
 
@@ -257,23 +267,64 @@ namespace Common.Entities.CopilotSpend
         }
 
         /// <summary>
-        /// A copy for a reader without See PII: small environments combined (<see cref="WithSmallEnvironmentsCombined"/>);
-        /// each day's credits withheld when fewer than <paramref name="minPeople"/> people were billed on it, with the
-        /// smallest day of at least that many withheld too, so that the period's total less the days shown holds at least
-        /// that many people (<see cref="CopilotSpendDay.WithoutSmallPopulations"/>); and the period's total withheld when
-        /// fewer than that many people in view were billed in it at all. Never edits this object.
+        /// A copy for a reader without See PII, with the privacy floor of the Agent costs page: every figure is the sum of only
+        /// the ledger lines (one agent, environment, billing feature and day) whose number of people is known and at least the
+        /// minimum the ledger statements were read with; every other line is left out, and <see cref="LinesWithheld"/> says
+        /// so. Microsoft's usage reports give no number of people, so every line they supply is left out. A day, environment
+        /// or agent with no line left is withheld (environments combined into one row without figures). Every figure is a sum
+        /// of the same shown lines, so no total less the figures shown gives a withheld line back. Never edits this object.
         /// </summary>
         internal CopilotSpendStudio WithoutSmallPopulations(int minPeople)
         {
-            var copy = WithSmallEnvironmentsCombined(minPeople);
-            if (SmallPopulations.IsSmall(People ?? 0, minPeople))
+            var copy = (CopilotSpendStudio)MemberwiseClone();
+            if (!Available || NotAttributableToPeople || !Credits.HasValue) return copy;
+
+            copy.LinesWithheld = (Days ?? new List<CopilotSpendDay>()).Any(d => d.WithheldLines > 0)
+                || (Environments ?? new List<CopilotSpendEnvironment>()).Any(e => e.WithheldLines > 0)
+                || (Agents ?? new List<CopilotSpendAgent>()).Any(a => a.WithheldLines > 0);
+
+            copy.Days = (Days ?? new List<CopilotSpendDay>()).Select(d =>
+                d.Status != CopilotSpendDayStatus.Recorded ? d
+                : HasShownLines(d.ShownCredits, d.WithheldLines)
+                    ? new CopilotSpendDay { Date = d.Date, Status = d.Status, Credits = d.ShownCredits }
+                    : new CopilotSpendDay { Date = d.Date, Status = d.Status, Withheld = true }).ToList();
+
+            var environments = Environments ?? new List<CopilotSpendEnvironment>();
+            var hidden = environments.Where(e => e.EmptyKey == null && !HasShownLines(e.ShownCredits, e.WithheldLines)).ToList();
+            copy.Environments = environments.Except(hidden)
+                .Select(e => e.EmptyKey != null ? e : new CopilotSpendEnvironment
+                {
+                    EnvironmentId = e.EnvironmentId,
+                    EnvironmentName = e.EnvironmentName,
+                    Credits = e.ShownCredits,
+                    Days = e.ShownDays,
+                })
+                .ToList();
+            if (hidden.Count > 0)
             {
-                copy.Credits = null;
-                copy.CreditsWithheld = true;
+                copy.Environments.Add(new CopilotSpendEnvironment
+                {
+                    EmptyKey = CopilotSpendGroupKeys.OtherEnvironments,
+                    Folded = hidden.Count,
+                    Withheld = true,
+                });
             }
-            copy.Days = CopilotSpendDay.WithoutSmallPopulations(Days, minPeople);
+
+            copy.Agents = Agents?.Where(a => HasShownLines(a.ShownCredits, a.WithheldLines))
+                .Select(a => new CopilotSpendAgent { AgentId = a.AgentId, AgentName = a.AgentName, Credits = a.ShownCredits, Days = a.ShownDays })
+                .ToList();
+            copy.Credits = Math.Round(copy.Days.Where(d => d.Credits.HasValue).Sum(d => d.Credits.Value), 6);
+            copy.AgentLedgerCredits = copy.Agents == null ? (double?)null : Math.Round(copy.Agents.Sum(a => a.Credits), 6);
+            copy.CreditsWithheld = copy.LinesWithheld && !copy.Days.Any(d => d.Status == CopilotSpendDayStatus.Recorded && !d.Withheld);
+            if (copy.CreditsWithheld) copy.Credits = null;
             return copy;
         }
+
+        /// <summary>
+        /// Whether a day, environment or agent keeps any line a reader without See PII may be given: some credits shown, or no
+        /// line withheld at all. One whose shown lines billed nothing beside withheld ones counts as withheld, which fails closed.
+        /// </summary>
+        private static bool HasShownLines(double shownCredits, int withheldLines) => shownCredits > 0 || withheldLines == 0;
     }
 
     /// <summary>The ledger's recording state for one calendar day.</summary>
@@ -302,15 +353,24 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("credits")]
         public double? Credits { get; set; }
 
+        /// <summary>Always null for Copilot Studio days: the per-agent ledger has no people.</summary>
         [JsonProperty("people")]
         public int? People { get; set; }
 
         /// <summary>
-        /// True when, for a reader without See PII, a recorded day's <see cref="Credits"/> are null: fewer than the minimum
-        /// number of people were billed on it, or it is the day withheld with such days so that they cannot be given back.
+        /// True when, for a reader without See PII, a recorded day's <see cref="Credits"/> are null: every ledger line of the
+        /// day was withheld by the privacy floor (see <see cref="CopilotSpendStudio.WithoutSmallPopulations"/>).
         /// </summary>
         [JsonProperty("withheld")]
         public bool Withheld { get; set; }
+
+        /// <summary>Of <see cref="Credits"/>, the lines a reader without See PII may be given. Never serialised.</summary>
+        [JsonIgnore]
+        public double ShownCredits { get; set; }
+
+        /// <summary>Ledger lines of the day withheld from a reader without See PII. Never serialised.</summary>
+        [JsonIgnore]
+        public int WithheldLines { get; set; }
 
         /// <summary>
         /// Copies of the days for a reader without See PII. A day's credits are withheld when one to
@@ -354,15 +414,27 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("credits")]
         public double? Credits { get; set; }
 
-        /// <summary>People who used the environment. Null on a combined row of several environments: it has no distinct count.</summary>
+        /// <summary>Always null: the per-agent ledger has no people.</summary>
         [JsonProperty("people")]
         public int? People { get; set; }
 
         [JsonProperty("days")]
         public int? Days { get; set; }
+
+        /// <summary>Of <see cref="Credits"/>, the lines a reader without See PII may be given. Never serialised.</summary>
+        [JsonIgnore]
+        public double ShownCredits { get; set; }
+
+        /// <summary>Ledger lines withheld from a reader without See PII. Never serialised.</summary>
+        [JsonIgnore]
+        public int WithheldLines { get; set; }
+
+        /// <summary>Days with a line a reader without See PII may be given. Never serialised.</summary>
+        [JsonIgnore]
+        public int ShownDays { get; set; }
     }
 
-    /// <summary>One agent's billed credits in the tenant agent ledger. No people count: that ledger is not kept per person.</summary>
+    /// <summary>One agent's billed credits in the per-agent ledger. No people count: that ledger is not kept per person.</summary>
     public sealed class CopilotSpendAgent
     {
         [JsonProperty("agentId")]
@@ -376,6 +448,18 @@ namespace Common.Entities.CopilotSpend
 
         [JsonProperty("days")]
         public int Days { get; set; }
+
+        /// <summary>Of <see cref="Credits"/>, the lines a reader without See PII may be given. Never serialised.</summary>
+        [JsonIgnore]
+        public double ShownCredits { get; set; }
+
+        /// <summary>Ledger lines withheld from a reader without See PII. Never serialised.</summary>
+        [JsonIgnore]
+        public int WithheldLines { get; set; }
+
+        /// <summary>Days with a line a reader without See PII may be given. Never serialised.</summary>
+        [JsonIgnore]
+        public int ShownDays { get; set; }
     }
 
     /// <summary>The latest preview Copilot credit balance of each person: readings on a date, not a period's spend.</summary>
@@ -649,12 +733,15 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("people")]
         public int People { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioPeople")]
         public int? StudioPeople { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioCredits")]
         public double? StudioCredits { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("shareOfStudio")]
         public double? ShareOfStudio { get; set; }
 
@@ -671,8 +758,8 @@ namespace Common.Entities.CopilotSpend
         public int? UnknownAmountPeople { get; set; }
 
         /// <summary>
-        /// True when, for a reader without See PII, the row's Copilot Studio figures are null because they could single out
-        /// fewer than the minimum number of people (see <see cref="CopilotSpendOrganisation.WithoutSmallContributorPopulations"/>).
+        /// Always false now that no group has Copilot Studio figures (they can no longer be attributed to people). Kept so
+        /// older clients still read the row.
         /// </summary>
         [JsonProperty("studioWithheld")]
         public bool StudioWithheld { get; set; }
@@ -716,7 +803,7 @@ namespace Common.Entities.CopilotSpend
         public const string OtherEnvironments = "otherEnvironments";
     }
 
-    /// <summary>One person's consumption: billed Studio usage in the period beside their latest balance, never added.</summary>
+    /// <summary>One person's consumption: their latest Copilot credit balance. Copilot Studio credits name no person any more.</summary>
     public sealed class CopilotSpendPersonRow
     {
         [JsonProperty("userId")]
@@ -740,10 +827,11 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("manager")]
         public string Manager { get; set; }
 
-        /// <summary>Billed Studio credits in the period; null when the ledger is not available (unknown, not zero).</summary>
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioCredits")]
         public double? StudioCredits { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioDays")]
         public int? StudioDays { get; set; }
 
@@ -800,13 +888,11 @@ namespace Common.Entities.CopilotSpend
         [JsonProperty("balances")]
         public List<PersonBalancePoint> Balances { get; set; } = new List<PersonBalancePoint>();
 
+        /// <summary>Always empty: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioEnvironments")]
         public List<CopilotInvestmentStudioEnvironment> StudioEnvironments { get; set; } = new List<CopilotInvestmentStudioEnvironment>();
 
-        /// <summary>
-        /// Every calendar day of the period with the person's billed Studio credits, each with the ledger's recording state
-        /// (<see cref="CopilotSpendDayStatus"/>). Null when the ledger is not available or the person's days could not be read.
-        /// </summary>
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioDays")]
         public List<CopilotSpendDay> StudioDays { get; set; }
 
@@ -828,13 +914,15 @@ namespace Common.Entities.CopilotSpend
     /// </summary>
     public sealed class CopilotSpendPersonRanks
     {
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioRank")]
         public int? StudioRank { get; set; }
 
-        /// <summary>People in view with billed Studio credits: what the rank is out of. Null when the ledger is not available.</summary>
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioConsumers")]
         public int? StudioConsumers { get; set; }
 
+        /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
         [JsonProperty("studioShare")]
         public double? StudioShare { get; set; }
 

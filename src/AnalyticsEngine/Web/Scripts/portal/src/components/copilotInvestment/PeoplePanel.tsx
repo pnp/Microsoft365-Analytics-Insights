@@ -81,7 +81,8 @@ const useStyles = makeStyles({
 });
 
 /** A sortable column of the people table, by the server's sort key. */
-type PeopleSortKey = 'user' | 'licensed' | 'band' | 'activeDays' | 'breakEven' | 'apps' | 'cost' | 'credits' | 'studioCredits' | 'signal';
+// No Copilot Studio column: those credits can no longer be attributed to a person (Microsoft's usage reports name no one).
+type PeopleSortKey = 'user' | 'licensed' | 'band' | 'activeDays' | 'breakEven' | 'apps' | 'cost' | 'credits' | 'signal';
 
 /**
  * The columns, in order. A column sorts the whole list on the server - every person the filters keep, before paging - and
@@ -96,7 +97,6 @@ const COLUMNS: { key: PeopleSortKey; labelKey: TranslationKey; numeric: boolean;
   { key: 'apps', labelKey: 'copilotInvestment.people.col.apps', numeric: true, firstDescending: true },
   { key: 'cost', labelKey: 'copilotInvestment.people.col.cost', numeric: true, firstDescending: true },
   { key: 'credits', labelKey: 'copilotInvestment.people.col.credits', numeric: true, firstDescending: true },
-  { key: 'studioCredits', labelKey: 'copilotInvestment.people.col.studio', numeric: true, firstDescending: true },
   { key: 'signal', labelKey: 'copilotInvestment.people.col.signal', numeric: false, firstDescending: true },
 ];
 
@@ -302,7 +302,6 @@ export default function PeoplePanel({ query, filters, onFiltersChange, licenceKn
                     <TableCell className={styles.num}>{formatNumber(row.appsUsed)}</TableCell>
                     <TableCell className={styles.num}>{formatMoney(row.cost, currency)}</TableCell>
                     <TableCell className={styles.num}>{formatCredits(row.credits)}</TableCell>
-                    <TableCell className={styles.num}>{formatCredits(row.studioCredits)}</TableCell>
                     <TableCell className={styles.signalCol}>
                       <div className={styles.flags}>
                         <Badge className={styles.badge} appearance="tint" color={signalColour(row.signal)}>

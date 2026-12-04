@@ -328,37 +328,6 @@ namespace Tests.UnitTests
             AssertEveryComparisonIsVarchar(recorder, upn.ToUpperInvariant(), expectedCount: 1);
         }
 
-        /// <summary>Agent costs add a billed user who is not in the database yet, matching on UPN first.</summary>
-        [TestMethod]
-        public async Task AgentCostUserLinkStore_EnsureUser_SendsTheUpnAsVarchar()
-        {
-            var upn = $"agentcost.varchar.{Guid.NewGuid():N}@contoso.com";
-            var userId = await SeedUserAsync(upn);
-            var recorder = new UserNameComparisonRecorder();
-            try
-            {
-                var store = new SqlAgentCostUserLinkStore(DefaultAnalyticsDbContextFactory.Instance, NullLogger.Instance);
-                int ensured;
-                DbInterception.Add(recorder);
-                try
-                {
-                    ensured = await store.EnsureUserAsync(new EntraUserRef { ObjectId = Guid.NewGuid().ToString(), UserPrincipalName = upn.ToUpperInvariant() });
-                }
-                finally
-                {
-                    DbInterception.Remove(recorder);
-                }
-
-                Assert.AreEqual(userId, ensured, "An existing user must be matched on UPN, case-insensitively, not added again.");
-            }
-            finally
-            {
-                await DeleteUserAsync(userId);
-            }
-
-            AssertEveryComparisonIsVarchar(recorder, upn.ToUpperInvariant(), expectedCount: 1);
-        }
-
         #region Helpers
 
         private static void AssertEveryComparisonIsVarchar(UserNameComparisonRecorder recorder, string upn, int expectedCount)

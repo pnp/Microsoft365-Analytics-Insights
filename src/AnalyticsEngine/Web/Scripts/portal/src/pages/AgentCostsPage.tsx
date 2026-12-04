@@ -18,7 +18,7 @@ import {
 } from '@fluentui/react-components';
 import { ArrowClockwise16Regular, ArrowDownload16Regular } from '@fluentui/react-icons';
 
-import { plural, useT, useTNode, type TFunction, type TranslationKey } from '../i18n';
+import { plural, useT, type TFunction, type TranslationKey } from '../i18n';
 import {
   AgentCostsApiError,
   fetchAllDetailRows,
@@ -28,7 +28,6 @@ import {
   fetchDetail,
   fetchFilterOptions,
   fetchSummary,
-  fetchTopUsers,
   fetchTrend,
 } from '../api/agentCostsApi';
 import type {
@@ -39,7 +38,6 @@ import type {
   AgentCostFilterOptions,
   AgentCostFilters,
   AgentCostSummary,
-  AgentCostUserRow,
   AzureCostBreakdownRow,
   AzureDimension,
   CopilotCapacitySnapshot,
@@ -67,7 +65,6 @@ import {
   windowOfDays,
 } from '../components/agentCosts/agentCostShared';
 import { usePortalAccess } from '../access';
-import PiiHiddenNote from '../components/shared/PiiHiddenNote';
 import InfoTip from '../components/shared/InfoTip';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import { SortableTh } from '../components/copilotAdoption/adoptionShared';
@@ -116,7 +113,7 @@ export function agentCostDimensionLabel(
   return label || key || t('agentCosts.state.notReported');
 }
 
-type DetailSort = 'credits' | 'date' | 'agent' | 'feature' | 'users';
+type DetailSort = 'credits' | 'date' | 'agent' | 'feature';
 
 const useStyles = makeStyles({
   header: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' },
@@ -180,6 +177,10 @@ export function importFailureWarning(t: TFunction, kind: 'copilotStudio' | 'azur
 
 export function importFailureDetail(t: TFunction, error: string): string {
   if (error === 'agentCosts.import.reconnectNeeded') return t('agentCosts.import.reconnectNeeded');
+  if (error === 'agentCosts.import.adminRoleRequired') return t('agentCosts.import.adminRoleRequired');
+  if (error === 'agentCosts.import.reportsBusy') return t('agentCosts.import.reportsBusy');
+  if (error === 'agentCosts.import.reportsUnavailable') return t('agentCosts.import.reportsUnavailable');
+  // Written only by versions before the usage reports API; an import-log row can still carry it after an upgrade.
   if (error === 'agentCosts.import.routeRefused') return t('agentCosts.import.routeRefused');
   if (error === 'agentCosts.import.tokenUnavailable') return t('agentCosts.import.tokenUnavailable');
   if (error === 'agentCosts.import.connectionRequired') return t('agentCosts.import.connectionRequired');
@@ -251,17 +252,11 @@ function availabilityMessages(availability: AgentCostAvailability, t: TFunction)
 
   if (availability.copilotStudioCreditsEnabled
     && !availability.copilotStudioCreditsLastError
-    && availability.perUserCreditsLastError) {
-    messages.push(t('agentCosts.availability.message.perUserNotUpdating', { error: importFailureDetail(t, availability.perUserCreditsLastError) }));
-  }
-
-  if (availability.copilotStudioCreditsEnabled
-    && !availability.copilotStudioCreditsLastError
     && availability.capacityLastError) {
     messages.push(t('agentCosts.availability.message.capacityNotUpdating', { error: availability.capacityLastError }));
   }
 
-  messages.push(t('agentCosts.availability.message.perAgentFromPerUser'));
+  messages.push(t('agentCosts.availability.message.perAgentFromUsageReport'));
   messages.push(t('agentCosts.availability.message.azureNoPeople'));
   messages.push(t('agentCosts.availability.message.azureEstimates'));
   return messages;
@@ -302,7 +297,6 @@ function FiguresPending({ result }: { result: Loaded<unknown> | undefined }) {
 export default function AgentCostsPage() {
   const styles = useStyles();
   const t = useT();
-  const tNode = useTNode();
   const access = usePortalAccess();
   const canSeePii = access.seePii;
 
@@ -316,7 +310,6 @@ export default function AgentCostsPage() {
   const [breakdownState, setBreakdownState] = useState<Loaded<AgentCostBreakdownRow[]> | null>(null);
   const [detailState, setDetailState] = useState<Loaded<AgentCostDetailPage> | null>(null);
   const [azureState, setAzureState] = useState<Loaded<AzureCostBreakdownRow[]> | null>(null);
-  const [usersState, setUsersState] = useState<Loaded<AgentCostUserRow[]> | null>(null);
 
   const [dimension, setDimension] = useState<CreditDimension>('agent');
   const [azureDimension, setAzureDimension] = useState<AzureDimension>('meter');
@@ -380,22 +373,20 @@ export default function AgentCostsPage() {
   //
   // Each request settles on its own, so a failing filter list or trend does not take the spend figures
   // down with it - and each failure is recorded against its scope, so it shows as a failure, not as zero.
-  const usersKey = `${filterSignature}|${canSeePii ? 'named' : 'hidden'}`;
+  // The permission is part of the dependencies because the privacy floor shapes the figures a reader is sent.
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
     const key = filterSignature;
-    const peopleKey = usersKey;
 
     (async () => {
       setLoading(true);
       setError(null);
-      const [availabilityResult, optionsResult, summaryResult, trendResult, usersResult] = await Promise.allSettled([
+      const [availabilityResult, optionsResult, summaryResult, trendResult] = await Promise.allSettled([
         fetchAvailability(controller.signal),
         fetchFilterOptions(filters, controller.signal),
         fetchSummary(filters, controller.signal),
         fetchTrend(filters, controller.signal),
-        canSeePii ? fetchTopUsers(filters, 20, controller.signal) : Promise.resolve([]),
       ]);
       if (cancelled || controller.signal.aborted) return;
 
@@ -404,9 +395,8 @@ export default function AgentCostsPage() {
       if (optionsResult.status === 'fulfilled') setOptions(optionsResult.value);
       setSummaryState(settled(key, summaryResult));
       setTrendState(settled(key, trendResult));
-      setUsersState(settled(peopleKey, usersResult));
 
-      const failure = [availabilityResult, optionsResult, summaryResult, trendResult, usersResult]
+      const failure = [availabilityResult, optionsResult, summaryResult, trendResult]
         .find((r): r is PromiseRejectedResult => r.status === 'rejected');
       if (failure) setError(failure.reason instanceof Error ? failure.reason.message : t('agentCosts.error.summary'));
       setLoading(false);
@@ -511,13 +501,11 @@ export default function AgentCostsPage() {
   // Only the results for the scope on screen. Undefined is "still loading"; `ok: false` is "failed".
   const summaryResult = forKey(summaryState, filterSignature);
   const trendResult = forKey(trendState, filterSignature);
-  const usersResult = forKey(usersState, usersKey);
   const breakdownResult = forKey(breakdownState, breakdownKey);
   const detailResult = forKey(detailState, filterSignature);
   const azureResult = forKey(azureState, azureKey);
   const summary = summaryResult?.ok ? summaryResult.value : null;
   const trend = trendResult?.ok ? trendResult.value : null;
-  const topUsers = usersResult?.ok ? usersResult.value : null;
   const breakdown = breakdownResult?.ok ? breakdownResult.value : null;
   const detail = detailResult?.ok ? detailResult.value : null;
   const azure = azureResult?.ok ? azureResult.value : null;
@@ -585,11 +573,6 @@ export default function AgentCostsPage() {
       setAzureDimension(availableAzureDimensions[0].key);
     }
   }, [availableAzureDimensions, azureDimension]);
-
-  // The per-user total is the sum of the rows SHOWN, and the caption says so. Unlike the pivot there is no
-  // uncapped total to divide by: the per-user endpoint is a separate report, so the summary's per-agent
-  // total is not its denominator and using it would understate every share.
-  const userTotal = useMemo(() => (topUsers ?? []).reduce((sum, u) => sum + u.billedCredits, 0), [topUsers]);
 
   const totalPages = detail ? Math.max(1, Math.ceil(detail.totalRows / detail.pageSize)) : 1;
   const activeDimension = CREDIT_DIMENSIONS.find((d) => d.key === dimension);
@@ -746,11 +729,6 @@ export default function AgentCostsPage() {
                   <div className={styles.kpi}>
                     <span className={styles.kpiValue}>{withheldOr(formatCount(summary.distinctEnvironments))}</span>
                     <span className={styles.kpiLabel}>{t('agentCosts.kpi.environments')}</span>
-                  </div>
-                  <div className={styles.kpi}>
-                    <span className={styles.kpiValue}>{withheldOr(formatCount(summary.peakDistinctUsersOnASlice))}</span>
-                    <span className={styles.kpiLabel}>{t('agentCosts.kpi.busiestSlice')}</span>
-                    <span className={styles.kpiHint}>{t('agentCosts.kpi.busiestSlice.hint')}</span>
                   </div>
                   {summary.unclassifiedHarnessCredits ? (
                     <div className={styles.kpi}>
@@ -957,7 +935,6 @@ export default function AgentCostsPage() {
                             {t('agentCosts.table.daysWithUsage')}
                             <InfoTip title={t('agentCosts.table.daysWithUsage')} content={{ what: t('agentCosts.table.daysWithUsageWhat') }} />
                           </th>
-                          <th className={`${styles.th} ${styles.thNumeric}`}>{t('agentCosts.table.busiestSlicePeople')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -970,7 +947,7 @@ export default function AgentCostsPage() {
                                   min: floorCount,
                                 })}
                               </td>
-                              {[0, 1, 2, 3, 4].map((cell) => (
+                              {[0, 1, 2, 3].map((cell) => (
                                 <td key={cell} className={`${styles.td} ${styles.tdNumeric} ${styles.tdMuted}`}>{t('agentCosts.state.withheld')}</td>
                               ))}
                             </tr>
@@ -983,7 +960,6 @@ export default function AgentCostsPage() {
                               </td>
                               <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCredits(r.nonBilledCredits)}</td>
                               <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(r.activeDays)}</td>
-                              <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(r.peakDistinctUsers)}</td>
                             </tr>
                           ),
                         )}
@@ -1060,7 +1036,6 @@ export default function AgentCostsPage() {
                         <SortableTh label={t('agentCosts.table.billingFeature')} sortKey="feature" activeKey={sort} descending={direction === 'desc'} onSort={sortBy} defaultDescending />
                         <SortableTh label={t('agentCosts.table.credits')} sortKey="credits" activeKey={sort} descending={direction === 'desc'} onSort={sortBy} defaultDescending numeric />
                         <th className={`${styles.th} ${styles.thNumeric}`}>{t('agentCosts.table.notCharged')}</th>
-                        <SortableTh label={t('agentCosts.table.people')} sortKey="users" activeKey={sort} descending={direction === 'desc'} onSort={sortBy} defaultDescending numeric />
                       </tr>
                     </thead>
                     <tbody>
@@ -1073,7 +1048,6 @@ export default function AgentCostsPage() {
                           <td className={styles.td}>{r.featureName || DASH}</td>
                           <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCredits(r.billedCredits)}</td>
                           <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCredits(r.nonBilledCredits)}</td>
-                          <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(r.distinctUsers)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1106,79 +1080,6 @@ export default function AgentCostsPage() {
               </>
             )}
           </Card>
-
-          {/* Who is spending the credits. Copilot Studio only. Every row is a named person, so a
-              reader without the See PII permission gets the note instead - and the rows are never
-              requested (see the load above). */}
-          {canSeePii ? (
-          <Card>
-            <div className={styles.cardHead}>
-              <div>
-                <Text weight="semibold">{t('agentCosts.users.title')}</Text>
-                <div>
-                  <Text className={styles.muted} size={200}>
-                    {tNode('agentCosts.users.description', {
-                      strong: <strong>{t('agentCosts.users.descriptionStrong')}</strong>,
-                    })}
-                  </Text>
-                </div>
-              </div>
-            </div>
-
-            {!topUsers ? (
-              <FiguresPending result={usersResult} />
-            ) : topUsers.length === 0 ? (
-              <div className={styles.empty}>
-                {/* Unknown availability is not "switched off": the list itself answered, and it is empty. */}
-                {availability && !availability.copilotStudioCreditsEnabled
-                  ? t('agentCosts.users.empty.importOff')
-                  : !availability || availability.hasPerUserCreditData
-                    ? t('agentCosts.users.empty.noUsage')
-                    : t('agentCosts.users.empty.noFigures')}
-              </div>
-            ) : (
-              <div className={`${styles.wrap} ${styles.body}`}>
-                <table className={styles.table}>
-                  <thead>
-                    <tr>
-                      <th className={styles.th}>{t('agentCosts.table.person')}</th>
-                      <th className={`${styles.th} ${styles.thNumeric}`}>{t('agentCosts.table.creditsBilled')}</th>
-                      <th className={`${styles.th} ${styles.thNumeric}`}>{t('agentCosts.table.share')}</th>
-                      <th className={`${styles.th} ${styles.thNumeric}`}>
-                        {t('agentCosts.table.daysWithUsage')}
-                        <InfoTip title={t('agentCosts.table.daysWithUsage')} content={{ what: t('agentCosts.table.daysWithUsageWhat') }} />
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {topUsers.map((u) => (
-                      <tr key={u.userId ?? u.entraObjectId ?? ''}>
-                        <td className={styles.td}>
-                          {u.userPrincipalName ?? (
-                            <span title={u.entraObjectId ?? undefined}>
-                              {t('agentCosts.users.unresolvedUser')}{u.entraObjectId ? ` (${u.entraObjectId})` : ''}
-                            </span>
-                          )}
-                        </td>
-                        <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCredits(u.billedCredits)}</td>
-                        <td className={`${styles.td} ${styles.tdNumeric}`}>
-                          {userTotal > 0 ? formatShare(u.billedCredits / userTotal) : DASH}
-                        </td>
-                        <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(u.activeDays)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <Text className={styles.muted} size={200}>
-                  {t('agentCosts.users.shareCaption', {
-                    credits: formatCredits(userTotal),
-                    people: formatCount(topUsers.length),
-                  })}
-                </Text>
-              </div>
-            )}
-          </Card>
-          ) : <PiiHiddenNote />}
 
           {/* Azure spend. */}
           <Card>

@@ -24,16 +24,16 @@
     "@microsoft/eslint-config-spfx": "1.22.2",
     "@microsoft/spfx-web-build-rig": "1.22.2",
     "@microsoft/spfx-heft-plugins": "1.22.2",
-    "@rushstack/heft": "1.3.5",
+    "@rushstack/heft": "1.4.0",
     "@types/heft-jest": "1.0.6",
     "@types/webpack-env": "~1.18.8",
-    "@typescript-eslint/parser": "8.72.1",
+    "@typescript-eslint/parser": "8.74.0",
     "css-loader": "~7.1.5",
     "eslint": "8.57.1",
     "typescript": "~5.9.3",
     "@microsoft/sp-module-interfaces": "1.22.2"
   },
   "overrides": {
-    "@rushstack/heft": "1.3.5"
+    "@rushstack/heft": "1.4.0"
   }
 }

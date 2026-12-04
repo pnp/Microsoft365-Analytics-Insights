@@ -2,18 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { agentCosts as en } from './catalog/en/agentCosts';
 import es from './catalog/es/agentCosts';
 
-describe('Consumed credits are a reference total, not an allowance', () => {
-  const key = 'agentCosts.availability.message.perAgentFromPerUser';
+describe('Copilot Studio per-agent figures come from the usage reports and are never per person', () => {
+  const key = 'agentCosts.availability.message.perAgentFromUsageReport';
 
-  it('keeps the English consumption explanation authoritative', () => {
-    expect(en[key]).toContain('total consumed credits');
-    expect(en[key]).toContain('the authoritative total');
+  it('names the source and says nothing on the page is per person', () => {
+    expect(en[key]).toContain('Copilot Credit usage reports');
+    expect(en[key]).toContain('nothing on this page is per person');
   });
 
-  it('describes the same consumption reference in Spanish, not an authorised quota', () => {
-    // "Autorizado" means permitted, not authoritative. Placeholder/key parity cannot catch this.
-    expect(es[key]).toContain('total de créditos consumidos del inquilino');
-    expect(es[key]).toContain('es el total de referencia');
+  it('says the same in Spanish, without promising a per-person view', () => {
+    // Placeholder and key parity cannot catch a translation that drops the "never per person" caveat.
+    expect(es[key]).toContain('informes de uso de Copilot Credits');
+    expect(es[key]).toContain('nada de esta página es por persona');
     expect(es[key]).not.toMatch(/total autorizado/i);
   });
 });

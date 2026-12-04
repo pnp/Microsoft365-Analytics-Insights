@@ -105,7 +105,6 @@ export default function OrganisationPanel({ summary, dimension, onDimensionChang
                 <TableHeaderCell className={styles.num}>{t('copilotInvestment.org.col.value')}</TableHeaderCell>
                 <TableHeaderCell className={styles.num}>{t('copilotInvestment.org.col.roi')}</TableHeaderCell>
                 <TableHeaderCell className={styles.num}>{t('copilotInvestment.org.col.credits')}</TableHeaderCell>
-                <TableHeaderCell className={styles.num}>{t('copilotInvestment.org.col.studio')}</TableHeaderCell>
                 <TableHeaderCell className={styles.num}>{t('copilotInvestment.org.col.unlicensedActive')}</TableHeaderCell>
               </TableRow>
             </TableHeader>
@@ -131,7 +130,6 @@ export default function OrganisationPanel({ summary, dimension, onDimensionChang
                   <TableCell className={styles.num}>{figure(g, formatMoney(monthly(g.valueBase), currency))}</TableCell>
                   <TableCell className={styles.num}>{figure(g, formatMultiple(t, g.roiBase))}</TableCell>
                   <TableCell className={styles.num}>{figure(g, formatCredits(g.credits))}</TableCell>
-                  <TableCell className={styles.num}>{figure(g, formatCredits(g.studioCredits))}</TableCell>
                   <TableCell className={styles.num}>{figure(g, formatNumber(g.unlicensedActiveUsers))}</TableCell>
                 </TableRow>
               ))}

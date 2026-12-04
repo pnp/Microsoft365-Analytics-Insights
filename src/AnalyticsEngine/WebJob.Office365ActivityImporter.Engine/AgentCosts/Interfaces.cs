@@ -6,51 +6,98 @@ using System.Threading.Tasks;
 namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
 {
     /// <summary>
-    /// One page of Copilot Studio consumption rows, plus the token needed to ask for the next one.
+    /// One row of Microsoft's Copilot Credit usage report (<c>FeatureDetailsPerResource</c>), before it is turned into a
+    /// <see cref="CopilotStudioCreditDaily"/>. Separate from the EF entity so parsing can be tested without a database.
     /// </summary>
-    public class CopilotStudioCreditPage
+    /// <remarks>
+    /// Only the columns the product stores are kept. The report also breaks consumption down by channel, knowledge
+    /// source, tool, model, scenario and harness; <c>copilot_studio_credit_daily</c> has no columns for those, so rows that
+    /// differ only by them are summed into one slice by the importer. There is no person column in this report.
+    /// </remarks>
+    public class CopilotStudioReportRow
     {
-        public CopilotStudioCreditPage(IReadOnlyList<CopilotStudioCreditRow> rows, string continuationToken)
-        {
-            Rows = rows ?? new List<CopilotStudioCreditRow>();
-            ContinuationToken = continuationToken;
-        }
+        /// <summary>The usage day (UTC). Null when the row carried no date, which a Daily report must not do.</summary>
+        public DateTime? ConsumptionDate { get; set; }
 
-        public IReadOnlyList<CopilotStudioCreditRow> Rows { get; }
+        public string EnvironmentId { get; set; }
+        public string EnvironmentName { get; set; }
 
-        /// <summary>
-        /// Token for the next page, or null/empty when this was the last one. The licensing API pages with an
-        /// opaque continuation token rather than OData <c>$skip</c>.
-        /// </summary>
-        public string ContinuationToken { get; }
+        /// <summary>The agent the credits were billed against (<c>ResourceID</c>).</summary>
+        public string ResourceId { get; set; }
 
-        public bool HasMore => !string.IsNullOrEmpty(ContinuationToken);
+        /// <summary>The agent's display name (<c>ResourceName</c>). Tenant data: stored as reported, never translated.</summary>
+        public string ResourceName { get; set; }
+
+        /// <summary>The billing feature (<c>Feature</c>), e.g. "Generative answer".</summary>
+        public string Feature { get; set; }
+
+        public decimal BilledCredits { get; set; }
+        public decimal NonBilledCredits { get; set; }
     }
 
-    /// <summary>
-    /// A single consumption row exactly as the licensing API reports it, before it is turned into a
-    /// <see cref="CopilotStudioCreditDaily"/>. Separate from the EF entity so parsing can be tested without a
-    /// database, and so an API field this product does not yet use is not silently lost in the mapping.
-    /// </summary>
-    public class CopilotStudioCreditRow
+    /// <summary>What happened when a Copilot Credit usage report was requested.</summary>
+    public enum CopilotStudioReportSubmissionStatus
     {
-        public string EnvironmentId { get; set; }
-        public string ResourceId { get; set; }
-        public string ResourceName { get; set; }
-        public decimal Consumed { get; set; }
-        public decimal? NonBillableQuantity { get; set; }
+        /// <summary>HTTP 202: Microsoft started generating the report. <see cref="CopilotStudioReportSubmission.OperationUrl"/> is where to poll.</summary>
+        Accepted,
 
-        /// <summary>
-        /// The user whose per-user read produced this row. The per-agent figures are derived from per-user
-        /// reads, and this is what lets the importer count DISTINCT contributing users per slice. It is used
-        /// only for that count and is never stored against the per-agent row.
-        /// </summary>
-        public string UserId { get; set; }
+        /// <summary>HTTP 429: service protection refused the request. No report was started; wait at least the Retry-After.</summary>
+        Throttled,
 
-        public string FeatureName { get; set; }
+        /// <summary>HTTP 404: the report isn't supported, or licensing reports aren't available for the tenant.</summary>
+        NotAvailable,
+    }
 
-        /// <summary>The usage day the row belongs to, when the API reported one.</summary>
-        public DateTime? AsOfDate { get; set; }
+    /// <summary>The answer to a report submission.</summary>
+    public sealed class CopilotStudioReportSubmission
+    {
+        public CopilotStudioReportSubmissionStatus Status { get; set; }
+
+        /// <summary>The operation URL from the <c>Location</c> header, exactly as Microsoft returned it.</summary>
+        public string OperationUrl { get; set; }
+
+        /// <summary>The <c>Retry-After</c> the service sent, when it sent one.</summary>
+        public TimeSpan? RetryAfter { get; set; }
+    }
+
+    /// <summary>The state of a report generation operation.</summary>
+    public enum CopilotStudioReportOperationState
+    {
+        /// <summary>Still generating. HTTP 200 with <c>status: Running</c>: a 200 does not mean the report is ready.</summary>
+        Running,
+
+        /// <summary>Generated: <see cref="CopilotStudioReportOperationStatus.DownloadUrl"/> is where to download it.</summary>
+        Succeeded,
+
+        /// <summary>Generation failed. A failed operation cannot be resumed; a new report has to be requested later.</summary>
+        Failed,
+
+        /// <summary>HTTP 404: the operation no longer exists (or reports are no longer available for the tenant).</summary>
+        NotFound,
+
+        /// <summary>HTTP 429, or a 5xx the service may recover from: ask again later, the operation is kept.</summary>
+        TryLater,
+    }
+
+    /// <summary>The answer to one poll of a report generation operation.</summary>
+    public sealed class CopilotStudioReportOperationStatus
+    {
+        public CopilotStudioReportOperationState State { get; set; }
+
+        /// <summary>On success: the download URL from the <c>Location</c> header, exactly as returned.</summary>
+        public string DownloadUrl { get; set; }
+
+        /// <summary>On success: the generated file's name.</summary>
+        public string FileName { get; set; }
+
+        /// <summary>On failure: Microsoft's reason. Not a secret, but not ours to translate either.</summary>
+        public string Error { get; set; }
+
+        /// <summary>The <c>Retry-After</c> the service sent, when it sent one.</summary>
+        public TimeSpan? RetryAfter { get; set; }
+
+        /// <summary>The HTTP status, for logs.</summary>
+        public int HttpStatus { get; set; }
     }
 
     /// <summary>Tenant-wide Copilot Credits entitlement figures.</summary>
@@ -80,17 +127,39 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     public class AgentCostImportOutcome
     {
         public AgentCostImportOutcome(AgentCostImportLog log, bool isAuthorisationFailure = false, bool isConnectionRequired = false,
-            bool isConfigurationFailure = false)
+            bool isConfigurationFailure = false, TimeSpan? retryAfter = null)
         {
             Log = log;
             IsAuthorisationFailure = isAuthorisationFailure;
             IsConnectionRequired = isConnectionRequired;
             IsConfigurationFailure = isConfigurationFailure;
+            RetryAfter = retryAfter;
         }
+
+        /// <summary>
+        /// A Copilot Credit usage report is being generated: nothing has been read or recorded yet, and the import is
+        /// neither finished nor failed. The importer checks on it again on a later cycle.
+        /// </summary>
+        public static AgentCostImportOutcome Pending(DateTime nextCheckUtc, bool submittedNow) =>
+            new AgentCostImportOutcome(null) { IsPending = true, NextCheckUtc = nextCheckUtc, SubmittedNow = submittedNow };
 
         public AgentCostImportLog Log { get; }
 
         public bool IsAuthorisationFailure { get; }
+
+        /// <summary>See <see cref="Pending"/>. Never counts as success or failure.</summary>
+        public bool IsPending { get; private set; }
+
+        /// <summary>When a pending report is next checked.</summary>
+        public DateTime? NextCheckUtc { get; private set; }
+
+        /// <summary>True when the pending report was requested on this cycle.</summary>
+        public bool SubmittedNow { get; private set; }
+
+        /// <summary>
+        /// The least time Microsoft asked the product to wait before asking again (a 429's Retry-After), when it did.
+        /// </summary>
+        public TimeSpan? RetryAfter { get; }
 
         /// <summary>
         /// Every failing part was rejected as misconfigured - a scope that does not exist, a grouping or filter the
@@ -106,7 +175,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         /// </summary>
         public bool IsConnectionRequired { get; }
 
-        public bool Succeeded => Log != null && (string.IsNullOrEmpty(Log.Error) || IsConnectionRequired);
+        public bool Succeeded => !IsPending && Log != null && (string.IsNullOrEmpty(Log.Error) || IsConnectionRequired);
 
 
         /// <summary>
@@ -119,104 +188,50 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         /// merely timed out, treating the whole run as "refused" would suppress the retry the timeout deserves for a
         /// full interval.
         /// </remarks>
-        public bool IsTransientFailure => !Succeeded && !IsAuthorisationFailure && !IsConfigurationFailure;
+        public bool IsTransientFailure => !IsPending && !Succeeded && !IsAuthorisationFailure && !IsConfigurationFailure;
     }
 
     /// <summary>
-    /// One user's billed Copilot Studio consumption for a day, exactly as the licensing API reports it.
+    /// Reads billed Copilot Studio consumption from Microsoft's Copilot Credit usage reports API (preview), plus the
+    /// tenant's capacity from the licensing API. An interface so the importer's submit, resume, poll and write logic can be
+    /// tested against a fake without HTTP.
     /// </summary>
-    public class CopilotStudioUserCreditRow
-    {
-        /// <summary>
-        /// The user identifier as returned. Microsoft documents it only as a string.
-        /// </summary>
-        /// <remarks>
-        /// Measured against a live tenant it is an Entra object id, and that is what the importer resolves
-        /// it as - against <c>dbo.users.azure_ad_id</c>, which the user import populates from Graph's
-        /// <c>user.id</c>. Because it is an observation rather than a documented contract, the resolution
-        /// is treated as fallible throughout: anything that does not parse as an object id, or does not
-        /// match a user, is stored with its credits and a null link rather than being forced onto a person.
-        /// </remarks>
-        public string UserId { get; set; }
-
-        public string EnvironmentId { get; set; }
-        public decimal Consumed { get; set; }
-        public string Unit { get; set; }
-        public DateTime? AsOfDate { get; set; }
-
-        /// <summary>
-        /// Usage that was NOT charged, from <c>metadata.NonBillableQuantity</c>.
-        /// </summary>
-        /// <remarks>
-        /// Parsed but not currently persisted - <c>copilot_studio_credit_user_daily</c> has no column for it,
-        /// unlike the per-agent table which does. Observed on a live tenant: a user can have
-        /// <c>consumed = 0</c> with <c>NonBillableQuantity = 1</c>, i.e. they used an agent but were not
-        /// charged. The per-user panel is a COST report so showing zero is defensible, but it does mean reach
-        /// and cost are not the same thing there. Persisting this needs an additive migration - see the
-        /// milestone issue.
-        /// </remarks>
-        public decimal? NonBillableQuantity { get; set; }
-
-        /// <summary>
-        /// How many resources (agents) Microsoft says the user touched, from <c>metadata.Resources</c>. With
-        /// <see cref="Consumed"/> and <see cref="NonBillableQuantity"/> it decides whether a per-agent read is
-        /// worth making for this user at all.
-        /// </summary>
-        public decimal? ResourceCount { get; set; }
-
-        /// <summary>True when the row shows any activity worth a per-agent read.</summary>
-        public bool HasActivity => Consumed > 0 || NonBillableQuantity > 0 || ResourceCount > 0;
-    }
-
-    /// <summary>One page of per-user consumption rows, plus the token for the next.</summary>
-    public class CopilotStudioUserCreditPage
-    {
-        public CopilotStudioUserCreditPage(IReadOnlyList<CopilotStudioUserCreditRow> rows, string continuationToken)
-        {
-            Rows = rows ?? new List<CopilotStudioUserCreditRow>();
-            ContinuationToken = continuationToken;
-        }
-
-        public IReadOnlyList<CopilotStudioUserCreditRow> Rows { get; }
-        public string ContinuationToken { get; }
-        public bool HasMore => !string.IsNullOrEmpty(ContinuationToken);
-    }
-
-    /// <summary>
-    /// Reads billed Copilot Studio consumption from whatever the Power Platform licensing surface happens to
-    /// be. An interface so the importer's windowing, paging and mapping logic can be tested against a fake
-    /// without HTTP - and so the real adapter's undocumented-response-shape handling stays in one place.
-    /// </summary>
+    /// <remarks>
+    /// Reports are asynchronous: <see cref="SubmitUsageReportAsync"/> starts one and returns where to poll, and it takes
+    /// minutes to generate. Microsoft documents delegated (signed-in administrator) tokens only, so every consumption
+    /// method needs the billing connection.
+    /// </remarks>
     public interface ICopilotStudioCreditSource
     {
         /// <summary>
-        /// Whether per-user and per-agent consumption can be read at all. Microsoft restricts every
-        /// consumption route to a delegated (signed-in administrator) token; the application identity can
-        /// read only the tenant capacity. When false the importer calls no consumption route and records a
-        /// "connection required" state rather than a 403 on every cycle.
+        /// Whether consumption can be read at all: false without a delegated administrator connection. When false the
+        /// importer calls no consumption route and records a "connection required" state.
         /// </summary>
         bool CanReadConsumption { get; }
 
         /// <summary>
-        /// One page of per-user consumption for the inclusive date range (one day per call in production).
-        /// Returns null when the tenant's API does not offer the route.
+        /// Requests a Daily <c>FeatureDetailsPerResource</c> report for the inclusive UTC dates. Throws
+        /// <see cref="AgentCostAuthorisationException"/> on a 401 or 403, <see cref="AgentCostConfigurationException"/>
+        /// on a 400; never retries a 429 itself.
         /// </summary>
-        Task<CopilotStudioUserCreditPage> GetUserConsumptionPageAsync(DateTime fromDate, DateTime toDate, string continuationToken);
+        Task<CopilotStudioReportSubmission> SubmitUsageReportAsync(DateTime startDate, DateTime endDate);
+
+        /// <summary>One poll of the operation URL a submission returned, used unchanged.</summary>
+        Task<CopilotStudioReportOperationStatus> GetUsageReportOperationAsync(string operationUrl);
 
         /// <summary>
-        /// One page of ONE user's consumption broken down by resource (agent) for the given day
-        /// (<c>/users/{userId}/resources</c>). Pass a null or empty <paramref name="continuationToken"/> for
-        /// the first page. The tenant-wide per-agent route is restricted by Microsoft, so the per-agent
-        /// figures are rebuilt from these reads.
+        /// Downloads a generated report and hands each row to <paramref name="onRow"/> as it is read, so a large report is
+        /// never held in memory whole. Returns how many rows were read. Throws
+        /// <see cref="AgentCostIncompleteReadException"/> for a body it cannot read completely.
         /// </summary>
-        Task<CopilotStudioCreditPage> GetUserResourceConsumptionPageAsync(string userId, DateTime day, string continuationToken);
+        Task<int> ReadUsageReportAsync(string downloadUrl, Action<CopilotStudioReportRow> onRow);
 
         /// <summary>The tenant's current entitlement/consumption totals, or null if unavailable.</summary>
         Task<CopilotStudioCapacitySnapshot> GetCapacityAsync();
 
         /// <summary>
-        /// Environment id =&gt; display name. Consumption rows carry only the id. Implementations must return
-        /// an empty map rather than throwing when the lookup is unavailable: an environment name is a nicety,
+        /// Environment id =&gt; display name. Used only for report rows that carry no environment name. Implementations
+        /// must return an empty map rather than throwing when the lookup is unavailable: an environment name is a nicety,
         /// and losing it must not cost the customer their billing data.
         /// </summary>
         Task<IReadOnlyDictionary<string, string>> GetEnvironmentNamesAsync();
@@ -262,17 +277,22 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     }
 
     /// <summary>
-    /// Persists imported agent-cost data. Both fact upserts are keyed on the usage date plus a hash of the
-    /// row's identifying dimensions, so re-importing a trailing window (which both sources require, because
-    /// both restate history) updates rows instead of duplicating them.
+    /// Persists imported agent-cost data. Both sources restate history, so both importers re-read a trailing window and
+    /// replace what they stored for it rather than appending.
     /// </summary>
     public interface IAgentCostStore
     {
-        /// <summary>Inserts or updates the given rows. Returns how many rows were written.</summary>
-        Task<int> UpsertCopilotStudioCreditsAsync(IReadOnlyList<CopilotStudioCreditDaily> rows);
-
-        /// <summary>Inserts or updates the given per-user rows. Returns how many rows were written.</summary>
-        Task<int> UpsertCopilotStudioUserCreditsAsync(IReadOnlyList<CopilotStudioCreditUserDaily> rows);
+        /// <summary>
+        /// Replaces the stored Copilot Studio credit rows of every usage day <paramref name="rows"/> holds with exactly those
+        /// rows, in one transaction. Days of the inclusive window that <paramref name="rows"/> has nothing for keep what is
+        /// stored, so an empty report changes nothing. Returns how many rows were written.
+        /// </summary>
+        /// <remarks>
+        /// Microsoft's usage report is authoritative for each day it has rows for, so such a day's rows are replaced, not
+        /// merged: rows an earlier version of the product derived from the deprecated per-user routes, or a slice Microsoft
+        /// has since restated away, cannot survive next to the report's figures and double-count them.
+        /// </remarks>
+        Task<int> ReplaceCopilotStudioCreditsAsync(IReadOnlyList<CopilotStudioCreditDaily> rows, DateTime from, DateTime to);
 
         /// <summary>Inserts or updates the given rows. Returns how many rows were written.</summary>
         Task<int> UpsertAzureCostsAsync(IReadOnlyList<AzureCostDaily> rows);

@@ -10,7 +10,6 @@ import { fetchSpendPeople, fetchSpendPerson, fetchSpendSummary, fetchSpendTrend,
 import type {
   CopilotSpendSummary,
   SpendBand,
-  SpendDay,
   SpendDistribution,
   SpendParetoPoint,
   SpendPeoplePage,
@@ -94,28 +93,19 @@ const people: SpendPeoplePage = {
   rows: [
     {
       userId: 7, userPrincipalName: 'person7@contoso.example', department: 'Sales', jobTitle: 'Analyst', company: null, country: null, manager: 'lead3@contoso.example',
-      studioCredits: 120.5, studioDays: 4, balanceCredits: 1050, balanceDate: '2026-10-26', balancePartial: false, unknownAmounts: false,
+      studioCredits: null, studioDays: null, balanceCredits: 1050, balanceDate: '2026-10-26', balancePartial: false, unknownAmounts: false,
       otherUnits: false, limitExhausted: true, notEntitled: false,
     },
     {
       userId: 9, userPrincipalName: 'person9@contoso.example', department: GREEK, jobTitle: null, company: null, country: null, manager: null,
-      studioCredits: 40, studioDays: 2, balanceCredits: null, balanceDate: null, balancePartial: false, unknownAmounts: false,
+      studioCredits: null, studioDays: null, balanceCredits: null, balanceDate: null, balancePartial: false, unknownAmounts: false,
       otherUnits: false, limitExhausted: false, notEntitled: false,
     },
   ],
 };
 
-/** The period's calendar days, 30 Sep to 26 Oct 2026, as the server lists them for one person. */
+/** The period's calendar days, 30 Sep to 26 Oct 2026. */
 const WINDOW = Array.from({ length: 27 }, (_, i) => new Date(Date.UTC(2026, 8, 30 + i)).toISOString().slice(0, 10));
-
-/** One person's ledger days: charges on the given days, the ledger not yet reaching 26 Oct, and a known zero on every other day. */
-function ledgerDays(recorded: Record<string, number>): SpendDay[] {
-  return WINDOW.map((date): SpendDay => {
-    if (recorded[date] !== undefined) return { date, status: 'recorded', credits: recorded[date], people: 1 };
-    if (date === '2026-10-26') return { date, status: 'notReported', credits: null, people: null };
-    return { date, status: 'noneRecorded', credits: null, people: null };
-  });
-}
 
 const ranked = (rows: [number, string | null, number, number][]): SpendRankedPerson[] =>
   rows.map(([userId, department, credits, share]) => ({ userId, userPrincipalName: `person${userId}@contoso.example`, department, credits, share }));
@@ -259,7 +249,7 @@ const PERSON7_USAGE: SpendPersonUsage = {
 
 const PERSON7: SpendPersonDetail = {
   person: people.rows[0],
-  ranks: { studioRank: 2, studioConsumers: 40, studioShare: 0.1004, balanceRank: 1, balanceConsumers: 90, balanceShare: 0.1085 },
+  ranks: { studioRank: null, studioConsumers: null, studioShare: null, balanceRank: 1, balanceConsumers: 90, balanceShare: 0.1085 },
   services: [
     {
       category: 'copilotChatAgents', policyId: 'policy-1', consumed: 1050, unit: 'copilotCredit', allowed: true, decisionReason: 'limitExhausted',
@@ -272,20 +262,20 @@ const PERSON7: SpendPersonDetail = {
     { date: '2026-10-24', credits: null, quality: 1, limitExhausted: false },
     { date: '2026-10-25', credits: 900, quality: 2, limitExhausted: false },
   ],
-  studioEnvironments: [{ environmentId: 'env-1', environmentName: `Contoso \u2013 ${GREEK}`, credits: 120.5, activeDays: 4 }],
-  studioDays: ledgerDays({ '2026-10-20': 30.5, '2026-10-22': 42, '2026-10-23': 18, '2026-10-25': 30 }),
+  studioEnvironments: [],
+  studioDays: null,
   usage: PERSON7_USAGE,
   usageFailureCode: null,
 };
 
-/** Billed Studio usage but no reading, on a deployment without the Copilot audit data or the interaction history. */
+/** No reading, on a deployment without the Copilot audit data or the interaction history. */
 const PERSON9: SpendPersonDetail = {
   person: people.rows[1],
-  ranks: { studioRank: 7, studioConsumers: 40, studioShare: 0.0333, balanceRank: null, balanceConsumers: 90, balanceShare: null },
+  ranks: { studioRank: null, studioConsumers: null, studioShare: null, balanceRank: null, balanceConsumers: 90, balanceShare: null },
   services: [],
   balances: [],
-  studioEnvironments: [{ environmentId: 'env-1', environmentName: `Contoso \u2013 ${GREEK}`, credits: 40, activeDays: 2 }],
-  studioDays: ledgerDays({ '2026-10-21': 25, '2026-10-24': 15 }),
+  studioEnvironments: [],
+  studioDays: null,
   usage: {
     turnsAssessed: false, turns: 0, noAgentTurns: 0, agentTurns: 0, coworkTurns: 0, makerTestTurns: 0, activeDays: 0, estimateCredits: null, pricedTurns: 0,
     days: [], apps: [], agents: [], promptsAssessed: false, prompts: null, promptApps: [], categoriesAssessed: false, categories: [], notClassifiedPrompts: 0,
@@ -294,10 +284,9 @@ const PERSON9: SpendPersonDetail = {
   usageFailureCode: null,
 };
 
-/** The interactions were read, but the prompts and the referenced content could not be, and nor could the ledger days. */
+/** The interactions were read, but the prompts and the referenced content could not be. */
 const PERSON7_FAILED: SpendPersonDetail = {
   ...PERSON7,
-  studioDays: null,
   usage: {
     ...PERSON7_USAGE,
     prompts: null, promptApps: [], recent: [], categoriesAssessed: false, categories: [], phrasesAssessed: false, phrases: [],
@@ -349,7 +338,7 @@ describe('CopilotSpendPage', () => {
     expect(screen.getByText('Latest reading, not a bill')).toBeInTheDocument();
     expect(screen.getByText('Period not confirmed by the source')).toBeInTheDocument();
     expect(screen.getByText(/Two sources, kept apart/)).toBeInTheDocument();
-    expect(screen.getByRole('listitem', { name: '25 Oct 2026: 1,250 credits, 40 people' })).toBeInTheDocument();
+    expect(screen.getByRole('listitem', { name: '25 Oct 2026: 1,250 credits' })).toBeInTheDocument();
     // Every calendar day keeps its place: a day with nothing recorded, and one after the ledger's latest day, said in words.
     expect(screen.getByRole('listitem', { name: '24 Oct 2026: no charges recorded' })).toBeInTheDocument();
     expect(screen.getByRole('listitem', { name: '26 Oct 2026: not in the ledger yet' })).toBeInTheDocument();
@@ -366,13 +355,13 @@ describe('CopilotSpendPage', () => {
     expect(query.dimension).toBe('department');
     expect(screen.getByText('Excel report').closest('a')?.getAttribute('href')).toBe(spendWorkbookUrl(query, 'en'));
 
-    // Studio: the per-person ledger by environment adds up; the agent ledger is its own route with its own total, never added.
+    // Studio: environments and agents both come from the per-agent ledger, so they add up to the same total.
     fireEvent.click(screen.getByRole('tab', { name: 'Copilot Studio billed usage' }));
     const environments = await screen.findByRole('table', { name: 'By environment' });
     expect(within(environments).getByText(`Contoso \u2013 ${GREEK}`)).toBeInTheDocument();
     const agents = screen.getByRole('table', { name: 'By agent (tenant agent ledger)' });
     expect(within(agents).getByText('Contoso helpdesk agent')).toBeInTheDocument();
-    expect(screen.getByText(/its total of 1,180 credits can differ from the per-person total above and is never added to it/)).toBeInTheDocument();
+    expect(screen.getByText(/from the same per-agent ledger as the days and the environments, so they add up to the period\u2019s total of 1,180 credits/)).toBeInTheDocument();
     expect(screen.queryByText('2,430')).not.toBeInTheDocument();
   });
 
@@ -380,7 +369,18 @@ describe('CopilotSpendPage', () => {
     vi.mocked(fetchSpendSummary).mockResolvedValue(
       summary({
         filtered: true,
-        studio: { ...summary().studio, unmatchedCredits: null, agents: null, agentLedgerCredits: null },
+        // As the server sends a filtered view: Copilot Studio credits name no person, so it has no Studio figures at all.
+        studio: {
+          ...summary().studio,
+          notAttributableToPeople: true,
+          credits: null,
+          people: null,
+          unmatchedCredits: null,
+          days: [],
+          environments: [],
+          agents: null,
+          agentLedgerCredits: null,
+        },
         balances: { ...summary().balances, policies: [], unresolvedAccounts: null, unresolvedCredits: null },
       }),
     );
@@ -394,11 +394,13 @@ describe('CopilotSpendPage', () => {
     expect(screen.getByText(/a filtered view does not show them/)).toBeInTheDocument();
     expect(screen.queryByText('Accounts not matched to a person')).not.toBeInTheDocument();
 
-    // The agent ledger is not kept per person, so a filtered view says why it is missing rather than showing the tenant's.
+    // Copilot Studio credits can no longer be attributed to people, so a filtered view says so instead of showing a zero.
     fireEvent.click(screen.getByRole('tab', { name: 'Copilot Studio billed usage' }));
-    expect(await screen.findByText(/Not shown in a filtered view: the agent ledger is recorded per agent/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Copilot Studio credits can no longer be attributed to people: Microsoft\u2019s usage reports bill per agent/)).toBeInTheDocument();
+    expect(screen.getAllByText(/^Not shown in a filtered view: Copilot Studio credits can no longer be attributed to people/)).toHaveLength(2);
     expect(screen.queryByText('Contoso helpdesk agent')).not.toBeInTheDocument();
-    expect(screen.getByRole('table', { name: 'By environment' })).toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'By environment' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No billed usage in this period.')).not.toBeInTheDocument();
   });
 
   it('shows the combined row of small environments with no figures and no count, and keeps every other environment\u2019s figures', async () => {
@@ -420,12 +422,14 @@ describe('CopilotSpendPage', () => {
     const table = await screen.findByRole('table', { name: 'By environment' });
     const cellsOf = (label: string) => within(within(table).getByText(label).closest('tr')!).getAllByRole('cell').map((cell) => cell.textContent);
 
+    // No People column: the per-agent ledger has no people. Credits, then days.
     const main = cellsOf('Contoso \u2013 Main');
-    expect([main[2], main[3]]).toEqual(['40', '2']);
+    expect(main[2]).toEqual('2');
+    expect(main).toHaveLength(3);
 
     const combined = cellsOf('Other environments (3)');
-    expect(combined[0]).toContain('Too few people to show figures');
-    expect(combined.slice(1)).toEqual(['\u2014', '\u2014', '\u2014']);
+    expect(combined[0]).toContain('Not shown: every billed line was left out (too few people, or no number of people in a month with such a line)');
+    expect(combined.slice(1)).toEqual(['\u2014', '\u2014']);
   });
 
   it.each(['en', 'es'] as const)('keeps translated people notes on one line inside their badges (%s)', async (language) => {
@@ -451,34 +455,37 @@ describe('CopilotSpendPage', () => {
     expect(await screen.findByText('person7@contoso.example')).toBeInTheDocument();
     const table = screen.getByRole('table', { name: 'People' });
     const header = (name: RegExp) => within(table).getByRole('columnheader', { name });
-    expect(header(/Studio credits/)).toHaveAttribute('aria-sort', 'descending');
+    // No Copilot Studio column: those credits are not attributed to people. The latest reading leads.
+    expect(within(table).queryByRole('columnheader', { name: /Studio credits/ })).not.toBeInTheDocument();
+    expect(header(/Consumed credits/)).toHaveAttribute('aria-sort', 'descending');
     expect(screen.getByRole('img', { name: 'No reading of Copilot credits consumed' })).toBeInTheDocument();
     expect(screen.getByText('At credit limit')).toBeInTheDocument();
     expect(within(table).getByText('lead3@contoso.example')).toBeInTheDocument();
     expect(header(/Manager/)).toHaveAttribute('aria-sort', 'none');
 
     fireEvent.click(within(header(/Consumed credits/)).getByRole('button'));
-    await waitFor(() => expect(vi.mocked(fetchSpendPeople).mock.calls.at(-1)![1]).toMatchObject({ sortBy: 'balanceCredits', sortDesc: true }));
+    await waitFor(() => expect(vi.mocked(fetchSpendPeople).mock.calls.at(-1)![1]).toMatchObject({ sortBy: 'balanceCredits', sortDesc: false }));
     expect(vi.mocked(fetchSpendPeople).mock.calls.at(-1)![2]).toBe(0);
     fireEvent.keyDown(within(header(/Consumed credits/)).getByRole('button'), { key: 'Enter' });
-    await waitFor(() => expect(vi.mocked(fetchSpendPeople).mock.calls.at(-1)![1]).toMatchObject({ sortBy: 'balanceCredits', sortDesc: false }));
+    await waitFor(() => expect(vi.mocked(fetchSpendPeople).mock.calls.at(-1)![1]).toMatchObject({ sortBy: 'balanceCredits', sortDesc: true }));
     expect(screen.getByRole('combobox', { name: 'Sort by' })).toHaveValue('balanceCredits');
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Source' }), { target: { value: 'studio' } });
-    await waitFor(() => expect(vi.mocked(fetchSpendPeople).mock.calls.at(-1)![1]).toMatchObject({ origin: 'studio' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Source' }), { target: { value: 'balances' } });
+    await waitFor(() => expect(vi.mocked(fetchSpendPeople).mock.calls.at(-1)![1]).toMatchObject({ origin: 'balances' }));
+    expect(within(screen.getByRole('combobox', { name: 'Source' })).queryByRole('option', { name: /Copilot Studio/ })).not.toBeInTheDocument();
 
     vi.mocked(fetchSpendPerson).mockResolvedValue({
       person: people.rows[0],
       services: [{ category: 'coworkAgent', policyId: 'policy-1', consumed: 1050, unit: 'copilotCredit', allowed: true, decisionReason: 'limitExhausted', perUserLimit: 1050, perUserLimitKind: 'limited', remaining: 0, lastModified: null, unevaluatedReason: null }],
       balances: [{ date: '2026-10-25', credits: 900, quality: 2, limitExhausted: false }, { date: '2026-10-26', credits: 1050, quality: 2, limitExhausted: true }],
-      studioEnvironments: [{ environmentId: 'env-1', environmentName: 'Contoso (default)', credits: 120.5, activeDays: 4 }],
+      studioEnvironments: [],
     });
     fireEvent.click(screen.getByRole('button', { name: 'Open the consumption of person7@contoso.example' }));
     const dialog = await openedDialog();
-    expect(within(dialog).getByText('Billed Copilot Studio usage by environment')).toBeInTheDocument();
-    expect(within(dialog).getByText('Contoso (default)')).toBeInTheDocument();
-    expect(within(dialog).getByText(/^\d[\d,.]* credits on 4 days$/)).toBeInTheDocument();
     expect(within(dialog).getByText(/26 Oct 2026: 1,050 credits/)).toBeInTheDocument();
+    // Copilot Studio credits can no longer be attributed to a person, so the drill-down has no Copilot Studio part at all.
+    expect(within(dialog).queryByText('Billed Copilot Studio usage by environment')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Billed Copilot Studio credits (period)')).not.toBeInTheDocument();
     expect(within(dialog).getByText('Each reading is the credits consumed as of that date, not a day\u2019s spend.')).toBeInTheDocument();
   });
 
@@ -555,8 +562,7 @@ describe('CopilotSpendPage', () => {
     expect(screen.getByText('The groups with the most consumed credits at the latest reading, by Department.')).toBeInTheDocument();
     expect(screen.queryByText(/people with billed usage/)).not.toBeInTheDocument();
     const table = screen.getByRole('table', { name: 'Organisation' });
-    expect(within(table).getAllByRole('img', { name: 'Not available' })).toHaveLength(2);
-    expect(within(table).getAllByRole('img', { name: 'Fewer than 5 people: figures not shown' })).toHaveLength(5);
+    expect(within(table).getAllByRole('img', { name: 'Fewer than 5 people: figures not shown' })).toHaveLength(3);
     expect(within(table).getByText('0')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Copilot Studio billed usage' }));
@@ -575,8 +581,9 @@ describe('CopilotSpendPage', () => {
     );
     renderWithProvider(<CopilotSpendPage />, { access: { administration: false, seePii: false } });
 
+    // The organisation table has no Copilot Studio columns any more, so a group's Studio state shows nowhere.
     const table = await screen.findByRole('table', { name: 'Organisation' });
-    expect(within(table).getAllByRole('img', { name: 'Not shown: it could single out fewer than 5 people' })).toHaveLength(2);
+    expect(within(table).queryByRole('columnheader', { name: /Studio/ })).not.toBeInTheDocument();
     expect(within(table).queryByRole('img', { name: 'Not available' })).not.toBeInTheDocument();
     expect(within(table).queryByRole('img', { name: 'Fewer than 5 people: figures not shown' })).not.toBeInTheDocument();
     expect(within(table).getByText('6,000')).toBeInTheDocument();
@@ -638,7 +645,9 @@ describe('CopilotSpendPage', () => {
     });
     renderWithProvider(<CopilotSpendPage />, { access: { administration: false, seePii: false } });
 
-    expect(await screen.findByRole('listitem', { name: '25 Oct 2026: credits not shown, they could single out fewer than 5 people' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('listitem', { name: '25 Oct 2026: credits not shown, as every billed line that day was left out (fewer than 5 people, or no number of people in a month with such a line)' }),
+    ).toBeInTheDocument();
     expect(await screen.findByRole('listitem', { name: '26 Oct 2026: credits not shown, they could single out fewer than 5 people' })).toBeInTheDocument();
     expect(screen.queryByRole('listitem', { name: /amount not stated/ })).not.toBeInTheDocument();
     expect(screen.getByTitle('Not shown: it could single out fewer than 5 people')).toBeInTheDocument();
@@ -834,13 +843,12 @@ describe('CopilotSpendPage', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'People' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open the consumption of person7@contoso.example' }));
     const dialog = await openedDialog();
-    await within(dialog).findByText('Billed Copilot Studio credits (period)');
+    await within(dialog).findByText('Consumed credits (latest reading)');
     expect(within(dialog).getByText('Sales \u00b7 Analyst \u00b7 Manager: lead3@contoso.example')).toBeInTheDocument();
 
-    const studio = kpi(dialog, 'Billed Copilot Studio credits (period)');
-    expect(studio.getByText('121')).toBeInTheDocument();
-    expect(studio.getByText('Billed on 4 days')).toBeInTheDocument();
-    expect(studio.getByText('Ranked 2 of 40 people, 10% of the total')).toBeInTheDocument();
+    // No Copilot Studio figure: Microsoft's usage reports name no person, so none is shown, not even zero.
+    expect(within(dialog).queryByText('Billed Copilot Studio credits (period)')).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('img', { name: 'Line chart of this person\u2019s billed Copilot Studio credits per day' })).not.toBeInTheDocument();
     const balance = kpi(dialog, 'Consumed credits (latest reading)');
     expect(balance.getByText('1,050')).toBeInTheDocument();
     expect(balance.getByText('Read on 26 Oct 2026')).toBeInTheDocument();
@@ -853,7 +861,6 @@ describe('CopilotSpendPage', () => {
 
     // Each source over time is drawn as a line, not listed as text.
     for (const chart of [
-      'Line chart of this person\u2019s billed Copilot Studio credits per day',
       'Line chart of this person\u2019s consumed credits at each reading',
       'Line chart of this person\u2019s Copilot interactions per day, in total and with agents',
     ]) {
@@ -866,10 +873,6 @@ describe('CopilotSpendPage', () => {
       '25 Oct 2026: 900 credits',
       '26 Oct 2026: 1,050 credits, at the credit limit',
     ]);
-    expect(within(dialog).getByRole('listitem', { name: '20 Oct 2026: 30.5 credits' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('listitem', { name: '21 Oct 2026: no charges recorded' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('listitem', { name: '26 Oct 2026: not in the ledger yet' })).toBeInTheDocument();
-    expect(barValue(dialog, `Contoso \u2013 ${GREEK}`)).toBe('121 credits on 4 days');
     expect(barValue(dialog, 'copilotChatAgents')).toBe('1,050 \u00b7 Limit used up');
 
     expect(within(dialog).getByRole('listitem', { name: '20 Oct 2026: 40 interactions, 14 with agents' })).toBeInTheDocument();
@@ -963,6 +966,6 @@ describe('CopilotSpendPage', () => {
     expect(within(dialog).getByText('No consumption reading in this period.')).toBeInTheDocument();
     expect(within(dialog).queryByText('What this person used Copilot for could not be read just now.')).not.toBeInTheDocument();
     expect(within(dialog).queryByText(partFailed)).not.toBeInTheDocument();
-    expect(within(dialog).getByText('Ranked 7 of 40 people, 3.3% of the total')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/^Ranked /)).not.toBeInTheDocument();
   });
 });

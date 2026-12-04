@@ -24,9 +24,6 @@ namespace Tests.FakeDataGen.Demo
         /// <summary>Credits charged per turn on this slice.</summary>
         public decimal CreditsPerTurn { get; set; }
 
-        /// <summary>Share of the agent's daily users who reach this slice at all.</summary>
-        public decimal UserShare { get; set; }
-
         /// <summary>
         /// Share of this slice's credits that were consumed but not charged. Zero means the API reported
         /// nothing, which is stored as NULL rather than 0 - "not reported" and "nothing was waived" are
@@ -92,22 +89,23 @@ namespace Tests.FakeDataGen.Demo
 
     /// <summary>
     /// Generates the synthetic agent-cost data behind the portal's "Agent costs" page: billed Copilot Studio
-    /// credits per agent and per user, the tenant's Copilot Credits entitlement, and daily Azure spend.
+    /// credits per agent, environment, billing feature and day, in the shape Microsoft's Copilot Credit usage reports
+    /// give them (no person, no number of people), the tenant's Copilot Credits entitlement, and daily Azure spend.
     ///
     /// <para><b>The Copilot Studio figures are derived from the demo's own agent traffic</b> rather than
     /// invented independently, so the agent that the Copilot Adoption report shows as busiest is also the one
     /// the cost report shows as most expensive. A demo whose two pages disagreed about which agent matters
     /// would teach the reader the wrong thing about the product.</para>
     ///
-    /// <para><b>Nothing is generated for a tenant that never used an agent.</b> Credits, per-user credits and
-    /// the capacity snapshot are all written only where there is real synthetic usage behind them. Azure
+    /// <para><b>Nothing is generated for a tenant that never used an agent.</b> Credits and the capacity snapshot
+    /// are written only where there is real synthetic usage behind them. Azure
     /// spend is the deliberate exception: a deployed AI Search index or App Service plan costs money whether
     /// or not anyone talks to the agent, so its fixed meters are billed every day and only the token meters
     /// follow usage.</para>
     ///
-    /// <para><b>The per-agent and per-user totals are close but do not reconcile exactly</b>, which is the
-    /// honest shape: Microsoft reports them through different endpoints, neither is a breakdown of the other,
-    /// and the page says so. Here the difference comes from rounding each view at its own grain.</para>
+    /// <para><b>No per-person Copilot Studio rows.</b> Microsoft has deprecated the per-user routes and no supported
+    /// source attributes Copilot Studio credits to a person, so <c>copilot_studio_credit_user_daily</c> is left empty,
+    /// as a tenant's would be for every day after the upgrade.</para>
     ///
     /// <para>Import-log rows are always written, including when there was nothing to import. That is what
     /// lets the report distinguish "the import is off", "the import failed" and "the import ran cleanly and
@@ -119,17 +117,6 @@ namespace Tests.FakeDataGen.Demo
         internal const string SubscriptionId = "00000000-0000-0000-0000-000000000000";
         internal const string Scope = "/subscriptions/" + SubscriptionId;
         internal const string Currency = "USD";
-
-        /// <summary>
-        /// The per-user unit the licensing API reports for the MCSMessages entitlement.
-        /// </summary>
-        internal const string UserCreditUnit = "Messages";
-
-        /// <summary>
-        /// A person who spent credits but is no longer in <c>dbo.users</c>. A real state the report is built
-        /// to survive - the row keeps its spend and shows as unresolved - so the demo contains one.
-        /// </summary>
-        internal const string DepartedEntraObjectId = "00000000-0000-0000-0000-0000000000ff";
 
         /// <summary>Days at the end of the window whose Azure figures Microsoft has not finalised yet.</summary>
         internal const int EstimatedTrailingDays = 5;
@@ -170,17 +157,17 @@ namespace Tests.FakeDataGen.Demo
                         FeatureName = "Generative answer",
                         // Greek on a genuinely Unicode column: a knowledge source is customer-named text, and
                         // a demo that only ever wrote ASCII here would never prove the column round-trips.
-                        TurnShare = 0.60m, CreditsPerTurn = 2m, UserShare = 0.90m, NonBilledShare = 0.10m,
+                        TurnShare = 0.60m, CreditsPerTurn = 2m, NonBilledShare = 0.10m,
                     },
                     new DemoBilledSlice
                     {
                         FeatureName = "Tenant graph grounding",
-                        TurnShare = 0.30m, CreditsPerTurn = 10m, UserShare = 0.50m,
+                        TurnShare = 0.30m, CreditsPerTurn = 10m,
                     },
                     new DemoBilledSlice
                     {
                         FeatureName = "Classic answer",
-                        TurnShare = 0.10m, CreditsPerTurn = 1m, UserShare = 0.30m,
+                        TurnShare = 0.10m, CreditsPerTurn = 1m,
                     },
                 },
             },
@@ -195,17 +182,17 @@ namespace Tests.FakeDataGen.Demo
                     new DemoBilledSlice
                     {
                         FeatureName = "Generative answer",
-                        TurnShare = 0.50m, CreditsPerTurn = 2m, UserShare = 0.85m, NonBilledShare = 0.05m,
+                        TurnShare = 0.50m, CreditsPerTurn = 2m, NonBilledShare = 0.05m,
                     },
                     new DemoBilledSlice
                     {
                         FeatureName = "Agent action",
-                        TurnShare = 0.30m, CreditsPerTurn = 5m, UserShare = 0.60m,
+                        TurnShare = 0.30m, CreditsPerTurn = 5m,
                     },
                     new DemoBilledSlice
                     {
                         FeatureName = "Agent flow actions",
-                        TurnShare = 0.20m, CreditsPerTurn = 1.3m, UserShare = 0.40m,
+                        TurnShare = 0.20m, CreditsPerTurn = 1.3m,
                     },
                 },
             },
@@ -220,12 +207,12 @@ namespace Tests.FakeDataGen.Demo
                     new DemoBilledSlice
                     {
                         FeatureName = "Classic answer",
-                        TurnShare = 0.55m, CreditsPerTurn = 1m, UserShare = 0.95m,
+                        TurnShare = 0.55m, CreditsPerTurn = 1m,
                     },
                     new DemoBilledSlice
                     {
                         FeatureName = "Agent flow actions",
-                        TurnShare = 0.45m, CreditsPerTurn = 1.3m, UserShare = 0.50m, NonBilledShare = 0.20m,
+                        TurnShare = 0.45m, CreditsPerTurn = 1.3m, NonBilledShare = 0.20m,
                     },
                 },
             },
@@ -240,20 +227,20 @@ namespace Tests.FakeDataGen.Demo
                     new DemoBilledSlice
                     {
                         FeatureName = "Generative answer",
-                        TurnShare = 0.50m, CreditsPerTurn = 2m, UserShare = 0.90m,
+                        TurnShare = 0.50m, CreditsPerTurn = 2m,
                     },
                     new DemoBilledSlice
                     {
                         // Classifies as the GitHub Copilot harness, so the harness pivot has more than one value.
                         FeatureName = CopilotStudioHarnessClassifier.GitHubCopilotHarnessFeatureName,
-                        TurnShare = 0.35m, CreditsPerTurn = 15m, UserShare = 0.40m,
+                        TurnShare = 0.35m, CreditsPerTurn = 15m,
                     },
                     new DemoBilledSlice
                     {
                         // Deliberately a feature name the classifier does not know, so the report's
                         // "unclassified harness" figure is exercised instead of being permanently zero.
                         FeatureName = "Autonomous task (preview)",
-                        TurnShare = 0.15m, CreditsPerTurn = 3m, UserShare = 0.30m,
+                        TurnShare = 0.15m, CreditsPerTurn = 3m,
                     },
                 },
             },
@@ -350,8 +337,6 @@ namespace Tests.FakeDataGen.Demo
         private readonly DemoOptions _options;
         private readonly IDemoSink _sink;
         private readonly int[,] _agentTurns;
-        private readonly int[,] _agentUsers;
-        private readonly int[] _userRowsByDay;
         private readonly decimal[] _creditsByDay;
         private readonly int[] _creditRowsByDay;
         private readonly DateTime _importedUtc;
@@ -368,8 +353,6 @@ namespace Tests.FakeDataGen.Demo
             _options = options;
             _sink = sink;
             _agentTurns = new int[Agents.Length, options.Days];
-            _agentUsers = new int[Agents.Length, options.Days];
-            _userRowsByDay = new int[options.Days];
             _creditsByDay = new decimal[options.Days];
             _creditRowsByDay = new int[options.Days];
             // Fixed, not the wall clock: every generated row must be reproducible from the seed and --as-of.
@@ -377,7 +360,9 @@ namespace Tests.FakeDataGen.Demo
         }
 
         /// <summary>
-        /// Records one user's agent turns for one reported day, and writes that user's own billed row.
+        /// Records one user's agent turns for one reported day. Only the agent's daily total is kept: Microsoft's Copilot
+        /// Credit usage reports, the import's only source, bill per agent and carry no person, so the demo writes no
+        /// per-person Copilot Studio row and no number of people.
         /// </summary>
         /// <param name="turnsByAgent">
         /// Turns per agent for the day, indexed by the demo agent id (1-based); index 0 and any agent beyond
@@ -385,25 +370,11 @@ namespace Tests.FakeDataGen.Demo
         /// </param>
         public void AddUserAgentDay(DemoUser user, int dayIndex, int[] turnsByAgent)
         {
-            int busiest = 0, total = 0;
             for (int agent = 1; agent <= Agents.Length; agent++)
             {
                 if (turnsByAgent[agent] <= 0) continue;
-                total += turnsByAgent[agent];
                 _agentTurns[agent - 1, dayIndex] += turnsByAgent[agent];
-                _agentUsers[agent - 1, dayIndex]++;
-                if (busiest == 0 || turnsByAgent[agent] > turnsByAgent[busiest]) busiest = agent;
             }
-            if (busiest == 0) return;
-
-            // The per-user endpoint reports a person's consumption per environment and carries no agent, so
-            // the day lands on the environment of the agent they used most rather than being split.
-            var environment = Agents[busiest - 1];
-            var credits = decimal.Round(total * environment.CreditsPerTurn, 2);
-            if (credits <= 0m) return;
-
-            WriteUserRow(dayIndex, DemoPopulation.AzureAdObjectId(_options.Seed, user.Id), user.Id,
-                environment.EnvironmentId, environment.EnvironmentName, credits);
         }
 
         /// <summary>
@@ -413,7 +384,6 @@ namespace Tests.FakeDataGen.Demo
         public void Write()
         {
             WriteCredits();
-            WriteDepartedUserCredits();
             WriteCapacity();
             WriteAzureCosts();
             WriteImportLog();
@@ -426,7 +396,7 @@ namespace Tests.FakeDataGen.Demo
                 var billed = Agents[agent];
                 for (int d = 0; d < _options.Days; d++)
                 {
-                    int turns = _agentTurns[agent, d], users = _agentUsers[agent, d];
+                    int turns = _agentTurns[agent, d];
                     if (turns <= 0) continue;
                     var date = _options.Start.AddDays(d);
 
@@ -441,7 +411,8 @@ namespace Tests.FakeDataGen.Demo
                         _sink.Write(DemoTables.StudioCredits, date, billed.EnvironmentId, billed.EnvironmentName,
                             billed.AgentId, billed.AgentName, CopilotStudioHarnessClassifier.Classify(slice.FeatureName),
                             slice.FeatureName,
-                            credits, nonBilled, SliceUsers(users, slice.UserShare), null,
+                            // No number of people: the usage report has none (distinct_users is null).
+                            credits, nonBilled, null, null,
                             AgentCostRowHasher.Hash(HashDate(date), billed.EnvironmentId, billed.AgentId,
                                 slice.FeatureName),
                             _importedUtc);
@@ -451,31 +422,6 @@ namespace Tests.FakeDataGen.Demo
                     }
                 }
             }
-        }
-
-        /// <summary>
-        /// Spend that belongs to somebody who has since left the directory, so the report's unresolved-user
-        /// path is exercised rather than only ever seeing rows that resolve.
-        /// </summary>
-        private void WriteDepartedUserCredits()
-        {
-            var environment = Agents[0];
-            for (int d = 0; d < _options.Days; d += 7)
-            {
-                if (_agentTurns[0, d] <= 0) continue;
-                WriteUserRow(d, DepartedEntraObjectId, null, environment.EnvironmentId,
-                    environment.EnvironmentName, decimal.Round(4m + d % 5, 2));
-            }
-        }
-
-        private void WriteUserRow(int dayIndex, string entraObjectId, int? userId,
-            string environmentId, string environmentName, decimal credits)
-        {
-            var date = _options.Start.AddDays(dayIndex);
-            _sink.Write(DemoTables.StudioUserCredits, date, entraObjectId, userId, environmentId, environmentName,
-                null, credits, UserCreditUnit,
-                AgentCostRowHasher.Hash(HashDate(date), entraObjectId, environmentId), _importedUtc);
-            _userRowsByDay[dayIndex]++;
         }
 
         /// <summary>
@@ -579,16 +525,14 @@ namespace Tests.FakeDataGen.Demo
                 var from = _options.Start.AddDays(windowStart);
                 var stamp = date.AddHours(4);
 
-                int credits = 0, users = 0, azure = 0;
+                int credits = 0, azure = 0;
                 for (int day = windowStart; day <= d; day++)
                 {
                     credits += _creditRowsByDay[day];
-                    users += _userRowsByDay[day];
                     azure += AzureRowsOn(day);
                 }
 
                 Log(AgentCostImportNames.CopilotStudioCredits, stamp, from, date, credits);
-                Log(AgentCostImportNames.CopilotStudioUserCredits, stamp, from, date, users);
                 // A capacity read is a point-in-time snapshot of the whole entitlement, not a date window.
                 Log(AgentCostImportNames.CopilotStudioCapacity, stamp, null, null, entitled > 0m ? 1 : 0);
                 Log(AgentCostImportNames.AzureCostManagement, stamp, from, date, azure);
@@ -608,13 +552,6 @@ namespace Tests.FakeDataGen.Demo
                 if (meter.CostPerDay > 0m || turns > 0) rows++;
             return rows;
         }
-
-        /// <summary>
-        /// How many of the day's users reached this slice. Never summed by the report - the same person
-        /// appears under every slice they touched - so it is capped at the agent's own daily user count.
-        /// </summary>
-        private static int SliceUsers(int users, decimal share) =>
-            Math.Max(1, Math.Min(users, (int)Math.Round(users * share, MidpointRounding.AwayFromZero)));
 
         private static string HashDate(DateTime date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }

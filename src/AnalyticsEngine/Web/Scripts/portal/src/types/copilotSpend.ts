@@ -43,18 +43,24 @@ export interface SpendStudio {
   latestDate: string | null;
   /** False when the ledger is off with no history, or unreadable: every Studio figure is then null, never zero. */
   available: boolean;
+  /** The organisation's billed credits from the per-agent ledger; null when not available and in a filtered view. */
   credits: number | null;
-  /** For a reader without See PII: `credits` is null because fewer than the minimum number of people in view were billed. */
+  /** For a reader without See PII: every ledger line of the window was withheld by the privacy floor. */
   creditsWithheld?: boolean;
+  /** A view narrowed to some people: Copilot Studio credits can no longer be attributed to people, so there are no figures. */
+  notAttributableToPeople?: boolean;
+  /** For a reader without See PII: the figures leave out lines with fewer than the minimum, or no, number of people. */
+  linesWithheld?: boolean;
+  /** Always null: the per-agent ledger has no people. */
   people: number | null;
-  /** Of `credits`, charges never matched to a person. Null in a filtered view. */
+  /** Always null: there is no per-person ledger left to leave charges unmatched. */
   unmatchedCredits: number | null;
   days: SpendDay[];
-  /** Per-person ledger by Power Platform environment: adds up to `credits` with the days. */
+  /** The per-agent ledger by Power Platform environment: adds up to `credits` with the days. */
   environments: SpendEnvironment[];
-  /** The tenant agent ledger by agent: a separate route, never added to `credits`. Null in a filtered view or when not read. */
+  /** The per-agent ledger by agent. Null in a filtered view or when not read. */
   agents: SpendAgent[] | null;
-  /** The agent ledger's own total; null in a filtered view. */
+  /** The agents' total; null in a filtered view. */
   agentLedgerCredits: number | null;
   breakdownFailureCode: string | null;
   /** How the period's Studio credits are spread over the people who consumed them; null when not available. */

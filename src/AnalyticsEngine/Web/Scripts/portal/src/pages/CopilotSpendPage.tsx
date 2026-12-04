@@ -400,12 +400,6 @@ function OverviewPanel({ summary, customDimensions, onOpenTab, trend, trendError
             </span>
             <Text>{t('copilotSpend.overview.studioCredits')}</Text>
           </div>
-          {studio.people !== null && <Text>{t('copilotSpend.overview.studioPeople', { people: formatNumber(studio.people) })}</Text>}
-          {studio.unmatchedCredits !== null && studio.unmatchedCredits > 0 && (
-            <Text size={200} className={styles.muted}>
-              {t('copilotSpend.overview.unmatched', { credits: formatCredits(studio.unmatchedCredits) })}
-            </Text>
-          )}
           <StudioDaysChart summary={summary} height={150} />
         </Card>
         <Card className={styles.card}>
@@ -482,7 +476,7 @@ function OverviewPanel({ summary, customDimensions, onOpenTab, trend, trendError
       <Card className={styles.card}>
         <SectionHeading
           title={t('copilotSpend.overview.topGroups')}
-          description={t(summary.studio.available ? 'copilotSpend.overview.topGroupsDescription' : 'copilotSpend.overview.topGroupsDescriptionReadings', {
+          description={t('copilotSpend.overview.topGroupsDescriptionReadings', {
             dimension: dimensionLabel(t, summary.organisation.dimension, { dimensions: customDimensions, names: { [summary.organisation.dimension]: summary.organisation.dimensionName ?? '' } }),
           })}
         />
@@ -515,6 +509,10 @@ function StudioStatus({ summary }: { summary: CopilotSpendSummary }) {
   if (studio.lastImportFailed) notes.push({ key: 'import', intent: 'warning', text: t('copilotSpend.studio.lastImportFailed') });
   if (studio.hasData && studio.earliestDate && !studio.coversWindow)
     notes.push({ key: 'partial', intent: 'warning', text: t('copilotSpend.studio.partialWindow', { date: formatShortDate(studio.earliestDate) }) });
+  // Microsoft's usage reports bill per agent and name no one, so a view narrowed to some people has no Studio figures.
+  if (studio.notAttributableToPeople) notes.push({ key: 'notAttributable', intent: 'info', text: t('copilotSpend.studio.notAttributable') });
+  if (studio.linesWithheld)
+    notes.push({ key: 'linesWithheld', intent: 'info', text: t('copilotSpend.studio.linesWithheld', { count: formatNumber(WITHHELD_FLOOR) }) });
   return (
     <>
       {notes.map((n) => (
@@ -567,15 +565,7 @@ function studioDayPoint(t: TFunction, day: SpendDay, minPeople: number | undefin
     return { date: day.date, values: [null], label: t('copilotSpend.studio.dayWithheld', { date, count: formatNumber(minPeople ?? WITHHELD_FLOOR) }) };
   }
   if (day.status === 'recorded') {
-    return {
-      date: day.date,
-      values: [day.credits],
-      label: t(plural(day.people ?? 0, 'copilotSpend.studio.dayCell.one', 'copilotSpend.studio.dayCell.other'), {
-        date,
-        credits: formatCredits(day.credits),
-        people: formatNumber(day.people ?? 0),
-      }),
-    };
+    return { date: day.date, values: [day.credits], label: t('copilotSpend.studio.dayCredits', { date, credits: formatCredits(day.credits) }) };
   }
   if (day.status === 'noneRecorded') return { date: day.date, values: [0], label: t('copilotSpend.studio.dayNoneRecorded', { date }) };
   return { date: day.date, values: [null], notReported: true, label: t('copilotSpend.studio.dayNotReported', { date }) };
@@ -590,7 +580,8 @@ function StudioDaysChart({ summary, height = 200 }: { summary: CopilotSpendSumma
   const styles = useStyles();
   const t = useT();
   const studio = summary.studio;
-  if (!studio.available) return null;
+  // A filtered view has no Studio days: the status above says why, and "no billed usage" would read as a zero.
+  if (!studio.available || studio.notAttributableToPeople) return null;
   if (studio.breakdownFailureCode) return <Text size={200}>{t('copilotSpend.studio.breakdownUnavailable')}</Text>;
   if (studio.days.length === 0) return <Text size={200}>{t('copilotSpend.studio.noDays')}</Text>;
   return (
@@ -805,14 +796,6 @@ function StudioPanel({ summary }: { summary: CopilotSpendSummary }) {
           <Text weight="semibold" title={missingCredits(t, studio.credits, studio.creditsWithheld, studio.distribution?.minPeople)}>
             {formatCredits(studio.credits)}
           </Text>
-          <Text size={200}>{t('copilotSpend.studio.peopleLabel')}</Text>
-          <Text weight="semibold">{studio.people === null ? '\u2014' : formatNumber(studio.people)}</Text>
-          {studio.unmatchedCredits !== null && (
-            <>
-              <Text size={200}>{t('copilotSpend.studio.unmatchedLabel')}</Text>
-              <Text weight="semibold">{formatCredits(studio.unmatchedCredits)}</Text>
-            </>
-          )}
           <Text size={200}>{t('copilotSpend.studio.ledgerSince')}</Text>
           <Text weight="semibold">{studio.earliestDate ? formatShortDate(studio.earliestDate) : '\u2014'}</Text>
           <Text size={200}>{t('copilotSpend.studio.ledgerLatest')}</Text>
@@ -826,6 +809,8 @@ function StudioPanel({ summary }: { summary: CopilotSpendSummary }) {
         <SectionHeading title={t('copilotSpend.studio.environmentsTitle')} description={t('copilotSpend.studio.environmentsDescription')} />
         {!studio.available ? (
           <Text size={200}>{t('copilotSpend.studio.notAvailableLong')}</Text>
+        ) : studio.notAttributableToPeople ? (
+          <Text size={200}>{t('copilotSpend.studio.agentsWithheld')}</Text>
         ) : studio.breakdownFailureCode ? (
           <Text size={200}>{t('copilotSpend.studio.breakdownUnavailable')}</Text>
         ) : studio.environments.length === 0 ? (
@@ -836,7 +821,6 @@ function StudioPanel({ summary }: { summary: CopilotSpendSummary }) {
               <TableRow>
                 <TableHeaderCell>{t('copilotSpend.studio.col.environment')}</TableHeaderCell>
                 <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.studio.col.credits')}</TableHeaderCell>
-                <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.studio.col.people')}</TableHeaderCell>
                 <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.studio.col.days')}</TableHeaderCell>
               </TableRow>
             </TableHeader>
@@ -865,7 +849,6 @@ function StudioPanel({ summary }: { summary: CopilotSpendSummary }) {
                       <ShareCell share={studio.credits ? e.credits / studio.credits : null} text={formatCredits(e.credits)} />
                     )}
                   </TableCell>
-                  <TableCell className={styles.num}>{e.people === null ? '\u2014' : formatNumber(e.people)}</TableCell>
                   <TableCell className={styles.num}>{e.days === null ? '\u2014' : formatNumber(e.days)}</TableCell>
                 </TableRow>
               ))}
@@ -1119,8 +1102,6 @@ function GroupTable({ summary, groups, customDimensions }: { summary: CopilotSpe
         <TableRow>
           <TableHeaderCell>{dimensionLabel(t, summary.organisation.dimension, source)}</TableHeaderCell>
           <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.org.col.people')}</TableHeaderCell>
-          <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.org.col.studioCredits')}</TableHeaderCell>
-          <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.org.col.shareOfStudio')}</TableHeaderCell>
           <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.org.col.balanceCredits')}</TableHeaderCell>
           <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.org.col.shareOfBalances')}</TableHeaderCell>
           <TableHeaderCell className={styles.num} button={{ className: styles.numHeader }}>{t('copilotSpend.org.col.unknown')}</TableHeaderCell>
@@ -1128,8 +1109,8 @@ function GroupTable({ summary, groups, customDimensions }: { summary: CopilotSpe
       </TableHeader>
       <TableBody>
         {groups.map((g) => {
-          // A whole row too small to show, one source's figures withheld from a reader without See PII, or a source not available.
-          const studioReason = g.withheld ? withheld : g.studioWithheld ? figureWithheld : notAvailable;
+          // A whole row too small to show, its figures withheld from a reader without See PII, or the source not available.
+          // No Copilot Studio column: those credits can no longer be attributed to people, so to no group of them either.
           const balanceReason = g.withheld ? withheld : g.balancesWithheld ? figureWithheld : notAvailable;
           return (
             <TableRow key={g.label ?? g.emptyKey ?? '-'}>
@@ -1147,10 +1128,6 @@ function GroupTable({ summary, groups, customDimensions }: { summary: CopilotSpe
                 )}
               </TableCell>
               <TableCell className={styles.num}>{formatNumber(g.people)}</TableCell>
-              <TableCell className={styles.num}>{cell(formatCredits(g.studioCredits), g.studioCredits === null, studioReason)}</TableCell>
-              <TableCell className={styles.num}>
-                {g.studioCredits === null ? cell('', true, studioReason) : <ShareCell share={g.shareOfStudio} text={formatShareAboveZero(g.shareOfStudio)} />}
-              </TableCell>
               <TableCell className={styles.num}>{cell(formatCredits(g.balanceCredits), g.balanceCredits === null, balanceReason)}</TableCell>
               <TableCell className={styles.num}>
                 {g.balanceCredits === null ? cell('', true, balanceReason) : <ShareCell share={g.shareOfBalances} text={formatShareAboveZero(g.shareOfBalances)} />}
@@ -1227,19 +1204,18 @@ export const GROUPING_UNAVAILABLE_KEYS: Record<'directoryUnavailable' | 'dimensi
 };
 
 /** A sortable column of the people table, by the server's sort key, with its share of the table's width. */
-type SpendSortKey = 'user' | 'department' | 'manager' | 'studioCredits' | 'studioDays' | 'balanceCredits' | 'balanceDate';
+type SpendSortKey = 'user' | 'department' | 'manager' | 'balanceCredits' | 'balanceDate';
 
+// No Copilot Studio column: those credits can no longer be attributed to a person (Microsoft's usage reports name no one).
 const PEOPLE_COLUMNS: { key: SpendSortKey; labelKey: TranslationKey; numeric: boolean; firstDescending: boolean; width: string }[] = [
-  { key: 'user', labelKey: 'copilotSpend.people.col.person', numeric: false, firstDescending: false, width: '26%' },
-  { key: 'department', labelKey: 'copilotSpend.people.col.department', numeric: false, firstDescending: false, width: '11%' },
-  { key: 'manager', labelKey: 'copilotSpend.people.col.manager', numeric: false, firstDescending: false, width: '14%' },
-  { key: 'studioCredits', labelKey: 'copilotSpend.people.col.studioCredits', numeric: true, firstDescending: true, width: '9%' },
-  { key: 'studioDays', labelKey: 'copilotSpend.people.col.studioDays', numeric: true, firstDescending: true, width: '7%' },
-  { key: 'balanceCredits', labelKey: 'copilotSpend.people.col.balance', numeric: true, firstDescending: true, width: '9%' },
-  { key: 'balanceDate', labelKey: 'copilotSpend.people.col.balanceDate', numeric: true, firstDescending: true, width: '10%' },
+  { key: 'user', labelKey: 'copilotSpend.people.col.person', numeric: false, firstDescending: false, width: '30%' },
+  { key: 'department', labelKey: 'copilotSpend.people.col.department', numeric: false, firstDescending: false, width: '14%' },
+  { key: 'manager', labelKey: 'copilotSpend.people.col.manager', numeric: false, firstDescending: false, width: '17%' },
+  { key: 'balanceCredits', labelKey: 'copilotSpend.people.col.balance', numeric: true, firstDescending: true, width: '12%' },
+  { key: 'balanceDate', labelKey: 'copilotSpend.people.col.balanceDate', numeric: true, firstDescending: true, width: '12%' },
 ];
 
-export const DEFAULT_SPEND_PEOPLE_FILTERS: SpendPeopleFilters = { search: '', origin: 'all', sortBy: 'studioCredits', sortDesc: true };
+export const DEFAULT_SPEND_PEOPLE_FILTERS: SpendPeopleFilters = { search: '', origin: 'all', sortBy: 'balanceCredits', sortDesc: true };
 
 function personFlags(t: TFunction, row: SpendPersonRow): string[] {
   const flags: string[] = [];
@@ -1311,7 +1287,6 @@ function SpendPeoplePanel({ query, filters, onFiltersChange, onOpenPerson }: {
         <Field label={t('copilotSpend.people.source')}>
           <Select value={filters.origin} onChange={(_e, data) => onFiltersChange({ ...filters, origin: data.value as SpendPeopleFilters['origin'] })}>
             <option value="all">{t('copilotSpend.people.source.all')}</option>
-            <option value="studio">{t('copilotSpend.people.source.studio')}</option>
             <option value="balances">{t('copilotSpend.people.source.balances')}</option>
           </Select>
         </Field>
@@ -1388,16 +1363,6 @@ function SpendPeoplePanel({ query, filters, onFiltersChange, onOpenPerson }: {
                         {row.manager ?? '\u2014'}
                       </TableCellLayout>
                     </TableCell>
-                    <TableCell className={styles.num}>
-                      {row.studioCredits === null ? (
-                        <span title={t('copilotSpend.studio.notAvailable')} aria-label={t('copilotSpend.studio.notAvailable')} role="img">
-                          {'\u2014'}
-                        </span>
-                      ) : (
-                        formatCredits(row.studioCredits)
-                      )}
-                    </TableCell>
-                    <TableCell className={styles.num}>{row.studioDays === null ? '\u2014' : formatNumber(row.studioDays)}</TableCell>
                     <TableCell className={styles.num}>
                       {row.balanceCredits === null ? (
                         <span title={t('copilotSpend.people.noReading')} aria-label={t('copilotSpend.people.noReading')} role="img">
