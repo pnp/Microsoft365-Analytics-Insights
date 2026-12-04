@@ -26,6 +26,7 @@ import MatrixChart from '../components/charts/MatrixChart';
 import WordCloud from '../components/charts/WordCloud';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import PromptCategoryReport from '../components/PromptCategoryReport';
+import PromptSentimentLegend from '../components/PromptSentimentLegend';
 import ReportAreasProvider, { useReportAreas } from '../components/ReportAreasProvider';
 import { REPORT_PAGES, PROMPT_CHART_KEYS, reportImportLabelKey, reportMonths, reportPageEnabled, reportPath, type ReportPageDefinition } from '../reportNavigation';
 import { EN_CATALOG, formatDateParts, formatNumber, parseApiDate, plural, useT, useTNode, type TFunction, type TranslationKey } from '../i18n';
@@ -731,6 +732,7 @@ function ReportAreaView({
               </>
             )}
           </div>
+          {chart.key === 'copilot-sentiment' && !chart.error && <PromptSentimentLegend coverage={chart.coverage} />}
         </Card>
         );
       })}

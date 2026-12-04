@@ -1,5 +1,14 @@
 // Mirrors Web/Models/SystemStatusApiModel.cs (returned by api/SystemStatus).
 
+/**
+ * What a figure counts. Mirrors `DataFigureKinds` in SystemStatusApiModel.cs - stable keys, not display
+ * text: the catalog writes the sentence for each (`overview.figureKind.*`).
+ * - `inventory`: things that exist now (people, sites, teams).
+ * - `retainedActivity`: every activity record still held, since the earliest one retained.
+ * - `window`: activity in the last `windowDays` days only.
+ */
+export type DataFigureKind = 'inventory' | 'retainedActivity' | 'window';
+
 export interface NamedCount {
   /** Stable identifier for the figure (e.g. "auditEvents"); drives the icon, independent of the label. */
   key: string;
@@ -8,6 +17,19 @@ export interface NamedCount {
   count: number | null;
   /** One short line saying where the number comes from. */
   hint: string | null;
+  /**
+   * What the number counts. A string, not `DataFigureKind`, because a newer API can send a kind this
+   * build does not know - which is then shown without a kind line rather than a wrong one.
+   */
+  kind?: string;
+  /** For a `window` figure, how many days back it counts. */
+  windowDays?: number;
+  /** For activity, the earliest record still held (UTC). Absent when it could not be read cheaply. */
+  earliestUtc?: string;
+  /** For activity, the newest record held (UTC) - a date in the data, not when an import last ran. */
+  newestUtc?: string;
+  /** When the import that keeps this figure current last completed (UTC). Only for imports that record it. */
+  lastRefreshUtc?: string;
 }
 
 /**

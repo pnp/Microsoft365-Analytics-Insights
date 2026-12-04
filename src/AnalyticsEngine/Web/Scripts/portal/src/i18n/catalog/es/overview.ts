@@ -42,6 +42,23 @@ const overview: Record<keyof typeof en, string> = {
   'overview.dataCount.copilotStudioCreditDays.hint': 'Créditos de agente facturados, por agente y día',
   'overview.dataCount.azureCostDays.name': 'Días de coste de Azure',
   'overview.dataCount.azureCostDays.hint': 'Gasto diario de Azure desde Cost Management',
+
+  // Qué cuenta cada cifra y la antigüedad de sus datos. El servidor solo envía hechos (un 'kind' estable,
+  // la duración de una ventana y fechas UTC); estas entradas redactan las frases.
+  'overview.figureKind.inventory': 'Inventario actual',
+  'overview.figureKind.retainedActivity': 'Toda la actividad conservada',
+  'overview.figureKind.window.one': 'Solo el último día',
+  'overview.figureKind.window.other': 'Solo los últimos {count} días',
+  'overview.figureDates.earliest': 'Primer registro conservado: {date}',
+  'overview.figureDates.newest': 'Registro más reciente: {date}',
+  'overview.figureDates.lastRefresh': 'Actualizado por última vez {ago}',
+  'overview.figureHelp.summary': 'Cada cifra indica qué cuenta (los registros que la base de datos guarda ahora o toda la actividad que aún conserva) y, cuando se sabe, hasta cuándo se remontan los datos y cuándo se actualizaron por última vez.',
+  'overview.figureHelp.toggle': 'Cómo interpretar estas cifras',
+  'overview.figureHelp.inventory': 'Inventario actual: las personas, los sitios, los equipos o las aplicaciones de los que la base de datos guarda registros ahora. Es un registro, no una medida de actividad: no se limita a un periodo, una entrada permanece en él después de su última actividad, y el inventario puede incluir cuentas que se han eliminado o deshabilitado desde entonces.',
+  'overview.figureHelp.retainedActivity': 'Toda la actividad conservada: todos los registros que se siguen guardando, desde el más antiguo conservado hasta el más reciente. No garantiza un historial completo. La actividad anterior a la activación de una importación solo se conserva si un relleno la obtuvo: o bien la primera ejecución de la propia importación (el historial de interacciones de Copilot, por ejemplo, se remonta 30 días atrás de forma predeterminada la primera vez que lee el historial de cada persona), o bien un relleno que un administrador inició más tarde, como el relleno de auditoría de Copilot. Una limpieza de datos también puede haber eliminado registros más antiguos.',
+  'overview.figureHelp.window': 'Solo los últimos N días: la actividad de ese número de días hasta hoy. Puede que se conserven registros más antiguos, pero no se cuentan.',
+  'overview.figureHelp.dates': 'El primer registro conservado y el registro más reciente son fechas de los propios datos. El registro más reciente indica cuándo se produjo la última actividad, no cuándo se ejecutó una importación por última vez: una semana tranquila puede dejarlo con días de antigüedad mientras las importaciones funcionan con normalidad.',
+  'overview.figureHelp.refresh': '«Actualizado por última vez» indica cuándo terminó correctamente por última vez la importación que mantiene la cifra al día. Solo se muestra para las importaciones que lo registran.',
   // Overview page
   'overview.page.loadError': 'No se pudo cargar el resumen de datos.',
   'overview.page.unknownError': 'error desconocido',
