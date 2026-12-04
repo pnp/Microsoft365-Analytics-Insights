@@ -23,6 +23,10 @@ namespace Web.AnalyticsWeb
             // Application Insights through the logger above.
             config.IncludeErrorDetailPolicy = IncludeErrorDetailPolicy.LocalOnly;
 
+            // JSON only: the portal and the AITracker speak nothing else, and the XML formatter's DataContractSerializer
+            // ignores [JsonIgnore], so it would write server-only members, privacy-floor counts among them.
+            config.Formatters.Remove(config.Formatters.XmlFormatter);
+
             config.SetCorsPolicyProviderFactory(new AllowCorsForOrgUrlsFactory());
             config.EnableCors();
 
