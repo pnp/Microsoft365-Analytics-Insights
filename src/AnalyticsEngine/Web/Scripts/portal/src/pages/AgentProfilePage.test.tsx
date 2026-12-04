@@ -151,7 +151,7 @@ describe('AgentProfilePage', () => {
         moreDepartments: true,
         departments: [{ name: 'Contoso Finance', users: 9, turns: 2500 }],
         trend: [
-          { date: '2026-11-20T00:00:00', turns: 2000, users: 9, withheld: false },
+          { date: '2026-11-20T00:00:00', turns: 2000, users: null, withheld: false },
           { date: '2026-11-27T00:00:00', turns: null, users: null, withheld: true },
         ],
       }),
@@ -174,7 +174,7 @@ describe('AgentProfilePage', () => {
       summary({
         minPeople: 5,
         trend: [
-          { date: '2026-11-20T00:00:00', turns: 2000, users: 9, withheld: false },
+          { date: '2026-11-20T00:00:00', turns: 2000, users: null, withheld: false },
           { date: '2026-11-27T00:00:00', turns: null, users: null, withheld: true },
         ],
       }),
@@ -183,6 +183,23 @@ describe('AgentProfilePage', () => {
 
     expect(await screen.findByText(/The busiest day shown had 2,000 counted turns\.$/)).toBeInTheDocument();
     expect(screen.queryByText(/The busiest day had/)).not.toBeInTheDocument();
+  });
+
+  it('labels a date shown without See PII by its counted turns alone, never with a people figure', async () => {
+    vi.mocked(fetchAgentProfileSummary).mockResolvedValue(
+      summary({
+        minPeople: 5,
+        trend: [
+          { date: '2026-11-20T00:00:00', turns: 2000, users: null, withheld: false },
+          { date: '2026-11-27T00:00:00', turns: null, users: null, withheld: true },
+        ],
+      }),
+    );
+    renderWithProvider(<AgentProfileView agentKey={AGENT_KEY} />, { access: { administration: false, seePii: false } });
+
+    const trend = await screen.findByRole('list', { name: 'Counted turns per day' });
+    expect(within(trend).getByRole('listitem', { name: /counted turns: 2,000$/ })).toBeInTheDocument();
+    expect(within(trend).queryByRole('listitem', { name: /people/i })).not.toBeInTheDocument();
   });
 
   it('withholds the usage of an agent too few people used, and still shows what it was billed', async () => {

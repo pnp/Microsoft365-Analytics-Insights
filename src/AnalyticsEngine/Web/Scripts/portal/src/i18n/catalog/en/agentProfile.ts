@@ -59,6 +59,7 @@ export const agentProfile = {
 
   'agentProfile.trend.title': 'Counted turns per day',
   'agentProfile.trend.bar': '{day} - counted turns: {turns}; people: {users}',
+  'agentProfile.trend.barTurnsOnly': '{day} - counted turns: {turns}',
   'agentProfile.trend.barWithheld': '{day} - withheld',
   'agentProfile.trend.barNone': '{day} - not used',
   'agentProfile.trend.caption.one': 'From {from} to {to}. The busiest day had {peak} counted turn.',

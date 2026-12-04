@@ -61,6 +61,7 @@ const agentProfile: Record<keyof typeof en, string> = {
 
   'agentProfile.trend.title': 'Turnos contabilizados por día',
   'agentProfile.trend.bar': '{day}: turnos contabilizados: {turns}; personas: {users}',
+  'agentProfile.trend.barTurnsOnly': '{day}: turnos contabilizados: {turns}',
   'agentProfile.trend.barWithheld': '{day}: oculto',
   'agentProfile.trend.barNone': '{day}: sin uso',
   'agentProfile.trend.caption.one': 'Del {from} al {to}. El día de más uso tuvo {peak} turno contabilizado.',

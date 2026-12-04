@@ -38,7 +38,9 @@ namespace Common.Entities.AgentProfile
         /// <item>A date with fewer than <paramref name="minimumPeople"/> people behind its turns is withheld. The period's
         /// turns less the dates shown would then be those dates' turns, so the shown date with the fewest people of at least
         /// the minimum is withheld with them (<see cref="SmallPopulations.WithholdOverlappingComplement"/>: one person can be
-        /// behind several dates, so the dates' people are never added up).</item>
+        /// behind several dates, so the dates' people are never added up). People per date are shown only with See PII:
+        /// alongside the period's people they would give the number of people absent on a date (critique round 3, #1). So a
+        /// date shown carries its turns, and its people are null.</item>
         /// <item>Departments split the people between them, and add up to the period's people and turns. A department of
         /// fewer than the minimum is left out, and with it the smallest department still listed, as is the smallest when the
         /// list goes on past <see cref="AgentProfileSql.TopDepartments"/> rows: what the totals less the rows listed give back
@@ -50,8 +52,10 @@ namespace Common.Entities.AgentProfile
         /// listed is left out even when none is small, so the period's turns less the departments shown are never those
         /// turns alone.
         /// <para>
-        /// The guarantee: every figure shown, and every difference between figures shown in one response, is of at least
-        /// <paramref name="minimumPeople"/> people a person was found for. It does not cover inference from per-person lower
+        /// The guarantee: every figure shown, and every difference between figures shown in one response, nested people
+        /// counts included, is of at least <paramref name="minimumPeople"/> people a person was found for. People per date
+        /// are not shown to this reader, so the only people counts shown are the period's and its departments', which split
+        /// the period's people between them. It does not cover inference from per-person lower
         /// bounds: everyone makes at least one turn, so when the people left out made one turn each, the turns left out can
         /// give the exact number of turns no person was found for. Complement suppression allows the same reasoning wherever
         /// it is used (a known gap, #955 review).
@@ -98,7 +102,9 @@ namespace Common.Entities.AgentProfile
         /// <summary>
         /// The trend with each date of too few people withheld, and the date that protects them (see
         /// <see cref="WithoutSmallGroups"/>). A withheld date stays in the list, with no figures, so the reader can tell it
-        /// from a date nobody used the agent on. A new list; a withheld date is a new row.
+        /// from a date nobody used the agent on. A date shown keeps its turns but never its people: the period's people less
+        /// a date's people would be the people absent that date, which can be one to four (critique round 3, #1). Which
+        /// dates are withheld is still decided on the built people per date. A new list of new rows.
         /// </summary>
         internal static List<AgentProfileDay> WithoutSmallDays(IReadOnlyList<AgentProfileDay> days, int minimumPeople)
         {
@@ -109,7 +115,9 @@ namespace Common.Entities.AgentProfile
             var withheld = people.Select(p => SmallPopulations.IsSmall(p, minimumPeople)).ToArray();
             SmallPopulations.WithholdOverlappingComplement(people, withheld, minimumPeople);
             return all
-                .Select((day, i) => withheld[i] ? new AgentProfileDay { Date = day.Date, Withheld = true } : day)
+                .Select((day, i) => withheld[i]
+                    ? new AgentProfileDay { Date = day.Date, Withheld = true }
+                    : new AgentProfileDay { Date = day.Date, Turns = day.Turns, Users = null, Withheld = false })
                 .ToList();
         }
 

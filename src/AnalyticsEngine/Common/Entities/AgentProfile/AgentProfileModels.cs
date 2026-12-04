@@ -131,7 +131,10 @@ namespace Common.Entities.AgentProfile
         [JsonProperty("turns")]
         public long? Turns { get; set; }
 
-        /// <summary>Null when <see cref="Withheld"/>.</summary>
+        /// <summary>
+        /// Null when <see cref="Withheld"/>, and on every date for a reader without See PII: beside the period's people, a
+        /// date's people would give the people absent that date (critique round 3, #1).
+        /// </summary>
         [JsonProperty("users")]
         public int? Users { get; set; }
 

@@ -4,6 +4,7 @@ using Common.Entities.AgentProfile;
 using Common.Entities.Copilot;
 using Common.Entities.CopilotSpend;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -91,6 +92,30 @@ namespace Tests.UnitTests
             Assert.IsFalse(shown.Withheld);
             Assert.IsTrue(shown.Trend.All(d => d.Withheld));
             Assert.AreEqual(6, shown.Users);
+        }
+
+        [TestMethod]
+        public void ADateShown_KeepsItsTurnsButNeverItsPeople_SoThePeriodsPeopleLessADatesNeverGiveThoseAbsentThatDate()
+        {
+            // The same five people use the agent on two dates, and a sixth uses it alone on a third.
+            var built = Summary(users: 6, days: new[] { 5, 5, 1 }, departments: new[] { 6 });
+
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            Assert.IsFalse(shown.Withheld);
+            Assert.AreEqual(6, shown.Users, "The period's people are shown.");
+            Assert.IsTrue(shown.Trend[2].Withheld, "The sixth person's date.");
+            Assert.AreEqual(1, shown.Trend.Take(2).Count(d => d.Withheld), "One five-person date protects it.");
+            Assert.IsTrue(shown.Trend.Where(d => d.Withheld).All(d => d.Turns == null && d.Users == null));
+            var dateShown = shown.Trend.Single(d => !d.Withheld);
+            Assert.IsNull(dateShown.Users, "6 people in the period less 5 on the date would be the one person absent that date.");
+            Assert.AreEqual(15L, dateShown.Turns, "A date shown keeps its turns.");
+            Assert.IsFalse(shown.Trend.Any(d => built.Trend.Any(b => ReferenceEquals(b, d))), "Every date is a new row.");
+
+            CollectionAssert.AreEqual(new int?[] { 5, 5, 1 }, built.Trend.Select(d => d.Users).ToArray(), "The shared build is never edited.");
+            Assert.IsFalse(built.Trend.Any(d => d.Withheld));
+            CollectionAssert.AreEqual(new int?[] { 5, 5, 1 }, AgentProfileFloor.ForReader(built, null).Trend.Select(d => d.Users).ToArray(),
+                "A reader with See PII is given the people per date.");
         }
 
         [TestMethod]
@@ -193,7 +218,8 @@ namespace Tests.UnitTests
             var shown = AgentProfileFloor.ForReader(built, Min);
 
             Assert.IsFalse(shown.Trend[0].Withheld, "8 people are behind the date, so its turns are not any one person's.");
-            Assert.AreEqual("8|29", $"{shown.Trend[0].Users}|{shown.Trend[0].Turns}", "The 8 people's 24 turns and the 5 no person was found for.");
+            Assert.AreEqual(29L, shown.Trend[0].Turns, "The 8 people's 24 turns and the 5 no person was found for.");
+            Assert.IsNull(shown.Trend[0].Users, "People per date are shown only with See PII.");
             Assert.IsFalse(shown.Trend[1].Withheld);
             Assert.AreEqual(47L, shown.Turns);
         }
@@ -244,6 +270,31 @@ namespace Tests.UnitTests
             }
 
             Assert.AreEqual(7L, built.UnattributedTurns, "The shared build keeps the figure the floor reads.");
+        }
+
+        [TestMethod]
+        public void ADateShownToAReaderWithoutSeePii_GoesOnTheWireWithItsTurns_AndNullPeople_InJson()
+        {
+            var built = Summary(users: 6, days: new[] { 5, 5, 1 }, departments: new[] { 6 });
+
+            foreach (var minimumPeople in new int?[] { Min, null })
+            {
+                var json = new ObjectContent<AgentProfileSummary>(AgentProfileFloor.ForReader(built, minimumPeople), new JsonMediaTypeFormatter())
+                    .ReadAsStringAsync().Result;
+                var dates = JObject.Parse(json)["trend"].Where(d => !(bool)d["withheld"]).ToList();
+                Assert.IsTrue(dates.Count > 0, json);
+                Assert.IsTrue(dates.All(d => d["turns"].Type == JTokenType.Integer), json);
+                if (minimumPeople.HasValue)
+                {
+                    Assert.IsTrue(dates.All(d => d["users"] != null && d["users"].Type == JTokenType.Null),
+                        $"A date shown to a reader without See PII is written with null people: {json}");
+                }
+                else
+                {
+                    CollectionAssert.AreEqual(new[] { 5, 5, 1 }, dates.Select(d => (int)d["users"]).ToArray(),
+                        $"A reader with See PII is given the people per date: {json}");
+                }
+            }
         }
 
         [TestMethod]

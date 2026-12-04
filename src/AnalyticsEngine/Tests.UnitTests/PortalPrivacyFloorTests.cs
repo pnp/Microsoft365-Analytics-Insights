@@ -164,12 +164,16 @@ namespace Tests.UnitTests
                     + "(WebActivitySmallGroups.WithoutSmallRows), so the totals less the rows shown never give back a small one. "
                     + "Turns no person was found for count as at least one person (AgentProfileFloor.PeopleBehind): an agent or a "
                     + "date whose only turns are such turns is withheld, never shown as nobody's, and while the period has any, the "
-                    + "smallest department listed is left out too, so the turns less the departments shown are never those turns alone.")
+                    + "smallest department listed is left out too, so the turns less the departments shown are never those turns alone. "
+                    + "People per date are shown only with See PII: alongside the period's people they would give the number of "
+                    + "people absent on a date (critique round 3, #1), so a date shown keeps its turns and its people are null.")
                 .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.WithoutSmallGroups))
                 .ProvenBy(
                     Test<AgentProfileTests>(nameof(AgentProfileTests.AReaderWithoutSeePii_GetsEveryFigureWithheld_WhenOneToFourPeopleUsedTheAgent_NeverZero)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateOfOneToFourPeople_IsWithheldWithTheSmallestDateOfFiveOrMore_AndStaysInTheTrend)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.DatesOfOnlyFewPeople_AreAllWithheld_ButNotTheirTotal_WhenTheTotalIsOfFiveOrMore)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShown_KeepsItsTurnsButNeverItsPeople_SoThePeriodsPeopleLessADatesNeverGiveThoseAbsentThatDate)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShownToAReaderWithoutSeePii_GoesOnTheWireWithItsTurns_AndNullPeople_InJson)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentOfOneToFourPeople_IsLeftOut_WithTheSmallestDepartmentListed)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListThatGoesOnPastTheTop_LeavesOutItsSmallestListedDepartmentToo)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateWhoseTurnsNoPersonWasFoundFor_IsWithheld_WithTheSmallestDateOfFiveOrMore_NeverShownAsNobodysTurns)),

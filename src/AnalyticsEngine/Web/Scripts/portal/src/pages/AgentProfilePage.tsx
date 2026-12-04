@@ -468,7 +468,10 @@ function UsageFigures({ summary }: { summary: AgentProfileSummary }) {
                   <div key={at} role="listitem" aria-label={label} title={label} className={mergeClasses(styles.trendBar, styles.trendBarWithheld)} />
                 );
               }
-              const label = t('agentProfile.trend.bar', { day: when, turns: formatCount(day.turns), users: formatCount(day.users) });
+              const label =
+                day.users === null
+                  ? t('agentProfile.trend.barTurnsOnly', { day: when, turns: formatCount(day.turns) })
+                  : t('agentProfile.trend.bar', { day: when, turns: formatCount(day.turns), users: formatCount(day.users) });
               return (
                 <div
                   key={at}
