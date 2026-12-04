@@ -136,6 +136,60 @@ namespace Tests.UnitTests
             Assert.IsFalse(everything.Contains(TenantText), "The text was logged: " + everything);
         }
 
+        [TestMethod]
+        public async Task TeamsSentiment_IsNotRequested_ForADocumentDetectionRejected()
+        {
+            var service = new RecordingTextAnalyticsClient { Detection = text => text.EndsWith("two") ? null : Tuple.Create("English", "en") };
+            var logger = new CapturingLogger();
+            var samples = new[]
+            {
+                new TextAnalysisSample<object> { Id = "a", Text = TenantText + " one", Parent = new object() },
+                new TextAnalysisSample<object> { Id = "b", Text = TenantText + " two", Parent = new object() },
+            };
+
+            var results = await samples.GetCognitiveDataStats(new CognitiveServicesClient(service), logger);
+
+            CollectionAssert.AreEqual(new[] { "a" }, service.Sent(RecordingTextAnalyticsClient.Sentiment).Select(d => d.Id).ToList(),
+                "Its sentiment would be thrown away, and the call is billed.");
+            Assert.AreEqual(1, results.Count);
+            var everything = string.Join(" | ", logger.Lines.Select(l => l.Message));
+            Assert.IsTrue(logger.Lines.Any(l => l.Message.Contains("document b") && l.Message.Contains("InvalidDocument")), everything);
+            Assert.IsFalse(everything.Contains(TenantText), "The text was logged: " + everything);
+        }
+
+        [TestMethod]
+        public async Task TeamsSentiment_AsksTheServiceNotToKeepTheText()
+        {
+            var service = new RecordingTextAnalyticsClient();
+            var samples = new[] { new TextAnalysisSample<object> { Id = "a", Text = TenantText, Parent = new object() } };
+
+            await samples.GetCognitiveDataStats(new CognitiveServicesClient(service), new CapturingLogger());
+
+            // Unless asked not to, the service keeps each request's text for 48 hours for troubleshooting.
+            Assert.AreEqual(true, service.Sent(RecordingTextAnalyticsClient.Detect).Single().DisableServiceLogs);
+            Assert.AreEqual(true, service.Sent(RecordingTextAnalyticsClient.Sentiment).Single().DisableServiceLogs);
+        }
+
+        [TestMethod]
+        public async Task TeamsSentiment_WhenTheServiceFails_LogsItsStatusAndCode_NotItsMessage()
+        {
+            const string sentinel = "Contoso sentinel message text";
+            var service = new RecordingTextAnalyticsClient
+            {
+                DetectionFailuresLeft = 1,
+                DetectionFailure = () => new RequestFailedException(503, "The service answered: " + sentinel),
+            };
+            var logger = new CapturingLogger();
+            var samples = new[] { new TextAnalysisSample<object> { Id = "a", Text = TenantText, Parent = new object() } };
+
+            await samples.GetCognitiveDataStats(new CognitiveServicesClient(service), logger);
+
+            var everything = string.Join(" | ", logger.Lines.Select(l => l.Message));
+            Assert.IsTrue(logger.Lines.Any(l => l.Message.Contains("Couldn't detect languages") && l.Message.Contains("HTTP 503")), everything);
+            Assert.IsFalse(everything.Contains(sentinel),
+                "A RequestFailedException's message carries the service's response, so it is never logged: " + everything);
+        }
+
         /// <summary>Detects English for every document except "b", and rejects document "a" in sentiment analysis.</summary>
         private sealed class RejectingTextAnalyticsClient : TextAnalyticsClient
         {

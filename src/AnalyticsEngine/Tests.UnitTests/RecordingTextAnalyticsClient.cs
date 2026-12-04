@@ -56,7 +56,7 @@ namespace Tests.UnitTests
             IEnumerable<DetectLanguageInput> documents, TextAnalyticsRequestOptions options = null, CancellationToken cancellationToken = default)
         {
             var inputs = documents.ToList();
-            Record(Detect, inputs.Select(d => new SentDocument(Detect, d.Id, null, d.Text)));
+            Record(Detect, inputs.Select(d => new SentDocument(Detect, d.Id, null, d.Text, options?.DisableServiceLogs)));
             lock (_gate)
             {
                 if (DetectionFailuresLeft > 0)
@@ -79,17 +79,17 @@ namespace Tests.UnitTests
 
         public override Task<Response<AnalyzeSentimentResultCollection>> AnalyzeSentimentBatchAsync(
             IEnumerable<TextDocumentInput> documents, AnalyzeSentimentOptions options = null, CancellationToken cancellationToken = default) =>
-            AnalyzeSentiment(documents);
+            AnalyzeSentiment(documents, options?.DisableServiceLogs);
 
         public override Task<Response<AnalyzeSentimentResultCollection>> AnalyzeSentimentBatchAsync(
             IEnumerable<TextDocumentInput> documents, TextAnalyticsRequestOptions options, CancellationToken cancellationToken = default) =>
-            AnalyzeSentiment(documents);
+            AnalyzeSentiment(documents, options?.DisableServiceLogs);
 
         public override Task<Response<ExtractKeyPhrasesResultCollection>> ExtractKeyPhrasesBatchAsync(
             IEnumerable<TextDocumentInput> documents, TextAnalyticsRequestOptions options = null, CancellationToken cancellationToken = default)
         {
             var inputs = documents.ToList();
-            Record(KeyPhrases, inputs.Select(d => new SentDocument(KeyPhrases, d.Id, d.Language, d.Text)));
+            Record(KeyPhrases, inputs.Select(d => new SentDocument(KeyPhrases, d.Id, d.Language, d.Text, options?.DisableServiceLogs)));
 
             var results = inputs.Select(d => IsUnsupported(d)
                 ? TextAnalyticsModelFactory.ExtractKeyPhrasesResult(d.Id, Error("UnsupportedLanguageCode"))
@@ -98,10 +98,10 @@ namespace Tests.UnitTests
             return Ok(TextAnalyticsModelFactory.ExtractKeyPhrasesResultCollection(results, Batch(results.Count), "test"));
         }
 
-        private Task<Response<AnalyzeSentimentResultCollection>> AnalyzeSentiment(IEnumerable<TextDocumentInput> documents)
+        private Task<Response<AnalyzeSentimentResultCollection>> AnalyzeSentiment(IEnumerable<TextDocumentInput> documents, bool? disableServiceLogs)
         {
             var inputs = documents.ToList();
-            Record(Sentiment, inputs.Select(d => new SentDocument(Sentiment, d.Id, d.Language, d.Text)));
+            Record(Sentiment, inputs.Select(d => new SentDocument(Sentiment, d.Id, d.Language, d.Text, disableServiceLogs)));
 
             var results = inputs.Select(d => IsUnsupported(d)
                 ? TextAnalyticsModelFactory.AnalyzeSentimentResult(d.Id, Error("UnsupportedLanguageCode"))
@@ -133,12 +133,13 @@ namespace Tests.UnitTests
         /// <summary>One document as the service received it.</summary>
         internal sealed class SentDocument
         {
-            public SentDocument(string operation, string id, string language, string text)
+            public SentDocument(string operation, string id, string language, string text, bool? disableServiceLogs)
             {
                 Operation = operation;
                 Id = id;
                 Language = language;
                 Text = text;
+                DisableServiceLogs = disableServiceLogs;
             }
 
             public string Operation { get; }
@@ -148,6 +149,9 @@ namespace Tests.UnitTests
             public string Language { get; }
 
             public string Text { get; }
+
+            /// <summary>The request's <c>DisableServiceLogs</c>; null when the call passed no options.</summary>
+            public bool? DisableServiceLogs { get; }
         }
 
         private sealed class StubResponse : Response

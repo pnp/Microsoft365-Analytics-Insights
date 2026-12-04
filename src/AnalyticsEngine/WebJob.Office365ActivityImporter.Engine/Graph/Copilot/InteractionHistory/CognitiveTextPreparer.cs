@@ -52,8 +52,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// </summary>
         /// <remarks>
         /// Chinese, Japanese, Thai, Lao, Khmer and Myanmar are written without spaces between words, so there each
-        /// character counts as a word. That over-counts rather than under-counts: a short prompt in those scripts is
-        /// analysed rather than skipped, which costs a record but never loses a real question.
+        /// letter or digit counts as a word. That over-counts rather than under-counts: a short prompt in those scripts
+        /// is analysed rather than skipped, which costs a record but never loses a real question.
         /// </remarks>
         internal static int CountWords(string text, int stopAt)
         {
@@ -78,7 +78,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                 if (IsWrittenWithoutSpaces(codePoint))
                 {
-                    if (++words >= stopAt)
+                    // Each letter or digit is a word; the script's punctuation (a middle dot, a full stop) is not.
+                    if (char.IsLetterOrDigit(text, i) && ++words >= stopAt)
                         return words;
                 }
                 else if (char.IsLetterOrDigit(text, i))
@@ -104,6 +105,41 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             || (codePoint >= 0xF900 && codePoint <= 0xFAFF)     // CJK compatibility ideographs
             || (codePoint >= 0xFF66 && codePoint <= 0xFF9D)     // Half-width katakana
             || (codePoint >= 0x20000 && codePoint <= 0x3FFFF);  // CJK extensions B onwards
+
+        /// <summary>
+        /// <paramref name="text"/> with every run of whitespace reduced to one character - a line break if the run
+        /// holds one, otherwise a space - and both ends trimmed. Applied before the cut, so a prompt's spacing changes
+        /// neither where it is cut nor what is sent.
+        /// </summary>
+        internal static string CollapseWhitespace(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return text;
+
+            var collapsed = new StringBuilder(text.Length);
+            var inRun = false;
+            var runHasLineBreak = false;
+            foreach (var c in text)
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    inRun = true;
+                    runHasLineBreak |= IsLineBreak(c);
+                    continue;
+                }
+
+                if (inRun && collapsed.Length > 0)
+                    collapsed.Append(runHasLineBreak ? '\n' : ' ');
+                inRun = false;
+                runHasLineBreak = false;
+                collapsed.Append(c);
+            }
+
+            return collapsed.ToString();
+        }
+
+        private static bool IsLineBreak(char c) =>
+            c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029';
 
         /// <summary>
         /// The form two prompts are compared in: trimmed, whitespace runs collapsed to one space, Unicode NFC (so
@@ -158,8 +194,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         }
 
         /// <summary>
-        /// Text records one operation is billed for this document: one per started 1,000 characters. Counted in
-        /// UTF-16 units, which can only overstate the service's own count, so the estimate is an upper bound.
+        /// Text records one operation is billed for this document: one per started 1,000 characters. An estimate: it
+        /// counts UTF-16 units, while the service counts text elements (an emoji or a combining sequence is one).
         /// </summary>
         internal static int BilledRecords(int characters) =>
             characters <= 0 ? 0 : (characters + CharactersPerTextRecord - 1) / CharactersPerTextRecord;

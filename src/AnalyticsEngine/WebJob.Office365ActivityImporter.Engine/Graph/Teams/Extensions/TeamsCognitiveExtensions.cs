@@ -56,7 +56,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 // Break down API calls into chunks of 10 max and compile results
                 var keyPhrasesResponses = await listProcessor.CallAndCompileToSingleList(languageBatchInput.Select(i => i.Text), async (List<string> chunk) =>
                 {
-                    var result = await client.ExecuteAsync(c => c.ExtractKeyPhrasesBatchAsync(chunk));
+                    var result = await client.ExecuteAsync(c => c.ExtractKeyPhrasesBatchAsync(chunk, options: CognitiveRequestOptions.WithoutServiceLogs()));
                     return result.Value.ToList();
                 }, 10);
 

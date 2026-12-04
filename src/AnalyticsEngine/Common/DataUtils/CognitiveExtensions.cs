@@ -315,12 +315,13 @@ namespace DataUtils
                     {
                         try
                         {
-                            var result = await client.ExecuteAsync(c => c.DetectLanguageBatchAsync(languageBatchInput, cancellationToken: cancellationToken), cancellationToken);
+                            var result = await client.ExecuteAsync(c => c.DetectLanguageBatchAsync(languageBatchInput,
+                                CognitiveRequestOptions.WithoutServiceLogs(), cancellationToken), cancellationToken);
                             return result.Value.ToList();
                         }
                         catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
                         {
-                            logger.LogError(ex, $"Couldn't detect languages: cognitive services error - {ex.Message}");
+                            logger.LogError($"Couldn't detect languages: cognitive services error - {CognitiveFailure.Describe(ex)}");
                             return new List<DetectLanguageResult>();
                         }
                     }
@@ -334,7 +335,7 @@ namespace DataUtils
             }
             catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                logger.LogError(ex, $"Couldn't detect languages: cognitive services error - {ex.Message}");
+                logger.LogError($"Couldn't detect languages: cognitive services error - {CognitiveFailure.Describe(ex)}");
                 return null;
             }
             if (validInput.Count == 0) return null;
@@ -366,15 +367,25 @@ namespace DataUtils
             foreach (var dataItem in validInputById.Values)
             {
                 // Don't bother getting cognitive stats for anything we can't detect language on
-                if (languagesById.TryGetValue(dataItem.Id, out var detected))
+                if (!languagesById.TryGetValue(dataItem.Id, out var detected))
+                    continue;
+
+                // Nor for anything detection rejected: its sentiment would be thrown away, and the call is billed.
+                // Never the text itself: it is a Teams message or a page comment. The id, the length and the
+                // service's error code are enough to see why it was rejected.
+                if (detected.HasError)
                 {
-                    // Analysed in the detected language. With no language the service assumes English, and scores a
-                    // Spanish or Greek message with the English model. No usable detection keeps that default.
-                    sentimentBatchInput.Add(new TextDocumentInput(dataItem.Id, dataItem.Text)
-                    {
-                        Language = detected.HasError ? null : CognitiveLanguage.ForAnalysis(detected.PrimaryLanguage.Iso6391Name)
-                    });
+                    logger.LogError($"Error in sentiment analysis for document {dataItem.Id} ({dataItem.Text?.Length ?? 0} characters): " +
+                        $"language detection returned error {detected.Error.ErrorCode}; not sent for sentiment analysis.");
+                    continue;
                 }
+
+                // Analysed in the detected language. With no language the service assumes English, and scores a
+                // Spanish or Greek message with the English model. A detection of "(Unknown)" keeps that default.
+                sentimentBatchInput.Add(new TextDocumentInput(dataItem.Id, dataItem.Text)
+                {
+                    Language = CognitiveLanguage.ForAnalysis(detected.PrimaryLanguage.Iso6391Name)
+                });
             }
 
             var analysisResults = new List<TextAnalysisResult<T>>();
@@ -391,7 +402,8 @@ namespace DataUtils
                     // Break down API calls into chunks of 10 max and compile results
                     allAnalyzeSentimentResults = await listProcessorSentiment.CallAndCompileToSingleList(sentimentBatchInput, async (chunk) =>
                     {
-                        var result = await client.ExecuteAsync(c => c.AnalyzeSentimentBatchAsync(chunk, cancellationToken: cancellationToken), cancellationToken);
+                        var result = await client.ExecuteAsync(c => c.AnalyzeSentimentBatchAsync(chunk,
+                            CognitiveRequestOptions.SentimentWithoutServiceLogs(), cancellationToken), cancellationToken);
                         return result.Value.ToList();
                     }, API_MAX_BATCH_SIZE);
 
@@ -399,7 +411,7 @@ namespace DataUtils
                 }
                 catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    logger.LogError(ex, $"Cognitive services error {ex.Message}");
+                    logger.LogError($"Cognitive services error {CognitiveFailure.Describe(ex)}");
                     return null;
                 }
                 if (sentimentSuccess)

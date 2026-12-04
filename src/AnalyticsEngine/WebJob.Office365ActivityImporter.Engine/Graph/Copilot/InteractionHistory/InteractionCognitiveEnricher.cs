@@ -180,7 +180,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// </summary>
         private List<PendingPrompt> SelectPrompts(IReadOnlyList<InteractionStats> stats, IReadOnlyList<string> bodies)
         {
-            var windowStartUtc = _options.MaxDaysBack > 0 ? _clock.UtcNow.AddDays(-_options.MaxDaysBack) : DateTime.MinValue;
+            var windowStartUtc = ScoringWindowStartUtc();
             var maxChars = _options.EffectiveMaxChars;
             var prompts = new List<PendingPrompt>();
 
@@ -206,7 +206,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     continue;
                 }
 
-                var text = CognitiveTextPreparer.Cut(body, maxChars);
+                // Whitespace is collapsed before the cut, so two prompts that differ only in their spacing are cut at the
+                // same place, send the same text and are analysed once. It is the text sent, and hashed.
+                var text = CognitiveTextPreparer.Cut(CognitiveTextPreparer.CollapseWhitespace(body), maxChars);
                 if (string.IsNullOrWhiteSpace(text))
                     continue;
 
@@ -214,6 +216,21 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             return prompts;
+        }
+
+        /// <summary>
+        /// The oldest creation time still scored; <see cref="DateTime.MinValue"/> when there is no window, or when the
+        /// window reaches back further than the calendar does.
+        /// </summary>
+        private DateTime ScoringWindowStartUtc()
+        {
+            if (_options.MaxDaysBack <= 0)
+                return DateTime.MinValue;
+
+            var now = _clock.UtcNow;
+            return _options.MaxDaysBack >= (now - DateTime.MinValue).TotalDays
+                ? DateTime.MinValue
+                : now.AddDays(-_options.MaxDaysBack);
         }
 
         /// <summary>
@@ -254,10 +271,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 foreach (var prompt in slice)
                     sent.Add(prompt.TextKey);
 
+                // Counted as it is submitted, so a call that then fails is counted too.
+                _cycle.EstimatedBilledRecords += BilledRecords(slice.Select(p => p.Text));
                 try
                 {
-                    var response = await _client.ExecuteAsync(c => c.DetectLanguageBatchAsync(inputs));
-                    _cycle.EstimatedBilledRecords += BilledRecords(slice.Select(p => p.Text));
+                    var response = await _client.ExecuteAsync(c =>
+                        c.DetectLanguageBatchAsync(inputs, CognitiveRequestOptions.WithoutServiceLogs()));
 
                     foreach (var doc in response.Value)
                     {
@@ -314,7 +333,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             await AnalyseAsync<AnalyzeSentimentResult>(forSentiment, "sentiment analysis", sent,
-                async inputs => (await _client.ExecuteAsync(c => c.AnalyzeSentimentBatchAsync(inputs))).Value,
+                async inputs => (await _client.ExecuteAsync(c =>
+                    c.AnalyzeSentimentBatchAsync(inputs, CognitiveRequestOptions.SentimentWithoutServiceLogs()))).Value,
                 (score, result) =>
                 {
                     score.SentimentDone = true;
@@ -326,7 +346,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 });
 
             await AnalyseAsync<ExtractKeyPhrasesResult>(forKeyPhrases, "key phrase extraction", sent,
-                async inputs => (await _client.ExecuteAsync(c => c.ExtractKeyPhrasesBatchAsync(inputs))).Value,
+                async inputs => (await _client.ExecuteAsync(c =>
+                    c.ExtractKeyPhrasesBatchAsync(inputs, CognitiveRequestOptions.WithoutServiceLogs()))).Value,
                 (score, result) =>
                 {
                     score.KeyPhrasesDone = true;
@@ -358,10 +379,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 foreach (var document in slice)
                     sent.Add(document.TextKey);
 
+                // Counted as it is submitted, so a call that then fails is counted too.
+                _cycle.EstimatedBilledRecords += BilledRecords(slice.Select(d => d.Text));
                 try
                 {
                     var results = await call(inputs);
-                    _cycle.EstimatedBilledRecords += BilledRecords(slice.Select(d => d.Text));
 
                     foreach (var result in results)
                     {
@@ -452,23 +474,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             // Warning, not Error: cognitive enrichment is optional and the import continues without it.
             //
-            // Only RequestFailedException detail is logged. Azure AI Language's own service errors are
-            // status/code pairs that never echo the document, but an arbitrary exception message can:
-            // a serialisation or argument failure routinely quotes the offending value, which here is the
-            // user's literal Copilot prompt. Logging ex.Message on the general path would write prompt text
-            // into Application Insights in clear - the one thing this feature must never do - so unexpected
-            // exceptions are reduced to their type name.
-            if (ex is RequestFailedException rfe)
-            {
-                _logger.LogWarning($"Copilot interaction {operation} failed for {docCount} prompt(s) " +
-                    $"(HTTP {rfe.Status}, code '{rfe.ErrorCode ?? "unknown"}'): {rfe.Message}. Continuing without scores for this batch.");
-            }
-            else
-            {
-                _logger.LogWarning($"Copilot interaction {operation} failed for {docCount} prompt(s) " +
-                    $"({ex.GetType().Name}). Continuing without scores for this batch. " +
-                    "The exception message is withheld because it can contain prompt text.");
-            }
+            // Never the exception's message, and never the exception itself. A RequestFailedException's message
+            // carries the service's response content, and an arbitrary exception's message routinely quotes the
+            // offending value, which here is the user's literal Copilot prompt. Either would write prompt text into
+            // Application Insights in clear - the one thing this feature must never do - so a failure is reduced to
+            // its status and error code, or to its type name.
+            _logger.LogWarning($"Copilot interaction {operation} failed for {docCount} prompt(s) " +
+                $"({CognitiveFailure.Describe(ex)}). Continuing without scores for this batch. " +
+                "The exception message is withheld because it can contain prompt text.");
         }
 
         /// <summary>A prompt to send: its statistics, its text as it will be sent, and that text's hash.</summary>

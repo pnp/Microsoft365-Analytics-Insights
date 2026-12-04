@@ -84,12 +84,18 @@ These brakes apply, in order:
    (default 72). The back-off always expires, so a newly-licensed user is picked up again.
 5. **A scope for this import only — optional.** `CopilotInteractionHistoryGroupsFilter` names Entra ID groups
    (same syntax as `UserGroupsFilter`) that narrow **only this import**. It is resolved group-first in the same
-   way, and when `UserGroupsFilter` is set too, only users in both are taken. `CopilotInteractionHistoryCopilotLicensedOnly`
-   (default off) takes only users who hold a Microsoft 365 Copilot seat in the licence data the user import last
-   loaded - the users the API can return data for. The seat test is an `EXISTS` on `user_license_type_lookups`,
-   answered by its unique `(license_type_id, user_id)` index, so the selection stays one SQL query at directory
-   scale. With no licence data yet, no Copilot seat among the tenant's licence types, or nobody holding one,
-   it imports nobody and logs a warning naming the setting and the reason, rather than silently doing nothing.
+   way, and when `UserGroupsFilter` is set too, only users in both are taken. Blank or only spaces means unset:
+   the import is scoped as it was before the setting existed. A value that can't narrow - one that names no group
+   (`; ;`) or matches every group (`*`, `Pilot;*`) - **imports nobody** that cycle: no group is resolved, Graph is
+   not called, and a warning naming the setting and its value is logged and recorded as the run's error. It is
+   never read as "everyone", because the setting only exists to narrow. (`UserGroupsFilter`'s own `*` keeps its
+   meaning of "unscoped".) `CopilotInteractionHistoryCopilotLicensedOnly` (default off) takes only users whose
+   **last-imported licence assignment includes a Microsoft 365 Copilot SKU**. It doesn't check that the
+   Graph-grounded chat service plan is enabled within that SKU, so a user whose plan has been disabled is still
+   read, returns nothing and falls into the per-user back-off. The seat test is an `EXISTS` on
+   `user_license_type_lookups`, answered by its unique `(license_type_id, user_id)` index, so it adds no scan at
+   directory scale. With no licence data yet, no Copilot seat among the tenant's licence types, or nobody holding
+   one, it imports nobody and logs a warning naming the setting and the reason, rather than silently doing nothing.
 
 ### Azure AI Language: what enrichment costs, and its brakes
 
@@ -103,9 +109,9 @@ A 1,800-character prompt sent to all three costs 2 + 2 + 2 = 6 records. These se
 |---|---|---|---|
 | Analysis switches | `CopilotInteractionSentimentEnabled`, `CopilotInteractionKeyPhrasesEnabled`, `CopilotInteractionLanguageDetectionEnabled` | all on | Each operation can be switched off on its own; an operation that is off is never called. With all three off nothing is sent, no cognitive configuration is needed, and interaction statistics still import. Independent of every other Copilot setting. |
 | Language | `CopilotInteractionCognitiveDefaultLanguage` | `en` | Sentiment and key phrases are analysed in the language detection found for each prompt (`TextDocumentInput.Language`), not in English for everything. The default is used when detection is off, failed, or found no language. A prompt in a language the service does not support for an operation is left unscored, counted, and **not retried** (a retry is billed and gets the same answer). |
-| Cut | `CopilotInteractionCognitiveMaxChars` | `1000` | A prompt is cut to this many characters before it is sent: one text record. The cut ends on a whole word and never splits a character. Held at 5,000 at most, inside the service's 5,120-character document limit. |
+| Cut | `CopilotInteractionCognitiveMaxChars` | `1000` | Runs of spaces are collapsed (to one space, or one line break) and the ends trimmed, then a prompt is cut to this many characters before it is sent: one text record. The cut ends on a whole word and never splits a character. Held at 5,000 at most, inside the service's 5,120-character document limit. |
 | Scoring window | `CopilotInteractionCognitiveMaxDaysBack` | `7` | Only prompts from the last N days are analysed. Older ones (a new user's 30-day backfill, a user who was deferred or backed off) still import their statistics, unscored. 0 analyses everything. |
-| Trivial prompts | `CopilotInteractionCognitiveMinWords` | `3` | Prompts of fewer than N words ("thanks", "ok", "yes please", a thumbs-up) are not sent. In Chinese, Japanese, Thai and other scripts written without spaces, each character counts as a word, so a short real question is still analysed. 0 sends every prompt. |
+| Trivial prompts | `CopilotInteractionCognitiveMinWords` | `3` | Prompts of fewer than N words ("thanks", "ok", "yes please", a thumbs-up) are not sent. In Chinese, Japanese, Thai and other scripts written without spaces, each letter or digit counts as a word, so a short real question is still analysed while a run of punctuation (`・・・`, `。。。`) is not. 0 sends every prompt. |
 | Duplicates | (always on) | | A text already analysed this cycle (compared after trimming, collapsing whitespace, Unicode normalisation and ignoring case, in the same language) is not sent again: its results are copied to every prompt with that text. Texts are remembered by hash, never by text, and forgotten at the end of the cycle. |
 | Budget | `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` (unlimited) | Once a cycle has sent this many prompts, the remaining due users are left for the next cycle with their watermarks untouched, so they go first next time. It is checked before each chunk of 25 users, so a cycle can overshoot it by one chunk's prompts. It counts prompts actually sent, after the filters above, and applies only while at least one analysis is on. The users are deferred rather than imported unscored because the next cycle starts after the watermark: prompts imported now would never be scored. |
 
@@ -129,11 +135,20 @@ about 30,000 records, plus one chunk's overshoot. Multiply the records by your t
 
 Every run's finish line reports what was spent and saved (no new columns are stored):
 `Copilot interaction history import finished in 312s: ... 1850 saved, 640 prompt(s) scored. Azure AI Language:
-410 skipped as trivial, 95 deduplicated, 120 outside the scoring window, 3 unsupported language, ~1920 billed
-text record(s) estimated; budget reached; 75 due user(s) deferred.` Here 640 prompts of at most 1,000
+410 skipped as trivial, 95 deduplicated, 120 outside the scoring window, 3 unsupported language, 1920 estimated
+text record(s) submitted; budget reached; 75 due user(s) deferred.` Here 640 prompts of at most 1,000
 characters each went to all three operations: 640 x 1 x 3 = 1,920 records. "Scored" counts the prompts sent to
-the service, so a deduplicated prompt is not counted again. The estimate counts characters as .NET does (UTF-16
-units), so it is an upper bound.
+the service, so a deduplicated prompt is not counted again. The records are counted as each call is made, so
+the figure is an estimate of what was submitted, not the bill: it counts characters as .NET does (UTF-16 units)
+where the service counts text elements, it includes calls that then failed (which are not usually billed), and
+it counts each call once, so a retry the Azure SDK makes after a lost response can add charges it doesn't show.
+
+**The service is asked not to keep the text.** By default Azure AI Language logs the text it is sent for 48
+hours to troubleshoot issues. Every call this import makes, and the language calls made for Teams messages, page
+comments and sent email, sets `DisableServiceLogs`
+([reference](https://learn.microsoft.com/en-us/dotnet/api/azure.ai.textanalytics.textanalyticsrequestoptions.disableservicelogs)).
+When a call fails, only its HTTP status and error code (or the exception's type) are logged, never the exception
+message, which can quote the service's response.
 
 ### How the user selection scales without a filter
 
@@ -231,8 +246,8 @@ Data is only returned for users licensed with the **`M365_COPILOT_BUSINESS_CHAT`
 | `CopilotInteractionCognitiveMinWords` | `3` | Prompts with fewer words are not analysed; 0 analyses all |
 | `CopilotInteractionCognitiveMaxDaysBack` | `7` | Only prompts this recent are analysed; 0 = no limit. Statistics import either way. |
 | `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` | Prompts analysed per cycle before the remaining users are deferred (soft); 0 = unlimited |
-| `CopilotInteractionHistoryGroupsFilter` | none | Entra ID groups that narrow this import only; intersected with `UserGroupsFilter` |
-| `CopilotInteractionHistoryCopilotLicensedOnly` | `false` | Only users holding a Microsoft 365 Copilot seat in the imported licence data |
+| `CopilotInteractionHistoryGroupsFilter` | none | Entra ID groups that narrow this import only; intersected with `UserGroupsFilter`. Blank = unset. A value that names no group or matches every group (`; ;`, `*`, `Pilot;*`) imports nobody, with a warning. |
+| `CopilotInteractionHistoryCopilotLicensedOnly` | `false` | Only users whose last-imported licence assignment includes a Microsoft 365 Copilot SKU (the chat service plan inside it is not checked) |
 
 These are App Service application settings (or `appSettings` keys); the installer does not set them.
 

@@ -1,4 +1,5 @@
-﻿using Common.Entities;
+﻿using Azure;
+using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.Entities.Copilot;
 using Common.Entities.UserScope;
@@ -9,6 +10,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -151,6 +153,8 @@ namespace Tests.UnitTests
         [DataRow(false, true, false)]
         [DataRow(false, false, true)]
         [DataRow(true, true, false)]
+        [DataRow(true, false, true)]
+        [DataRow(false, true, true)]
         [DataRow(false, false, false)]
         public async Task Enricher_CallsOnlyTheAnalysesSwitchedOn(bool sentiment, bool keyPhrases, bool detection)
         {
@@ -208,6 +212,40 @@ namespace Tests.UnitTests
             Assert.IsTrue(InteractionCognitiveEnricherFactory.Create(configured, new CapturingLogger()).IsEnabled, "One analysis is enough.");
         }
 
+        [TestMethod]
+        public async Task Enricher_AsksTheServiceNotToKeepThePromptText()
+        {
+            var service = new RecordingTextAnalyticsClient();
+            var enricher = NewCognitiveEnricher(service);
+
+            await enricher.EnrichAsync(new[] { CognitivePrompt() }, new[] { "Summarise the Contoso forecast" });
+
+            // Unless asked not to, the service keeps each request's text for 48 hours for troubleshooting.
+            foreach (var operation in new[] { Detect, Sentiment, KeyPhrases })
+                Assert.AreEqual(true, service.Sent(operation).Single().DisableServiceLogs, operation);
+        }
+
+        [TestMethod]
+        public async Task Enricher_WhenTheServiceFails_LogsItsStatusAndCode_NotItsMessage()
+        {
+            const string sentinel = "Contoso sentinel prompt text";
+            var service = new RecordingTextAnalyticsClient
+            {
+                DetectionFailuresLeft = 1,
+                DetectionFailure = () => new RequestFailedException(503, "The service answered: " + sentinel),
+            };
+            var logger = new CapturingLogger();
+            var enricher = NewCognitiveEnricher(service, logger: logger);
+
+            await enricher.EnrichAsync(new[] { CognitivePrompt() }, new[] { "Summarise the Contoso forecast" });
+
+            var warning = logger.Single(LogLevel.Warning);
+            StringAssert.Contains(warning, "HTTP 503");
+            StringAssert.Contains(warning, "code 'unknown'");
+            Assert.IsFalse(logger.Lines.Any(l => l.Message.Contains(sentinel)),
+                "A RequestFailedException's message carries the service's response, so it is never logged: " + warning);
+        }
+
         #endregion
 
         #region What is sent (#948, #950, #951)
@@ -239,6 +277,28 @@ namespace Tests.UnitTests
             Assert.AreEqual(new string('x', 1000), CognitiveTextPreparer.Cut(new string('x', 3000), 1000),
                 "With no space to cut at (a pasted URL), the hard cut keeps the text rather than losing most of it.");
             Assert.AreEqual("Summarise the Contoso forecast", CognitiveTextPreparer.Cut("Summarise the Contoso forecast", 1000));
+        }
+
+        [TestMethod]
+        public async Task Enricher_CollapsesWhitespaceBeforeTheCut_SoSpacingAloneIsNotSentTwice()
+        {
+            const string words = "Summarise the Contoso forecast for the northern region and then the southern region";
+            var spaced = words.Replace(" ", "      ");
+            var service = new RecordingTextAnalyticsClient();
+            var enricher = NewCognitiveEnricher(service, new InteractionCognitiveOptions { MaxChars = 50 });
+
+            Assert.AreEqual(1, await enricher.EnrichAsync(new[] { CognitivePrompt(), CognitivePrompt() }, new[] { words, spaced }),
+                "Cut first, the runs of spaces would move the cut, and the two would send different texts.");
+
+            Assert.AreEqual(1, enricher.Cycle.Deduplicated);
+            Assert.AreEqual("Summarise the Contoso forecast for the northern", service.Sent(Sentiment).Single().Text);
+        }
+
+        [TestMethod]
+        public void CollapseWhitespace_KeepsALineBreak_AndTrimsBothEnds()
+        {
+            Assert.AreEqual("Summarise the forecast\nthen the memo",
+                CognitiveTextPreparer.CollapseWhitespace("  Summarise \t the   forecast \r\n\r\n then  the memo \n"));
         }
 
         [TestMethod]
@@ -281,6 +341,33 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, await everything.EnrichAsync(
                 new[] { CognitivePrompt(CognitiveNow.AddDays(-400)), CognitivePrompt(CognitiveNow.AddDays(-6)) }, bodies), "0 scores everything.");
             Assert.AreEqual(0, everything.Cycle.OutsideWindow);
+        }
+
+        [TestMethod]
+        public async Task Enricher_AScoringWindowLongerThanTheCalendar_ScoresEverything()
+        {
+            var enricher = NewCognitiveEnricher(new RecordingTextAnalyticsClient(), new InteractionCognitiveOptions { MaxDaysBack = int.MaxValue });
+
+            Assert.AreEqual(1, await enricher.EnrichAsync(new[] { CognitivePrompt(new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc)) },
+                new[] { "Summarise the Contoso backlog report" }), "Reaches back before the year 1, so nothing is outside it.");
+            Assert.AreEqual(0, enricher.Cycle.OutsideWindow);
+        }
+
+        [TestMethod]
+        public async Task Enricher_CountsOnlyLettersAndDigitsAsWords_InScriptsWrittenWithoutSpaces()
+        {
+            // Katakana middle dots and ideographic full stops: three characters, no words.
+            var punctuation = new[] { "\u30FB\u30FB\u30FB", "\u3002\u3002\u3002" };
+            // "Summarise it" in Chinese: four characters, each counted as a word.
+            var question = "\u603B\u7ED3\u4E00\u4E0B";
+            var service = new RecordingTextAnalyticsClient();
+            var enricher = NewCognitiveEnricher(service);
+
+            Assert.AreEqual(1, await enricher.EnrichAsync(new[] { CognitivePrompt(), CognitivePrompt(), CognitivePrompt() },
+                punctuation.Concat(new[] { question }).ToArray()));
+
+            Assert.AreEqual(2, enricher.Cycle.SkippedTrivial);
+            Assert.AreEqual(question, service.Sent(Sentiment).Single().Text);
         }
 
         [TestMethod]
@@ -385,7 +472,7 @@ namespace Tests.UnitTests
                         "CopilotInteractionCognitiveMaxPromptsPerCycle (3)");
                     var finished = information.Single(m => m.Contains("Copilot interaction history import finished"));
                     StringAssert.Contains(finished, "2 skipped as trivial");
-                    StringAssert.Contains(finished, "~4 billed text record(s) estimated");
+                    StringAssert.Contains(finished, "4 estimated text record(s) submitted");
                     StringAssert.Contains(finished, "budget reached; 1 due user(s) deferred");
                 }
 
@@ -441,6 +528,111 @@ namespace Tests.UnitTests
                 CollectionAssert.AreEqual(new[] { 3 }, (await SelectDueUserIdsAsync(alone)).Ids, "Its own groups, with no UserGroupsFilter.");
                 Assert.AreEqual(0, unusedPilot.CallCount, "With no UserGroupsFilter, the pilot groups are not resolved.");
             }
+        }
+
+        [DataTestMethod]
+        [DataRow("; ;")]
+        [DataRow("*")]
+        [DataRow("Pilot;*")]
+        public async Task HistoryGroupsFilter_ThatCannotNarrow_ImportsNobody_AndSaysWhy(string filter)
+        {
+            using (var fixture = await CreateHistoryScopeFixtureAsync())
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                var pilot = new FakePilotGroupMemberResolver("a@contoso.com", "b@contoso.com");
+                var history = new FakePilotGroupMemberResolver("a@contoso.com");
+                var importer = NewScopeImporter(fixture, new AppConfig { CopilotInteractionHistoryGroupsFilter = filter },
+                    new UserGroupsFilterModel(), pilot, history, captured.Logger);
+
+                var (ids, log) = await SelectDueUserIdsAsync(importer);
+
+                Assert.AreEqual(0, ids.Length, "Set to narrow the import, it must not widen it to everyone.");
+                Assert.AreEqual(0, log.UsersInScope);
+                Assert.AreEqual(0, pilot.CallCount + history.CallCount, "No group is resolved.");
+                var warning = captured.Messages(SeverityLevel.Warning).Single(m => m.Contains("CopilotInteractionHistoryGroupsFilter"));
+                StringAssert.Contains(warning, "nobody is imported");
+                StringAssert.Contains(log.Error, "CopilotInteractionHistoryGroupsFilter", "The run log says why nobody was imported.");
+            }
+        }
+
+        [TestMethod]
+        public async Task HistoryGroupsFilter_OfOnlySpaces_IsUnset()
+        {
+            using (var fixture = await CreateHistoryScopeFixtureAsync())
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                var importer = NewScopeImporter(fixture, new AppConfig { CopilotInteractionHistoryGroupsFilter = "  " },
+                    new UserGroupsFilterModel(), null, null, captured.Logger);
+
+                var (ids, log) = await SelectDueUserIdsAsync(importer);
+
+                CollectionAssert.AreEqual(new[] { 1, 2, 3 }, ids);
+                Assert.IsNull(log.Error);
+                Assert.IsFalse(captured.Messages(SeverityLevel.Warning).Any(m => m.Contains("CopilotInteractionHistoryGroupsFilter")));
+            }
+        }
+
+        [TestMethod]
+        public async Task HistoryGroupPath_TakesTheNeverRunFirst_ThenTheLeastRecentlyRun_UpToTheCap()
+        {
+            using (var fixture = await CreateHistoryScopeFixtureAsync())
+            {
+                // a@ (1) ran yesterday, b@ (2) has never run, c@ (3) is backing off until tomorrow, d@ (4) ran 3 days ago.
+                await ExecuteAsync(fixture, $@"
+INSERT dbo.users(user_name, account_enabled) VALUES ('d@contoso.com', 1);
+INSERT dbo.copilot_interaction_user_watermarks(user_id, last_run_utc, consecutive_empty_or_failed, skip_until_utc) VALUES
+(1, '{SqlDate(CognitiveNow.AddDays(-1))}', 0, NULL),
+(3, '{SqlDate(CognitiveNow.AddDays(-5))}', 3, '{SqlDate(CognitiveNow.AddDays(1))}'),
+(4, '{SqlDate(CognitiveNow.AddDays(-3))}', 0, NULL);");
+                var settings = new AppConfig { CopilotInteractionHistoryGroupsFilter = "Contoso History", CopilotInteractionHistoryMaxUsersPerCycle = 2 };
+                var importer = NewScopeImporter(fixture, settings, new UserGroupsFilterModel(), null,
+                    new FakePilotGroupMemberResolver("a@contoso.com", "b@contoso.com", "c@contoso.com", "d@contoso.com"));
+
+                var (ids, log) = await SelectDueUserIdsAsync(importer, inCallOrder: true);
+
+                CollectionAssert.AreEqual(new[] { 2, 4 }, ids, "Never run first, then the least recently run; a@ waits for the next cycle.");
+                Assert.AreEqual(4, log.UsersInScope);
+                Assert.AreEqual(1, log.UsersSkipped, "c@ is backing off.");
+            }
+        }
+
+        [TestMethod]
+        public async Task FirstImport_SavesPromptsOlderThanTheScoringWindow_ButScoresOnlyTheRecentOnes()
+        {
+            var service = new RecordingTextAnalyticsClient();
+            var sentimentOnly = new InteractionCognitiveOptions { KeyPhrasesEnabled = false, LanguageDetectionEnabled = false, MaxDaysBack = 7 };
+
+            var import = await ImportNewUserAsync(NewCognitiveEnricher(service, sentimentOnly), new AppConfig(), session => new List<AiInteraction>
+            {
+                NewPrompt("old", session, "r-old", CognitiveNow.AddDays(-20), "Summarise the Contoso backlog report"),
+                NewPrompt("recent", session, "r-recent", CognitiveNow.AddDays(-2), "Summarise the Contoso forecast report"),
+            });
+
+            Assert.AreEqual("Summarise the Contoso forecast report", service.Sent(Sentiment).Single().Text, "Only the prompt inside the window is sent.");
+            Assert.AreEqual(1, import.Run.CognitiveDocsScored);
+            Assert.AreEqual(2, import.Saved.Count, "The older prompt's statistics are imported all the same.");
+            Assert.IsNull(import.Saved.Single(i => i.GraphInteractionId == "old").SentimentScore);
+            Assert.AreEqual((double?)0.7, import.Saved.Single(i => i.GraphInteractionId == "recent").SentimentScore);
+            StringAssert.Contains(import.Information.Single(m => m.Contains("Copilot interaction history import finished")), "1 outside the scoring window");
+        }
+
+        [TestMethod]
+        public async Task Import_WithEveryAnalysisOff_SavesTheStatistics_AndCallsNothing()
+        {
+            var service = new RecordingTextAnalyticsClient();
+            var allOff = new InteractionCognitiveOptions { SentimentEnabled = false, KeyPhrasesEnabled = false, LanguageDetectionEnabled = false };
+
+            var import = await ImportNewUserAsync(NewCognitiveEnricher(service, allOff), new AppConfig(), session => new List<AiInteraction>
+            {
+                NewPrompt("p-1", session, "r-1", CognitiveNow.AddHours(-2), "Summarise the Contoso forecast report"),
+                NewPrompt("p-2", session, "r-2", CognitiveNow.AddHours(-1), "Draft the Contoso budget memo"),
+            });
+
+            Assert.AreEqual(0, service.TotalCalls);
+            Assert.AreEqual(0, import.Run.CognitiveDocsScored);
+            Assert.AreEqual(2, import.Saved.Count);
+            Assert.IsTrue(import.Saved.All(i => i.SentimentScore == null));
+            Assert.IsNull(import.Run.Error);
         }
 
         [TestMethod]
@@ -540,7 +732,7 @@ namespace Tests.UnitTests
             service.Sent(Detect).Count + service.Sent(Sentiment).Count + service.Sent(KeyPhrases).Count;
 
         private static CopilotInteractionHistoryImporter NewBudgetImporter(AnalyticsLogger logger, AppConfig settings,
-            IAiInteractionSourceLoader source, DateTime nowUtc, string[] members)
+            IAiInteractionSourceLoader source, DateTime nowUtc, string[] members, IInteractionCognitiveEnricher enricher = null)
         {
             var clock = new global::UnitTests.FakeLoaderClasses.FixedClock(nowUtc);
             var sentimentOnly = new InteractionCognitiveOptions { KeyPhrasesEnabled = false, LanguageDetectionEnabled = false };
@@ -548,7 +740,7 @@ namespace Tests.UnitTests
                 logger,
                 settings,
                 source,
-                NewCognitiveEnricher(new RecordingTextAnalyticsClient(), sentimentOnly, clock: clock),
+                enricher ?? NewCognitiveEnricher(new RecordingTextAnalyticsClient(), sentimentOnly, clock: clock),
                 new FakePilotGroupMemberResolver(members),
                 new UserGroupsFilterModel("Contoso synthetic pilot"),
                 userChunkSize: 1,
@@ -601,8 +793,9 @@ CREATE TABLE dbo.license_types (id int IDENTITY PRIMARY KEY, name nvarchar(100) 
                 historyGroupResolver: historyResolver);
         }
 
-        /// <summary>The ids of the users the importer would call this cycle, in id order, and the run log it filled in.</summary>
-        private static async Task<(int[] Ids, CopilotInteractionImportLog Log)> SelectDueUserIdsAsync(CopilotInteractionHistoryImporter importer)
+        /// <summary>The ids of the users the importer would call this cycle, in id order or the order it would call them, and the run log it filled in.</summary>
+        private static async Task<(int[] Ids, CopilotInteractionImportLog Log)> SelectDueUserIdsAsync(CopilotInteractionHistoryImporter importer,
+            bool inCallOrder = false)
         {
             var log = new CopilotInteractionImportLog();
             var select = typeof(CopilotInteractionHistoryImporter).GetMethod("SelectDueUsersAsync", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -611,9 +804,78 @@ CREATE TABLE dbo.license_types (id int IDENTITY PRIMARY KEY, name nvarchar(100) 
             var states = (System.Collections.IEnumerable)task.GetType().GetProperty("Result").GetValue(task);
             var ids = states.Cast<object>()
                 .Select(state => ((User)state.GetType().GetProperty("User").GetValue(state)).ID)
-                .OrderBy(id => id)
                 .ToArray();
-            return (ids, log);
+            return (inCallOrder ? ids : ids.OrderBy(id => id).ToArray(), log);
+        }
+
+        private static string SqlDate(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH':'mm':'ss", CultureInfo.InvariantCulture);
+
+        /// <summary>What one new user's first import saved, sent and logged.</summary>
+        private sealed class NewUserImport
+        {
+            public CopilotInteractionImportLog Run { get; set; }
+            public List<CopilotInteraction> Saved { get; set; }
+            public List<string> Information { get; set; }
+        }
+
+        /// <summary>
+        /// A first import - no watermark - of one new user's scripted interactions through <paramref name="enricher"/>,
+        /// against the shared LocalDB. The user, their rows and the run log are removed afterwards.
+        /// </summary>
+        private static async Task<NewUserImport> ImportNewUserAsync(IInteractionCognitiveEnricher enricher, AppConfig settings,
+            Func<string, IReadOnlyList<AiInteraction>> interactions)
+        {
+            RequireIsolatedLocalDb();
+            var tag = Guid.NewGuid().ToString("N");
+            var upn = $"first-import-{tag}@contoso.com";
+            var session = $"first-import-{tag}-session";
+            int? userId = null;
+            int? runId = null;
+
+            try
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    var user = new User { UserPrincipalName = upn, AccountEnabled = true };
+                    db.users.Add(user);
+                    await db.SaveChangesAsync();
+                    userId = user.ID;
+                }
+
+                using (var captured = new CapturedAnalyticsLogger())
+                {
+                    var run = await NewBudgetImporter(captured.Logger, settings, new PerUserInteractionSource(_ => interactions(session)),
+                        CognitiveNow, new[] { upn }, enricher).ImportAsync();
+                    runId = run.ID;
+
+                    var id = userId.Value;
+                    using (var db = new AnalyticsEntitiesContext())
+                    {
+                        return new NewUserImport
+                        {
+                            Run = run,
+                            Saved = await db.CopilotInteractions.AsNoTracking().Where(i => i.UserId == id).ToListAsync(),
+                            Information = captured.Messages(SeverityLevel.Information).ToList(),
+                        };
+                    }
+                }
+            }
+            finally
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    if (userId != null)
+                    {
+                        db.Database.ExecuteSqlCommand(
+                            @"DELETE dbo.copilot_interactions WHERE user_id=@p0;
+                              DELETE dbo.copilot_interaction_sessions WHERE user_id=@p0;
+                              DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@p0;
+                              DELETE dbo.users WHERE id=@p0;", userId.Value);
+                    }
+                    if (runId != null)
+                        db.Database.ExecuteSqlCommand("DELETE dbo.copilot_interaction_import_log WHERE id=@p0", runId.Value);
+                }
+            }
         }
 
         /// <summary>Returns each user's scripted interactions and records whom it was called for, in order.</summary>

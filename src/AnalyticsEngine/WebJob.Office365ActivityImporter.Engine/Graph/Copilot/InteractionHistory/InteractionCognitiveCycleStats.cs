@@ -19,8 +19,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public int UnsupportedLanguage { get; set; }
 
         /// <summary>
-        /// Upper-bound estimate of the text records billed: for every document sent, one record per started 1,000
-        /// characters, for each operation it was sent to.
+        /// Estimated text records submitted: for every document sent, one record per started 1,000 characters, for
+        /// each operation it was sent to, counted as the call is made. An estimate, not the bill: it counts UTF-16
+        /// units where the service counts text elements, it counts a call that then fails (which is not usually
+        /// billed), and it counts each call once, so an SDK retry after a lost response can add charges it does not show.
         /// </summary>
         public long EstimatedBilledRecords { get; set; }
 
@@ -34,7 +36,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             var summary = $"Azure AI Language: {SkippedTrivial} skipped as trivial, {Deduplicated} deduplicated, " +
                 $"{OutsideWindow} outside the scoring window, {UnsupportedLanguage} unsupported language, " +
-                $"~{EstimatedBilledRecords} billed text record(s) estimated";
+                $"{EstimatedBilledRecords} estimated text record(s) submitted";
 
             return BudgetReached
                 ? summary + $"; budget reached; {UsersDeferred} due user(s) deferred"
