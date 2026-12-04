@@ -341,6 +341,42 @@ namespace Tests.UnitTests
             }
         }
 
+        [TestMethod]
+        [DataRow("application/xml")]
+        [DataRow("text/xml")]
+        public async Task EveryReply_IsJson_EvenToACallerThatPrefersXml(string accept)
+        {
+            // The test host keeps Web API's default formatters, XML among them. Production is JSON only
+            // (WebApiConfig.Register), but these replies must not depend on that.
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt));
+                var requests = new Func<HttpRequestMessage>[]
+                {
+                    () => new HttpRequestMessage(HttpMethod.Get, "api/ConversationContent/status?from=2026-02-02&to=2026-02-08"),
+                    () => ReadRequest(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }),
+                    () => ReadRequest(new { from = "2026-02-02", to = "2026-02-08" }),
+                };
+
+                foreach (var build in requests)
+                {
+                    var request = build();
+                    request.Headers.Accept.ParseAdd(accept);
+                    var response = await harness.Host.Client.SendAsync(request);
+                    var body = await response.Content.ReadAsStringAsync();
+
+                    Assert.AreEqual("application/json", response.Content.Headers.ContentType?.MediaType, $"{request.Method} {request.RequestUri} ({response.StatusCode}): {body}");
+                    Assert.IsNotNull(JObject.Parse(body));
+                    Assert.IsTrue(response.Headers.CacheControl.NoStore);
+                }
+            }
+        }
+
+        private static HttpRequestMessage ReadRequest(object body) => new HttpRequestMessage(HttpMethod.Post, Read)
+        {
+            Content = new StringContent(JObject.FromObject(body).ToString(), Encoding.UTF8, "application/json"),
+        };
+
         #endregion
 
         #region Coverage, cursors and labels
