@@ -48,6 +48,7 @@ import { WORKLOADS } from '../../types/licenceActivity';
 import { PORTAL_PERMISSION_ERROR_CODE } from '../../access';
 import { GLOBAL_FILTER_ERROR_KEYS } from '../../api/globalFilterApi';
 import { REPORT_SCOPE_ERROR_KEYS } from '../../api/http';
+import { CONVERSATION_ERROR_KEYS, CONVERSATION_READ_REASON_KEYS, COVERAGE_REASON_KEYS } from '../../api/conversationContentApi';
 import { COPILOT_ADOPTION_SETTINGS_ERROR_KEYS } from '../../api/copilotAdoptionSettingsApi';
 import { COPILOT_INVESTMENT_SETTINGS_ERROR_KEYS } from '../../api/copilotInvestmentApi';
 import {
@@ -224,6 +225,7 @@ describe('API error-code drift checks', () => {
     expect(PORTAL_PERMISSION_ERROR_CODE).toBe(csharpStringConstant(source, 'ErrorCode'));
     expect(EN_CATALOG['access.permissionRequired.administration']).toBe(csharpStringConstant(source, 'AdministrationMessage'));
     expect(EN_CATALOG['access.permissionRequired.seePii']).toBe(csharpStringConstant(source, 'SeePiiMessage'));
+    expect(EN_CATALOG['access.permissionRequired.conversationContent']).toBe(csharpStringConstant(source, 'ConversationContentMessage'));
   });
 
   it('words every Teams Explorer section the server declined to run, and keeps its English fallback the same', () => {
@@ -3239,5 +3241,67 @@ describe('Report query failure reasons', () => {
 
     expect(source).toContain('$"{EnglishReason(reason)} (error reference {reference})"');
     expect(EN_CATALOG['errors.reportQuery.failed']).toBe('{reason} (error reference {reference})');
+  });
+});
+
+/**
+ * Copilot conversation content (milestone 27) sends codes, never sentences: its refusals, the reasons a period's
+ * content is incomplete, and the reasons a reader may give for reading it. The refusals also carry English for any
+ * other caller, so that English must stay the catalog's English. A code the server adds without a sentence here would
+ * reach the reader as "Couldn't read conversation content (400)".
+ */
+const CONVERSATION_CONTENT_CONTROLLER = join(process.cwd(), '..', '..', 'Controllers', 'ConversationContentAPIController.cs');
+const CONVERSATION_CONTENT_MODELS = join(process.cwd(), '..', '..', 'Models', 'ConversationContent', 'ConversationContentModels.cs');
+
+function csharpStaticClassBody(path: string, className: string): string {
+  const source = readFileSync(path, 'utf8');
+  const start = source.indexOf(`static class ${className}`);
+  expect(start, `Could not find ${className} in ${path}`).toBeGreaterThanOrEqual(0);
+  const brace = source.indexOf('{', start);
+  let depth = 0;
+  for (let end = brace; end < source.length; end++) {
+    if (source[end] === '{') depth++;
+    if (source[end] === '}') depth--;
+    if (depth === 0) return source.slice(brace, end);
+  }
+  throw new Error(`Could not find the end of ${className}`);
+}
+
+function csharpInternalConstants(path: string, className: string): Map<string, string> {
+  const body = csharpStaticClassBody(path, className);
+  return new Map([...body.matchAll(/internal\s+const\s+string\s+(\w+)\s*=\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]));
+}
+
+describe('Conversation content server keys', () => {
+  it('words every refusal the API can send, with the server English as the English entry', async () => {
+    await loadCatalog('es');
+    const constants = csharpInternalConstants(CONVERSATION_CONTENT_CONTROLLER, 'ConversationContentErrors');
+    const codes = [...constants].filter(([name]) => name.endsWith('Code'));
+    expect(codes.length).toBeGreaterThan(0);
+    expect(sortedUnique([...CONVERSATION_ERROR_KEYS.keys()])).toEqual(sortedUnique(codes.map(([, code]) => code)));
+
+    for (const [name, code] of codes) {
+      const key = CONVERSATION_ERROR_KEYS.get(code)!;
+      expect(key).toBe(`conversationContent.error.${code}`);
+      expect(EN_CATALOG[key], code).toBe(constants.get(name.replace(/Code$/, 'Message')));
+      expect(translateStatic('es', key), code).not.toBe(EN_CATALOG[key]);
+    }
+    expect(catalogKeys('conversationContent.error.')).toEqual(sortedUnique([...CONVERSATION_ERROR_KEYS.values()]));
+  });
+
+  it('maps every reason a period can be incompletely covered', () => {
+    expectMapsExactly(
+      Object.fromEntries(COVERAGE_REASON_KEYS),
+      sortedUnique([...csharpInternalConstants(CONVERSATION_CONTENT_MODELS, 'ConversationCoverageReasons').values()]),
+      'conversationContent.coverage.',
+      'coverage reasons',
+    );
+  });
+
+  it('offers exactly the read reasons the server accepts', () => {
+    const body = csharpStaticClassBody(CONVERSATION_CONTENT_MODELS, 'ConversationReadReasons');
+    const server = sortedUnique([...body.matchAll(/\["(\w+)"\]\s*=/g)].map((m) => m[1]));
+    expect(server.length).toBeGreaterThan(0);
+    expectMapsExactly({ ...CONVERSATION_READ_REASON_KEYS }, server, 'conversationContent.reason.', 'read reasons');
   });
 });

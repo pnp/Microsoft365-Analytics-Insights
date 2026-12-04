@@ -432,6 +432,9 @@ namespace Common.Entities.UserScope.Purge
 
                 DeleteReleasing(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_keywords", "id", ByInteraction("interaction_id"), keywords, "interaction_id"),
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_prompt_classifications", "interaction_id", ByInteraction("interaction_id"), "interaction_id"),
+                // Deleting an interaction also deletes its conversation content (conversation_content.interaction_bodies and
+                // .response_summaries) through their ON DELETE CASCADE foreign keys. No step of its own: the schema denies
+                // DELETE to everyone but its owner, and cascades are not permission-checked on the referencing table.
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interactions", "id", ByUser("user_id"), "user_id", "session_id"),
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_sessions", "id", ByUser("user_id"), "user_id"),
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_user_watermarks", "id", ByUser("user_id"), "user_id"),

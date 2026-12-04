@@ -137,6 +137,10 @@ if OBJECT_ID('dbo.copilot_prompt_classifications', 'U') is not null
 		inner join dbo.copilot_interactions i on i.id = c.interaction_id
 		where i.created_utc < @archiveDateMax
 
+-- Deleting an interaction also deletes its conversation content (conversation_content schema) through ON DELETE
+-- CASCADE. Content normally expires much sooner: the importer deletes it after its own retention period (30 days by
+-- default). To delete all of it now, run conversation_content.expire_content @retention_days = 0 until
+-- @more_remaining comes back 0 (see the interaction-history readme).
 if OBJECT_ID('dbo.copilot_interactions', 'U') is not null
 	delete from copilot_interactions where created_utc < @archiveDateMax
 

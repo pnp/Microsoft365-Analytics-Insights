@@ -3,8 +3,10 @@ import type { access as en } from '../en/access';
 const access: Record<keyof typeof en, string> = {
   'access.permission.administration.name': 'Administración',
   'access.permission.seePii.name': 'Ver PII',
+  'access.permission.conversationContent.name': 'Contenido de conversaciones',
   'access.permissionRequired.administration': 'Esto necesita el permiso Administración. Pida a un administrador de Entra ID que le asigne el rol de aplicación Portal.Administration.',
   'access.permissionRequired.seePii': 'Esto muestra información sobre personas individuales, lo que necesita el permiso Ver PII. Pida a un administrador de Entra ID que le asigne el rol de aplicación Portal.SeePII.',
+  'access.permissionRequired.conversationContent': 'Esto muestra el texto de las conversaciones de Copilot, lo que necesita el permiso Contenido de conversaciones. Pida a un administrador de Entra ID que le asigne el rol de aplicación Portal.ConversationContent.',
   'access.fetchFailed': 'No se pudieron comprobar los permisos del portal ({status}).',
   'access.loading': 'Comprobando sus permisos del portal...',
   'access.checkFailed': 'No se pudieron comprobar los permisos del portal, por lo que se ocultan las características de administración y los detalles individuales.',

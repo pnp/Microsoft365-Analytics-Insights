@@ -97,15 +97,24 @@ export class SessionExpiredError extends Error {
   }
 }
 
+/** The sentence for each permission; every key here must also match its C# `PortalPermissionDeniedModel` message. */
+const PERMISSION_REQUIRED_KEYS: Readonly<Record<PortalPermission, TranslationKey>> = {
+  administration: 'access.permissionRequired.administration',
+  seePii: 'access.permissionRequired.seePii',
+  conversationContent: 'access.permissionRequired.conversationContent',
+};
+
+function isPortalPermission(value: unknown): value is PortalPermission {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PERMISSION_REQUIRED_KEYS, value);
+}
+
 /** Thrown when the API says the current user lacks a portal app-role permission. */
 export class PortalPermissionError extends Error {
   readonly permission: PortalPermission;
   readonly role: string;
 
   constructor(permission: PortalPermission, role: string) {
-    super(translateActive(permission === 'administration'
-      ? 'access.permissionRequired.administration'
-      : 'access.permissionRequired.seePii'));
+    super(translateActive(PERMISSION_REQUIRED_KEYS[permission]));
     this.name = 'PortalPermissionError';
     this.permission = permission;
     this.role = role;
@@ -122,7 +131,7 @@ async function portalPermissionError(response: Response): Promise<PortalPermissi
       role?: unknown;
     } | null;
     if (body?.code !== PORTAL_PERMISSION_ERROR_CODE) return null;
-    if (body.permission !== 'administration' && body.permission !== 'seePii') return null;
+    if (!isPortalPermission(body.permission)) return null;
     return new PortalPermissionError(
       body.permission,
       typeof body.role === 'string' && body.role.length > 0 ? body.role : '',

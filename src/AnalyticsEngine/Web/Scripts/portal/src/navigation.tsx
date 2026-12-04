@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import {
   ChartMultiple20Regular,
+  ChatMultiple20Regular,
   DataLine20Regular,
   DatabaseSearch20Regular,
   DataTrending20Regular,
@@ -27,7 +28,7 @@ import {
 
 import { lazyWithReload } from './lazyWithReload';
 import type { TranslationKey } from './i18n';
-import { permissionGranted, type PortalAccessValue, type PortalPermission } from './access';
+import { permissionGranted, type PortalPermission, type PortalPermissionFlags } from './access';
 import { REPORT_PAGES, type ReportPageDefinition, type WorkloadId } from './reportNavigation';
 
 // Code-split the pages so each route is a separate chunk (smaller initial load). lazyWithReload
@@ -37,6 +38,7 @@ const ReportsPage = lazyWithReload(() => import('./pages/ReportsPage'));
 const CopilotAdoptionPage = lazyWithReload(() => import('./pages/CopilotAdoptionPage'));
 const CopilotInvestmentPage = lazyWithReload(() => import('./pages/CopilotInvestmentPage'));
 const CopilotSpendPage = lazyWithReload(() => import('./pages/CopilotSpendPage'));
+const CopilotConversationsPage = lazyWithReload(() => import('./pages/CopilotConversationsPage'));
 const TeamsExplorerPage = lazyWithReload(() => import('./pages/TeamsExplorerPage'));
 const WebActivityPage = lazyWithReload(() => import('./pages/WebActivityPage'));
 const AgentCostsPage = lazyWithReload(() => import('./pages/AgentCostsPage'));
@@ -189,6 +191,16 @@ export const ROUTES: PortalRoute[] = [
     icon: <Wallet20Regular />,
     element: <CopilotSpendPage />,
     workload: 'copilot',
+  },
+  {
+    area: 'insights',
+    path: '/insights/copilot-conversations',
+    labelKey: 'app.route.copilotConversations',
+    icon: <ChatMultiple20Regular />,
+    element: <CopilotConversationsPage />,
+    workload: 'copilot',
+    // The text of prompts and responses: never granted to everyone, even when portal roles are not enforced.
+    requires: 'conversationContent',
   },
   {
     area: 'insights',
@@ -386,14 +398,14 @@ function areaRequirement(area: AreaId): PortalPermission | undefined {
 }
 
 /** Areas visible to the current user. */
-export function visibleAreas(access: Pick<PortalAccessValue, 'administration' | 'seePii'>): AreaDefinition[] {
+export function visibleAreas(access: PortalPermissionFlags): AreaDefinition[] {
   return AREAS.filter((area) => !area.requires || permissionGranted(access, area.requires));
 }
 
 /** The first permission missing for a route, if any. */
 export function missingPermission(
   route: PortalRoute,
-  access: Pick<PortalAccessValue, 'administration' | 'seePii'>,
+  access: PortalPermissionFlags,
 ): PortalPermission | null {
   const required = [areaRequirement(route.area), route.requires].filter(Boolean) as PortalPermission[];
   return required.find((permission) => !permissionGranted(access, permission)) ?? null;
@@ -402,7 +414,7 @@ export function missingPermission(
 /** Routes belonging to an area that the current user may see. */
 export function visibleRoutesForArea(
   area: AreaId,
-  access: Pick<PortalAccessValue, 'administration' | 'seePii'>,
+  access: PortalPermissionFlags,
 ): PortalRoute[] {
   return routesForArea(area).filter((route) => missingPermission(route, access) === null);
 }

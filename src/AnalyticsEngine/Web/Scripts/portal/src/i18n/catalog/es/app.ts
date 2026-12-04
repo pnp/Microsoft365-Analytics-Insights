@@ -55,6 +55,7 @@ const app: Record<keyof typeof en, string> = {
   'app.route.agentCosts': 'Costes de agentes',
   'app.route.copilotInvestment': 'Inversión en Copilot',
   'app.route.copilotSpend': 'Gasto en Copilot',
+  'app.route.copilotConversations': 'Conversaciones de Copilot',
   'app.route.copilotInvestmentAssumptions': 'Supuestos de inversión en Copilot',
   'app.route.dlp': 'Impacto de DLP',
   'app.route.health': 'Estado del servicio',

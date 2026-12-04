@@ -304,6 +304,9 @@ BEGIN
             WHERE i.user_id = @UserId;
 
         IF OBJECT_ID('dbo.copilot_interactions', 'U') IS NOT NULL
+            -- Also deletes the user's conversation content (full prompts, responses and summaries in the
+            -- conversation_content schema) through its ON DELETE CASCADE foreign keys. The access audit is kept:
+            -- it names the user only by a number.
             DELETE FROM dbo.copilot_interactions WHERE user_id = @UserId;
 
         IF OBJECT_ID('dbo.copilot_interaction_sessions', 'U') IS NOT NULL
