@@ -483,11 +483,17 @@ function UsageFigures({ summary }: { summary: AgentProfileSummary }) {
           </div>
           {peak > 0 && (
             <Text size={200} className={styles.muted}>
-              {t(plural(peak, 'agentProfile.trend.caption.one', 'agentProfile.trend.caption.other'), {
-                from: dayText(spine[0]),
-                to: dayText(spine[spine.length - 1]),
-                peak: formatCount(peak),
-              })}
+              {/* With a date withheld, the busiest day shown need not be the busiest day. */}
+              {t(
+                anyWithheld
+                  ? plural(peak, 'agentProfile.trend.captionShown.one', 'agentProfile.trend.captionShown.other')
+                  : plural(peak, 'agentProfile.trend.caption.one', 'agentProfile.trend.caption.other'),
+                {
+                  from: dayText(spine[0]),
+                  to: dayText(spine[spine.length - 1]),
+                  peak: formatCount(peak),
+                },
+              )}
             </Text>
           )}
           {anyWithheld && (
@@ -707,6 +713,7 @@ function CreditFigures({ costs }: { costs: AgentProfileCosts }) {
   const spine = dateSpine(costs.from, costs.to);
   const byDate = new Map(credits.days.map((d) => [parseApiDate(d.date).getTime(), d.billedCredits]));
   const peak = credits.days.reduce((max, d) => Math.max(max, d.billedCredits), 0);
+  const floored = costs.minPeople !== null;
 
   const kpis: KpiDefinition[] = [
     {
@@ -714,13 +721,19 @@ function CreditFigures({ costs }: { costs: AgentProfileCosts }) {
       label: t('agentProfile.costs.kpi.billed'),
       value: formatCredits(credits.billedCredits),
       hint: t('agentProfile.costs.kpi.billed.hint'),
-      info: { what: t('agentProfile.costs.kpi.billed.what'), how: t('agentProfile.costs.kpi.billed.how') },
+      info: {
+        what: t('agentProfile.costs.kpi.billed.what'),
+        how: floored
+          ? t('agentProfile.costs.kpi.billed.howFloored', { count: formatCount(costs.minPeople) })
+          : t('agentProfile.costs.kpi.billed.how'),
+      },
     },
     {
       key: 'days',
       label: t('agentProfile.costs.kpi.days'),
-      value: formatCount(credits.days.length),
-      info: { what: t('agentProfile.costs.kpi.days.what') },
+      // A billing line can bill nothing, so a date with lines is not a date billed.
+      value: formatCount(credits.days.filter((d) => d.billedCredits > 0).length),
+      info: { what: floored ? t('agentProfile.costs.kpi.days.whatFloored') : t('agentProfile.costs.kpi.days.what') },
     },
   ];
 

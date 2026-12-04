@@ -161,7 +161,10 @@ namespace Tests.UnitTests
                     + "of 1-4 people is withheld, and with it the shown date of fewest people, because one person can be behind "
                     + "several dates (SmallPopulations.WithholdOverlappingComplement); a department of 1-4 people is left out with "
                     + "the smallest department still listed, as is the smallest when the list goes on past its top rows "
-                    + "(WebActivitySmallGroups.WithoutSmallRows), so the totals less the rows shown never give back a small one.")
+                    + "(WebActivitySmallGroups.WithoutSmallRows), so the totals less the rows shown never give back a small one. "
+                    + "Turns no person was found for count as at least one person (AgentProfileFloor.PeopleBehind): an agent or a "
+                    + "date whose only turns are such turns is withheld, never shown as nobody's, and while the period has any, the "
+                    + "smallest department listed is left out too, so the turns less the departments shown are never those turns alone.")
                 .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.WithoutSmallGroups))
                 .ProvenBy(
                     Test<AgentProfileTests>(nameof(AgentProfileTests.AReaderWithoutSeePii_GetsEveryFigureWithheld_WhenOneToFourPeopleUsedTheAgent_NeverZero)),
@@ -169,6 +172,10 @@ namespace Tests.UnitTests
                     Test<AgentProfileTests>(nameof(AgentProfileTests.DatesOfOnlyFewPeople_AreAllWithheld_ButNotTheirTotal_WhenTheTotalIsOfFiveOrMore)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentOfOneToFourPeople_IsLeftOut_WithTheSmallestDepartmentListed)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListThatGoesOnPastTheTop_LeavesOutItsSmallestListedDepartmentToo)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateWhoseTurnsNoPersonWasFoundFor_IsWithheld_WithTheSmallestDateOfFiveOrMore_NeverShownAsNobodysTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AnAgentWhoseOnlyTurnsNoPersonWasFoundFor_IsWithheld_NotShownAsUsedByNobody)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.TurnsNoPersonWasFoundFor_OnADateOfFiveOrMorePeople_AreShownInThatDatesTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsLeftOut_SoTheTurnsLessTheDepartmentsShownAreNeverThoseTurnsAlone)),
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheSummaryAction_HoldsAReaderWithoutSeePiiToTheFloor_WithoutEditingTheBuildAReaderWithSeePiiIsGiven)))
                 .Refusing("from, to",
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))

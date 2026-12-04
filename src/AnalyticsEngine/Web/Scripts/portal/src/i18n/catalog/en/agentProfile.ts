@@ -35,9 +35,9 @@ export const agentProfile = {
   'agentProfile.usage.notFound':
     'No Copilot interaction record names an agent with this id, so there is no usage to show. Billing can carry an id that interaction records don’t: any Copilot Studio credits billed under this id are shown below.',
   'agentProfile.usage.withheld':
-    'Fewer than {count} people used this agent in this period, so its usage is withheld rather than shown: figures for so few people could single someone out. They are shown only to people with the See PII permission.',
-  'agentProfile.usage.none': 'Nobody used this agent in this period.',
-  'agentProfile.usage.noneScoped': 'Nobody the global filter selects used this agent in this period.',
+    'Fewer than {count} people used this agent in this period, or none could be matched to its turns, so its usage is withheld rather than shown: figures for so few people could single someone out. They are shown only to people with the See PII permission.',
+  'agentProfile.usage.none': 'No counted turns were imported for this period.',
+  'agentProfile.usage.noneScoped': 'No counted turns were imported for this period for the people the global filter selects.',
 
   'agentProfile.kpi.turns': 'Counted turns',
   'agentProfile.kpi.turns.what':
@@ -63,8 +63,10 @@ export const agentProfile = {
   'agentProfile.trend.barNone': '{day} - not used',
   'agentProfile.trend.caption.one': 'From {from} to {to}. The busiest day had {peak} counted turn.',
   'agentProfile.trend.caption.other': 'From {from} to {to}. The busiest day had {peak} counted turns.',
+  'agentProfile.trend.captionShown.one': 'From {from} to {to}. The busiest day shown had {peak} counted turn.',
+  'agentProfile.trend.captionShown.other': 'From {from} to {to}. The busiest day shown had {peak} counted turns.',
   'agentProfile.trend.withheldNote':
-    'Grey days are withheld: fewer than {count} people used the agent on them, or they protect such a day, which the period’s total less the days shown would otherwise give back.',
+    'Grey days are withheld: fewer than {count} people used the agent on them, or none could be matched to their turns, or they protect such a day, which the period’s total less the days shown would otherwise give back.',
 
   // Departments
   'agentProfile.departments.title': 'Top departments',
@@ -75,7 +77,7 @@ export const agentProfile = {
   'agentProfile.departments.col.turns': 'Counted turns',
   'agentProfile.departments.more': 'Only the {count} departments with the most people are listed.',
   'agentProfile.departments.floor':
-    'Departments of fewer than {count} people are left out, and so is the smallest department listed with them, so that no department left out can be worked out from the totals.',
+    'Departments of fewer than {count} people are left out, and so is the smallest department listed with them, so that no department left out can be worked out from the totals. The smallest is also left out when some turns couldn’t be matched to a person, so that those turns can’t be worked out either.',
   'agentProfile.departments.empty': 'No department has enough people to list without singling someone out.',
 
   // People
@@ -114,10 +116,14 @@ export const agentProfile = {
   'agentProfile.costs.kpi.billed': 'Copilot Credits billed',
   'agentProfile.costs.kpi.billed.hint': 'Chargeable usage, paid from prepaid credits or pay-as-you-go',
   'agentProfile.costs.kpi.billed.what': 'The Copilot Credits Microsoft billed for this agent in the period.',
+  'agentProfile.costs.kpi.billed.howFloored':
+    'The sum of the billed credits on the billing lines shown to you: the imported Copilot Studio lines, for the dates in the period, whose agent id is exactly this agent’s id, less the lines withheld because they could single out fewer than {count} people.',
   'agentProfile.costs.kpi.billed.how':
     'The sum of the billed credits on every imported Copilot Studio billing line, for the dates in the period, whose agent id is exactly this agent’s id.',
   'agentProfile.costs.kpi.days': 'Days billed',
-  'agentProfile.costs.kpi.days.what': 'The dates in the period with at least one billing line for this agent.',
+  'agentProfile.costs.kpi.days.what': 'The dates in the period on which this agent was billed more than 0 Copilot Credits.',
+  'agentProfile.costs.kpi.days.whatFloored':
+    'The dates in the period on which the billing lines shown to you billed this agent more than 0 Copilot Credits.',
   'agentProfile.costs.trend.title': 'Credits per day',
   'agentProfile.costs.trend.bar': '{day}: {credits} credits',
   'agentProfile.costs.trend.barNone': '{day}: no billed credits shown',

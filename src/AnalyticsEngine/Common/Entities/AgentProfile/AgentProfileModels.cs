@@ -61,8 +61,9 @@ namespace Common.Entities.AgentProfile
         public int? MinPeople { get; set; }
 
         /// <summary>
-        /// True when between one and <see cref="MinPeople"/> - 1 people used the agent in the period, so every figure is
-        /// withheld from this reader - never shown as zero.
+        /// True when fewer than <see cref="MinPeople"/> people are behind the agent's turns in the period, so every figure is
+        /// withheld from this reader - never shown as zero. Turns no person was found for count as at least one person
+        /// (<see cref="AgentProfileFloor.WithoutSmallGroups"/>), so an agent whose only turns are such turns is withheld too.
         /// </summary>
         [JsonProperty("withheld")]
         public bool Withheld { get; set; }
@@ -70,6 +71,13 @@ namespace Common.Entities.AgentProfile
         /// <summary>Counted turns: one per Copilot turn, without a turn's extra records or maker testing (#699).</summary>
         [JsonProperty("turns")]
         public long? Turns { get; set; }
+
+        /// <summary>
+        /// The counted turns no person was found for: they count in <see cref="Turns"/> and in their dates, never in a
+        /// department. The floor needs it (<see cref="AgentProfileFloor.WithoutSmallGroups"/>); never sent to the portal.
+        /// </summary>
+        [JsonIgnore]
+        public long UnattributedTurns { get; set; }
 
         /// <summary>Different people with at least one counted turn.</summary>
         [JsonProperty("users")]
@@ -124,8 +132,9 @@ namespace Common.Entities.AgentProfile
         public int? Users { get; set; }
 
         /// <summary>
-        /// True when the date's figures are withheld from a reader without See PII: between one and four people used the
-        /// agent that day, or it is the smallest date shown beside such a date (<see cref="AgentProfileFloor.WithoutSmallGroups"/>).
+        /// True when the date's figures are withheld from a reader without See PII: fewer than
+        /// <see cref="AgentProfileSummary.MinPeople"/> people are behind its turns (turns no person was found for count as one
+        /// person), or it is the smallest date shown beside such a date (<see cref="AgentProfileFloor.WithoutSmallGroups"/>).
         /// </summary>
         [JsonProperty("withheld")]
         public bool Withheld { get; set; }

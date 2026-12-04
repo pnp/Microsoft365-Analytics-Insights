@@ -147,6 +147,81 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void ADateWhoseTurnsNoPersonWasFoundFor_IsWithheld_WithTheSmallestDateOfFiveOrMore_NeverShownAsNobodysTurns()
+        {
+            var built = WithUnattributedTurns(Summary(users: 14, days: new[] { 10, 6, 8 }, departments: new[] { 14 }), day: 3, turns: 4);
+
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            Assert.IsFalse(shown.Withheld);
+            CollectionAssert.AreEqual(new[] { false, true, false, true }, shown.Trend.Select(d => d.Withheld).ToArray(),
+                "The date of the 4 turns no person was found for counts as one person, so the 6-person date protects it.");
+            Assert.IsTrue(shown.Trend.Where(d => d.Withheld).All(d => d.Turns == null && d.Users == null));
+            Assert.AreEqual(built.Trend[1].Turns + built.Trend[3].Turns, shown.Turns - shown.Trend.Where(d => !d.Withheld).Sum(d => d.Turns),
+                "The total less the dates shown is the 4 turns together with a date of 6 people, never the 4 turns alone.");
+
+            var withSeePii = AgentProfileFloor.ForReader(built, null);
+            Assert.AreEqual("0|4", $"{withSeePii.Trend[3].Users}|{withSeePii.Trend[3].Turns}", "A reader with See PII is given the date as built.");
+        }
+
+        [TestMethod]
+        public void AnAgentWhoseOnlyTurnsNoPersonWasFoundFor_IsWithheld_NotShownAsUsedByNobody()
+        {
+            var built = WithUnattributedTurns(Summary(users: 0, days: new int[0], departments: new int[0]), day: 0, turns: 7);
+
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            Assert.IsTrue(shown.Withheld, "Turns were made, by an unknown number of people that could be one.");
+            Assert.IsNull(shown.Turns);
+            Assert.IsNull(shown.Users);
+            Assert.IsNull(shown.ActiveDays);
+            Assert.AreEqual(0, shown.Trend.Count);
+            Assert.AreEqual(0, shown.Departments.Count);
+
+            var withSeePii = AgentProfileFloor.ForReader(built, null);
+            Assert.IsFalse(withSeePii.Withheld);
+            Assert.AreEqual("0|7", $"{withSeePii.Users}|{withSeePii.Turns}", "A reader with See PII is given the agent as built.");
+        }
+
+        [TestMethod]
+        public void TurnsNoPersonWasFoundFor_OnADateOfFiveOrMorePeople_AreShownInThatDatesTurns()
+        {
+            var built = WithUnattributedTurns(Summary(users: 8, days: new[] { 8, 6 }, departments: new[] { 8 }), day: 0, turns: 5);
+
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            Assert.IsFalse(shown.Trend[0].Withheld, "8 people are behind the date, so its turns are not any one person's.");
+            Assert.AreEqual("8|29", $"{shown.Trend[0].Users}|{shown.Trend[0].Turns}", "The 8 people's 24 turns and the 5 no person was found for.");
+            Assert.IsFalse(shown.Trend[1].Withheld);
+            Assert.AreEqual(47L, shown.Turns);
+        }
+
+        [TestMethod]
+        public void WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsLeftOut_SoTheTurnsLessTheDepartmentsShownAreNeverThoseTurnsAlone()
+        {
+            var built = Summary(users: 25, days: new[] { 25 }, departments: new[] { 12, 8, 5 });
+            built.Trend[0].Turns = built.Turns = built.Departments.Sum(d => d.Turns);
+
+            var withoutThem = AgentProfileFloor.ForReader(built, Min);
+            Assert.AreEqual(3, withoutThem.Departments.Count, "Every department is of five or more, and they add up to the period's turns.");
+            Assert.IsFalse(withoutThem.MoreDepartments);
+
+            WithUnattributedTurns(built, day: 0, turns: 3);
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            CollectionAssert.AreEqual(new[] { "Department 1", "Department 2" }, shown.Departments.Select(d => d.Name).ToArray());
+            Assert.IsTrue(shown.MoreDepartments);
+            var notShown = shown.Turns - shown.Departments.Sum(d => d.Turns);
+            Assert.AreNotEqual(built.UnattributedTurns, notShown);
+            Assert.AreEqual(built.UnattributedTurns + built.Departments[2].Turns, notShown,
+                "The 3 turns no person was found for together with the 5-person department.");
+
+            var withSeePii = AgentProfileFloor.ForReader(built, null);
+            Assert.AreEqual(3, withSeePii.Departments.Count, "A reader with See PII is given every department.");
+            Assert.IsFalse(withSeePii.MoreDepartments);
+        }
+
+        [TestMethod]
         public void BilledCredits_AddUpOnlyTheLinesTheLedgerFloorShows_AndSaySomeWereLeftOut()
         {
             var lines = new List<AgentProfileCreditLine>
@@ -332,6 +407,31 @@ namespace Tests.UnitTests
                     .Select((people, i) => new AgentProfileDepartment { Name = "Department " + (i + 1), Users = people, Turns = people * 2L })
                     .ToList(),
             };
+        }
+
+        /// <summary>
+        /// Adds <paramref name="turns"/> turns no person was found for on the date <paramref name="day"/> days from
+        /// <see cref="Day0"/>, as the build counts them: in the period's turns and the date's, in no department, and adding
+        /// no one to the people.
+        /// </summary>
+        private static AgentProfileSummary WithUnattributedTurns(AgentProfileSummary built, int day, long turns)
+        {
+            var date = Day0.AddDays(day);
+            var row = built.Trend.FirstOrDefault(d => d.Date == date);
+            if (row == null)
+            {
+                row = new AgentProfileDay { Date = date, Users = 0, Turns = 0 };
+                built.Trend.Add(row);
+                built.Trend.Sort((a, b) => a.Date.CompareTo(b.Date));
+            }
+
+            row.Turns += turns;
+            built.Turns += turns;
+            built.UnattributedTurns += turns;
+            built.ActiveDays = built.Trend.Count;
+            built.FirstActiveDate = built.Trend[0].Date;
+            built.LastActiveDate = built.Trend[built.Trend.Count - 1].Date;
+            return built;
         }
 
         private static AgentProfileCreditLine Line(int day, string environmentId, string environmentName, decimal credits, bool shown) =>

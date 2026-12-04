@@ -53,6 +53,12 @@ namespace Web.AnalyticsWeb.Controllers
         /// <summary>The longest agent key accepted. Real keys are far shorter; this only stops a hand-made URL.</summary>
         internal const int MaxAgentKeyLength = 1024;
 
+        /// <summary>
+        /// The width of <c>copilot_studio_credit_daily.agent_id</c>, which the importer cuts a billing resource id to. A key
+        /// this long or longer is never matched against the ledger (<see cref="BuildCostsAsync"/>).
+        /// </summary>
+        internal const int LedgerAgentIdLength = 200;
+
         /// <summary>SQL timeout for each statement: the default context has none, sized as it is for importer work.</summary>
         internal const int CommandTimeoutSeconds = 90;
 
@@ -218,6 +224,7 @@ namespace Web.AnalyticsWeb.Controllers
                     Scoped = restricted,
                     Turns = totals.Turns,
                     Users = totals.Users,
+                    UnattributedTurns = totals.UnattributedTurns,
                     ActiveDays = trend.Count,
                     FirstActiveDate = trend.Count > 0 ? trend.First().Date : (DateTime?)null,
                     LastActiveDate = trend.Count > 0 ? trend.Last().Date : (DateTime?)null,
@@ -271,12 +278,17 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 db.Database.CommandTimeout = CommandTimeoutSeconds;
 
-                var lines = await db.Database.SqlQuery<AgentProfileCreditLine>(
-                    AgentProfileSql.CreditLinesSql,
-                    new SqlParameter("@ledgerFrom", window.From),
-                    new SqlParameter("@toExclusive", window.ToExclusive),
-                    new SqlParameter("@minPeople", ReportScopeResolver.MinimumPeopleWithoutSeePii),
-                    new SqlParameter("@agentKey", agentKey)).ToListAsync(cancellationToken);
+                // The importer stores a ledger line's agent id cut to the column's width (Fit(ResourceId, 200)), so a stored id
+                // of the full width may be the start of a longer one. A key that long can't be told from another key with the
+                // same start, so it matches no line rather than another agent's.
+                var lines = agentKey.Length >= LedgerAgentIdLength
+                    ? new List<AgentProfileCreditLine>()
+                    : await db.Database.SqlQuery<AgentProfileCreditLine>(
+                        AgentProfileSql.CreditLinesSql,
+                        new SqlParameter("@ledgerFrom", window.From),
+                        new SqlParameter("@toExclusive", window.ToExclusive),
+                        new SqlParameter("@minPeople", ReportScopeResolver.MinimumPeopleWithoutSeePii),
+                        new SqlParameter("@agentKey", agentKey)).ToListAsync(cancellationToken);
 
                 var anyLedgerLines = lines.Count > 0 || (await db.Database.SqlQuery<int>(
                     AgentProfileSql.AnyLedgerLinesSql,
@@ -494,6 +506,7 @@ namespace Web.AnalyticsWeb.Controllers
         {
             public long Turns { get; set; }
             public int Users { get; set; }
+            public long UnattributedTurns { get; set; }
         }
     }
 

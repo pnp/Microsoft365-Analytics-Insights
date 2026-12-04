@@ -55,6 +55,9 @@ namespace Tests.UnitTests
         private const string IdleAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000a3";
         private const string UnknownAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000ff";
 
+        /// <summary>A billing id exactly as wide as <c>copilot_studio_credit_daily.agent_id</c>, as one cut to fit would be stored.</summary>
+        private static readonly string LedgerAgentIdWidth = ("CopilotStudio.Contoso." + new string('0', 200)).Substring(0, 200);
+
         /// <summary>The clock every test runs at. The default period is the 28 dates ending on its date.</summary>
         private static readonly DateTime Now = new DateTime(2026, 9, 30, 12, 0, 0, DateTimeKind.Utc);
         private static readonly DateTime Today = Now.Date;
@@ -105,7 +108,8 @@ namespace Tests.UnitTests
 
             Assert.AreEqual(10L, summary.Turns,
                 "Ada 3 (a turn's extra record and maker testing left out), Eve 2, Ben, Cy, Dee and Fay 1 each, and 1 turn no person was found for.");
-            Assert.AreEqual(6, summary.Users, "The turn no person was found for is nobody.");
+            Assert.AreEqual(6, summary.Users, "The turn no person was found for adds no one to the people.");
+            Assert.AreEqual(1L, summary.UnattributedTurns, "The floor is told about the turn no person was found for.");
             Assert.AreEqual(3, summary.ActiveDays);
             Assert.AreEqual(Today.AddDays(-5), summary.FirstActiveDate);
             Assert.AreEqual(Today.AddDays(-1), summary.LastActiveDate);
@@ -235,6 +239,24 @@ namespace Tests.UnitTests
 
             var beforeTheLedger = await controller.BuildCostsAsync(AgentKey, new AgentProfileWindow(new DateTime(2026, 1, 1), new DateTime(2026, 1, 28)), seePii: true, CancellationToken.None);
             Assert.AreEqual(AgentProfileCreditStates.NotImported, beforeTheLedger.StudioCredits.State);
+        }
+
+        [TestMethod]
+        public async Task AKeyAsLongAsTheLedgersAgentIdColumn_MatchesNoLine_BecauseAStoredIdOfThatWidthMayHaveBeenCut()
+        {
+            using (var connection = new SqlConnection(_connectionString))
+            using (var command = new SqlCommand("SELECT COL_LENGTH(N'dbo.copilot_studio_credit_daily', N'agent_id') / 2;", connection))
+            {
+                connection.Open();
+                Assert.AreEqual(AgentProfileController.LedgerAgentIdLength, Convert.ToInt32(command.ExecuteScalar()),
+                    "The guard is the migrated ledger column's width, in characters.");
+            }
+
+            var costs = await NewController().BuildCostsAsync(LedgerAgentIdWidth, DefaultWindow(), seePii: true, CancellationToken.None);
+
+            Assert.AreEqual(AgentProfileCreditStates.NoMatchingLines, costs.StudioCredits.State,
+                "The seeded line carries exactly this key, but the importer cuts a longer billing id to the same 200 characters.");
+            Assert.IsNull(costs.StudioCredits.BilledCredits);
         }
 
         #endregion
@@ -371,6 +393,7 @@ namespace Tests.UnitTests
                 db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-2), "env-a", "Contoso Production", OtherAgentKey, 7m, 9));
                 db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-2), "env-a", "Contoso Production", "00000000-0000-0000-0000-0000000000c1", 99m, 9,
                     agentName: "Contoso Travel Assistant"));
+                db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-2), "env-c", "Contoso Sandbox", LedgerAgentIdWidth, 3m, 9));
                 db.SaveChanges();
 
                 // A turn's extra record (#699), and a turn whose person the importer could not find.

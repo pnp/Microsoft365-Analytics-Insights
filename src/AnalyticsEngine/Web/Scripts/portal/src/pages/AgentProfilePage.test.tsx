@@ -121,6 +121,7 @@ describe('AgentProfilePage', () => {
     const trend = screen.getByRole('list', { name: 'Counted turns per day' });
     expect(within(trend).getAllByRole('listitem')).toHaveLength(28);
     expect(within(trend).getByRole('listitem', { name: /counted turns: 2,000; people: 9$/ })).toBeInTheDocument();
+    expect(screen.getByText(/The busiest day had 2,000 counted turns\.$/)).toBeInTheDocument();
 
     // The departments card comes before the people card.
     const departmentsTable = screen.getAllByText('Contoso Finance', { selector: 'td' })[0].closest('table') as HTMLTableElement;
@@ -168,6 +169,22 @@ describe('AgentProfilePage', () => {
     expect(screen.getByText('Only the 1 departments with the most people are listed.')).toBeInTheDocument();
   });
 
+  it('calls the busiest day the busiest day shown when a date is withheld, since a withheld date can be busier', async () => {
+    vi.mocked(fetchAgentProfileSummary).mockResolvedValue(
+      summary({
+        minPeople: 5,
+        trend: [
+          { date: '2026-11-20T00:00:00', turns: 2000, users: 9, withheld: false },
+          { date: '2026-11-27T00:00:00', turns: null, users: null, withheld: true },
+        ],
+      }),
+    );
+    renderWithProvider(<AgentProfileView agentKey={AGENT_KEY} />, { access: { administration: false, seePii: false } });
+
+    expect(await screen.findByText(/The busiest day shown had 2,000 counted turns\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/The busiest day had/)).not.toBeInTheDocument();
+  });
+
   it('withholds the usage of an agent too few people used, and still shows what it was billed', async () => {
     vi.mocked(fetchAgentProfileSummary).mockResolvedValue(
       summary({
@@ -184,7 +201,7 @@ describe('AgentProfilePage', () => {
     );
     renderWithProvider(<AgentProfileView agentKey={AGENT_KEY} />, { access: { administration: false, seePii: false } });
 
-    expect(await screen.findByText(/Fewer than 5 people used this agent in this period, so its usage is withheld/)).toBeInTheDocument();
+    expect(await screen.findByText(/Fewer than 5 people used this agent in this period, or none could be matched to its turns, so its usage is withheld/)).toBeInTheDocument();
     expect(screen.queryByText('Top departments')).not.toBeInTheDocument();
     expect(screen.queryByText('Counted turns per day')).not.toBeInTheDocument();
     expect(await screen.findByText('Contoso (default)')).toBeInTheDocument();
@@ -197,7 +214,8 @@ describe('AgentProfilePage', () => {
     vi.mocked(fetchAgentProfilePeople).mockResolvedValue({ ...people, people: [], morePeople: false });
     renderWithProvider(<AgentProfileView agentKey={AGENT_KEY} />);
 
-    expect(await screen.findByText('Nobody used this agent in this period.')).toBeInTheDocument();
+    // The page cannot tell that the audit import covered the period, so it says what was imported, not what happened.
+    expect(await screen.findByText('No counted turns were imported for this period.')).toBeInTheDocument();
     expect(await screen.findByText(/^Nobody to list: no counted turn/)).toBeInTheDocument();
     expect(screen.queryByText('Top departments')).not.toBeInTheDocument();
   });
@@ -243,6 +261,36 @@ describe('AgentProfilePage', () => {
 
     expect(await screen.findByText(/these figures leave out this agent’s billing lines that Microsoft reported fewer than 5 people on/)).toBeInTheDocument();
     expect(screen.getByText('Copilot Credits billed')).toBeInTheDocument();
+  });
+
+  it('counts only the dates that billed credits as days billed, and tells a reader without See PII the figures are the lines shown', async () => {
+    vi.mocked(fetchAgentProfileCosts).mockResolvedValue(
+      costs(
+        {
+          someLinesWithheld: true,
+          days: [
+            { date: '2026-11-20T00:00:00', billedCredits: 1000 },
+            { date: '2026-11-24T00:00:00', billedCredits: 0 },
+            { date: '2026-11-27T00:00:00', billedCredits: 500.25 },
+          ],
+        },
+        5,
+      ),
+    );
+    renderWithProvider(<AgentProfileView agentKey={AGENT_KEY} />, { access: { administration: false, seePii: false } });
+
+    const tile = (await screen.findByText('Days billed')).closest('.fui-Card') as HTMLElement;
+    expect(within(tile).getByText('2')).toBeInTheDocument();
+
+    fireEvent.click(within(tile).getByRole('button', { name: 'How "Days billed" is calculated' }));
+    expect(
+      await screen.findByText('The dates in the period on which the billing lines shown to you billed this agent more than 0 Copilot Credits.'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'How "Copilot Credits billed" is calculated' }));
+    expect(
+      await screen.findByText(/^The sum of the billed credits on the billing lines shown to you:.*could single out fewer than 5 people\.$/),
+    ).toBeInTheDocument();
   });
 
   it('asks for nothing and points to the agent lists when no agent is named', () => {

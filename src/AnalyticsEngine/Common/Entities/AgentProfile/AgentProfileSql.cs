@@ -63,11 +63,12 @@ namespace Common.Entities.AgentProfile
         /// <c>@toExclusive</c> and <c>@agent0</c> to <c>@agent{n-1}</c>.
         /// </summary>
         /// <remarks>
-        /// The agent and the window are the only selective predicates. <c>copilot_chats</c> has <c>IX_agent_id</c> (agent
-        /// only, no INCLUDEs) and <c>IX_copilot_chats_time_stamp_user_id</c> (time_stamp, user_id INCLUDE app_host,
-        /// agent_id); <c>OPTION (RECOMPILE)</c> lets the optimiser pick between them for the agent and window it is given -
-        /// a seek on the agent's rows with lookups for a little-used agent, a range of the window for a busy one. The
-        /// measured plans are in the pull request for milestone 28.
+        /// The agent and the window are the only selective predicates, and <c>IX_agent_id</c> fits both: since migration
+        /// <c>202612041400001_IndexAgentProfileLookups</c> it is (agent_id, time_stamp) INCLUDE (user_id, app_host), so the
+        /// fill is one range seek per row of the agent over exactly its interactions in the window, with no key lookups.
+        /// It carries every column the statement reads; <c>event_id</c>, which the counted-turn check matches on, is the
+        /// clustered key, which every non-clustered index carries. <c>OPTION (RECOMPILE)</c> lets the plan follow the
+        /// number of rows the agent really has. The measured plans and reads are in the pull request for milestone 28.
         /// </remarks>
         public static string GrainFillSql(int agentRows)
         {
@@ -85,11 +86,13 @@ namespace Common.Entities.AgentProfile
         }
 
         /// <summary>
-        /// The period's totals from <see cref="GrainTable"/>: counted turns, including those no person can be found for, and
-        /// the different people behind them. The grain was narrowed when it was filled.
+        /// The period's totals from <see cref="GrainTable"/>: counted turns, including those no person can be found for, the
+        /// different people behind them, and the turns no person can be found for on their own, which the privacy floor needs
+        /// (<see cref="AgentProfileSummary.UnattributedTurns"/>). The grain was narrowed when it was filled.
         /// </summary>
         public const string TotalsSql =
-            "SELECT ISNULL(SUM(g.turns), 0) AS Turns, COUNT(DISTINCT g.user_id) AS Users\r\n" +
+            "SELECT ISNULL(SUM(g.turns), 0) AS Turns, COUNT(DISTINCT g.user_id) AS Users,\r\n" +
+            "       ISNULL(SUM(CASE WHEN g.user_id IS NULL THEN g.turns ELSE 0 END), 0) AS UnattributedTurns\r\n" +
             "FROM " + GrainTable + " AS g;";
 
         /// <summary>

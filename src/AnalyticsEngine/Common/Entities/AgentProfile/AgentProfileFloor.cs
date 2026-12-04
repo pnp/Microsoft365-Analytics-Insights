@@ -30,19 +30,23 @@ namespace Common.Entities.AgentProfile
         }
 
         /// <summary>
-        /// The summary for a reader without See PII (#844). When one to <paramref name="minimumPeople"/> - 1 people used the
-        /// agent in the period, every figure is theirs, so all are withheld - never shown as zero. Otherwise:
+        /// The summary for a reader without See PII (#844). When fewer than <paramref name="minimumPeople"/> people are behind
+        /// the agent's turns in the period, every figure is theirs, so all are withheld - never shown as zero. Otherwise:
         /// <list type="bullet">
-        /// <item>A date one to <paramref name="minimumPeople"/> - 1 people used the agent on is withheld. The period's turns
-        /// less the dates shown would then be those dates' turns, so the shown date with the fewest people of at least the
-        /// minimum is withheld with them (<see cref="SmallPopulations.WithholdOverlappingComplement"/>: one person can be
+        /// <item>A date with fewer than <paramref name="minimumPeople"/> people behind its turns is withheld. The period's
+        /// turns less the dates shown would then be those dates' turns, so the shown date with the fewest people of at least
+        /// the minimum is withheld with them (<see cref="SmallPopulations.WithholdOverlappingComplement"/>: one person can be
         /// behind several dates, so the dates' people are never added up).</item>
         /// <item>Departments split the people between them, and add up to the period's people and turns. A department of
         /// fewer than the minimum is left out, and with it the smallest department still listed, as is the smallest when the
         /// list goes on past <see cref="AgentProfileSql.TopDepartments"/> rows: what the totals less the rows listed give back
         /// then always includes a department of at least the minimum (<see cref="WebActivitySmallGroups.WithoutSmallRows{T}"/>).</item>
         /// </list>
-        /// A turn no person can be found for describes nobody: it counts in the turns and its date, never in a department.
+        /// A turn no person can be found for counts in the turns and its date, never in a department, and it was made by an
+        /// unknown number of people that could be one. So turns count as at least one person (<see cref="PeopleBehind"/>): an
+        /// agent or a date whose only turns are such turns is withheld, and when the period has any, the smallest department
+        /// listed is left out even when none is small, so the period's turns less the departments shown are never those
+        /// turns alone.
         /// </summary>
         public static AgentProfileSummary WithoutSmallGroups(AgentProfileSummary built, int minimumPeople)
         {
@@ -52,7 +56,7 @@ namespace Common.Entities.AgentProfile
             var copy = built.Copy();
             copy.MinPeople = minimumPeople;
 
-            if (SmallPopulations.IsSmall(built.Users ?? 0, minimumPeople))
+            if (SmallPopulations.IsSmall(PeopleBehind(built.Users ?? 0, built.Turns ?? 0), minimumPeople))
             {
                 copy.Withheld = true;
                 copy.Turns = null;
@@ -67,10 +71,17 @@ namespace Common.Entities.AgentProfile
             }
 
             copy.Trend = WithoutSmallDays(built.Trend, minimumPeople);
-            copy.Departments = WithoutSmallDepartments(built.Departments, minimumPeople, out var leftOut);
+            copy.Departments = WithoutSmallDepartments(built.Departments, minimumPeople, built.UnattributedTurns, out var leftOut);
             copy.MoreDepartments = leftOut > 0 || built.Departments.Count > AgentProfileSql.TopDepartments;
             return copy;
         }
+
+        /// <summary>
+        /// The people a floor counts behind <paramref name="turns"/> that <paramref name="people"/> people were found for.
+        /// Turns no person was found for were still made by someone, perhaps by one person alone, so turns with nobody found
+        /// behind them count as one person - a small group - never as nobody.
+        /// </summary>
+        internal static int PeopleBehind(int people, long turns) => people == 0 && turns > 0 ? 1 : people;
 
         /// <summary>
         /// The trend with each date of too few people withheld, and the date that protects them (see
@@ -80,7 +91,9 @@ namespace Common.Entities.AgentProfile
         internal static List<AgentProfileDay> WithoutSmallDays(IReadOnlyList<AgentProfileDay> days, int minimumPeople)
         {
             var all = days ?? new List<AgentProfileDay>();
-            var people = all.Select(d => d.Users ?? 0).ToList();
+            // A date whose only turns no person was found for counts as one person, so it is withheld and protected like any
+            // other small date: the complement skips a withheld row with nobody behind it.
+            var people = all.Select(d => PeopleBehind(d.Users ?? 0, d.Turns ?? 0)).ToList();
             var withheld = people.Select(p => SmallPopulations.IsSmall(p, minimumPeople)).ToArray();
             SmallPopulations.WithholdOverlappingComplement(people, withheld, minimumPeople);
             return all
@@ -92,14 +105,19 @@ namespace Common.Entities.AgentProfile
         /// The departments a reader without See PII is shown, from a list ranked by people and read up to
         /// <see cref="AgentProfileSql.TopDepartments"/> + 1 rows long (see <see cref="WithoutSmallGroups"/>). A new list.
         /// </summary>
+        /// <param name="unattributedTurns">
+        /// The period's turns no person was found for. They count in the period's turns but in no department, so while any
+        /// exist and no department is left out, the period's turns less the departments shown would be exactly those turns:
+        /// the smallest department listed is left out too.
+        /// </param>
         /// <param name="leftOut">How many of the first <see cref="AgentProfileSql.TopDepartments"/> rows were left out.</param>
         internal static List<AgentProfileDepartment> WithoutSmallDepartments(
-            IReadOnlyList<AgentProfileDepartment> ranked, int minimumPeople, out int leftOut)
+            IReadOnlyList<AgentProfileDepartment> ranked, int minimumPeople, long unattributedTurns, out int leftOut)
         {
             var all = ranked ?? new List<AgentProfileDepartment>();
             var listed = all.Take(AgentProfileSql.TopDepartments).ToList();
             var shown = WebActivitySmallGroups.WithoutSmallRows(listed, d => d.Users, d => d.Name, minimumPeople, out leftOut);
-            if (leftOut == 0 && all.Count > AgentProfileSql.TopDepartments && shown.Count > 0)
+            if (leftOut == 0 && (all.Count > AgentProfileSql.TopDepartments || unattributedTurns > 0) && shown.Count > 0)
             {
                 shown.Remove(shown.OrderBy(d => d.Users).ThenBy(d => d.Name ?? string.Empty, StringComparer.Ordinal).First());
                 leftOut++;
