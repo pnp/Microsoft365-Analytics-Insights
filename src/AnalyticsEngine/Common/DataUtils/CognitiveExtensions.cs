@@ -338,6 +338,11 @@ namespace DataUtils
                 logger.LogError($"Couldn't detect languages: cognitive services error - {CognitiveFailure.Describe(ex)}");
                 return null;
             }
+            catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is CognitiveCallFailedException) && !cancellationToken.IsCancellationRequested)
+            {
+                // Still fails the caller, which logs the exception it catches: say what failed, not what its message says.
+                throw new CognitiveCallFailedException("language detection", ex);
+            }
             if (validInput.Count == 0) return null;
             if (success)
             {
@@ -414,6 +419,11 @@ namespace DataUtils
                     logger.LogError($"Cognitive services error {CognitiveFailure.Describe(ex)}");
                     return null;
                 }
+                catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is CognitiveCallFailedException) && !cancellationToken.IsCancellationRequested)
+                {
+                    // Still fails the caller, which logs the exception it catches: say what failed, not what its message says.
+                    throw new CognitiveCallFailedException("sentiment analysis", ex);
+                }
                 if (sentimentSuccess)
                 {
                     logger.LogInformation($"Sentiment results for chat messages: {allAnalyzeSentimentResults.Count} documents processed");
@@ -439,7 +449,16 @@ namespace DataUtils
                             {
                                 // Detection can name languages sentiment analysis does not support. Expected, so it is
                                 // counted rather than logged as an error per message, and never retried: a retry is billed.
+                                // The message keeps the language detection found; only its sentiment score is left empty.
                                 unsupportedLanguage++;
+                                if (langResult != null && !langResult.HasError)
+                                {
+                                    analysisResults.Add(new TextAnalysisResult<T>
+                                    {
+                                        Parent = originalInput.Parent,
+                                        CognitiveStat = new CognitiveStat { SentimentScore = null, LanguageName = langResult.PrimaryLanguage.Name }
+                                    });
+                                }
                             }
                             else
                             {
@@ -456,7 +475,7 @@ namespace DataUtils
 
                     if (unsupportedLanguage > 0)
                     {
-                        logger.LogInformation($"Sentiment analysis: {unsupportedLanguage} message(s) left unscored because their detected language is not supported for sentiment analysis.");
+                        logger.LogInformation($"Sentiment analysis: {unsupportedLanguage} message(s) keep their detected language but have no sentiment score, because sentiment analysis does not support that language.");
                     }
                 }
             }

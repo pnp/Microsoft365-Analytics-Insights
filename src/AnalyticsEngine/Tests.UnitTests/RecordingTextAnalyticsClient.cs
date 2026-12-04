@@ -40,6 +40,9 @@ namespace Tests.UnitTests
         /// <summary>What every key phrase call throws, when set. A failing call's documents are recorded first.</summary>
         public Func<Exception> KeyPhraseFailure { get; set; }
 
+        /// <summary>What every sentiment call throws, when set. A failing call's documents are recorded first.</summary>
+        public Func<Exception> SentimentFailure { get; set; }
+
         public IReadOnlyList<SentDocument> Sent(string operation)
         {
             lock (_gate) return _sent.Where(d => d.Operation == operation).ToList();
@@ -113,6 +116,9 @@ namespace Tests.UnitTests
         {
             var inputs = documents.ToList();
             Record(Sentiment, inputs.Select(d => new SentDocument(Sentiment, d.Id, d.Language, d.Text, disableServiceLogs)));
+            var failure = SentimentFailure?.Invoke();
+            if (failure != null)
+                return Task.FromException<Response<AnalyzeSentimentResultCollection>>(failure);
 
             var results = inputs.Select(d => IsUnsupported(d)
                 ? TextAnalyticsModelFactory.AnalyzeSentimentResult(d.Id, Error("UnsupportedLanguageCode"))
