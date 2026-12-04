@@ -272,17 +272,23 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                     s => s.CopilotInteractionHistory,
                     async () =>
                     {
+                        var historyGroupsFilter = new UserGroupsFilterModel(_settings.CopilotInteractionHistoryGroupsFilter);
                         var interactionImporter = new CopilotInteractionHistoryImporter(
                             _logger,
                             _settings,
                             new GraphAiInteractionSourceLoader(httpClient, _graphAppIndentityOAuthContext, _logger),
-                            InteractionCognitiveEnricherFactory.Create(_settings, _logger),
+                            InteractionCognitiveEnricherFactory.Create(_settings, _logger, _clock),
                             // The shared scope, read FAIL-CLOSED: this import never widens when the groups cannot
                             // be resolved, unlike every other import (see UserImportScopePilotGroupMemberResolver).
                             new UserImportScopePilotGroupMemberResolver(_userScopeProvider),
                             _userScopeProvider.Filter,
                             dbContextFactory: _dbContextFactory,
-                            clock: _clock);
+                            clock: _clock,
+                            // This import's own narrowing, intersected with the shared scope (issue #952).
+                            historyGroupResolver: historyGroupsFilter.IsNarrowing
+                                ? new CopilotInteractionHistoryGroupResolver(UserImportScopeProvider.CreateGroupResolverForGraph(_settings, _logger))
+                                : null,
+                            historyGroupsFilter: historyGroupsFilter);
 
                         var interactionLog = await interactionImporter.ImportAsync();
                         return interactionLog != null && string.IsNullOrEmpty(interactionLog.Error);
