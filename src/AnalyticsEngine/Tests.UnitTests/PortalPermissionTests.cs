@@ -165,7 +165,7 @@ namespace Tests.UnitTests
             ["ProfilingStatusAPIController.TraceLogs"] = Admin,
 
             ["ReportsAPIController.Areas"] = Any,
-            ["ReportsAPIController.Copilot"] = Any,                    // drops prompt phrases and languages of fewer than 5 people without See PII
+            ["ReportsAPIController.Copilot"] = Any,                    // drops prompt phrases and languages of fewer than 5 people without See PII; sentiment coverage is a prompt count
             ["ReportsAPIController.CopilotAgents"] = Any,
             ["ReportsAPIController.Usage"] = Any,
             ["ReportsAPIController.SpoAudit"] = Any,
@@ -176,7 +176,7 @@ namespace Tests.UnitTests
 
             ["SiteTokenAPIController.Post"] = Admin,
 
-            ["SystemStatusAPIController.Get"] = Any,                   // trims the admin-only fields
+            ["SystemStatusAPIController.Get"] = Any,                   // trims the admin-only fields; figure kinds and dates are dataset facts
 
             ["TeamsAuthAPIController.Post"] = Admin,
             ["TeamsAuthAPIController.Put"] = Admin,

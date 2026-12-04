@@ -45,6 +45,25 @@ export const overview = {
   'overview.dataCount.copilotStudioCreditDays.hint': 'Billed agent credits, per agent per day',
   'overview.dataCount.azureCostDays.name': 'Azure cost days',
   'overview.dataCount.azureCostDays.hint': 'Daily Azure spend from Cost Management',
+
+  // What each figure counts, and how old the data behind it is. api/SystemStatus sends facts only - a
+  // stable 'kind' (DataFigureKinds in SystemStatusApiModel.cs), a window length and UTC dates - and
+  // these entries write the sentences (DataKpiTiles.figureKindText). serverAuthoredText.test.ts reads
+  // the C# kinds, so a kind added there without a sentence here fails the build.
+  'overview.figureKind.inventory': 'Current inventory',
+  'overview.figureKind.retainedActivity': 'All retained activity',
+  'overview.figureKind.window.one': 'Last day only',
+  'overview.figureKind.window.other': 'Last {count} days only',
+  'overview.figureDates.earliest': 'Earliest retained: {date}',
+  'overview.figureDates.newest': 'Newest record: {date}',
+  'overview.figureDates.lastRefresh': 'Last refreshed {ago}',
+  'overview.figureHelp.summary': 'Each figure says what it counts - the records the database holds now, or all the activity it still holds - and, where it is known, how far back the data goes and when it was last refreshed.',
+  'overview.figureHelp.toggle': 'How to read these figures',
+  'overview.figureHelp.inventory': 'Current inventory: the people, sites, teams or apps the database holds records of now. It is a register, not a measure of activity: it is not limited to a period, an entry stays in it after its last activity, and it can include accounts that have since been deleted or disabled.',
+  'overview.figureHelp.retainedActivity': "All retained activity: every record still held, from the earliest retained one to the newest. It is not a guarantee of complete history. Activity from before an import was switched on is held only where a backfill fetched it: either the import's own first run (Copilot interaction history, for example, reaches back 30 days by default the first time it reads each person's history) or a backfill an administrator started later, such as the Copilot audit backfill. A data clean-up may also have deleted older records.",
+  'overview.figureHelp.window': 'Last N days only: activity in that many days up to today. Older records may still be held, but they are not counted.',
+  'overview.figureHelp.dates': 'Earliest retained and Newest record are dates in the data itself. The newest record is when the latest activity happened, not when an import last ran - a quiet week can leave it days old while the imports run normally.',
+  'overview.figureHelp.refresh': 'Last refreshed is when the import that keeps a figure up to date last finished successfully. It is shown only for the imports that record it.',
   // Overview page
   'overview.page.loadError': 'Failed to load the data overview.',
   'overview.page.unknownError': 'unknown error',

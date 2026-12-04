@@ -11,6 +11,7 @@ using Common.Entities.State;
 using ReportAreaData = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportAreaData;
 using ReportCategory = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportCategory;
 using ReportChart = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportChart;
+using ReportChartCoverage = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportChartCoverage;
 using ReportMatrix = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportMatrix;
 using ReportMatrixCell = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportMatrixCell;
 using ReportSeriesWarning = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportSeriesWarning;
@@ -558,16 +559,60 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void SentimentQuery_ExcludesUnscoredPrompts()
+        public void SentimentQuery_AveragesScoredPrompts_AndCountsThePeriodsPromptsInTheSamePass()
         {
-            // An unscored prompt is not a neutral prompt. Counting NULL as 0 would drag the average
-            // towards neutral in proportion to how much of the data was never scored.
+            // An unscored prompt is not an unhappy one. The score is the confidence that the wording is positive, so counting
+            // NULL as 0 would drag the mean down in proportion to how much of the data was never scored.
             var sql = ReportsAPIController.BuildCopilotSentimentQuery();
 
             StringAssert.Contains(sql, "AVG(i.sentiment_score)");
-            StringAssert.Contains(sql, "i.sentiment_score IS NOT NULL");
+            Assert.IsFalse(sql.Contains("ISNULL") || sql.Contains("COALESCE"), "AVG leaves NULLs out; nothing may turn them into a score.");
+
+            // The coverage beside the line, from the same read of the window rather than a second query.
+            StringAssert.Contains(sql, "COUNT_BIG(i.sentiment_score) AS Scored");
+            StringAssert.Contains(sql, "COUNT_BIG(*) AS Prompts");
+
+            // Only user prompts are ever scored, so only they are counted: Copilot's responses would halve the coverage. The
+            // prompt type's id is resolved once, before the scan, rather than joined to every row of the window.
+            StringAssert.Contains(sql,
+                "DECLARE @promptType int = (SELECT t.id FROM dbo.copilot_interaction_types AS t WHERE t.[name] = N'userPrompt');");
+            StringAssert.Contains(sql, "i.interaction_type_id = @promptType");
+            Assert.IsFalse(sql.Contains("JOIN"), "The type table is read once for its id, not joined to the interactions.");
+
             StringAssert.Contains(sql, "i.created_utc >= @from");
             StringAssert.Contains(sql, "OPTION (RECOMPILE)");
+        }
+
+        [TestMethod]
+        public void SentimentCoverage_IsThePeriodsScoredPromptsOutOfAllOfThem()
+        {
+            var coverage = ReportsAPIController.SentimentCoverage(new[]
+            {
+                new ReportsAPIController.SentimentWeekRow { WeekStart = new DateTime(2026, 6, 1), Value = 0.5, Scored = 2, Prompts = 4 },
+                new ReportsAPIController.SentimentWeekRow { WeekStart = new DateTime(2026, 6, 8), Value = null, Scored = 0, Prompts = 3_000_000_000 },
+            });
+
+            Assert.AreEqual(2L, coverage.Scored);
+            Assert.AreEqual(3_000_000_004L, coverage.Total, "A large tenant's prompts outgrow an int.");
+
+            var none = ReportsAPIController.SentimentCoverage(new ReportsAPIController.SentimentWeekRow[0]);
+            Assert.AreEqual(0L, none.Scored);
+            Assert.AreEqual(0L, none.Total, "A period without prompts is a coverage of none, which the page says, not a missing one.");
+        }
+
+        [TestMethod]
+        public void Coverage_IsSentOnlyWithTheChartThatHasIt()
+        {
+            var languages = JsonConvert.SerializeObject(new ReportChart { Key = "copilot-languages", Type = "category" });
+            Assert.IsFalse(languages.Contains("coverage"));
+
+            var sentiment = JsonConvert.SerializeObject(new ReportChart
+            {
+                Key = "copilot-sentiment",
+                Type = "timeseries",
+                Coverage = new ReportChartCoverage { Scored = 250, Total = 1000 },
+            });
+            StringAssert.Contains(sentiment, "\"coverage\":{\"scored\":250,\"total\":1000}");
         }
 
         [TestMethod]

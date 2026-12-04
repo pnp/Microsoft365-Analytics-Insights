@@ -16,6 +16,7 @@ import { fetchHealthData, fetchHealthSummary } from '../api/healthApi';
 import type { SystemStatusInsights } from '../types/systemStatus';
 import type { DataOverviewSection, HealthSummary } from '../types/health';
 import DataKpiTiles from '../components/overview/DataKpiTiles';
+import OverviewFigureHelp from '../components/overview/OverviewFigureHelp';
 import HealthSnapshot from '../components/overview/HealthSnapshot';
 import WhereToNext from '../components/overview/WhereToNext';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
@@ -248,6 +249,7 @@ export default function InsightsOverviewPage() {
           ) : (
             <>
               <DataKpiTiles counts={counts} />
+              <OverviewFigureHelp counts={counts} />
               {!hasAnyData && (
                 <div className={styles.banner}>
                   <MessageBar intent="warning">

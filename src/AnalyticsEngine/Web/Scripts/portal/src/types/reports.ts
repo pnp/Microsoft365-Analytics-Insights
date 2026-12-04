@@ -125,6 +125,17 @@ export interface ReportChart {
   minimumGroupSize?: number | null;
   /** Bars or words (for a matrix, columns) left out for a reader without See PII. Absent when none were. */
   withheldItems?: number;
+  /**
+   * For a chart of a score not every record carries (Copilot prompt sentiment): how many of the period's records have
+   * one, out of all of them. Absent for every other chart, and from an API too old to send it.
+   */
+  coverage?: ReportChartCoverage | null;
+}
+
+/** How many of a period's records carry the score a chart averages. Counts of records, not of people. */
+export interface ReportChartCoverage {
+  scored: number;
+  total: number;
 }
 
 /** The set of charts for one report area over the requested window. */

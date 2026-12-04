@@ -42,6 +42,7 @@ import { ACCOUNTABILITY_DIMENSION_TEXT, ACCOUNTABILITY_EMPTY_SEGMENT_KEYS } from
 import { LEADERSHIP_REASON_KEYS, LEADERSHIP_STATUS_KEYS } from '../../components/copilotAdoption/LeadershipComparisonCard';
 import { LEADERSHIP_ERROR_KEYS, LEADERSHIP_FAILURE_KIND_KEYS, LEADERSHIP_REFRESH_STATUS_KEYS } from '../../pages/LeadershipCohortPage';
 import { ENABLED_IMPORT_LABELS_BY_SETTING_PROPERTY } from '../../pages/InsightsOverviewPage';
+import { FIGURE_KINDS, figureKindText } from '../../components/overview/DataKpiTiles';
 import { OFFICE_PLATFORM_LABEL_KEYS, USAGE_WARNING_KEYS } from '../../pages/ReportsPage';
 import { GUIDANCE_LINK_TITLE_KEYS } from '../../components/copilotAdoption/serverText';
 import { WORKLOADS } from '../../types/licenceActivity';
@@ -371,6 +372,27 @@ describe('Overview data-count tiles', () => {
       'These have catalog entries but are not defined in SystemStatusAPIController - either the\n' +
         'figure was removed, or its key was renamed and the tile is now falling back to English.',
     ).toEqual([]);
+  });
+
+  /**
+   * Each figure also says what it counts, as a stable `kind` (DataFigureKinds in SystemStatusApiModel.cs) that the
+   * SPA words. A kind added on the server and not here would leave its tiles with no kind line, every check green.
+   */
+  it('words every kind of figure the server can send, in every language', async () => {
+    await loadCatalog('es');
+    const en: TFunction = (key, values) => translateStatic('en', key, values);
+    const es: TFunction = (key, values) => translateStatic('es', key, values);
+    const model = readFileSync(join(process.cwd(), '..', '..', 'Models', 'SystemStatusApiModel.cs'), 'utf8');
+    const block = model.match(/static\s+class\s+DataFigureKinds\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '';
+    const serverKinds = sortedUnique([...block.matchAll(/const\s+string\s+\w+\s*=\s*"([^"]+)"/g)].map((m) => m[1]));
+
+    expect(serverKinds.length, 'DataFigureKinds was not found in SystemStatusApiModel.cs').toBeGreaterThanOrEqual(3);
+    expect(sortedUnique([...FIGURE_KINDS])).toEqual(serverKinds);
+    for (const kind of serverKinds) {
+      const english = figureKindText(en, kind, 7);
+      expect(english, kind).not.toBeNull();
+      expect(figureKindText(es, kind, 7), kind).not.toBe(english);
+    }
   });
 });
 
