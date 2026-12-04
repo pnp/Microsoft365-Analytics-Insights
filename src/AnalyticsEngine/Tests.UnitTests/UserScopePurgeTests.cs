@@ -1428,6 +1428,11 @@ JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.p
             ["user_org_import_staging.upn"] = "a user-organisation file waiting to be applied",
             ["user_org_import_changes.upn"] = "what a user-organisation import changed, until it reaches the change log",
             ["user_org_import_changes.user_id"] = "what a user-organisation import changed, until it reaches the change log",
+            // The access audit of conversation content: who read whose prompts and responses, when and why. It is the
+            // administrators' accountability record and holds no message text, so it outlives both the reader and the person
+            // whose conversations were read (that person's content itself goes with their interactions, by cascade).
+            ["conversation_content.read_audit.scope_user_id"] = "an administrator's record of whose conversation content was read",
+            ["conversation_content.read_audit.portal_user_upn"] = "an administrator's record of who read conversation content in the portal",
         };
 
         /// <summary>
