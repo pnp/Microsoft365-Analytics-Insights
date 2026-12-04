@@ -435,6 +435,13 @@ namespace WebJob.Office365ActivityImporter
                 }
 
                 HostRuntime.ThrowIfShutdownRequested();
+                // Copilot conversation content (milestone 27): record the configured policy and delete content past its
+                // retention period, before the Graph import can capture more. Outside every import gate, so content still
+                // expires when the interaction import is off or failing. Never throws.
+                await stages.RunAsync(logger, "ConversationContent", () => Engine.Graph.Copilot.InteractionHistory
+                    .ConversationContentMaintenance.RunAsync(configuredSettings, logger, HostRuntime.ShutdownToken));
+
+                HostRuntime.ThrowIfShutdownRequested();
                 try
                 {
                     // Get Teams & user data: every Graph section except the deferred usage reports, which are

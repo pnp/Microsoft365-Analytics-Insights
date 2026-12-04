@@ -1,0 +1,642 @@
+using DataUtils.Sql;
+using Microsoft.Data.SqlClient;
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Common.Entities.ConversationContent
+{
+    /// <summary>The form a stored original is in: <c>conversation_content.interaction_bodies.content_format</c>.</summary>
+    public enum ConversationContentFormat : byte
+    {
+        /// <summary>Graph <c>itemBody</c> of contentType text.</summary>
+        Text = 1,
+
+        /// <summary>Graph <c>itemBody</c> of contentType html. Converted to text for display, never rendered.</summary>
+        Html = 2,
+
+        /// <summary>A versioned JSON envelope of the body and every attachment with inline content: see
+        /// <see cref="ConversationContentRendering"/>.</summary>
+        Envelope = 3
+    }
+
+    public enum ConversationInteractionKind : byte
+    {
+        Prompt = 1,
+        Response = 2
+    }
+
+    public enum ResponseSummaryOutcome : byte
+    {
+        Summary = 1,
+
+        /// <summary>The model found nothing to summarise. Recorded so the response is not sent again.</summary>
+        NothingToSummarise = 2,
+
+        /// <summary>The model's content filter declined the response. Recorded so it is not sent again.</summary>
+        Refused = 3
+    }
+
+    /// <summary>What <c>read_conversations</c> returns, added up in its <c>@kinds</c> parameter.</summary>
+    [Flags]
+    public enum ConversationContentKinds : byte
+    {
+        Prompts = 1,
+        Responses = 2,
+        Summaries = 4,
+        All = 7
+    }
+
+    /// <summary>Why content is read: <c>read_audit.reason_code</c>. Required on every read.</summary>
+    public enum ConversationReadReason : byte
+    {
+        Investigation = 1,
+        LegalOrEDiscovery = 2,
+        ComplianceReview = 3,
+        UserRequest = 4,
+        Other = 5
+    }
+
+    public enum CaptureGapKind : byte
+    {
+        Bodies = 1,
+        Summaries = 2
+    }
+
+    public enum CaptureGapReason : byte
+    {
+        StorageFailed = 1,
+
+        /// <summary>The per-cycle cap or time budget was reached first.</summary>
+        NotAttempted = 2,
+        ModelFailed = 3
+    }
+
+    /// <summary>
+    /// gzip-compressed UTF-16LE: the bytes SQL Server's <c>COMPRESS()</c> writes for an <c>nvarchar</c> value, so
+    /// <c>CAST(DECOMPRESS(body) AS nvarchar(max))</c> reads a stored body back.
+    /// </summary>
+    /// <remarks>Compressed here, not in SQL: it cuts what crosses the network and what the transaction log holds, and
+    /// row or page compression would not compress a value stored off-row.</remarks>
+    public static class ConversationContentCodec
+    {
+        public static byte[] Compress(string text)
+        {
+            var bytes = Encoding.Unicode.GetBytes(text ?? string.Empty);
+            using (var output = new MemoryStream())
+            {
+                using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
+                {
+                    gzip.Write(bytes, 0, bytes.Length);
+                }
+                return output.ToArray();
+            }
+        }
+
+        public static string Decompress(byte[] compressed)
+        {
+            if (compressed == null) return null;
+            using (var input = new MemoryStream(compressed))
+            using (var gzip = new GZipStream(input, CompressionMode.Decompress))
+            using (var output = new MemoryStream())
+            {
+                gzip.CopyTo(output);
+                return Encoding.Unicode.GetString(output.ToArray());
+            }
+        }
+    }
+
+    public sealed class InteractionBodyRow
+    {
+        public int InteractionId { get; set; }
+        public ConversationContentFormat Format { get; set; }
+
+        /// <summary>Length of the stored original, in UTF-16 code units.</summary>
+        public int CharCount { get; set; }
+
+        /// <summary><see cref="ConversationContentCodec.Compress"/> of the original.</summary>
+        public byte[] Body { get; set; }
+
+        /// <summary>When the message was created. Not sent: used to record a capture gap if the batch fails.</summary>
+        public DateTime CreatedUtc { get; set; }
+    }
+
+    public sealed class ResponseSummaryRow
+    {
+        public int InteractionId { get; set; }
+        public ResponseSummaryOutcome Outcome { get; set; }
+        public string Summary { get; set; }
+        public string ModelDeployment { get; set; }
+
+        /// <summary>When the response was created. Not sent: used to record a capture gap if the batch fails.</summary>
+        public DateTime CreatedUtc { get; set; }
+    }
+
+    public sealed class ConversationContentExpiryBatch
+    {
+        public int BodiesDeleted { get; set; }
+        public int SummariesDeleted { get; set; }
+        public int GapsDeleted { get; set; }
+        public bool MoreRemaining { get; set; }
+    }
+
+    public sealed class ConversationAuditExpiryBatch
+    {
+        public int Deleted { get; set; }
+        public bool MoreRemaining { get; set; }
+    }
+
+    /// <summary>What <c>get_content_status</c> reports: policy, coverage and expiry. Never any content.</summary>
+    public sealed class ConversationContentStatus
+    {
+        /// <summary>False when the database has not been upgraded to a version with the governed store.</summary>
+        public bool Installed { get; set; }
+        public bool StateRecorded { get; set; }
+        public bool FullCaptureEnabled { get; set; }
+        public bool SummariesEnabled { get; set; }
+        public int? RetentionDays { get; set; }
+        public DateTime? FullCaptureSinceUtc { get; set; }
+        public DateTime? SummariesSinceUtc { get; set; }
+        public string SummaryModelDeployment { get; set; }
+        public int? AuditRetentionDays { get; set; }
+        public DateTime? LastCycleUtc { get; set; }
+        public DateTime? LastExpiryUtc { get; set; }
+        public DateTime? LastAuditExpiryUtc { get; set; }
+        public long FailedBodies { get; set; }
+        public long FailedSummaries { get; set; }
+        public DateTime? LastCaptureFailureUtc { get; set; }
+        public DateTime? RetainedFromUtc { get; set; }
+        public DateTime? OldestBodyUtc { get; set; }
+        public DateTime? NewestBodyUtc { get; set; }
+        public DateTime? OldestSummaryUtc { get; set; }
+        public DateTime? NewestSummaryUtc { get; set; }
+        public int ContentOverdueHours { get; set; }
+        public DateTime? OldestAuditUtc { get; set; }
+        public int AuditOverdueHours { get; set; }
+
+        /// <summary>Capture gaps overlapping the period asked about; null when no period was given.</summary>
+        public long? PeriodBodyGapItems { get; set; }
+        public long? PeriodSummaryGapItems { get; set; }
+        public bool CallerIsReader { get; set; }
+        public bool CallerIsAuditor { get; set; }
+        public bool CallerIsService { get; set; }
+    }
+
+    public sealed class ConversationReadRequest
+    {
+        public ConversationReadReason ReasonCode { get; set; }
+
+        /// <summary>Optional case or ticket number, at most 100 characters. Recorded in the access audit.</summary>
+        public string CaseReference { get; set; }
+        public DateTime FromUtc { get; set; }
+        public DateTime ToUtc { get; set; }
+        public int? UserId { get; set; }
+
+        /// <summary>Thread-level attribution through <c>copilot_chats</c>; not offered by the portal in this release.</summary>
+        public int? AgentId { get; set; }
+        public ConversationContentKinds Kinds { get; set; } = ConversationContentKinds.All;
+        public int MaxRows { get; set; } = 200;
+        public DateTime? AfterCreatedUtc { get; set; }
+        public int? AfterInteractionId { get; set; }
+
+        /// <summary>The signed-in portal user, for a read on their behalf. Both or neither.</summary>
+        public string PortalUserUpn { get; set; }
+        public Guid? PortalUserObjectId { get; set; }
+    }
+
+    public sealed class ConversationContentRow
+    {
+        public int InteractionId { get; set; }
+        public DateTime CreatedUtc { get; set; }
+        public int UserId { get; set; }
+        public int SessionId { get; set; }
+        public string SessionRef { get; set; }
+        public string RequestId { get; set; }
+        public ConversationInteractionKind Kind { get; set; }
+        public ConversationContentFormat? BodyFormat { get; set; }
+        public int? BodyCharCount { get; set; }
+
+        /// <summary>The stored original. Render it with <see cref="ConversationContentRendering.ToPlainText"/>.</summary>
+        public string BodyText { get; set; }
+        public ResponseSummaryOutcome? SummaryOutcome { get; set; }
+        public string SummaryText { get; set; }
+    }
+
+    public sealed class ConversationReadResult
+    {
+        public long? AuditId { get; set; }
+        public bool MoreAvailable { get; set; }
+        public List<ConversationContentRow> Rows { get; set; } = new List<ConversationContentRow>();
+    }
+
+    /// <summary>
+    /// The only code that talks to the <c>conversation_content</c> schema. Every call is one of its procedures, the only
+    /// way in: the tables deny everyone but their owner.
+    /// </summary>
+    /// <remarks>
+    /// <para>Every call opens a connection of its own through <see cref="AzureSqlTokenAuth"/>, with <c>Enlist=false</c>
+    /// and MARS off, so it is never part of a caller's transaction: <c>read_conversations</c> and the expiry procedures
+    /// refuse to run inside one, so that the access audit always commits and each expiry batch commits on its own.</para>
+    /// <para>Nothing logged or thrown here carries content. Use <see cref="Classify"/> to describe a failure.</para>
+    /// </remarks>
+    public static class ConversationContentStore
+    {
+        public const int ProcedureMissing = 2812;
+        public const int BodiesNotAuthorised = 51101;
+        public const int FullCaptureOff = 51102;
+        public const int SummariesNotAuthorised = 51103;
+        public const int SummariesOff = 51104;
+        public const int ReadInsideTransaction = 51110;
+        public const int NotAReader = 51111;
+        public const int PortalReadRefused = 51112;
+        public const int ReasonMissing = 51113;
+        public const int RangeRefused = 51114;
+        public const int CaseReferenceTooLong = 51118;
+        public const int ExpiryNotAuthorised = 51121;
+        public const int AuditExpiryNotAuthorised = 51125;
+        public const int StateNotAuthorised = 51131;
+        public const int StatusNotAuthorised = 51161;
+        public const int GapNotAuthorised = 51171;
+
+        /// <summary>Rows and bytes per capture call, so each call's memory, network and log are bounded.</summary>
+        public const int BodyBatchRows = 1000;
+        public const int BodyBatchBytes = 8 * 1024 * 1024;
+        public const int SummaryBatchRows = 500;
+
+        /// <summary>Rows deleted per table in one <c>expire_content</c> or <c>expire_access_audit</c> call.</summary>
+        public const int DefaultExpiryBatchSize = 2000;
+
+        /// <summary><paramref name="connectionString"/> with <c>Enlist=false</c> and MARS off.</summary>
+        public static string IsolatedConnectionString(string connectionString)
+        {
+            var builder = new SqlConnectionStringBuilder(connectionString) { Enlist = false, MultipleActiveResultSets = false };
+            return builder.ConnectionString;
+        }
+
+        /// <summary>Records the configured policy. Switching full capture or summaries on starts its forward-only epoch;
+        /// the procedure serialises with in-flight capture batches, so a switch is a commit boundary.</summary>
+        public static async Task RecordCaptureStateAsync(string connectionString, bool fullCaptureEnabled, bool summariesEnabled,
+            int retentionDays, string summaryModelDeployment, int auditRetentionDays,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.record_capture_state", 60))
+            {
+                Add(command, "@full_capture_enabled", SqlDbType.Bit, fullCaptureEnabled);
+                Add(command, "@summaries_enabled", SqlDbType.Bit, summariesEnabled);
+                Add(command, "@retention_days", SqlDbType.Int, retentionDays);
+                Add(command, "@summary_model_deployment", SqlDbType.NVarChar, summariesEnabled ? summaryModelDeployment : null, 128);
+                Add(command, "@audit_retention_days", SqlDbType.Int, auditRetentionDays);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Splits bodies into capture calls of at most <see cref="BodyBatchRows"/> rows and <see cref="BodyBatchBytes"/>
+        /// bytes, dropping repeated ids. A single body larger than the byte cap goes in a call of its own: bodies are never
+        /// truncated.
+        /// </summary>
+        public static IEnumerable<List<InteractionBodyRow>> BodyBatches(IReadOnlyList<InteractionBodyRow> bodies)
+        {
+            var seen = new HashSet<int>();
+            var batch = new List<InteractionBodyRow>();
+            long bytes = 0;
+            foreach (var body in bodies)
+            {
+                if (!seen.Add(body.InteractionId)) continue;
+                var size = body.Body?.Length ?? 0;
+                if (batch.Count > 0 && (batch.Count >= BodyBatchRows || bytes + size > BodyBatchBytes))
+                {
+                    yield return batch;
+                    batch = new List<InteractionBodyRow>();
+                    bytes = 0;
+                }
+                batch.Add(body);
+                bytes += size;
+            }
+            if (batch.Count > 0) yield return batch;
+        }
+
+        /// <summary>One <c>capture_interaction_bodies</c> call; split with <see cref="BodyBatches"/> first. Returns how many
+        /// were stored: the procedure skips ids it already holds and messages created before the switch or past retention.</summary>
+        public static async Task<int> CaptureBodiesAsync(string connectionString, IReadOnlyList<InteractionBodyRow> batch,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            var table = new DataTable();
+            table.Columns.Add("interaction_id", typeof(int));
+            table.Columns.Add("content_format", typeof(byte));
+            table.Columns.Add("char_count", typeof(int));
+            table.Columns.Add("body", typeof(byte[]));
+            foreach (var body in batch)
+                table.Rows.Add(body.InteractionId, (byte)body.Format, body.CharCount, body.Body ?? new byte[0]);
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.capture_interaction_bodies", 300))
+            {
+                command.Parameters.Add(new SqlParameter("@bodies", SqlDbType.Structured)
+                { TypeName = "conversation_content.interaction_body_list", Value = table });
+                var output = Output(command, "@captured", SqlDbType.Int);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return output.Value is int n ? n : 0;
+            }
+        }
+
+        /// <summary>One <c>capture_response_summaries</c> call of at most <see cref="SummaryBatchRows"/> rows.</summary>
+        public static async Task<int> CaptureSummariesAsync(string connectionString, IReadOnlyList<ResponseSummaryRow> batch,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            var table = new DataTable();
+            table.Columns.Add("interaction_id", typeof(int));
+            table.Columns.Add("outcome", typeof(byte));
+            table.Columns.Add("summary", typeof(string));
+            table.Columns.Add("model_deployment", typeof(string));
+            var seen = new HashSet<int>();
+            foreach (var summary in batch)
+            {
+                if (!seen.Add(summary.InteractionId)) continue;
+                table.Rows.Add(summary.InteractionId, (byte)summary.Outcome,
+                    summary.Outcome == ResponseSummaryOutcome.Summary ? (object)summary.Summary : DBNull.Value,
+                    summary.ModelDeployment ?? string.Empty);
+            }
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.capture_response_summaries", 120))
+            {
+                command.Parameters.Add(new SqlParameter("@summaries", SqlDbType.Structured)
+                { TypeName = "conversation_content.response_summary_list", Value = table });
+                var output = Output(command, "@captured", SqlDbType.Int);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return output.Value is int n ? n : 0;
+            }
+        }
+
+        /// <summary>Records messages whose content should have been kept but was not. Dates and a count only.</summary>
+        public static async Task RecordCaptureGapAsync(string connectionString, CaptureGapKind kind, CaptureGapReason reason,
+            int items, DateTime oldestCreatedUtc, DateTime newestCreatedUtc, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (items < 1) return;
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.record_capture_gap", 60))
+            {
+                Add(command, "@content_kind", SqlDbType.TinyInt, (byte)kind);
+                Add(command, "@reason", SqlDbType.TinyInt, (byte)reason);
+                Add(command, "@items", SqlDbType.Int, items);
+                Add(command, "@oldest_created_utc", SqlDbType.DateTime, oldestCreatedUtc);
+                Add(command, "@newest_created_utc", SqlDbType.DateTime, newestCreatedUtc);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
+
+        /// <summary>One oldest-first batch of <c>expire_content</c>. Call again while
+        /// <see cref="ConversationContentExpiryBatch.MoreRemaining"/>, checking a deadline between calls.</summary>
+        public static async Task<ConversationContentExpiryBatch> ExpireContentBatchAsync(string connectionString, int retentionDays,
+            int batchSize = DefaultExpiryBatchSize, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.expire_content", 300))
+            {
+                Add(command, "@retention_days", SqlDbType.Int, retentionDays);
+                Add(command, "@batch_size", SqlDbType.Int, batchSize);
+                var bodies = Output(command, "@bodies_deleted", SqlDbType.Int);
+                var summaries = Output(command, "@summaries_deleted", SqlDbType.Int);
+                var gaps = Output(command, "@gaps_deleted", SqlDbType.Int);
+                var more = Output(command, "@more_remaining", SqlDbType.Bit);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return new ConversationContentExpiryBatch
+                {
+                    BodiesDeleted = bodies.Value is int b ? b : 0,
+                    SummariesDeleted = summaries.Value is int s ? s : 0,
+                    GapsDeleted = gaps.Value is int g ? g : 0,
+                    MoreRemaining = more.Value is bool m && m
+                };
+            }
+        }
+
+        /// <summary>One oldest-first batch of <c>expire_access_audit</c>; <paramref name="auditRetentionDays"/> 0 keeps
+        /// the audit for ever and deletes nothing.</summary>
+        public static async Task<ConversationAuditExpiryBatch> ExpireAccessAuditBatchAsync(string connectionString, int auditRetentionDays,
+            int batchSize = DefaultExpiryBatchSize, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.expire_access_audit", 300))
+            {
+                Add(command, "@audit_retention_days", SqlDbType.Int, auditRetentionDays);
+                Add(command, "@batch_size", SqlDbType.Int, batchSize);
+                var deleted = Output(command, "@deleted", SqlDbType.Int);
+                var more = Output(command, "@more_remaining", SqlDbType.Bit);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return new ConversationAuditExpiryBatch
+                {
+                    Deleted = deleted.Value is int d ? d : 0,
+                    MoreRemaining = more.Value is bool m && m
+                };
+            }
+        }
+
+        /// <summary><c>get_content_status</c>, optionally for a period; <see cref="ConversationContentStatus.Installed"/>
+        /// is false when the database has no governed store yet.</summary>
+        public static async Task<ConversationContentStatus> GetStatusAsync(string connectionString, DateTime? fromUtc = null,
+            DateTime? toUtc = null, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            try
+            {
+                using (var connection = await OpenAsync(connectionString, cancellationToken))
+                using (var command = Procedure(connection, "conversation_content.get_content_status", 60))
+                {
+                    Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
+                    Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
+                    using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                    {
+                        if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
+                        return new ConversationContentStatus
+                        {
+                            Installed = true,
+                            StateRecorded = Value<bool>(reader, "state_recorded"),
+                            FullCaptureEnabled = Value<bool>(reader, "full_capture_enabled"),
+                            SummariesEnabled = Value<bool>(reader, "summaries_enabled"),
+                            RetentionDays = Nullable<int>(reader, "retention_days"),
+                            FullCaptureSinceUtc = Utc(reader, "full_capture_since_utc"),
+                            SummariesSinceUtc = Utc(reader, "summaries_since_utc"),
+                            SummaryModelDeployment = reader["summary_model_deployment"] as string,
+                            AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
+                            LastCycleUtc = Utc(reader, "last_cycle_utc"),
+                            LastExpiryUtc = Utc(reader, "last_expiry_utc"),
+                            LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
+                            FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
+                            FailedSummaries = Convert.ToInt64(reader["failed_summaries"]),
+                            LastCaptureFailureUtc = Utc(reader, "last_capture_failure_utc"),
+                            RetainedFromUtc = Utc(reader, "retained_from_utc"),
+                            OldestBodyUtc = Utc(reader, "oldest_body_utc"),
+                            NewestBodyUtc = Utc(reader, "newest_body_utc"),
+                            OldestSummaryUtc = Utc(reader, "oldest_summary_utc"),
+                            NewestSummaryUtc = Utc(reader, "newest_summary_utc"),
+                            ContentOverdueHours = Convert.ToInt32(reader["content_overdue_hours"]),
+                            OldestAuditUtc = Utc(reader, "oldest_audit_utc"),
+                            AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
+                            PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
+                            PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
+                            CallerIsReader = Value<bool>(reader, "caller_is_reader"),
+                            CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
+                            CallerIsService = Value<bool>(reader, "caller_is_service"),
+                        };
+                    }
+                }
+            }
+            catch (SqlException ex) when (ex.Number == ProcedureMissing)
+            {
+                return new ConversationContentStatus { Installed = false };
+            }
+        }
+
+        /// <summary>Reads through <c>read_conversations</c>, which writes the access-audit row before it reads.</summary>
+        public static async Task<ConversationReadResult> ReadAsync(string connectionString, ConversationReadRequest request,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.read_conversations", 120))
+            {
+                Add(command, "@reason_code", SqlDbType.TinyInt, (byte)request.ReasonCode);
+                Add(command, "@from_utc", SqlDbType.DateTime, request.FromUtc);
+                Add(command, "@to_utc", SqlDbType.DateTime, request.ToUtc);
+                Add(command, "@case_reference", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.CaseReference) ? null : request.CaseReference.Trim(), 200);
+                Add(command, "@user_id", SqlDbType.Int, request.UserId);
+                Add(command, "@agent_id", SqlDbType.Int, request.AgentId);
+                Add(command, "@kinds", SqlDbType.TinyInt, (byte)request.Kinds);
+                Add(command, "@max_rows", SqlDbType.Int, request.MaxRows);
+                Add(command, "@after_created_utc", SqlDbType.DateTime, request.AfterCreatedUtc);
+                Add(command, "@after_interaction_id", SqlDbType.Int, request.AfterInteractionId);
+                Add(command, "@portal_user_upn", SqlDbType.NVarChar, request.PortalUserUpn, 256);
+                Add(command, "@portal_user_object_id", SqlDbType.UniqueIdentifier, request.PortalUserObjectId);
+                var auditId = Output(command, "@audit_id", SqlDbType.BigInt);
+                var more = Output(command, "@more_available", SqlDbType.Bit);
+                var result = new ConversationReadResult();
+                using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                {
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        result.Rows.Add(new ConversationContentRow
+                        {
+                            InteractionId = Value<int>(reader, "interaction_id"),
+                            CreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "created_utc"), DateTimeKind.Utc),
+                            UserId = Value<int>(reader, "user_id"),
+                            SessionId = Value<int>(reader, "session_id"),
+                            SessionRef = reader["session_ref"] as string,
+                            RequestId = reader["request_id"] as string,
+                            Kind = (ConversationInteractionKind)Value<byte>(reader, "interaction_kind"),
+                            BodyFormat = (ConversationContentFormat?)Nullable<byte>(reader, "body_format"),
+                            BodyCharCount = Nullable<int>(reader, "body_char_count"),
+                            BodyText = reader["body_text"] as string,
+                            SummaryOutcome = (ResponseSummaryOutcome?)Nullable<byte>(reader, "summary_outcome"),
+                            SummaryText = reader["summary_text"] as string,
+                        });
+                    }
+                }
+                result.AuditId = auditId.Value is long id ? id : (long?)null;
+                result.MoreAvailable = more.Value is bool m && m;
+                return result;
+            }
+        }
+
+        /// <summary>The SQL error number behind <paramref name="ex"/>, if there is one. A transaction refusal raised with
+        /// RAISERROR arrives as 50000 and is reported as its own number.</summary>
+        public static int? SqlErrorNumber(Exception ex)
+        {
+            for (var e = ex; e != null; e = e.InnerException)
+            {
+                if (e is SqlException sql)
+                {
+                    if (sql.Number == 50000)
+                    {
+                        if (sql.Message.Contains("[" + ReadInsideTransaction + "]")) return ReadInsideTransaction;
+                        if (sql.Message.Contains("[51122]")) return 51122;
+                        if (sql.Message.Contains("[51127]")) return 51127;
+                    }
+                    return sql.Number;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// A fixed, content-free description of a failure, safe to log and to return to a caller: never the exception's
+        /// message, which for a SQL error can echo a parameter.
+        /// </summary>
+        public static string Classify(Exception ex)
+        {
+            switch (SqlErrorNumber(ex))
+            {
+                case null: return ex is OperationCanceledException || ex is TimeoutException ? "timeout" : "unexpected";
+                case ProcedureMissing: return "not-installed";
+                case BodiesNotAuthorised:
+                case SummariesNotAuthorised:
+                case ExpiryNotAuthorised:
+                case AuditExpiryNotAuthorised:
+                case StateNotAuthorised:
+                case GapNotAuthorised:
+                case PortalReadRefused: return "service-role-missing";
+                case NotAReader: return "not-a-reader";
+                case StatusNotAuthorised: return "no-content-role";
+                case FullCaptureOff:
+                case SummariesOff: return "capture-off";
+                case ReadInsideTransaction: return "in-transaction";
+                case ReasonMissing: return "reason-missing";
+                case RangeRefused: return "range-refused";
+                case CaseReferenceTooLong: return "case-reference-too-long";
+                case -2: return "timeout";
+                case 1205: return "deadlock";
+                default: return "sql-error";
+            }
+        }
+
+        private static async Task<SqlConnection> OpenAsync(string connectionString, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(connectionString)) throw new ArgumentNullException(nameof(connectionString));
+            var connection = AzureSqlTokenAuth.CreateConnection(IsolatedConnectionString(connectionString), cancellationToken);
+            try
+            {
+                await connection.OpenAsync(cancellationToken);
+                return connection;
+            }
+            catch
+            {
+                connection.Dispose();
+                throw;
+            }
+        }
+
+        private static SqlCommand Procedure(SqlConnection connection, string name, int timeoutSeconds)
+        {
+            var command = connection.CreateCommand();
+            command.CommandType = CommandType.StoredProcedure;
+            command.CommandText = name;
+            command.CommandTimeout = timeoutSeconds;
+            return command;
+        }
+
+        private static void Add(SqlCommand command, string name, SqlDbType type, object value, int size = 0)
+        {
+            var parameter = new SqlParameter(name, type) { Value = value ?? DBNull.Value };
+            if (size > 0) parameter.Size = size;
+            command.Parameters.Add(parameter);
+        }
+
+        private static SqlParameter Output(SqlCommand command, string name, SqlDbType type)
+        {
+            var parameter = new SqlParameter(name, type) { Direction = ParameterDirection.Output };
+            command.Parameters.Add(parameter);
+            return parameter;
+        }
+
+        private static T Value<T>(SqlDataReader reader, string column) => (T)reader[column];
+
+        private static T? Nullable<T>(SqlDataReader reader, string column) where T : struct =>
+            reader[column] is T value ? value : (T?)null;
+
+        private static DateTime? Utc(SqlDataReader reader, string column) =>
+            reader[column] is DateTime value ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : (DateTime?)null;
+    }
+}

@@ -110,6 +110,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private readonly int _graphLoadParallelism;
         private PromptCategoryClassifier _promptClassifier;
         private PromptCategoryRunStore _promptRunStore;
+        private ConversationContentCapture _content;
+
+        /// <summary>Test seams for conversation-content capture; production uses SQL and the configured summary model.</summary>
+        internal IConversationContentSink ConversationContentSink { get; set; }
+        internal Common.Entities.ConversationContent.IResponseSummaryBackend ResponseSummaryBackend { get; set; }
 
         public CopilotInteractionHistoryImporter(
             AnalyticsLogger logger,
@@ -159,6 +164,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
+            _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend);
 
             try
             {
@@ -201,12 +207,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     $"calling Graph for {due.Count} of them this cycle (cap {_settings.CopilotInteractionHistoryMaxUsersPerCycle}, " +
                     $"least-recently-run first). Cognitive enrichment is {(_cognitiveEnricher.IsEnabled ? "enabled" : "disabled")}.");
 
-                for (int i = 0; i < due.Count; i += _userChunkSize)
+                // Users a chunk left unloaded (conversation content reached its memory cap) go first into the next.
+                var carried = new List<UserImportState>();
+                for (int i = 0; i < due.Count || carried.Count > 0;)
                 {
                     // GetRange, not Skip().Take(): Skip on a List walks every preceding element, making a
                     // chunking loop quadratic.
-                    var chunk = due.GetRange(i, Math.Min(_userChunkSize, due.Count - i));
-                    await ProcessUserChunkAsync(chunk, runLog);
+                    var take = Math.Min(_userChunkSize - carried.Count, due.Count - i);
+                    var chunk = carried;
+                    if (take > 0) { chunk.AddRange(due.GetRange(i, take)); i += take; }
+                    carried = await ProcessUserChunkAsync(chunk, runLog);
                 }
             }
             catch (Exception ex)
@@ -429,7 +439,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// insert-if-missing, so parallel writers would each see "not there" and race to insert the same row,
         /// colliding on the unique index. This is the same shape as the sent-email importer's address handling.
         /// </remarks>
-        private async Task ProcessUserChunkAsync(List<UserImportState> chunk, CopilotInteractionImportLog runLog)
+        private async Task<List<UserImportState>> ProcessUserChunkAsync(List<UserImportState> chunk, CopilotInteractionImportLog runLog)
         {
             var loaded = await LoadChunkInParallelAsync(chunk);
 
@@ -460,7 +470,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 }
             }
 
+            if (_content != null) await _content.FlushChunkAsync();
             await UpdateWatermarksAsync(loaded, runLog);
+
+            var loadedStates = new HashSet<UserImportState>(loaded.Select(r => r.State));
+            return chunk.Where(state => !loadedStates.Contains(state)).ToList();
         }
 
         /// <summary>
@@ -572,6 +586,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             var results = new List<UserLoadResult>(chunk.Count);
             var resultsLock = new object();
+            var started = 0;
 
             using (var throttle = new System.Threading.SemaphoreSlim(_graphLoadParallelism))
             {
@@ -580,6 +595,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     await throttle.WaitAsync();
                     try
                     {
+                        // Conversation content at its memory cap: leave the rest of the chunk for the next one. At least
+                        // one user always loads, so the import always moves forward.
+                        if (_content != null && _content.ChunkBudgetExhausted && System.Threading.Volatile.Read(ref started) > 0)
+                            return;
+                        System.Threading.Interlocked.Increment(ref started);
+
                         var result = await LoadSingleUserAsync(state);
                         lock (resultsLock)
                         {
@@ -620,6 +641,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             // Project to content-free stats immediately, keeping the raw bodies only in a local that dies
             // with this method. Everything after this point is counts.
             result.Stats = InteractionStatsExtractor.Extract(loadResult.Interactions);
+            _content?.Collect(loadResult.Interactions, result.Stats);
             result.PromptBodies = BuildPromptBodyLookup(loadResult.Interactions, result.Stats);
             result.NewestReadUtc = InteractionStatsExtractor.GetNewestReadUtc(loadResult.Interactions);
 
@@ -762,6 +784,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                         newInteractions.Add(interaction);
                         db.CopilotInteractions.Add(interaction);
+                        _content?.Track(interaction, s);
                         if (s.PromptCategoryId != null) categoryStats.Add(interaction, s);
 
                         if (s.KeyPhrases != null && s.KeyPhrases.Count > 0)
@@ -1198,6 +1221,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             sw.Stop();
             runLog.RunFinishedUtc = _clock.UtcNow;
+            _content?.LogCycle();
+            _content?.Dispose();
+            _content = null;
 
             using (var db = _dbContextFactory.Create())
             {
