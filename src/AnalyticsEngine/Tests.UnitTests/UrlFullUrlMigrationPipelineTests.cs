@@ -116,8 +116,11 @@ namespace Tests.UnitTests
         // reuse the predecessor snapshot verbatim: the new columns are not in the EF model, and the model
         // already maps extension_name as Unicode. UniqueOnlineMeetingIds then removes duplicate online_meetings
         // rows and makes meeting_id a UNIQUE nvarchar(850); also raw-SQL with the model unchanged, so it reuses
-        // the same snapshot. As the chain head its snapshot is the one EF compares the live entity model against.
-        private const string LatestId = "202610230900001_AddCopilotCostPreview";
+        // the same snapshot. AddCopilotCostPreview then adds the Copilot credit history preview tables, and
+        // IndexAgentProfileLookups widens IX_agent_id on copilot_chats and indexes the Copilot Studio credit
+        // ledger for the agent profile. Both are raw-SQL and reuse the predecessor snapshot verbatim. As the
+        // chain head its snapshot is the one EF compares the live entity model against.
+        private const string LatestId = "202612041400001_IndexAgentProfileLookups";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

@@ -1,0 +1,336 @@
+/* =====================================================================================================
+   MANUAL SQL UPGRADE SCRIPT
+   Migration: 202612041400001_IndexAgentProfileLookups
+   Predecessor: 202610230900001_AddCopilotCostPreview
+   =====================================================================================================
+   For operators / DBAs who upgrade the Analytics database BY HAND instead of running the installer. It
+   applies the migration's SQL verbatim (IndexAgentProfileLookups.Up_Sql), then stamps __MigrationHistory
+   so EF (DatabaseUpgrader / MigrateDatabaseToLatestVersion) and the web app Health page treat it as
+   applied.
+
+   RUN ORDER
+     Run every manual script in migration-id order. This one runs straight after
+     202610230900001_AddCopilotCostPreview.manual.sql: that migration must already be stamped in
+     __MigrationHistory. Without it this script changes nothing and stops with "NOT stamped".
+
+   WHAT IT DOES
+     Indexes the agent profile's two single-agent reads:
+
+       dbo.copilot_chats                IX_agent_id, widened in place (DROP_EXISTING) from (agent_id) to
+                                          (agent_id, time_stamp) INCLUDE (user_id, app_host)
+       dbo.copilot_studio_credit_daily  IX_copilot_studio_credit_daily_agent_id_usage_date, new:
+                                          (agent_id, usage_date) INCLUDE (environment_id, environment_name,
+                                                                          billed_credits, distinct_users)
+       dbo.copilot_studio_credit_daily  IX_usage_date_dimension_hash, widened in place and still UNIQUE:
+                                          (usage_date, dimension_hash) INCLUDE (distinct_users)
+
+     IX_agent_id is widened rather than joined by a second index because copilot_chats takes one row per
+     Copilot interaction, and every index on it is paid for on every insert. It still leads on agent_id,
+     so it still serves the foreign key and every query that seeks on the agent today.
+
+   CLASSIFICATION: PERFORMANCE-MOTIVATED
+     Two existing indexes are rebuilt wider and one is added, to make the agent profile's reads seek.
+     Measured before and after on a synthetic bench (6,000,000 interactions over 270 days, 200,000 users,
+     a 240,000-line ledger; the real statements, read out of the built assembly). Logical reads of the
+     profile's one read of copilot_chats:
+
+       agent                      7 days            28 days           180 days
+       busy   (~720,000 turns)    1,065 ->   132    4,214 ->   510    26,963 -> 3,251
+       medium (~60,000 turns)     1,065 ->    15    4,214 ->    48    26,963 ->   277
+       niche  (~300 turns)        1,195 ->     4    1,195 ->     4     1,195 ->     6
+
+     The credit statement goes from two scans of the ledger (30,054 reads) to two seeks (409 reads at 7
+     days, 2,218 at 180 days). The queries that already seek on copilot_chats.agent_id were measured too;
+     see the pull request for #955.
+
+   UPGRADE TIME
+     The copilot_chats rebuild decides it: it reads the whole table. Measured offline on SQL Server 2019
+     LocalDB at 6,000,000 interactions: 18 and 20 seconds in two runs, about 3 seconds per million, and
+     the index about doubles (151 MB -> 316 MB). Budget for that rebuild, offline:
+
+       interactions in copilot_chats    1,000,000    10,000,000      100,000,000
+       IX_agent_id rebuild              ~5 seconds   30-60 seconds   5-10 minutes
+       extra space kept afterwards      ~27 MB       ~275 MB         ~2.7 GB
+
+     While it runs, the old index stays until the new one is complete: allow free space of about the new
+     index's size (about 53 MB per million interactions) in the data file and, under the FULL recovery
+     model, in the log. ONLINE builds take longer than these figures, and on Azure SQL Database the
+     service tier's log-rate limit can decide the time.
+
+     The two ledger indexes took between 2 and 20 seconds together at 240,000 billing lines, across
+     three runs on a shared machine: the ledger grows with agents x environments x billing features x
+     days, never with people.
+
+     ONLINE only on Enterprise, Azure SQL Database and Azure SQL Managed Instance: there the builds run
+     ONLINE and the importer can keep running. On Standard or Express each build locks its table while it
+     runs - run this script in a MAINTENANCE WINDOW WITH THE IMPORTER STOPPED.
+
+   SAFE TO RE-RUN
+     Every index is checked before it is touched: one that already has its shape is skipped, a missing
+     table or column is skipped rather than erroring, and the EF model's unique index is never recreated
+     if it is missing. Re-running the script against an upgraded database changes nothing and leaves the
+     stamp in place. No wrapping transaction (matches suppressTransaction: true); an interrupted run
+     converges on re-run. Touches no rows.
+   ===================================================================================================== */
+
+SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+
+/* =====================================================================================================
+   PRE-FLIGHT - runs BEFORE anything is changed.
+
+   sqlcmd and SSMS do NOT stop at an error: they abandon the failing batch and carry on with the next
+   one. So a RAISERROR or THROW alone does not prevent an out-of-order run. SET NOEXEC ON is what makes
+   the failure real: every following batch is compiled but not executed, and the SET NOEXEC OFF at the
+   very end of the script restores the session.
+   ===================================================================================================== */
+IF OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
+BEGIN
+    RAISERROR('IndexAgentProfileLookups: NOT stamped - dbo.__MigrationHistory does not exist, so this does not look like an Analytics database. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+
+IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
+   AND NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
+BEGIN
+    RAISERROR('IndexAgentProfileLookups: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+GO
+SET NOCOUNT ON;
+
+DECLARE @migration nvarchar(100) = N'IndexAgentProfileLookups';
+DECLARE @start datetime2(3) = SYSUTCDATETIME();
+DECLARE @stepStart datetime2(3);
+DECLARE @msg nvarchar(2000);
+DECLARE @edition int = CAST(SERVERPROPERTY('EngineEdition') AS int);
+DECLARE @canOnline bit;
+DECLARE @sql nvarchar(max);
+DECLARE @onlineSql nvarchar(max);
+DECLARE @onlineDone bit;
+DECLARE @step int = 0;
+DECLARE @table sysname;
+DECLARE @index sysname;
+DECLARE @keys nvarchar(400);
+DECLARE @include nvarchar(400);
+DECLARE @createIfMissing bit;
+DECLARE @objectId int;
+DECLARE @indexId int;
+DECLARE @isUnique bit;
+DECLARE @isCurrent bit;
+DECLARE @rowCount bigint;
+
+-- The three indexes, in build order. key_ordinal 0 in @targetColumn is an INCLUDE column. An index is widened in
+-- place (DROP_EXISTING) when it exists in another shape, created when it is missing and create_if_missing is 1,
+-- and left alone when it already has this shape.
+DECLARE @target TABLE (step int NOT NULL PRIMARY KEY, table_name sysname NOT NULL, index_name sysname NOT NULL,
+    key_list nvarchar(400) NOT NULL, include_list nvarchar(400) NOT NULL, create_if_missing bit NOT NULL);
+DECLARE @targetColumn TABLE (step int NOT NULL, column_name sysname NOT NULL, key_ordinal int NOT NULL);
+
+INSERT INTO @target (step, table_name, index_name, key_list, include_list, create_if_missing) VALUES
+    (1, N'copilot_chats', N'IX_agent_id',
+        N'[agent_id], [time_stamp]', N'[user_id], [app_host]', 1),
+    (2, N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date',
+        N'[agent_id], [usage_date]', N'[environment_id], [environment_name], [billed_credits], [distinct_users]', 1),
+    (3, N'copilot_studio_credit_daily', N'IX_usage_date_dimension_hash',
+        N'[usage_date], [dimension_hash]', N'[distinct_users]', 0);
+
+INSERT INTO @targetColumn (step, column_name, key_ordinal) VALUES
+    (1, N'agent_id', 1), (1, N'time_stamp', 2), (1, N'user_id', 0), (1, N'app_host', 0),
+    (2, N'agent_id', 1), (2, N'usage_date', 2), (2, N'environment_id', 0), (2, N'environment_name', 0),
+    (2, N'billed_credits', 0), (2, N'distinct_users', 0),
+    (3, N'usage_date', 1), (3, N'dimension_hash', 2), (3, N'distinct_users', 0);
+
+-- ONLINE index operations exist only on Enterprise (3), Azure SQL DB (5) and Azure SQL MI (8).
+-- Express / Standard / LocalDB reject them; the attempt runs through sp_executesql inside
+-- TRY/CATCH so that rejection is catchable and we can fall back to an offline build.
+SET @canOnline = CASE WHEN @edition IN (3, 5, 8) THEN 1 ELSE 0 END;
+
+SET @msg = @migration + N': starting at ' + CONVERT(nvarchar(30), @start, 121) + N' UTC; EngineEdition='
+    + CAST(@edition AS nvarchar(10))
+    + CASE WHEN @canOnline = 1
+        THEN N'; ONLINE index builds will be attempted (with offline fallback).'
+        ELSE N'; ONLINE index builds are not supported on this edition, so each build locks its table while it runs - run this with the importer stopped, in a maintenance window.' END;
+RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+WHILE 1 = 1
+BEGIN
+    SELECT TOP (1) @step = step, @table = table_name, @index = index_name, @keys = key_list,
+           @include = include_list, @createIfMissing = create_if_missing
+    FROM @target
+    WHERE step > @step
+    ORDER BY step;
+    IF @@ROWCOUNT = 0 BREAK;
+
+    SET @objectId = OBJECT_ID(N'dbo.' + @table, N'U');
+    SET @indexId = NULL;
+    SET @isUnique = 0;
+    SET @isCurrent = 0;
+    SET @onlineDone = 0;
+
+    IF @objectId IS NULL
+    BEGIN
+        SET @msg = @migration + N': dbo.' + @table + N' does not exist; skipping [' + @index + N'].';
+        RAISERROR(@msg, 0, 1) WITH NOWAIT;
+        CONTINUE;
+    END
+
+    IF EXISTS (SELECT 1 FROM @targetColumn AS t
+               WHERE t.step = @step
+                 AND NOT EXISTS (SELECT 1 FROM sys.columns AS c WHERE c.object_id = @objectId AND c.name = t.column_name))
+    BEGIN
+        SET @msg = @migration + N': dbo.' + @table + N' is missing a column [' + @index + N'] needs; skipping it.';
+        RAISERROR(@msg, 0, 1) WITH NOWAIT;
+        CONTINUE;
+    END
+
+    SELECT @indexId = i.index_id, @isUnique = i.is_unique
+    FROM sys.indexes AS i
+    WHERE i.object_id = @objectId AND i.name = @index;
+
+    -- Current means: enabled, unfiltered, exactly these key columns in this order, and every INCLUDE column
+    -- present. The INCLUDE list is the reason for this migration, so a missing one is never treated as current.
+    IF @indexId IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM sys.indexes AS i
+                       WHERE i.object_id = @objectId AND i.index_id = @indexId
+                         AND (i.has_filter = 1 OR i.is_disabled = 1))
+       AND NOT EXISTS (SELECT 1 FROM @targetColumn AS t
+                       WHERE t.step = @step
+                         AND NOT EXISTS (SELECT 1 FROM sys.index_columns AS ic
+                                         JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                                         WHERE ic.object_id = @objectId AND ic.index_id = @indexId
+                                           AND c.name = t.column_name
+                                           AND ic.key_ordinal = t.key_ordinal
+                                           AND ic.is_included_column = CASE WHEN t.key_ordinal = 0 THEN 1 ELSE 0 END))
+       AND (SELECT COUNT(*) FROM sys.index_columns AS ic
+            WHERE ic.object_id = @objectId AND ic.index_id = @indexId AND ic.key_ordinal > 0)
+         = (SELECT COUNT(*) FROM @targetColumn AS t WHERE t.step = @step AND t.key_ordinal > 0)
+        SET @isCurrent = 1;
+
+    IF @isCurrent = 1
+    BEGIN
+        SET @msg = @migration + N': [' + @index + N'] on ' + @table + N' already has this shape; skipping.';
+        RAISERROR(@msg, 0, 1) WITH NOWAIT;
+        CONTINUE;
+    END
+
+    IF @indexId IS NULL AND @createIfMissing = 0
+    BEGIN
+        SET @msg = @migration + N': [' + @index + N'] on ' + @table + N' does not exist. It belongs to the Entity Framework model and a unique index can fail to build on the rows already there, so it is not recreated here; skipping.';
+        RAISERROR(@msg, 0, 1) WITH NOWAIT;
+        CONTINUE;
+    END
+
+    SET @rowCount = (SELECT ISNULL(SUM(p.rows), 0) FROM sys.partitions AS p
+                     WHERE p.object_id = @objectId AND p.index_id IN (0, 1));
+    SET @stepStart = SYSUTCDATETIME();
+    SET @msg = @migration
+        + CASE WHEN @indexId IS NULL THEN N': creating [' ELSE N': widening [' END
+        + @index + N'] on ' + @table + N' to (' + @keys + N') INCLUDE (' + @include + N'); row estimate '
+        + CAST(@rowCount AS nvarchar(20)) + N'.';
+    RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+    -- Uniqueness is kept as it is. DROP_EXISTING replaces the index in one atomic statement, so the table is never
+    -- left without it, and the foreign key on copilot_chats.agent_id keeps an index to check against throughout.
+    SET @sql = N'CREATE ' + CASE WHEN @isUnique = 1 THEN N'UNIQUE ' ELSE N'' END + N'NONCLUSTERED INDEX '
+        + QUOTENAME(@index) + N' ON [dbo].' + QUOTENAME(@table) + N' (' + @keys + N') INCLUDE (' + @include + N')';
+
+    IF @canOnline = 1
+    BEGIN
+        BEGIN TRY
+            SET @onlineSql = @sql + N' WITH ('
+                + CASE WHEN @indexId IS NULL THEN N'' ELSE N'DROP_EXISTING = ON, ' END
+                + N'ONLINE = ON);';
+            EXEC sp_executesql @onlineSql;
+            SET @onlineDone = 1;
+        END TRY
+        BEGIN CATCH
+            SET @msg = @migration + N': ONLINE build of [' + @index + N'] on ' + @table
+                + N' unavailable (' + ERROR_MESSAGE() + N'); retrying offline.';
+            RAISERROR(@msg, 0, 1) WITH NOWAIT;
+        END CATCH
+    END
+
+    IF @onlineDone = 0
+    BEGIN
+        SET @sql = @sql + CASE WHEN @indexId IS NULL THEN N';' ELSE N' WITH (DROP_EXISTING = ON);' END;
+        EXEC sp_executesql @sql;
+    END
+
+    SET @msg = @migration + N': [' + @index + N'] on ' + @table + N' ready in '
+        + CAST(DATEDIFF(MILLISECOND, @stepStart, SYSUTCDATETIME()) AS nvarchar(20))
+        + N'ms (' + CASE WHEN @onlineDone = 1 THEN N'online' ELSE N'offline' END + N').';
+    RAISERROR(@msg, 0, 1) WITH NOWAIT;
+END
+
+SET @msg = @migration + N': finished in '
+    + CAST(DATEDIFF(MILLISECOND, @start, SYSUTCDATETIME()) AS nvarchar(20)) + N'ms.';
+RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+GO
+
+/* =====================================================================================================
+   Record the migration in __MigrationHistory.
+
+   The guard checks SCHEMA only - that every index this script builds has its new shape - and never any
+   data. It is reached on every path, including a re-run against a database that is already up to date.
+   It checks the SHAPE, not just the name: CREATE INDEX ... WITH (DROP_EXISTING = ON) is atomic, so a
+   widening that fails leaves the narrow index in place under the same name, and a guard that only asked
+   whether IX_agent_id exists would stamp a failed apply as complete, after which EF never retries it.
+   IX_usage_date_dimension_hash is checked only where it exists, because the migration widens it where it
+   exists and does not recreate it.
+
+   The model blob is copied from the predecessor's row, because this migration does not change the EF
+   model: its .resx snapshot is byte-identical to the predecessor's.
+   ===================================================================================================== */
+IF EXISTS (
+    SELECT 1
+    FROM (VALUES
+        (N'copilot_chats', N'IX_agent_id', N'agent_id', 1),
+        (N'copilot_chats', N'IX_agent_id', N'time_stamp', 2),
+        (N'copilot_chats', N'IX_agent_id', N'user_id', 0),
+        (N'copilot_chats', N'IX_agent_id', N'app_host', 0),
+        (N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date', N'agent_id', 1),
+        (N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date', N'usage_date', 2),
+        (N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date', N'environment_id', 0),
+        (N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date', N'environment_name', 0),
+        (N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date', N'billed_credits', 0),
+        (N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date', N'distinct_users', 0),
+        (N'copilot_studio_credit_daily', N'IX_usage_date_dimension_hash', N'usage_date', 1),
+        (N'copilot_studio_credit_daily', N'IX_usage_date_dimension_hash', N'dimension_hash', 2),
+        (N'copilot_studio_credit_daily', N'IX_usage_date_dimension_hash', N'distinct_users', 0)
+    ) AS t (table_name, index_name, column_name, key_ordinal)
+    WHERE NOT EXISTS (SELECT 1 FROM sys.indexes AS i
+                      JOIN sys.index_columns AS ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+                      JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                      WHERE i.object_id = OBJECT_ID(N'dbo.' + t.table_name) AND i.name = t.index_name
+                        AND i.is_disabled = 0 AND i.has_filter = 0
+                        AND c.name = t.column_name
+                        AND ic.key_ordinal = t.key_ordinal
+                        AND ic.is_included_column = CASE WHEN t.key_ordinal = 0 THEN 1 ELSE 0 END)
+      AND NOT (t.index_name = N'IX_usage_date_dimension_hash'
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes
+                               WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily')
+                                 AND name = N'IX_usage_date_dimension_hash')))
+BEGIN
+    RAISERROR('IndexAgentProfileLookups: NOT stamped - an index this script builds is missing or does not have its new shape yet: IX_agent_id on dbo.copilot_chats, IX_copilot_studio_credit_daily_agent_id_usage_date or IX_usage_date_dimension_hash on dbo.copilot_studio_credit_daily. Read the messages above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script; every step is guarded.', 16, 1) WITH NOWAIT;
+END
+ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
+BEGIN
+    RAISERROR('IndexAgentProfileLookups: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
+END
+ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
+BEGIN
+    RAISERROR('IndexAgentProfileLookups: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
+END
+ELSE
+BEGIN
+    INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
+    SELECT '202612041400001_IndexAgentProfileLookups',ContextKey,Model,ProductVersion
+    FROM dbo.__MigrationHistory WHERE MigrationId='202610230900001_AddCopilotCostPreview';
+    RAISERROR('IndexAgentProfileLookups: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
+END
+
+-- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
+-- pre-flight above turned NOEXEC on and skipped everything in between.
+SET NOEXEC OFF;

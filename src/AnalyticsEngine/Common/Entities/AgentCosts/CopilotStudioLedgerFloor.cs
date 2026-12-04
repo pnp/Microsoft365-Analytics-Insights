@@ -28,8 +28,9 @@ namespace Common.Entities.AgentCosts
         /// Two common table expressions, to follow <c>WITH</c>: <c>small_months</c>, the calendar months (their first day)
         /// that hold a withheld line, and <c>ledger</c>, the lines of <c>[@ledgerFrom, @toExclusive)</c> with
         /// <c>shown</c> (1 or 0) under the floor for <c>@minPeople</c>. A month is looked at whole even when the window takes
-        /// only part of it. One range seek on the (usage_date, dimension_hash) index over the window's months: the ledger
-        /// grows with agents x billing features x days, never with people.
+        /// only part of it. <c>small_months</c> is one range seek on the (usage_date, dimension_hash) index over the window's
+        /// months, which carries <c>distinct_users</c> and so answers it alone; a single agent's lines seek the ledger's
+        /// (agent_id, usage_date) index. The ledger grows with agents x billing features x days, never with people.
         /// </summary>
         public const string LinesCte =
             "small_months AS (\r\n" +

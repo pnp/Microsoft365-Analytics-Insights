@@ -1,0 +1,289 @@
+using Common.Entities.Migrations;
+using Microsoft.Data.SqlClient;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Tests.UnitTests
+{
+    /// <summary>
+    /// Covers <see cref="IndexAgentProfileLookups"/>, which widens <c>IX_agent_id</c> on <c>dbo.copilot_chats</c> and
+    /// indexes the Copilot Studio credit ledger for the agent profile's single-agent reads.
+    /// </summary>
+    /// <remarks>
+    /// The tables are created exactly as the migration chain leaves them before this migration: the EF foreign-key
+    /// index <c>IX_agent_id</c> on the agent alone, the time-stamp index the importer's turn pairing reads, and the EF
+    /// model's UNIQUE <c>IX_usage_date_dimension_hash</c> on the ledger.
+    /// </remarks>
+    [TestClass]
+    public class IndexAgentProfileLookupsMigrationTests
+    {
+        private const string Chats = "copilot_chats";
+        private const string Ledger = "copilot_studio_credit_daily";
+        private const string AgentIndex = "IX_agent_id";
+        private const string LedgerAgentIndex = "IX_copilot_studio_credit_daily_agent_id_usage_date";
+        private const string LedgerUniqueIndex = "IX_usage_date_dimension_hash";
+        private const string MigrationId = "202612041400001_IndexAgentProfileLookups";
+        private const string PredecessorId = "202610230900001_AddCopilotCostPreview";
+
+        private const string PriorSchemaSql = @"
+CREATE TABLE dbo.copilot_agents (id int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_dbo.copilot_agents] PRIMARY KEY);
+CREATE TABLE dbo.copilot_chats (
+    event_id uniqueidentifier NOT NULL CONSTRAINT [PK_dbo.copilot_chats] PRIMARY KEY,
+    agent_id int NULL CONSTRAINT [FK_dbo.copilot_chats_dbo.copilot_agents_agent_id] REFERENCES dbo.copilot_agents (id),
+    app_host nvarchar(max) NULL,
+    user_id int NULL,
+    time_stamp datetime NULL);
+CREATE INDEX [IX_agent_id] ON dbo.copilot_chats (agent_id);
+CREATE INDEX [IX_copilot_chats_time_stamp_user_id] ON dbo.copilot_chats (time_stamp, user_id) INCLUDE (app_host, agent_id);
+CREATE TABLE dbo.copilot_studio_credit_daily (
+    id int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_dbo.copilot_studio_credit_daily] PRIMARY KEY,
+    usage_date datetime NOT NULL,
+    environment_id nvarchar(200) NULL,
+    environment_name nvarchar(255) NULL,
+    agent_id nvarchar(200) NULL,
+    agent_name nvarchar(255) NULL,
+    billed_credits decimal(18, 6) NOT NULL,
+    distinct_users int NULL,
+    dimension_hash nvarchar(64) NOT NULL);
+CREATE UNIQUE INDEX [IX_usage_date_dimension_hash] ON dbo.copilot_studio_credit_daily (usage_date, dimension_hash);";
+
+        private const string MigrationHistorySql = @"
+CREATE TABLE dbo.__MigrationHistory (
+    MigrationId nvarchar(150) NOT NULL, ContextKey nvarchar(300) NOT NULL, Model varbinary(max) NOT NULL,
+    ProductVersion nvarchar(32) NOT NULL,
+    CONSTRAINT [PK_dbo.__MigrationHistory] PRIMARY KEY (MigrationId, ContextKey));";
+
+        private static ScratchDatabase CreatePriorSchema(string purpose)
+        {
+            var db = ScratchDatabase.Create(purpose);
+            try
+            {
+                db.Execute(PriorSchemaSql);
+                return db;
+            }
+            catch
+            {
+                db.Dispose();
+                throw;
+            }
+        }
+
+        private static void AssertWidenedAgentIndex(ScratchDatabase db)
+        {
+            Assert.IsTrue(db.IndexHasColumn(Chats, AgentIndex, "agent_id", 1, false), "agent_id must lead, so the foreign key and every agent seek keep it.");
+            Assert.IsTrue(db.IndexHasColumn(Chats, AgentIndex, "time_stamp", 2, false), "time_stamp must be the second key, so one agent's window is a range seek.");
+            Assert.IsTrue(db.IndexHasColumn(Chats, AgentIndex, "user_id", 0, true), "user_id must be included, or the profile looks up every interaction.");
+            Assert.IsTrue(db.IndexHasColumn(Chats, AgentIndex, "app_host", 0, true), "app_host must be included, for the maker-testing filter.");
+            Assert.AreEqual(4, db.IndexColumnCount(Chats, AgentIndex), "IX_agent_id should be exactly (agent_id, time_stamp) INCLUDE (user_id, app_host).");
+            Assert.AreEqual(2, db.NonClusteredIndexCount(Chats), "IX_agent_id must be widened in place, not joined by a second agent index on an insert-heavy table.");
+        }
+
+        private static void AssertLedgerAgentIndex(ScratchDatabase db)
+        {
+            Assert.IsTrue(db.IndexHasColumn(Ledger, LedgerAgentIndex, "agent_id", 1, false));
+            Assert.IsTrue(db.IndexHasColumn(Ledger, LedgerAgentIndex, "usage_date", 2, false));
+            foreach (var column in new[] { "environment_id", "environment_name", "billed_credits", "distinct_users" })
+            {
+                Assert.IsTrue(db.IndexHasColumn(Ledger, LedgerAgentIndex, column, 0, true), $"[{column}] must be included, so the agent's credit lines need no lookups.");
+            }
+            Assert.AreEqual(6, db.IndexColumnCount(Ledger, LedgerAgentIndex));
+        }
+
+        private static void AssertWidenedUniqueIndex(ScratchDatabase db)
+        {
+            Assert.IsTrue(db.IndexHasColumn(Ledger, LedgerUniqueIndex, "usage_date", 1, false));
+            Assert.IsTrue(db.IndexHasColumn(Ledger, LedgerUniqueIndex, "dimension_hash", 2, false));
+            Assert.IsTrue(db.IndexHasColumn(Ledger, LedgerUniqueIndex, "distinct_users", 0, true), "distinct_users must be included, so the withheld-month check reads the index alone.");
+            Assert.AreEqual(3, db.IndexColumnCount(Ledger, LedgerUniqueIndex));
+            Assert.AreEqual(true, db.Scalar("SELECT is_unique FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily') AND name = N'IX_usage_date_dimension_hash';"),
+                "The ledger's de-duplication index must stay UNIQUE.");
+        }
+
+        [TestMethod]
+        public void UpSql_WidensBothExistingIndexesInPlaceAndAddsTheLedgerAgentIndex()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIx"))
+            {
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), "Precondition: the EF foreign-key index on the agent alone.");
+
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+
+                AssertWidenedAgentIndex(db);
+                AssertLedgerAgentIndex(db);
+                AssertWidenedUniqueIndex(db);
+            }
+        }
+
+        /// <summary>
+        /// A re-run must recognise every index as already done and rebuild nothing: on a large tenant a needless
+        /// rebuild of <c>IX_agent_id</c> reads the whole of <c>copilot_chats</c> again.
+        /// </summary>
+        [TestMethod]
+        public void UpSql_ReRunRecognisesEveryIndexAndRebuildsNothing()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxRerun"))
+            {
+                var first = RunCapturingMessages(db, IndexAgentProfileLookups.Up_Sql);
+                StringAssert.Contains(first, "widening [IX_agent_id]");
+                StringAssert.Contains(first, "creating [" + LedgerAgentIndex + "]");
+                StringAssert.Contains(first, "widening [IX_usage_date_dimension_hash]");
+
+                var second = RunCapturingMessages(db, IndexAgentProfileLookups.Up_Sql);
+                Assert.AreEqual(3, Regex.Matches(second, "already has this shape; skipping").Count, second);
+                Assert.IsFalse(second.Contains("widening") || second.Contains("creating"), second);
+
+                AssertWidenedAgentIndex(db);
+                AssertLedgerAgentIndex(db);
+                AssertWidenedUniqueIndex(db);
+            }
+        }
+
+        /// <summary>
+        /// A missing foreign-key index is recreated in its new shape, but a missing UNIQUE index is not: it belongs to
+        /// the EF model, and creating a unique index can fail on rows that are already there.
+        /// </summary>
+        [TestMethod]
+        public void UpSql_CreatesAMissingAgentIndexButNeverRecreatesTheUniqueLedgerIndex()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxMissing"))
+            {
+                db.Execute("DROP INDEX [IX_agent_id] ON dbo.copilot_chats; DROP INDEX [IX_usage_date_dimension_hash] ON dbo.copilot_studio_credit_daily;");
+
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+
+                AssertWidenedAgentIndex(db);
+                AssertLedgerAgentIndex(db);
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerUniqueIndex), "The migration must not recreate the EF model's unique index.");
+            }
+        }
+
+        [TestMethod]
+        public void UpSql_SkipsMissingTables()
+        {
+            using (var db = ScratchDatabase.Create("AgentProfileIxBare"))
+            {
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                Assert.IsNull(db.Scalar("SELECT OBJECT_ID(N'dbo.copilot_chats');"));
+            }
+        }
+
+        [TestMethod]
+        public void DownSql_RestoresTheModelShapesAndUpRoundTrips()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxDown"))
+            {
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                db.Execute(IndexAgentProfileLookups.Down_Sql);
+
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), "IX_agent_id is the foreign key's index: Down narrows it back, never drops it.");
+                Assert.IsTrue(db.IndexHasColumn(Chats, AgentIndex, "agent_id", 1, false));
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex));
+                Assert.AreEqual(2, db.IndexColumnCount(Ledger, LedgerUniqueIndex));
+                Assert.AreEqual(true, db.Scalar("SELECT is_unique FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily') AND name = N'IX_usage_date_dimension_hash';"));
+
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                AssertWidenedAgentIndex(db);
+                AssertLedgerAgentIndex(db);
+                AssertWidenedUniqueIndex(db);
+            }
+        }
+
+        #region Manual upgrade script
+
+        /// <summary>
+        /// The by-hand script applies the indexes from the prior state, stamps <c>__MigrationHistory</c> once with the
+        /// predecessor's model, and is a no-op on a second run. Run with <c>QUOTED_IDENTIFIER OFF</c>, as sqlcmd runs it.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_AppliesStampsFromThePredecessorAndReRunsAsANoOp()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxManual"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                db.ExecuteScript(ManualScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(ManualScript(), quotedIdentifierOn: false);
+
+                AssertWidenedAgentIndex(db);
+                AssertLedgerAgentIndex(db);
+                AssertWidenedUniqueIndex(db);
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId
+                    + "' AND ContextKey = N'SyntheticContext' AND Model = 0x010203 AND ProductVersion = N'6.5.2';"),
+                    "The script must stamp exactly once, copying the predecessor's row.");
+            }
+        }
+
+        /// <summary>
+        /// Out of order, the script must change nothing and say it did not stamp.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_WithoutThePredecessorChangesNothingAndSaysNotStamped()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxOrder"))
+            {
+                db.Execute(MigrationHistorySql);
+
+                var error = Assert.ThrowsException<SqlException>(() => db.ExecuteScript(ManualScript(), quotedIdentifierOn: false));
+
+                StringAssert.Contains(error.Message, "NOT stamped");
+                StringAssert.Contains(error.Message, PredecessorId);
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), "Nothing may be changed before the predecessor is stamped.");
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"));
+            }
+        }
+
+        /// <summary>
+        /// sqlcmd and SSMS carry on past a failed batch, so the pre-flight must turn <c>NOEXEC</c> on, and the script
+        /// must turn it off again at the very end.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_StopsWithNoExecAndRestoresTheSession()
+        {
+            var script = ManualScript().Replace("\r\n", "\n");
+            var upSql = IndexAgentProfileLookups.Up_Sql.Replace("\r\n", "\n").Trim();
+            var preflight = script.Substring(0, script.IndexOf(upSql, StringComparison.Ordinal));
+
+            StringAssert.Contains(preflight, "SET NOEXEC ON;");
+            StringAssert.Contains(preflight, PredecessorId);
+            Assert.IsTrue(script.TrimEnd().EndsWith("SET NOEXEC OFF;", StringComparison.Ordinal), "The script must end by restoring the session.");
+        }
+
+        private static string RunCapturingMessages(ScratchDatabase db, string sql)
+        {
+            var messages = new StringBuilder();
+            using (var connection = new SqlConnection(db.ConnectionString))
+            {
+                connection.InfoMessage += (sender, e) => messages.AppendLine(e.Message);
+                connection.Open();
+                using (var command = new SqlCommand(sql, connection) { CommandTimeout = 0 })
+                {
+                    command.ExecuteNonQuery();
+                }
+            }
+            return messages.ToString();
+        }
+
+        private static string ManualScript() =>
+            File.ReadAllText(Path.Combine(MigrationsDirectory(), MigrationId + ".manual.sql"));
+
+        private static string MigrationsDirectory()
+        {
+            var directory = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+            while (directory != null &&
+                   !Directory.Exists(Path.Combine(directory.FullName, "Common", "Entities", "Migrations")))
+            {
+                directory = directory.Parent;
+            }
+
+            Assert.IsNotNull(directory, "Could not locate the Migrations directory from the test output folder.");
+            return Path.Combine(directory.FullName, "Common", "Entities", "Migrations");
+        }
+
+        #endregion
+    }
+}
