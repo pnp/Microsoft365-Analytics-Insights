@@ -10,7 +10,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import Spinner from '../Spinner';
-import { formatDateParts, formatList, formatNumber, parseApiDate, translateActive, useT, type TFunction } from '../../i18n';
+import { formatDateParts, formatList, formatNumber, parseApiDate, plural, translateActive, useT, type TFunction } from '../../i18n';
 import { health as enHealth } from '../../i18n/catalog/en/health';
 import type { TranslationKey } from '../../i18n';
 import type { ComponentHealthRow, DataOverviewSection, HealthSectionBase, HealthStatusName, HourCount } from '../../types/health';
@@ -192,11 +192,11 @@ export function howLongAgo(iso: string | null, t: TFunction = translateActive): 
     return t('health.time.minutesAgo', { minutes });
   }
   if (m < 60 * 24) {
-    const hours = formatNumber(Number((m / 60).toFixed(1)));
-    return t('health.time.hoursAgo', { hours });
+    const hours = Number((m / 60).toFixed(1));
+    return t(plural(hours, 'health.time.hoursAgo.one', 'health.time.hoursAgo.other'), { hours: formatNumber(hours) });
   }
-  const days = formatNumber(Number((m / 60 / 24).toFixed(1)));
-  return t('health.time.daysAgo', { days });
+  const days = Number((m / 60 / 24).toFixed(1));
+  return t(plural(days, 'health.time.daysAgo.one', 'health.time.daysAgo.other'), { days: formatNumber(days) });
 }
 
 export function freshnessColor(iso: string | null, greenHours: number, amberHours: number): BadgeColor {

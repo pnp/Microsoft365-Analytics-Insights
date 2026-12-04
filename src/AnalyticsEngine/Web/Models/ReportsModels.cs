@@ -301,6 +301,13 @@ namespace Web.AnalyticsWeb.Models
         [JsonProperty("errorKey")]
         public string ErrorKey { get; set; }
 
+        /// <summary>
+        /// For a chart of a score that not every record carries (Copilot prompt sentiment), how many records in the period
+        /// have one, out of all of them. Facts only: the SPA writes the sentence. Null for every other chart.
+        /// </summary>
+        [JsonProperty("coverage", NullValueHandling = NullValueHandling.Ignore)]
+        public ReportChartCoverage Coverage { get; set; }
+
         /// <summary>For <see cref="ErrorKey"/> <c>queryFailed</c>: the failure's stable reason, which the SPA words.</summary>
         [JsonProperty("errorReason", NullValueHandling = NullValueHandling.Ignore)]
         public string ErrorReason { get; set; }
@@ -414,6 +421,22 @@ namespace Web.AnalyticsWeb.Models
             trimmed.WithheldItems = rankedTop ? 0 : leftOut;
             return trimmed;
         }
+    }
+
+    /// <summary>How many of a period's records carry the score a chart averages (<see cref="ReportChart.Coverage"/>).</summary>
+    /// <remarks>
+    /// Counts of records, not of people: a reader is told how much of the period the line stands for. Records without a
+    /// score are left out of the chart's mean, so a line drawn from a few scored prompts must not read as the whole picture.
+    /// </remarks>
+    public class ReportChartCoverage
+    {
+        /// <summary>Records in the period that have a score and so are in the chart's mean.</summary>
+        [JsonProperty("scored")]
+        public long Scored { get; set; }
+
+        /// <summary>All records in the period the score could apply to, scored or not.</summary>
+        [JsonProperty("total")]
+        public long Total { get; set; }
     }
 
     /// <summary>The set of charts for one report area over the requested window.</summary>

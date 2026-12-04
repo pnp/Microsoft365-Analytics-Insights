@@ -273,9 +273,9 @@ namespace Web.AnalyticsWeb.Security
     /// </summary>
     /// <remarks>
     /// <para>
-    /// JSON for the SPA and for scripts, whatever <c>Accept</c> they send. Left to content negotiation, Web API
-    /// answers a browser navigation - whose <c>Accept</c> ranks <c>application/xml</c> above <c>*/*</c> -
-    /// with the body serialised as XML, because the XML formatter is still registered.
+    /// JSON for the SPA and for scripts, whatever <c>Accept</c> they send, rather than whatever content negotiation
+    /// picks. <see cref="WebApiConfig.Register"/> leaves JSON the only formatter that writes, but a browser navigation's
+    /// <c>Accept</c> ranks <c>application/xml</c> above <c>*/*</c>, so this reply must not depend on that staying true.
     /// </para>
     /// <para>
     /// A document navigation - an export link opened from a bookmark, or after the permission was withdrawn -

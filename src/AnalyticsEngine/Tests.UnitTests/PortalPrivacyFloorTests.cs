@@ -455,12 +455,17 @@ namespace Tests.UnitTests
                 "Which report areas are switched on."),
             ["ReportsAPIController.Copilot"] = Floored(
                     "Prompt key phrases and languages used by fewer than 5 people are left out of a copy; the other charts are "
-                    + "weekly totals over the reader's whole scope and interactions per Microsoft app.")
+                    + "weekly totals over the reader's whole scope and interactions per Microsoft app. The prompt-sentiment chart's "
+                    + "coverage is a count of prompts over the same scope (how many were scored, out of how many), not of people.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
                 .ProvenBy(
                     Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsPhrasesLanguagesAndDepartmentGridsToFivePeople_OnACopy)),
-                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.PromptPhrasesAndLanguages_CountTheDistinctPeopleBehindEach))),
+                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.PromptPhrasesAndLanguages_CountTheDistinctPeopleBehindEach)),
+                    ScopeIsNeverAHandful())
+                .WithKnownGap("Judgement call 1 (#872): weekly interactions, active users, the sentiment mean and the sentiment "
+                    + "chart's scored-of-total prompt counts are whole-scope totals with no people count; when the imported "
+                    + "population itself is a handful of people (a pilot group) they describe that handful."),
             ["ReportsAPIController.CopilotAgents"] = Floored(
                     "Each agent's distinct people are counted in SQL. For this reader the top 1-20 agents are the most used of "
                     + "those five or more people used: an agent of fewer is left out of both charts, its total and its weekly "
@@ -502,8 +507,15 @@ namespace Tests.UnitTests
                     + "(complementary withholding, #844 S4)."),
 
             ["SystemStatusAPIController.Get"] = NoGroupedFigures(
-                    "Record counts of the main tables, the build label and the enabled imports; the administration fields are left out.")
-                .ProvenBy(Test<PortalPermissionTests>(nameof(PortalPermissionTests.SystemStatus_ForAnInsightsReader_CarriesNoAdminFieldAtAll))),
+                    "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "
+                    + "activity tables and when an import last refreshed a figure - facts about the whole dataset, not about "
+                    + "any group of people - the build label and the enabled imports; the administration fields are left out. "
+                    + "Known gap, judgement call 1 (#872), stated here because this class takes no WithKnownGap: when the "
+                    + "imported population itself is a handful of people (a pilot group), the earliest and newest record days "
+                    + "are that handful's activity dates.")
+                .ProvenBy(
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.SystemStatus_ForAnInsightsReader_CarriesNoAdminFieldAtAll)),
+                    Test<SystemStatusOverviewTests>(nameof(SystemStatusOverviewTests.RetainedDates_AreSentAsTheirUtcDay_NeverTheTimeOfARecord))),
 
             ["TeamsExplorerAPIController.Availability"] = NoGroupedFigures(
                 "Which Teams sources are switched on, and how many teams are authorised for deep analytics."),
