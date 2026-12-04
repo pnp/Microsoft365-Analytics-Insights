@@ -5,12 +5,19 @@
    =====================================================================================================
    For operators / DBAs who upgrade the Analytics database BY HAND instead of running the installer. It
    applies the migration's SQL verbatim (AddCopilotConversationContent.Up_Security_Sql, Up_Tables_Sql,
-   one batch per procedure, then Up_Grants_Sql), then stamps __MigrationHistory so EF (DatabaseUpgrader /
-   MigrateDatabaseToLatestVersion) and the web app Health page treat it as applied.
+   Up_ForeignKeys_Sql, one batch per procedure, Up_Grants_Sql and Up_Validate_Sql), then stamps
+   __MigrationHistory so EF (DatabaseUpgrader / MigrateDatabaseToLatestVersion) and the web app Health
+   page treat it as applied.
 
    RUN AS dbo OR AS A MEMBER OF db_owner
-     The script creates a user without login, two database roles and a schema, which needs CONTROL on the
-     database. Run by anyone else it changes nothing and stops with "NOT stamped".
+     The script creates a user without login, three database roles and a schema, which needs CONTROL on
+     the database. Run by anyone else it changes nothing and stops with "NOT stamped".
+
+   STOP THE OFFICE 365 IMPORTER FIRST
+     Linking the new tables to dbo.copilot_interactions needs a brief schema lock on that table, which a
+     running import holds. The script waits at most 30 seconds for it and then stops with error 51150
+     and "NOT stamped". Stop the Office 365 importer WebJob, run the script again (everything already
+     created is kept), deploy the matching binaries, then start the importer.
 
    RUN ORDER
      Run every manual script in migration-id order. The prerequisite is
@@ -30,30 +37,47 @@
          conversation_content.read_audit before it returns anything. The audit never holds message text.
        - Database role conversation_content_auditor. Its members read that audit through
          conversation_content.read_access_audit.
-       - Four empty tables (capture_state, interaction_bodies, response_summaries, read_audit), two table
-         types and seven procedures.
+       - Database role conversation_content_service, for the analytics service identity: it stores, expires
+         and (for the web portal) reads content. db_datawriter is NOT enough.
+       - Five empty tables (capture_state, interaction_bodies, response_summaries, capture_gaps,
+         read_audit), two table types and ten procedures.
+       - Finally conversation_content.validate_install checks all of it; the script stamps only if it passes.
      dbo and members of db_owner, db_ddladmin and db_securityadmin administer this database and can lift
-     these controls; they are trusted. Give someone read access to conversation content (synthetic name):
+     these controls; they are trusted.
+
+   AFTER THE UPGRADE (synthetic names)
+     The installer adds the App Service's managed identity to conversation_content_service. If you upgrade
+     by hand and do not run the installer afterwards, add it yourself - with SQL authentication the
+     analytics service connects as dbo and needs nothing:
+       ALTER ROLE conversation_content_service ADD MEMBER [contoso-analytics-web];
+     Give someone audited read access to conversation content:
        ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
 
    CLASSIFICATION: PURELY ADDITIVE
      A new schema with new empty tables, their indexes, table types, procedures, a user without login and
-     two roles. Nothing existing is altered, rebuilt or dropped, so there is no "before" query to measure
+     three roles. Nothing existing is altered, rebuilt or dropped, so there is no "before" query to measure
      and the benchmark gate for performance-motivated schema changes does not apply.
 
    UPGRADE TIME
      Seconds, on a tenant of any size and any SQL Server edition: creating empty tables does not depend
-     on how much data the database already holds. Stop the importer for a manual upgrade, and deploy the
-     matching binaries before restarting it.
+     on how much data the database already holds, and adding a foreign key from an empty table checks no
+     rows. The only wait is the schema lock above.
 
    RETENTION
      The importer deletes conversation content older than its retention setting (30 days by default)
-     every cycle, in small batches. Deleting a Copilot interaction (user purge, data clean-up) deletes its
-     content with it.
+     every cycle, in small batches, and reads never return content older than that. Deleting a Copilot
+     interaction (user purge, data clean-up) deletes its content with it.
+
+   ROLLING BACK
+     The migration has no automatic Down(): content and its access audit are never dropped by a rollback.
+     Older binaries ignore the schema, but nothing expires content while they run. To delete all content
+     at once, as dbo:
+       DECLARE @more bit = 1;
+       WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 0, @more_remaining = @more OUTPUT;
 
    SAFE TO RE-RUN
-     Every step is guarded. Re-running the script against an upgraded database changes nothing and leaves
-     the stamp in place.
+     Every step is guarded or idempotent, and repairs what an interrupted run left missing. Re-running the
+     script against an upgraded database changes nothing and leaves the stamp in place.
    ===================================================================================================== */
 
 SET NOCOUNT ON;
@@ -88,14 +112,14 @@ END
 
 IF ISNULL(HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'CONTROL'), 0) <> 1
 BEGIN
-    RAISERROR('AddCopilotConversationContent: NOT stamped - this upgrade creates a schema, its owner and two database roles, which needs CONTROL on the database. Run it as dbo or as a member of db_owner. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    RAISERROR('AddCopilotConversationContent: NOT stamped - this upgrade creates a schema, its owner and three database roles, which needs CONTROL on the database. Run it as dbo or as a member of db_owner. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 
 IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'conversation_content_owner' AND NOT (type = N'S' AND authentication_type = 0))
-   OR EXISTS (SELECT 1 FROM sys.database_principals WHERE name IN (N'conversation_content_reader', N'conversation_content_auditor') AND type <> N'R')
+   OR EXISTS (SELECT 1 FROM sys.database_principals WHERE name IN (N'conversation_content_reader', N'conversation_content_auditor', N'conversation_content_service') AND type <> N'R')
 BEGIN
-    RAISERROR('AddCopilotConversationContent: NOT stamped - a database principal called conversation_content_owner, conversation_content_reader or conversation_content_auditor already exists with the wrong type. The owner must be a user without login and the other two database roles. Rename or drop it, then re-run this script. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    RAISERROR('AddCopilotConversationContent: NOT stamped - a database principal called conversation_content_owner, conversation_content_reader, conversation_content_auditor or conversation_content_service already exists with the wrong type. The owner must be a user without login and the other three database roles. Rename or drop it, then re-run this script. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
@@ -108,14 +132,17 @@ IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'conversation_con
            AND NOT (type = N'S' AND authentication_type = 0))
  THROW 51100, N'AddCopilotConversationContent: NOT applied - a database principal called conversation_content_owner already exists and is not a user without login. The owner of conversation content must not be able to sign in. Rename or drop that principal, then run the upgrade again. Nothing has been changed.', 1;
 IF EXISTS (SELECT 1 FROM sys.database_principals
-           WHERE name IN (N'conversation_content_reader', N'conversation_content_auditor') AND type <> N'R')
- THROW 51100, N'AddCopilotConversationContent: NOT applied - conversation_content_reader or conversation_content_auditor already exists and is not a database role. Rename or drop it, then run the upgrade again. Nothing has been changed.', 1;
+           WHERE name IN (N'conversation_content_reader', N'conversation_content_auditor', N'conversation_content_service')
+           AND type <> N'R')
+ THROW 51100, N'AddCopilotConversationContent: NOT applied - conversation_content_reader, conversation_content_auditor or conversation_content_service already exists and is not a database role. Rename or drop it, then run the upgrade again. Nothing has been changed.', 1;
 IF DATABASE_PRINCIPAL_ID(N'conversation_content_owner') IS NULL
  CREATE USER conversation_content_owner WITHOUT LOGIN;
 IF DATABASE_PRINCIPAL_ID(N'conversation_content_reader') IS NULL
  CREATE ROLE conversation_content_reader AUTHORIZATION dbo;
 IF DATABASE_PRINCIPAL_ID(N'conversation_content_auditor') IS NULL
  CREATE ROLE conversation_content_auditor AUTHORIZATION dbo;
+IF DATABASE_PRINCIPAL_ID(N'conversation_content_service') IS NULL
+ CREATE ROLE conversation_content_service AUTHORIZATION dbo;
 IF SCHEMA_ID(N'conversation_content') IS NULL
  EXEC (N'CREATE SCHEMA conversation_content AUTHORIZATION conversation_content_owner;');
 IF NOT EXISTS (SELECT 1 FROM sys.schemas
@@ -135,12 +162,13 @@ IF OBJECT_ID(N'conversation_content.capture_state', N'U') IS NULL
   full_capture_since_utc datetime2(0) NULL,
   summaries_since_utc datetime2(0) NULL,
   summary_model_deployment nvarchar(128) NULL,
+  audit_retention_days int NULL,
   last_cycle_utc datetime2(0) NOT NULL,
   last_expiry_utc datetime2(0) NULL,
-  last_expired_bodies int NULL,
-  last_expired_summaries int NULL,
-  audit_retention_days int NULL,
-  last_expired_audit_rows int NULL,
+  last_audit_expiry_utc datetime2(0) NULL,
+  failed_bodies bigint NOT NULL CONSTRAINT DF_conversation_content_capture_state_failed_bodies DEFAULT (0),
+  failed_summaries bigint NOT NULL CONSTRAINT DF_conversation_content_capture_state_failed_summaries DEFAULT (0),
+  last_capture_failure_utc datetime2(0) NULL,
   CONSTRAINT PK_conversation_content_capture_state PRIMARY KEY CLUSTERED (singleton),
   CONSTRAINT CK_conversation_content_capture_state_singleton CHECK (singleton = 1),
   CONSTRAINT CK_conversation_content_capture_state_retention CHECK (retention_days BETWEEN 1 AND 3650),
@@ -156,14 +184,13 @@ IF OBJECT_ID(N'conversation_content.interaction_bodies', N'U') IS NULL
   body varbinary(max) NOT NULL,
   captured_utc datetime2(0) NOT NULL CONSTRAINT DF_conversation_content_interaction_bodies_captured_utc DEFAULT (SYSUTCDATETIME()),
   CONSTRAINT PK_conversation_content_interaction_bodies PRIMARY KEY CLUSTERED (interaction_id),
-  CONSTRAINT FK_conversation_content_interaction_bodies_interaction FOREIGN KEY (interaction_id)
-   REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE,
   CONSTRAINT CK_conversation_content_interaction_bodies_kind CHECK (kind IN (1, 2)),
-  CONSTRAINT CK_conversation_content_interaction_bodies_format CHECK (content_format IN (1, 2)),
+  CONSTRAINT CK_conversation_content_interaction_bodies_format CHECK (content_format IN (1, 2, 3)),
   CONSTRAINT CK_conversation_content_interaction_bodies_chars CHECK (char_count >= 0));
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.interaction_bodies')
                AND name = N'IX_conversation_content_interaction_bodies_created_utc')
- CREATE INDEX IX_conversation_content_interaction_bodies_created_utc ON conversation_content.interaction_bodies (created_utc);
+ CREATE INDEX IX_conversation_content_interaction_bodies_created_utc ON conversation_content.interaction_bodies (created_utc)
+  INCLUDE (kind);
 IF OBJECT_ID(N'conversation_content.response_summaries', N'U') IS NULL
  CREATE TABLE conversation_content.response_summaries (
   interaction_id int NOT NULL,
@@ -173,42 +200,63 @@ IF OBJECT_ID(N'conversation_content.response_summaries', N'U') IS NULL
   model_deployment nvarchar(128) NOT NULL,
   summarised_utc datetime2(0) NOT NULL CONSTRAINT DF_conversation_content_response_summaries_summarised_utc DEFAULT (SYSUTCDATETIME()),
   CONSTRAINT PK_conversation_content_response_summaries PRIMARY KEY CLUSTERED (interaction_id) WITH (DATA_COMPRESSION = ROW),
-  CONSTRAINT FK_conversation_content_response_summaries_interaction FOREIGN KEY (interaction_id)
-   REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE,
   CONSTRAINT CK_conversation_content_response_summaries_outcome
-   CHECK ((outcome = 1 AND summary IS NOT NULL) OR (outcome = 2 AND summary IS NULL)));
+   CHECK ((outcome = 1 AND summary IS NOT NULL) OR (outcome IN (2, 3) AND summary IS NULL)));
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.response_summaries')
                AND name = N'IX_conversation_content_response_summaries_created_utc')
  CREATE INDEX IX_conversation_content_response_summaries_created_utc ON conversation_content.response_summaries (created_utc)
   WITH (DATA_COMPRESSION = ROW);
+IF OBJECT_ID(N'conversation_content.capture_gaps', N'U') IS NULL
+ CREATE TABLE conversation_content.capture_gaps (
+  id bigint IDENTITY(1, 1) NOT NULL,
+  recorded_utc datetime2(0) NOT NULL CONSTRAINT DF_conversation_content_capture_gaps_recorded_utc DEFAULT (SYSUTCDATETIME()),
+  content_kind tinyint NOT NULL,
+  reason tinyint NOT NULL,
+  items int NOT NULL,
+  oldest_created_utc datetime NOT NULL,
+  newest_created_utc datetime NOT NULL,
+  CONSTRAINT PK_conversation_content_capture_gaps PRIMARY KEY CLUSTERED (id),
+  CONSTRAINT CK_conversation_content_capture_gaps_kind CHECK (content_kind IN (1, 2)),
+  CONSTRAINT CK_conversation_content_capture_gaps_reason CHECK (reason IN (1, 2, 3)),
+  CONSTRAINT CK_conversation_content_capture_gaps_items CHECK (items > 0),
+  CONSTRAINT CK_conversation_content_capture_gaps_range CHECK (oldest_created_utc <= newest_created_utc));
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.capture_gaps')
+               AND name = N'IX_conversation_content_capture_gaps_newest_created_utc')
+ CREATE INDEX IX_conversation_content_capture_gaps_newest_created_utc ON conversation_content.capture_gaps (newest_created_utc);
 IF OBJECT_ID(N'conversation_content.read_audit', N'U') IS NULL
  CREATE TABLE conversation_content.read_audit (
   id bigint IDENTITY(1, 1) NOT NULL,
-  read_utc datetime2(3) NOT NULL CONSTRAINT DF_conversation_content_read_audit_read_utc DEFAULT (SYSUTCDATETIME()),
-  completed_utc datetime2(3) NULL,
+  requested_utc datetime2(3) NOT NULL CONSTRAINT DF_conversation_content_read_audit_requested_utc DEFAULT (SYSUTCDATETIME()),
   access_path tinyint NOT NULL,
   original_login nvarchar(256) NOT NULL,
   database_user nvarchar(256) NOT NULL,
-  portal_user_upn nvarchar(256) NULL,
-  portal_user_object_id uniqueidentifier NULL,
+  asserted_user_upn nvarchar(256) NULL,
+  asserted_user_object_id uniqueidentifier NULL,
   client_app nvarchar(256) NULL,
   client_host nvarchar(256) NULL,
-  purpose nvarchar(400) NOT NULL,
+  reason_code tinyint NOT NULL,
+  case_reference nvarchar(100) NULL,
   scope_user_id int NULL,
   scope_agent_id int NULL,
   scope_from_utc datetime NOT NULL,
   scope_to_utc datetime NOT NULL,
   kinds tinyint NOT NULL,
   max_rows int NOT NULL,
-  rows_returned int NULL,
-  content_items_returned int NULL,
+  cursor_in_created_utc datetime NULL,
+  cursor_in_interaction_id int NULL,
+  materialized_utc datetime2(3) NULL,
+  rows_materialized int NULL,
+  content_items_materialized int NULL,
+  cursor_out_created_utc datetime NULL,
+  cursor_out_interaction_id int NULL,
   CONSTRAINT PK_conversation_content_read_audit PRIMARY KEY CLUSTERED (id),
   CONSTRAINT CK_conversation_content_read_audit_path CHECK (access_path IN (1, 2)),
-  CONSTRAINT CK_conversation_content_read_audit_portal_user
-   CHECK (access_path = 1 OR (portal_user_upn IS NOT NULL AND portal_user_object_id IS NOT NULL)));
+  CONSTRAINT CK_conversation_content_read_audit_reason CHECK (reason_code BETWEEN 1 AND 5),
+  CONSTRAINT CK_conversation_content_read_audit_asserted_user
+   CHECK (access_path = 1 OR (asserted_user_upn IS NOT NULL AND asserted_user_object_id IS NOT NULL)));
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.read_audit')
-               AND name = N'IX_conversation_content_read_audit_read_utc')
- CREATE INDEX IX_conversation_content_read_audit_read_utc ON conversation_content.read_audit (read_utc);
+               AND name = N'IX_conversation_content_read_audit_requested_utc')
+ CREATE INDEX IX_conversation_content_read_audit_requested_utc ON conversation_content.read_audit (requested_utc);
 IF TYPE_ID(N'conversation_content.interaction_body_list') IS NULL
  CREATE TYPE conversation_content.interaction_body_list AS TABLE (
   interaction_id int NOT NULL PRIMARY KEY,
@@ -223,6 +271,32 @@ IF TYPE_ID(N'conversation_content.response_summary_list') IS NULL
   model_deployment nvarchar(128) NOT NULL);
 GO
 
+-- AddCopilotConversationContent.Up_ForeignKeys_Sql
+SET NOCOUNT ON;
+-- Adding a foreign key needs a schema lock on dbo.copilot_interactions, which a running import holds. Wait at most
+-- 30 seconds rather than for ever, and say what to do. A re-run adds whichever key is still missing.
+SET LOCK_TIMEOUT 30000;
+BEGIN TRY
+ IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
+                AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
+  ALTER TABLE conversation_content.interaction_bodies WITH CHECK
+   ADD CONSTRAINT FK_conversation_content_interaction_bodies_interaction FOREIGN KEY (interaction_id)
+   REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE;
+ IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
+                AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
+  ALTER TABLE conversation_content.response_summaries WITH CHECK
+   ADD CONSTRAINT FK_conversation_content_response_summaries_interaction FOREIGN KEY (interaction_id)
+   REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE;
+ SET LOCK_TIMEOUT -1;
+END TRY
+BEGIN CATCH
+ SET LOCK_TIMEOUT -1;
+ IF ERROR_NUMBER() = 1222
+  THROW 51150, N'AddCopilotConversationContent: NOT finished - linking conversation content to dbo.copilot_interactions waited 30 seconds for a lock on that table, which a running import holds. Stop the Office 365 importer WebJob, then run the upgrade again. Everything already created is kept, and the re-run carries on from here.', 1;
+ THROW;
+END CATCH;
+GO
+
 -- AddCopilotConversationContent.RecordCaptureState_Sql
 CREATE OR ALTER PROCEDURE conversation_content.record_capture_state
  @full_capture_enabled bit,
@@ -232,13 +306,16 @@ CREATE OR ALTER PROCEDURE conversation_content.record_capture_state
  @audit_retention_days int = NULL
 AS
 BEGIN
- -- The importer records its conversation-content settings here at the start of every cycle, so that a reader
- -- can tell content that was never captured from a conversation that never happened.
+ -- The importer records its conversation-content settings here at the start of every cycle, so that a reader can
+ -- tell content that was never captured from a conversation that never happened. Switching full capture or
+ -- summaries on starts an epoch (full_capture_since_utc, summaries_since_utc): only messages created at or after
+ -- it are ever stored. The capture procedures read the switch under a shared lock held to their commit, so this
+ -- update waits for any batch being stored, and nothing is stored after a switch-off commits.
  -- @audit_retention_days: how long the access audit is kept; 0 keeps it for ever.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
- IF ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
-  THROW 51131, N'record_capture_state: only the importer identity (db_datawriter) or a database owner can record the capture state.', 1;
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51131, N'record_capture_state: only the analytics service identity (conversation_content_service) or a database owner can record the capture state.', 1;
  IF @full_capture_enabled IS NULL OR @summaries_enabled IS NULL
   THROW 51132, N'record_capture_state: say whether full capture and response summaries are switched on.', 1;
  IF @retention_days IS NULL OR @retention_days NOT BETWEEN 1 AND 3650
@@ -277,20 +354,27 @@ CREATE OR ALTER PROCEDURE conversation_content.capture_interaction_bodies
  @captured int = NULL OUTPUT
 AS
 BEGIN
- -- Stores the full text of prompts and responses the importer has just saved to dbo.copilot_interactions.
- -- Bodies arrive gzip-compressed UTF-16LE, which DECOMPRESS() reads back. Only while full capture is on, and
- -- never for an interaction already older than the retention period.
+ -- Stores the full text of prompts and responses the importer has just saved to dbo.copilot_interactions. Bodies
+ -- arrive gzip-compressed UTF-16LE, which DECOMPRESS() reads back. The switch is read in the same transaction as
+ -- the insert, under a shared lock held to commit. Only messages created since full capture was switched on, and
+ -- still inside the retention period, are stored; anything else in the batch is skipped.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @captured = 0;
- IF ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
-  THROW 51101, N'capture_interaction_bodies: only the importer identity (db_datawriter) can store conversation content.', 1;
- DECLARE @retention_days int;
- SELECT @retention_days = retention_days FROM conversation_content.capture_state
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51101, N'capture_interaction_bodies: only the analytics service identity (conversation_content_service) can store conversation content.', 1;
+ DECLARE @since datetime2(0), @retention_days int;
+ BEGIN TRANSACTION;
+ SELECT @since = full_capture_since_utc, @retention_days = retention_days
+ FROM conversation_content.capture_state WITH (REPEATABLEREAD)
  WHERE singleton = 1 AND full_capture_enabled = 1;
- IF @retention_days IS NULL
+ IF @since IS NULL
+ BEGIN
+  ROLLBACK;
   THROW 51102, N'capture_interaction_bodies: full capture is not switched on in conversation_content.capture_state, so nothing was stored.', 1;
- DECLARE @cutoff datetime = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ END;
+ DECLARE @from datetime = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ IF @from < @since SET @from = @since;
  INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
  SELECT b.interaction_id, i.created_utc, CASE t.name WHEN N'userPrompt' THEN 1 ELSE 2 END,
   b.content_format, b.char_count, b.body
@@ -298,9 +382,10 @@ BEGIN
  JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
  JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id
  WHERE t.name IN (N'userPrompt', N'aiResponse')
-  AND i.created_utc >= @cutoff
+  AND i.created_utc >= @from
   AND NOT EXISTS (SELECT 1 FROM conversation_content.interaction_bodies x WHERE x.interaction_id = b.interaction_id);
  SET @captured = @@ROWCOUNT;
+ COMMIT;
 END;
 GO
 
@@ -310,36 +395,80 @@ CREATE OR ALTER PROCEDURE conversation_content.capture_response_summaries
  @captured int = NULL OUTPUT
 AS
 BEGIN
- -- Stores model-written summaries of Copilot responses. Independent of full capture: an organisation can keep
- -- summaries without keeping full text. Only while summaries are on, and only for aiResponse interactions.
+ -- Stores model-written summaries of Copilot responses: outcome 1 a summary, 2 nothing to summarise, 3 refused by the
+ -- model's content filter. Independent of full capture: an organisation can keep summaries without keeping full
+ -- text. Read under the same commit boundary as capture_interaction_bodies, for aiResponse messages created since
+ -- summaries were switched on and still inside the retention period.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @captured = 0;
- IF ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
-  THROW 51103, N'capture_response_summaries: only the importer identity (db_datawriter) can store conversation content.', 1;
- DECLARE @retention_days int;
- SELECT @retention_days = retention_days FROM conversation_content.capture_state
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51103, N'capture_response_summaries: only the analytics service identity (conversation_content_service) can store conversation content.', 1;
+ DECLARE @since datetime2(0), @retention_days int;
+ BEGIN TRANSACTION;
+ SELECT @since = summaries_since_utc, @retention_days = retention_days
+ FROM conversation_content.capture_state WITH (REPEATABLEREAD)
  WHERE singleton = 1 AND summaries_enabled = 1;
- IF @retention_days IS NULL
+ IF @since IS NULL
+ BEGIN
+  ROLLBACK;
   THROW 51104, N'capture_response_summaries: response summaries are not switched on in conversation_content.capture_state, so nothing was stored.', 1;
- DECLARE @cutoff datetime = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ END;
+ DECLARE @from datetime = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ IF @from < @since SET @from = @since;
  INSERT conversation_content.response_summaries (interaction_id, created_utc, outcome, summary, model_deployment)
  SELECT s.interaction_id, i.created_utc, s.outcome, s.summary, s.model_deployment
  FROM @summaries s
  JOIN dbo.copilot_interactions i ON i.id = s.interaction_id
  JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id
  WHERE t.name = N'aiResponse'
-  AND i.created_utc >= @cutoff
+  AND i.created_utc >= @from
   AND NOT EXISTS (SELECT 1 FROM conversation_content.response_summaries x WHERE x.interaction_id = s.interaction_id);
  SET @captured = @@ROWCOUNT;
+ COMMIT;
+END;
+GO
+
+-- AddCopilotConversationContent.RecordCaptureGap_Sql
+CREATE OR ALTER PROCEDURE conversation_content.record_capture_gap
+ @content_kind tinyint,
+ @reason tinyint,
+ @items int,
+ @oldest_created_utc datetime,
+ @newest_created_utc datetime
+AS
+BEGIN
+ -- Records messages whose content should have been captured but was not, so a reader is never told a period with
+ -- no content had no conversations. @content_kind: 1 prompts and responses, 2 response summaries. @reason: 1 storing
+ -- failed, 2 not attempted (the per-cycle cap or time budget was reached), 3 the summary model failed. Holds dates
+ -- and a count only, never content.
+ SET NOCOUNT ON;
+ SET XACT_ABORT ON;
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51171, N'record_capture_gap: only the analytics service identity (conversation_content_service) can record a capture gap.', 1;
+ IF @content_kind IS NULL OR @content_kind NOT IN (1, 2) OR @reason IS NULL OR @reason NOT IN (1, 2, 3)
+    OR @items IS NULL OR @items < 1 OR @oldest_created_utc IS NULL OR @newest_created_utc IS NULL
+    OR @newest_created_utc < @oldest_created_utc
+  THROW 51172, N'record_capture_gap: give @content_kind 1 or 2, @reason 1, 2 or 3, a positive @items and @oldest_created_utc no later than @newest_created_utc.', 1;
+ BEGIN TRANSACTION;
+ INSERT conversation_content.capture_gaps (content_kind, reason, items, oldest_created_utc, newest_created_utc)
+ VALUES (@content_kind, @reason, @items, @oldest_created_utc, @newest_created_utc);
+ IF @reason IN (1, 3)
+  UPDATE conversation_content.capture_state
+  SET failed_bodies = failed_bodies + CASE WHEN @content_kind = 1 THEN @items ELSE 0 END,
+      failed_summaries = failed_summaries + CASE WHEN @content_kind = 2 THEN @items ELSE 0 END,
+      last_capture_failure_utc = SYSUTCDATETIME()
+  WHERE singleton = 1;
+ COMMIT;
 END;
 GO
 
 -- AddCopilotConversationContent.ReadConversations_Sql
 CREATE OR ALTER PROCEDURE conversation_content.read_conversations
- @purpose nvarchar(400),
+ @reason_code tinyint,
  @from_utc datetime,
  @to_utc datetime,
+ @case_reference nvarchar(200) = NULL,
  @user_id int = NULL,
  @agent_id int = NULL,
  @kinds tinyint = 7,
@@ -348,27 +477,41 @@ CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @after_interaction_id int = NULL,
  @portal_user_upn nvarchar(256) = NULL,
  @portal_user_object_id uniqueidentifier = NULL,
- @audit_id bigint = NULL OUTPUT
+ @audit_id bigint = NULL OUTPUT,
+ @more_available bit = NULL OUTPUT
 AS
 BEGIN
- -- The only way to read conversation content. The access-audit row is committed before anything is read, and
- -- completed with what was returned before the rows leave. The audit never holds message text.
+ -- The only way to read conversation content. Pages over messages that hold content of a requested kind, in
+ -- (created_utc, interaction_id) order, so a page can end between a prompt and its response: pass the last row's
+ -- created_utc and interaction_id as @after_created_utc and @after_interaction_id for the next page. Content older
+ -- than the retention period recorded in capture_state is never returned, even before expiry has deleted it.
+ -- The access-audit row is committed before anything is read, and completed with what was materialised before the
+ -- rows leave. The audit records a reason code and an optional case reference, never message text.
  -- @kinds adds up what to return: 1 prompts, 2 responses, 4 response summaries.
+ -- @reason_code: 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other.
+ -- @agent_id: messages in threads where that agent was used, by the user who used it (thread-level attribution).
  SET NOCOUNT ON;
+ SET @audit_id = NULL;
+ SET @more_available = 0;
+ IF @@TRANCOUNT > 0
+ BEGIN
+  -- RAISERROR rather than THROW, before XACT_ABORT: the caller is refused but its transaction is left as it was.
+  RAISERROR(N'read_conversations [51110]: call this outside a transaction, so that the access audit it writes is committed and cannot be rolled back. Nothing was read, and your transaction is unchanged.', 16, 1);
+  RETURN 51110;
+ END;
  SET XACT_ABORT ON;
  SET IMPLICIT_TRANSACTIONS OFF;
- SET @audit_id = NULL;
- IF @@TRANCOUNT > 0
-  THROW 51110, N'read_conversations: call this outside a transaction, so that the access audit it writes is committed and cannot be rolled back.', 1;
  DECLARE @access_path tinyint = CASE WHEN @portal_user_upn IS NULL AND @portal_user_object_id IS NULL THEN 1 ELSE 2 END;
  -- dbo cannot be made a member of a role, and reads every table anyway; letting it in here at least audits it.
  IF @access_path = 1 AND ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) <> 1 AND DATABASE_PRINCIPAL_ID() <> 1
   THROW 51111, N'read_conversations: reading conversation content needs membership of the conversation_content_reader database role.', 1;
  IF @access_path = 2 AND (NULLIF(LTRIM(RTRIM(@portal_user_upn)), N'') IS NULL OR @portal_user_object_id IS NULL
-     OR (ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1))
-  THROW 51112, N'read_conversations: a portal read must come from the portal identity and name the signed-in user by user principal name and object id.', 1;
- IF NULLIF(LTRIM(RTRIM(@purpose)), N'') IS NULL
-  THROW 51113, N'read_conversations: say why you are reading in @purpose. It is recorded in the access audit.', 1;
+     OR (ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1))
+  THROW 51112, N'read_conversations: a read on behalf of a portal user must come from the analytics service identity (conversation_content_service) and name the signed-in user by user principal name and object id.', 1;
+ IF @reason_code IS NULL OR @reason_code NOT BETWEEN 1 AND 5
+  THROW 51113, N'read_conversations: give @reason_code, which is recorded in the access audit: 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other.', 1;
+ IF LEN(@case_reference) > 100
+  THROW 51118, N'read_conversations: @case_reference is at most 100 characters. Give a case or ticket number, never message text.', 1;
  IF @from_utc IS NULL OR @to_utc IS NULL OR @to_utc <= @from_utc OR @to_utc > DATEADD(DAY, 92, @from_utc)
   THROW 51114, N'read_conversations: give a date range of at most 92 days, with @from_utc before @to_utc.', 1;
  IF @kinds IS NULL OR @kinds NOT BETWEEN 1 AND 7
@@ -379,58 +522,139 @@ BEGIN
     OR (@after_created_utc IS NOT NULL AND @after_interaction_id IS NULL)
   THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id from the last row of the previous one.', 1;
 
- INSERT conversation_content.read_audit (access_path, original_login, database_user, portal_user_upn, portal_user_object_id,
-  client_app, client_host, purpose, scope_user_id, scope_agent_id, scope_from_utc, scope_to_utc, kinds, max_rows)
+ INSERT conversation_content.read_audit (access_path, original_login, database_user, asserted_user_upn,
+  asserted_user_object_id, client_app, client_host, reason_code, case_reference, scope_user_id, scope_agent_id,
+  scope_from_utc, scope_to_utc, kinds, max_rows, cursor_in_created_utc, cursor_in_interaction_id)
  VALUES (@access_path, ORIGINAL_LOGIN(), USER_NAME(), NULLIF(LTRIM(RTRIM(@portal_user_upn)), N''), @portal_user_object_id,
-  APP_NAME(), HOST_NAME(), LTRIM(RTRIM(@purpose)), @user_id, @agent_id, @from_utc, @to_utc, @kinds, @max_rows);
+  APP_NAME(), HOST_NAME(), @reason_code, NULLIF(LTRIM(RTRIM(@case_reference)), N''), @user_id, @agent_id,
+  @from_utc, @to_utc, @kinds, @max_rows, @after_created_utc, @after_interaction_id);
  SET @audit_id = SCOPE_IDENTITY();
 
- CREATE TABLE #threads (thread_id nvarchar(450) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY);
+ -- The retention period applies to reads too, so lowering it or a stalled expiry hides old content at once.
+ DECLARE @now datetime2(3) = SYSUTCDATETIME(), @retention_days int;
+ SELECT @retention_days = retention_days FROM conversation_content.capture_state WHERE singleton = 1;
+ DECLARE @retained_from datetime = CASE WHEN @retention_days IS NULL THEN @now ELSE DATEADD(DAY, -@retention_days, @now) END;
+ DECLARE @from datetime = CASE WHEN @from_utc > @retained_from THEN @from_utc ELSE @retained_from END;
+
+ DECLARE @threads TABLE (thread_id nvarchar(450) COLLATE DATABASE_DEFAULT NOT NULL, user_id int NOT NULL);
+ DECLARE @page TABLE (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL);
+
+ -- Narrow keys first: at most one row more than a page, so we know whether there is another.
  IF @agent_id IS NOT NULL
-  INSERT #threads (thread_id)
-  SELECT DISTINCT c.thread_id
+ BEGIN
+  INSERT @threads (thread_id, user_id)
+  SELECT DISTINCT c.thread_id, c.user_id
   FROM dbo.copilot_chats c
-  WHERE c.agent_id = @agent_id AND c.thread_id IS NOT NULL
-   AND c.time_stamp >= DATEADD(DAY, -1, @from_utc) AND c.time_stamp < DATEADD(DAY, 1, @to_utc)
+  WHERE c.agent_id = @agent_id AND c.thread_id IS NOT NULL AND c.user_id IS NOT NULL
+   AND c.time_stamp >= DATEADD(DAY, -1, @from) AND c.time_stamp < DATEADD(DAY, 1, @to_utc)
    AND (@user_id IS NULL OR c.user_id = @user_id)
   OPTION (RECOMPILE);
+  INSERT @page (interaction_id, created_utc)
+  SELECT TOP (@max_rows + 1) i.id, i.created_utc
+  FROM @threads x
+  JOIN dbo.copilot_interaction_sessions s ON s.session_ref = x.thread_id AND s.user_id = x.user_id
+  JOIN dbo.copilot_interactions i ON i.session_id = s.id AND i.user_id = x.user_id
+  WHERE i.created_utc >= @from AND i.created_utc < @to_utc
+   AND (@after_created_utc IS NULL OR i.created_utc > @after_created_utc
+        OR (i.created_utc = @after_created_utc AND i.id > @after_interaction_id))
+   AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = i.id
+                AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2)))
+        OR ((@kinds & 4) = 4 AND EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id)))
+  ORDER BY i.created_utc, i.id
+  OPTION (RECOMPILE);
+ END
+ ELSE IF @user_id IS NOT NULL
+  INSERT @page (interaction_id, created_utc)
+  SELECT TOP (@max_rows + 1) i.id, i.created_utc
+  FROM dbo.copilot_interactions i
+  WHERE i.user_id = @user_id AND i.created_utc >= @from AND i.created_utc < @to_utc
+   AND (@after_created_utc IS NULL OR i.created_utc > @after_created_utc
+        OR (i.created_utc = @after_created_utc AND i.id > @after_interaction_id))
+   AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = i.id
+                AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2)))
+        OR ((@kinds & 4) = 4 AND EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id)))
+  ORDER BY i.created_utc, i.id
+  OPTION (RECOMPILE);
+ ELSE
+  INSERT @page (interaction_id, created_utc)
+  SELECT TOP (@max_rows + 1) k.interaction_id, k.created_utc
+  FROM (
+   SELECT b.interaction_id, b.created_utc
+   FROM conversation_content.interaction_bodies b
+   WHERE ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2))
+    AND b.created_utc >= @from AND b.created_utc < @to_utc
+    AND (@after_created_utc IS NULL OR b.created_utc > @after_created_utc
+         OR (b.created_utc = @after_created_utc AND b.interaction_id > @after_interaction_id))
+   UNION
+   SELECT r.interaction_id, r.created_utc
+   FROM conversation_content.response_summaries r
+   WHERE (@kinds & 4) = 4
+    AND r.created_utc >= @from AND r.created_utc < @to_utc
+    AND (@after_created_utc IS NULL OR r.created_utc > @after_created_utc
+         OR (r.created_utc = @after_created_utc AND r.interaction_id > @after_interaction_id))
+  ) k
+  ORDER BY k.created_utc, k.interaction_id
+  OPTION (RECOMPILE);
 
- SELECT TOP (@max_rows)
-  i.id AS interaction_id, i.created_utc, i.user_id, i.session_id, s.session_ref, i.request_id,
-  CAST(CASE t.name WHEN N'userPrompt' THEN 1 ELSE 2 END AS tinyint) AS interaction_kind,
-  CAST(CASE WHEN b.interaction_id IS NULL THEN 0 ELSE 1 END AS bit) AS body_captured,
-  b.content_format AS body_format, b.char_count AS body_char_count,
-  CASE WHEN (t.name = N'userPrompt' AND (@kinds & 1) = 1) OR (t.name = N'aiResponse' AND (@kinds & 2) = 2)
-   THEN CAST(DECOMPRESS(b.body) AS nvarchar(max)) END AS body_text,
-  CAST(CASE WHEN r.interaction_id IS NULL THEN 0 ELSE 1 END AS bit) AS summary_recorded,
-  r.outcome AS summary_outcome,
-  CASE WHEN (@kinds & 4) = 4 THEN r.summary END AS summary_text
- INTO #result
- FROM dbo.copilot_interactions i
+ -- Keep at most @max_rows, and stop early once the page holds about 16 MB of text; the first message is always
+ -- returned whole, however long.
+ DECLARE @keep int;
+ SELECT @keep = MAX(s.n)
+ FROM (
+  SELECT ROW_NUMBER() OVER (ORDER BY p.created_utc, p.interaction_id) AS n,
+   SUM(CAST(ISNULL(b.char_count, 0) AS bigint)) OVER (ORDER BY p.created_utc, p.interaction_id ROWS UNBOUNDED PRECEDING) AS running
+  FROM @page p
+  LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = p.interaction_id
+   AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2))
+ ) s
+ WHERE s.n <= @max_rows AND (s.n = 1 OR s.running <= 8000000);
+ IF (SELECT COUNT(*) FROM @page) > ISNULL(@keep, 0)
+ BEGIN
+  SET @more_available = 1;
+  WITH ranked AS (SELECT ROW_NUMBER() OVER (ORDER BY created_utc, interaction_id) AS n FROM @page)
+  DELETE FROM ranked WHERE n > ISNULL(@keep, 0);
+ END;
+
+ DECLARE @result TABLE (
+  interaction_id int NOT NULL PRIMARY KEY,
+  created_utc datetime NOT NULL,
+  user_id int NOT NULL,
+  session_id int NOT NULL,
+  session_ref nvarchar(450) NOT NULL,
+  request_id nvarchar(200) NULL,
+  interaction_kind tinyint NOT NULL,
+  body_format tinyint NULL,
+  body_char_count int NULL,
+  body_text nvarchar(max) NULL,
+  summary_outcome tinyint NULL,
+  summary_text nvarchar(1000) NULL);
+ INSERT @result (interaction_id, created_utc, user_id, session_id, session_ref, request_id, interaction_kind,
+  body_format, body_char_count, body_text, summary_outcome, summary_text)
+ SELECT p.interaction_id, i.created_utc, i.user_id, i.session_id, s.session_ref, i.request_id,
+  CAST(CASE t.name WHEN N'userPrompt' THEN 1 ELSE 2 END AS tinyint),
+  b.content_format, b.char_count, CAST(DECOMPRESS(b.body) AS nvarchar(max)),
+  r.outcome, r.summary
+ FROM @page p
+ JOIN dbo.copilot_interactions i ON i.id = p.interaction_id
  JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id
  JOIN dbo.copilot_interaction_sessions s ON s.id = i.session_id
- LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = i.id
- LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = i.id
- WHERE i.created_utc >= @from_utc AND i.created_utc < @to_utc
-  AND (@user_id IS NULL OR i.user_id = @user_id)
-  AND (@agent_id IS NULL OR EXISTS (SELECT 1 FROM #threads x WHERE x.thread_id = s.session_ref))
-  AND ((t.name = N'userPrompt' AND (@kinds & 1) = 1) OR (t.name = N'aiResponse' AND (@kinds & 6) <> 0))
-  AND (@after_created_utc IS NULL OR i.created_utc > @after_created_utc
-       OR (i.created_utc = @after_created_utc AND i.id > @after_interaction_id))
- ORDER BY i.created_utc, i.id
+ LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = p.interaction_id
+  AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2))
+ LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = p.interaction_id AND (@kinds & 4) = 4
  OPTION (RECOMPILE);
- DECLARE @rows int = @@ROWCOUNT;
 
  UPDATE conversation_content.read_audit
- SET rows_returned = @rows,
-     content_items_returned = (SELECT COUNT(*) FROM #result WHERE body_text IS NOT NULL)
-                            + (SELECT COUNT(*) FROM #result WHERE summary_text IS NOT NULL),
-     completed_utc = SYSUTCDATETIME()
+ SET materialized_utc = SYSUTCDATETIME(),
+     rows_materialized = (SELECT COUNT(*) FROM @result),
+     content_items_materialized = (SELECT ISNULL(SUM(CASE WHEN body_text IS NULL THEN 0 ELSE 1 END
+                                              + CASE WHEN summary_text IS NULL THEN 0 ELSE 1 END), 0) FROM @result),
+     cursor_out_created_utc = (SELECT TOP (1) created_utc FROM @result ORDER BY created_utc DESC, interaction_id DESC),
+     cursor_out_interaction_id = (SELECT TOP (1) interaction_id FROM @result ORDER BY created_utc DESC, interaction_id DESC)
  WHERE id = @audit_id;
 
  SELECT interaction_id, created_utc, user_id, session_id, session_ref, request_id, interaction_kind,
-  body_captured, body_format, body_char_count, body_text, summary_recorded, summary_outcome, summary_text
- FROM #result
+  body_format, body_char_count, body_text, summary_outcome, summary_text
+ FROM @result
  ORDER BY created_utc, interaction_id;
 END;
 GO
@@ -439,85 +663,146 @@ GO
 CREATE OR ALTER PROCEDURE conversation_content.expire_content
  @retention_days int,
  @batch_size int = 2000,
- @max_batches int = 25,
  @bodies_deleted int = NULL OUTPUT,
  @summaries_deleted int = NULL OUTPUT,
- @more_remaining bit = NULL OUTPUT,
- @audit_retention_days int = NULL,
- @audit_deleted int = NULL OUTPUT
+ @gaps_deleted int = NULL OUTPUT,
+ @more_remaining bit = NULL OUTPUT
 AS
 BEGIN
- -- Deletes content older than the retention period, in small batches that each commit on their own, so the
- -- log only ever holds one batch. Call it again while @more_remaining = 1. @retention_days = 0 deletes it all.
- -- The access audit is expired only when @audit_retention_days names a period: NULL or 0 keeps all of it, so
- -- deleting content at once never deletes the record of who read it.
+ -- Deletes ONE batch of the oldest content past the retention period: up to @batch_size prompts and responses, as
+ -- many summaries and as many capture-gap records, each in its own short transaction. Call it again while
+ -- @more_remaining = 1; the importer does, checking its time budget between calls. @retention_days = 0 deletes all
+ -- content. Never touches the access audit, which expire_access_audit expires on its own schedule.
  SET NOCOUNT ON;
+ SELECT @bodies_deleted = 0, @summaries_deleted = 0, @gaps_deleted = 0, @more_remaining = 0;
+ IF @@TRANCOUNT > 0
+ BEGIN
+  RAISERROR(N'expire_content [51122]: call this outside a transaction, so that each batch commits on its own and the log stays small. Nothing was deleted, and your transaction is unchanged.', 16, 1);
+  RETURN 51122;
+ END;
  SET XACT_ABORT ON;
  SET IMPLICIT_TRANSACTIONS OFF;
- SELECT @bodies_deleted = 0, @summaries_deleted = 0, @more_remaining = 0, @audit_deleted = 0;
- IF ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
-  THROW 51121, N'expire_content: only the importer identity (db_datawriter) or a database owner can expire conversation content.', 1;
- IF @@TRANCOUNT > 0
-  THROW 51122, N'expire_content: call this outside a transaction, so that each batch commits on its own and the log stays small.', 1;
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51121, N'expire_content: only the analytics service identity (conversation_content_service) or a database owner can expire conversation content.', 1;
  IF @retention_days IS NULL OR @retention_days NOT BETWEEN 0 AND 3650
-  THROW 51123, N'expire_content: @retention_days must be between 0 (delete everything) and 3650.', 1;
+  THROW 51123, N'expire_content: @retention_days must be between 0 (delete all content) and 3650.', 1;
  IF @batch_size IS NULL OR @batch_size NOT BETWEEN 1 AND 4000
   THROW 51124, N'expire_content: @batch_size must be between 1 and 4000, which keeps each batch below lock escalation.', 1;
- IF @max_batches IS NULL OR @max_batches NOT BETWEEN 1 AND 1000
-  THROW 51125, N'expire_content: @max_batches must be between 1 and 1000.', 1;
- IF @audit_retention_days IS NOT NULL AND @audit_retention_days <> 0 AND @audit_retention_days NOT BETWEEN 30 AND 3650
-  THROW 51126, N'expire_content: @audit_retention_days must be 0 or NULL (keep the access audit) or between 30 and 3650.', 1;
  DECLARE @cutoff datetime = CASE WHEN @retention_days = 0 THEN CONVERT(datetime, '99991231', 112)
                                  ELSE DATEADD(DAY, -@retention_days, SYSUTCDATETIME()) END;
- DECLARE @audit_cutoff datetime2(3) = CASE WHEN ISNULL(@audit_retention_days, 0) = 0 THEN NULL
-                                           ELSE DATEADD(DAY, -@audit_retention_days, SYSUTCDATETIME()) END;
- DECLARE @batch int = 0, @b int, @s int, @a int;
- WHILE @batch < @max_batches
- BEGIN
-  SET @batch += 1;
-  DELETE TOP (@batch_size) FROM conversation_content.interaction_bodies WHERE created_utc < @cutoff OPTION (RECOMPILE);
-  SET @b = @@ROWCOUNT;
-  DELETE TOP (@batch_size) FROM conversation_content.response_summaries WHERE created_utc < @cutoff OPTION (RECOMPILE);
-  SET @s = @@ROWCOUNT;
-  SET @a = 0;
-  IF @audit_cutoff IS NOT NULL
-  BEGIN
-   DELETE TOP (@batch_size) FROM conversation_content.read_audit WHERE read_utc < @audit_cutoff OPTION (RECOMPILE);
-   SET @a = @@ROWCOUNT;
-  END;
-  SET @bodies_deleted += @b;
-  SET @summaries_deleted += @s;
-  SET @audit_deleted += @a;
-  IF @b < @batch_size AND @s < @batch_size AND @a < @batch_size BREAK;
- END;
+ WITH oldest AS (
+  SELECT TOP (@batch_size) interaction_id FROM conversation_content.interaction_bodies
+  WHERE created_utc < @cutoff ORDER BY created_utc, interaction_id)
+ DELETE FROM oldest OPTION (RECOMPILE);
+ SET @bodies_deleted = @@ROWCOUNT;
+ WITH oldest AS (
+  SELECT TOP (@batch_size) interaction_id FROM conversation_content.response_summaries
+  WHERE created_utc < @cutoff ORDER BY created_utc, interaction_id)
+ DELETE FROM oldest OPTION (RECOMPILE);
+ SET @summaries_deleted = @@ROWCOUNT;
+ WITH oldest AS (
+  SELECT TOP (@batch_size) id FROM conversation_content.capture_gaps
+  WHERE newest_created_utc < @cutoff ORDER BY newest_created_utc, id)
+ DELETE FROM oldest OPTION (RECOMPILE);
+ SET @gaps_deleted = @@ROWCOUNT;
  IF EXISTS (SELECT 1 FROM conversation_content.interaction_bodies WHERE created_utc < @cutoff)
     OR EXISTS (SELECT 1 FROM conversation_content.response_summaries WHERE created_utc < @cutoff)
-    OR (@audit_cutoff IS NOT NULL AND EXISTS (SELECT 1 FROM conversation_content.read_audit WHERE read_utc < @audit_cutoff))
+    OR EXISTS (SELECT 1 FROM conversation_content.capture_gaps WHERE newest_created_utc < @cutoff)
   SET @more_remaining = 1;
- UPDATE conversation_content.capture_state
- SET last_expiry_utc = SYSUTCDATETIME(), last_expired_bodies = @bodies_deleted, last_expired_summaries = @summaries_deleted,
-     last_expired_audit_rows = @audit_deleted
- WHERE singleton = 1;
+ UPDATE conversation_content.capture_state SET last_expiry_utc = SYSUTCDATETIME() WHERE singleton = 1;
+END;
+GO
+
+-- AddCopilotConversationContent.ExpireAccessAudit_Sql
+CREATE OR ALTER PROCEDURE conversation_content.expire_access_audit
+ @audit_retention_days int,
+ @batch_size int = 2000,
+ @deleted int = NULL OUTPUT,
+ @more_remaining bit = NULL OUTPUT
+AS
+BEGIN
+ -- Deletes ONE batch of the oldest access-audit rows past their own retention period, which is at least 30 days
+ -- and independent of the content's. @audit_retention_days = 0 keeps the audit for ever and deletes nothing.
+ SET NOCOUNT ON;
+ SELECT @deleted = 0, @more_remaining = 0;
+ IF @@TRANCOUNT > 0
+ BEGIN
+  RAISERROR(N'expire_access_audit [51127]: call this outside a transaction, so that each batch commits on its own. Nothing was deleted, and your transaction is unchanged.', 16, 1);
+  RETURN 51127;
+ END;
+ SET XACT_ABORT ON;
+ SET IMPLICIT_TRANSACTIONS OFF;
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51125, N'expire_access_audit: only the analytics service identity (conversation_content_service) or a database owner can expire the access audit.', 1;
+ IF @audit_retention_days IS NULL OR (@audit_retention_days <> 0 AND @audit_retention_days NOT BETWEEN 30 AND 3650)
+  THROW 51126, N'expire_access_audit: @audit_retention_days must be 0 (keep the access audit for ever) or between 30 and 3650.', 1;
+ IF @batch_size IS NULL OR @batch_size NOT BETWEEN 1 AND 4000
+  THROW 51124, N'expire_access_audit: @batch_size must be between 1 and 4000, which keeps each batch below lock escalation.', 1;
+ IF @audit_retention_days = 0 RETURN 0;
+ DECLARE @cutoff datetime2(3) = DATEADD(DAY, -@audit_retention_days, SYSUTCDATETIME());
+ WITH oldest AS (
+  SELECT TOP (@batch_size) id FROM conversation_content.read_audit
+  WHERE requested_utc < @cutoff ORDER BY requested_utc, id)
+ DELETE FROM oldest OPTION (RECOMPILE);
+ SET @deleted = @@ROWCOUNT;
+ IF EXISTS (SELECT 1 FROM conversation_content.read_audit WHERE requested_utc < @cutoff)
+  SET @more_remaining = 1;
+ UPDATE conversation_content.capture_state SET last_audit_expiry_utc = SYSUTCDATETIME() WHERE singleton = 1;
 END;
 GO
 
 -- AddCopilotConversationContent.ContentStatus_Sql
 CREATE OR ALTER PROCEDURE conversation_content.get_content_status
+ @from_utc datetime = NULL,
+ @to_utc datetime = NULL
 AS
 BEGIN
- -- Whether content is being captured, since when, and the oldest and newest content held. Never any content.
+ -- Whether content is captured and since when, how far expiry is behind, the capture failures recorded and, for a
+ -- period, the capture gaps that overlap it. Never any content. Overdue hours are how long ago the oldest row held
+ -- passed out of its retention period; up to one importer cycle is normal.
  SET NOCOUNT ON;
+ DECLARE @is_reader bit = CASE WHEN ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) = 1
+                                 OR DATABASE_PRINCIPAL_ID() = 1 THEN 1 ELSE 0 END;
+ DECLARE @is_auditor bit = CASE WHEN ISNULL(IS_MEMBER(N'conversation_content_auditor'), 0) = 1 THEN 1 ELSE 0 END;
+ DECLARE @is_service bit = CASE WHEN ISNULL(IS_MEMBER(N'conversation_content_service'), 0) = 1
+                                  OR ISNULL(IS_MEMBER(N'db_owner'), 0) = 1 THEN 1 ELSE 0 END;
+ IF @is_reader = 0 AND @is_auditor = 0 AND @is_service = 0
+  THROW 51161, N'get_content_status: needs membership of conversation_content_reader, conversation_content_auditor or conversation_content_service.', 1;
+ IF (@from_utc IS NULL AND @to_utc IS NOT NULL) OR (@from_utc IS NOT NULL AND (@to_utc IS NULL OR @to_utc <= @from_utc))
+  THROW 51162, N'get_content_status: give both @from_utc and @to_utc, with @from_utc first, or neither.', 1;
+ DECLARE @now datetime2(0) = SYSUTCDATETIME();
+ DECLARE @oldest_body datetime = (SELECT MIN(created_utc) FROM conversation_content.interaction_bodies);
+ DECLARE @oldest_summary datetime = (SELECT MIN(created_utc) FROM conversation_content.response_summaries);
+ DECLARE @oldest_content datetime = CASE WHEN @oldest_body IS NULL OR @oldest_summary < @oldest_body
+                                         THEN @oldest_summary ELSE @oldest_body END;
+ DECLARE @oldest_audit datetime2(3) = (SELECT MIN(requested_utc) FROM conversation_content.read_audit);
  SELECT
+  CAST(CASE WHEN c.singleton IS NULL THEN 0 ELSE 1 END AS bit) AS state_recorded,
   CAST(ISNULL(c.full_capture_enabled, 0) AS bit) AS full_capture_enabled,
   CAST(ISNULL(c.summaries_enabled, 0) AS bit) AS summaries_enabled,
   c.retention_days, c.full_capture_since_utc, c.summaries_since_utc, c.summary_model_deployment,
-  c.last_cycle_utc, c.last_expiry_utc, c.last_expired_bodies, c.last_expired_summaries,
-  c.audit_retention_days, c.last_expired_audit_rows,
-  (SELECT MIN(created_utc) FROM conversation_content.interaction_bodies) AS oldest_body_utc,
+  c.audit_retention_days, c.last_cycle_utc, c.last_expiry_utc, c.last_audit_expiry_utc,
+  ISNULL(c.failed_bodies, 0) AS failed_bodies, ISNULL(c.failed_summaries, 0) AS failed_summaries,
+  c.last_capture_failure_utc,
+  CAST(DATEADD(DAY, -c.retention_days, @now) AS datetime2(0)) AS retained_from_utc,
+  @oldest_body AS oldest_body_utc,
   (SELECT MAX(created_utc) FROM conversation_content.interaction_bodies) AS newest_body_utc,
-  (SELECT MIN(created_utc) FROM conversation_content.response_summaries) AS oldest_summary_utc,
+  @oldest_summary AS oldest_summary_utc,
   (SELECT MAX(created_utc) FROM conversation_content.response_summaries) AS newest_summary_utc,
-  CAST(CASE WHEN IS_MEMBER(N'conversation_content_reader') = 1 OR DATABASE_PRINCIPAL_ID() = 1 THEN 1 ELSE 0 END AS bit) AS caller_is_reader
+  CASE WHEN c.retention_days IS NULL OR @oldest_content IS NULL
+            OR @oldest_content >= DATEADD(DAY, -c.retention_days, @now) THEN 0
+       ELSE DATEDIFF(HOUR, @oldest_content, DATEADD(DAY, -c.retention_days, @now)) END AS content_overdue_hours,
+  @oldest_audit AS oldest_audit_utc,
+  CASE WHEN ISNULL(c.audit_retention_days, 0) = 0 OR @oldest_audit IS NULL
+            OR @oldest_audit >= DATEADD(DAY, -c.audit_retention_days, @now) THEN 0
+       ELSE DATEDIFF(HOUR, @oldest_audit, DATEADD(DAY, -c.audit_retention_days, @now)) END AS audit_overdue_hours,
+  CASE WHEN @from_utc IS NULL THEN NULL ELSE ISNULL((SELECT SUM(CAST(g.items AS bigint))
+   FROM conversation_content.capture_gaps g WHERE g.content_kind = 1
+   AND g.oldest_created_utc < @to_utc AND g.newest_created_utc >= @from_utc), 0) END AS period_body_gap_items,
+  CASE WHEN @from_utc IS NULL THEN NULL ELSE ISNULL((SELECT SUM(CAST(g.items AS bigint))
+   FROM conversation_content.capture_gaps g WHERE g.content_kind = 2
+   AND g.oldest_created_utc < @to_utc AND g.newest_created_utc >= @from_utc), 0) END AS period_summary_gap_items,
+  @is_reader AS caller_is_reader, @is_auditor AS caller_is_auditor, @is_service AS caller_is_service
  FROM (SELECT 1 AS one) AS o
  LEFT JOIN conversation_content.capture_state c ON c.singleton = 1;
 END;
@@ -530,22 +815,225 @@ CREATE OR ALTER PROCEDURE conversation_content.read_access_audit
  @max_rows int = 1000
 AS
 BEGIN
- -- Who read conversation content, when, why, about whom and how much. Holds no message text.
+ -- Who read conversation content, when, why, about whom, which page and how much. Holds no message text. For a
+ -- portal read, asserted_user_upn and asserted_user_object_id are what the analytics service said about the
+ -- signed-in user; original_login and database_user are what SQL Server knows.
  SET NOCOUNT ON;
  IF ISNULL(IS_MEMBER(N'conversation_content_auditor'), 0) <> 1
-    AND ISNULL(IS_MEMBER(N'db_datawriter'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+    AND ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51141, N'read_access_audit: reading the access audit needs membership of the conversation_content_auditor database role.', 1;
  IF @from_utc IS NULL OR @to_utc IS NULL OR @to_utc <= @from_utc
   THROW 51142, N'read_access_audit: give a date range, with @from_utc before @to_utc.', 1;
  IF @max_rows IS NULL OR @max_rows NOT BETWEEN 1 AND 10000
   THROW 51143, N'read_access_audit: @max_rows must be between 1 and 10000.', 1;
- SELECT TOP (@max_rows) id AS audit_id, read_utc, completed_utc, access_path, original_login, database_user,
-  portal_user_upn, portal_user_object_id, client_app, client_host, purpose, scope_user_id, scope_agent_id,
-  scope_from_utc, scope_to_utc, kinds, max_rows, rows_returned, content_items_returned
+ SELECT TOP (@max_rows) id AS audit_id, requested_utc, access_path, original_login, database_user,
+  asserted_user_upn, asserted_user_object_id, client_app, client_host, reason_code, case_reference,
+  scope_user_id, scope_agent_id, scope_from_utc, scope_to_utc, kinds, max_rows,
+  cursor_in_created_utc, cursor_in_interaction_id, materialized_utc, rows_materialized, content_items_materialized,
+  cursor_out_created_utc, cursor_out_interaction_id
  FROM conversation_content.read_audit
- WHERE read_utc >= @from_utc AND read_utc < @to_utc
- ORDER BY read_utc DESC, id DESC
+ WHERE requested_utc >= @from_utc AND requested_utc < @to_utc
+ ORDER BY requested_utc DESC, id DESC
  OPTION (RECOMPILE);
+END;
+GO
+
+-- AddCopilotConversationContent.ValidateInstall_Sql
+CREATE OR ALTER PROCEDURE conversation_content.validate_install
+AS
+BEGIN
+ -- Checks that the conversation_content store is complete and has the shape this release expects: the schema
+ -- owner, the roles, the DENY to public, every column of every table and table type, the indexes, both cascading
+ -- foreign keys, every procedure and every grant. The upgrade runs it last and is not recorded as applied unless it
+ -- passes. It reads only metadata, so run it as dbo or a member of db_owner, who can see all of it.
+ SET NOCOUNT ON;
+ DECLARE @problems nvarchar(max) = N'', @first nvarchar(600), @count int;
+ IF NOT EXISTS (SELECT 1 FROM sys.schemas s JOIN sys.database_principals p ON p.principal_id = s.principal_id
+                WHERE s.name = N'conversation_content' AND p.name = N'conversation_content_owner'
+                AND p.type = N'S' AND p.authentication_type = 0)
+  SET @problems += N' The schema conversation_content is not owned by conversation_content_owner, a user without login.';
+ IF (SELECT COUNT(*) FROM sys.database_principals WHERE type = N'R'
+     AND name IN (N'conversation_content_reader', N'conversation_content_auditor', N'conversation_content_service')) <> 3
+  SET @problems += N' A database role is missing: conversation_content_reader, conversation_content_auditor and conversation_content_service must all exist.';
+ IF (SELECT COUNT(*) FROM sys.database_permissions WHERE class = 3 AND major_id = SCHEMA_ID(N'conversation_content')
+     AND grantee_principal_id = 0 AND state = 'D' AND permission_name IN (N'SELECT', N'INSERT', N'UPDATE', N'DELETE')) <> 4
+  SET @problems += N' SELECT, INSERT, UPDATE and DELETE on the schema conversation_content are not all denied to public.';
+
+ DECLARE @expected TABLE (object_name sysname NOT NULL, column_name sysname NOT NULL, type_name sysname NOT NULL,
+  max_length smallint NOT NULL, is_nullable bit NOT NULL, PRIMARY KEY (object_name, column_name));
+ INSERT @expected (object_name, column_name, type_name, max_length, is_nullable) VALUES
+  (N'capture_state', N'singleton', N'tinyint', 1, 0),
+  (N'capture_state', N'full_capture_enabled', N'bit', 1, 0),
+  (N'capture_state', N'summaries_enabled', N'bit', 1, 0),
+  (N'capture_state', N'retention_days', N'int', 4, 0),
+  (N'capture_state', N'full_capture_since_utc', N'datetime2', 6, 1),
+  (N'capture_state', N'summaries_since_utc', N'datetime2', 6, 1),
+  (N'capture_state', N'summary_model_deployment', N'nvarchar', 256, 1),
+  (N'capture_state', N'audit_retention_days', N'int', 4, 1),
+  (N'capture_state', N'last_cycle_utc', N'datetime2', 6, 0),
+  (N'capture_state', N'last_expiry_utc', N'datetime2', 6, 1),
+  (N'capture_state', N'last_audit_expiry_utc', N'datetime2', 6, 1),
+  (N'capture_state', N'failed_bodies', N'bigint', 8, 0),
+  (N'capture_state', N'failed_summaries', N'bigint', 8, 0),
+  (N'capture_state', N'last_capture_failure_utc', N'datetime2', 6, 1),
+  (N'interaction_bodies', N'interaction_id', N'int', 4, 0),
+  (N'interaction_bodies', N'created_utc', N'datetime', 8, 0),
+  (N'interaction_bodies', N'kind', N'tinyint', 1, 0),
+  (N'interaction_bodies', N'content_format', N'tinyint', 1, 0),
+  (N'interaction_bodies', N'char_count', N'int', 4, 0),
+  (N'interaction_bodies', N'body', N'varbinary', -1, 0),
+  (N'interaction_bodies', N'captured_utc', N'datetime2', 6, 0),
+  (N'response_summaries', N'interaction_id', N'int', 4, 0),
+  (N'response_summaries', N'created_utc', N'datetime', 8, 0),
+  (N'response_summaries', N'outcome', N'tinyint', 1, 0),
+  (N'response_summaries', N'summary', N'nvarchar', 2000, 1),
+  (N'response_summaries', N'model_deployment', N'nvarchar', 256, 0),
+  (N'response_summaries', N'summarised_utc', N'datetime2', 6, 0),
+  (N'capture_gaps', N'id', N'bigint', 8, 0),
+  (N'capture_gaps', N'recorded_utc', N'datetime2', 6, 0),
+  (N'capture_gaps', N'content_kind', N'tinyint', 1, 0),
+  (N'capture_gaps', N'reason', N'tinyint', 1, 0),
+  (N'capture_gaps', N'items', N'int', 4, 0),
+  (N'capture_gaps', N'oldest_created_utc', N'datetime', 8, 0),
+  (N'capture_gaps', N'newest_created_utc', N'datetime', 8, 0),
+  (N'read_audit', N'id', N'bigint', 8, 0),
+  (N'read_audit', N'requested_utc', N'datetime2', 7, 0),
+  (N'read_audit', N'access_path', N'tinyint', 1, 0),
+  (N'read_audit', N'original_login', N'nvarchar', 512, 0),
+  (N'read_audit', N'database_user', N'nvarchar', 512, 0),
+  (N'read_audit', N'asserted_user_upn', N'nvarchar', 512, 1),
+  (N'read_audit', N'asserted_user_object_id', N'uniqueidentifier', 16, 1),
+  (N'read_audit', N'client_app', N'nvarchar', 512, 1),
+  (N'read_audit', N'client_host', N'nvarchar', 512, 1),
+  (N'read_audit', N'reason_code', N'tinyint', 1, 0),
+  (N'read_audit', N'case_reference', N'nvarchar', 200, 1),
+  (N'read_audit', N'scope_user_id', N'int', 4, 1),
+  (N'read_audit', N'scope_agent_id', N'int', 4, 1),
+  (N'read_audit', N'scope_from_utc', N'datetime', 8, 0),
+  (N'read_audit', N'scope_to_utc', N'datetime', 8, 0),
+  (N'read_audit', N'kinds', N'tinyint', 1, 0),
+  (N'read_audit', N'max_rows', N'int', 4, 0),
+  (N'read_audit', N'cursor_in_created_utc', N'datetime', 8, 1),
+  (N'read_audit', N'cursor_in_interaction_id', N'int', 4, 1),
+  (N'read_audit', N'materialized_utc', N'datetime2', 7, 1),
+  (N'read_audit', N'rows_materialized', N'int', 4, 1),
+  (N'read_audit', N'content_items_materialized', N'int', 4, 1),
+  (N'read_audit', N'cursor_out_created_utc', N'datetime', 8, 1),
+  (N'read_audit', N'cursor_out_interaction_id', N'int', 4, 1),
+  (N'interaction_body_list', N'interaction_id', N'int', 4, 0),
+  (N'interaction_body_list', N'content_format', N'tinyint', 1, 0),
+  (N'interaction_body_list', N'char_count', N'int', 4, 0),
+  (N'interaction_body_list', N'body', N'varbinary', -1, 0),
+  (N'response_summary_list', N'interaction_id', N'int', 4, 0),
+  (N'response_summary_list', N'outcome', N'tinyint', 1, 0),
+  (N'response_summary_list', N'summary', N'nvarchar', 2000, 1),
+  (N'response_summary_list', N'model_deployment', N'nvarchar', 256, 0);
+ DECLARE @actual TABLE (object_name sysname NOT NULL, column_name sysname NOT NULL, type_name sysname NOT NULL,
+  max_length smallint NOT NULL, is_nullable bit NOT NULL);
+ INSERT @actual (object_name, column_name, type_name, max_length, is_nullable)
+ SELECT o.name, c.name, ty.name, c.max_length, c.is_nullable
+ FROM sys.objects o
+ JOIN sys.columns c ON c.object_id = o.object_id
+ JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+ WHERE o.schema_id = SCHEMA_ID(N'conversation_content') AND o.type = N'U'
+ UNION ALL
+ SELECT tt.name, c.name, ty.name, c.max_length, c.is_nullable
+ FROM sys.table_types tt
+ JOIN sys.columns c ON c.object_id = tt.type_table_object_id
+ JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+ WHERE tt.schema_id = SCHEMA_ID(N'conversation_content');
+ DECLARE @drift TABLE (object_name sysname NOT NULL, column_name sysname NOT NULL, problem nvarchar(40) NOT NULL);
+ INSERT @drift (object_name, column_name, problem)
+ SELECT d.object_name, d.column_name, N'is missing or has the wrong type'
+ FROM (SELECT object_name, column_name, type_name, max_length, is_nullable FROM @expected
+       EXCEPT SELECT object_name, column_name, type_name, max_length, is_nullable FROM @actual) d
+ UNION ALL
+ SELECT d.object_name, d.column_name, N'is not expected'
+ FROM (SELECT object_name, column_name FROM @actual EXCEPT SELECT object_name, column_name FROM @expected) d;
+ SELECT @count = COUNT(*) FROM @drift;
+ IF @count > 0
+ BEGIN
+  SELECT TOP (1) @first = N'conversation_content.' + object_name + N'.' + column_name + N' ' + problem
+  FROM @drift ORDER BY object_name, column_name;
+  SET @problems += N' ' + CAST(@count AS nvarchar(10))
+   + N' column(s) of the tables and table types do not have the expected name, type, length or nullability, starting with '
+   + @first + N'. A table with the wrong shape must be renamed or dropped before the upgrade can create it.';
+ END;
+
+ IF (SELECT COUNT(*) FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id
+     WHERE o.schema_id = SCHEMA_ID(N'conversation_content') AND i.name IN (
+      N'PK_conversation_content_capture_state', N'PK_conversation_content_interaction_bodies',
+      N'IX_conversation_content_interaction_bodies_created_utc', N'PK_conversation_content_response_summaries',
+      N'IX_conversation_content_response_summaries_created_utc', N'PK_conversation_content_capture_gaps',
+      N'IX_conversation_content_capture_gaps_newest_created_utc', N'PK_conversation_content_read_audit',
+      N'IX_conversation_content_read_audit_requested_utc')) <> 9
+  SET @problems += N' A primary key or index of the conversation_content tables is missing.';
+
+ IF (SELECT COUNT(DISTINCT fk.parent_object_id)
+     FROM sys.foreign_keys fk
+     JOIN sys.foreign_key_columns fc ON fc.constraint_object_id = fk.object_id
+     WHERE fk.parent_object_id IN (OBJECT_ID(N'conversation_content.interaction_bodies'),
+                                   OBJECT_ID(N'conversation_content.response_summaries'))
+      AND fk.referenced_object_id = OBJECT_ID(N'dbo.copilot_interactions')
+      AND fk.delete_referential_action = 1 AND fk.is_disabled = 0
+      AND COL_NAME(fc.parent_object_id, fc.parent_column_id) = N'interaction_id'
+      AND COL_NAME(fc.referenced_object_id, fc.referenced_column_id) = N'id') <> 2
+  SET @problems += N' interaction_bodies and response_summaries must each have an enabled foreign key on interaction_id to dbo.copilot_interactions (id) with ON DELETE CASCADE; without it, deleting an interaction or purging a user leaves its content behind.';
+
+ DECLARE @procedures TABLE (name sysname NOT NULL PRIMARY KEY);
+ INSERT @procedures (name) VALUES (N'record_capture_state'), (N'capture_interaction_bodies'),
+  (N'capture_response_summaries'), (N'record_capture_gap'), (N'read_conversations'), (N'expire_content'),
+  (N'expire_access_audit'), (N'get_content_status'), (N'read_access_audit'), (N'validate_install');
+ SET @first = NULL;
+ SELECT TOP (1) @first = p.name FROM @procedures p
+ WHERE OBJECT_ID(N'conversation_content.' + p.name, N'P') IS NULL ORDER BY p.name;
+ IF @first IS NOT NULL
+  SET @problems += N' The procedure conversation_content.' + @first + N' is missing.';
+
+ DECLARE @grants TABLE (class tinyint NOT NULL, securable nvarchar(300) NOT NULL, grantee sysname NOT NULL,
+  permission_name nvarchar(128) NOT NULL);
+ INSERT @grants (class, securable, grantee, permission_name) VALUES
+  (1, N'conversation_content.read_conversations', N'conversation_content_reader', N'EXECUTE'),
+  (1, N'conversation_content.get_content_status', N'conversation_content_reader', N'EXECUTE'),
+  (1, N'dbo.copilot_interactions', N'conversation_content_reader', N'SELECT'),
+  (1, N'dbo.copilot_interaction_types', N'conversation_content_reader', N'SELECT'),
+  (1, N'dbo.copilot_interaction_sessions', N'conversation_content_reader', N'SELECT'),
+  (1, N'dbo.copilot_chats', N'conversation_content_reader', N'SELECT'),
+  (1, N'conversation_content.read_access_audit', N'conversation_content_auditor', N'EXECUTE'),
+  (1, N'conversation_content.get_content_status', N'conversation_content_auditor', N'EXECUTE'),
+  (1, N'conversation_content.record_capture_state', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.capture_interaction_bodies', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.capture_response_summaries', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.record_capture_gap', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.read_conversations', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.expire_content', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.expire_access_audit', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.get_content_status', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.read_access_audit', N'conversation_content_service', N'EXECUTE'),
+  (1, N'dbo.copilot_interactions', N'conversation_content_service', N'SELECT'),
+  (1, N'dbo.copilot_interaction_types', N'conversation_content_service', N'SELECT'),
+  (1, N'dbo.copilot_interaction_sessions', N'conversation_content_service', N'SELECT'),
+  (1, N'dbo.copilot_chats', N'conversation_content_service', N'SELECT'),
+  (6, N'conversation_content.interaction_body_list', N'conversation_content_service', N'EXECUTE'),
+  (6, N'conversation_content.response_summary_list', N'conversation_content_service', N'EXECUTE');
+ SET @first = NULL;
+ SELECT TOP (1) @first = g.permission_name + N' on ' + g.securable + N' to ' + g.grantee
+ FROM @grants g
+ WHERE NOT EXISTS (SELECT 1 FROM sys.database_permissions p
+                   WHERE p.class = g.class AND p.minor_id = 0 AND p.state IN ('G', 'W')
+                   AND p.major_id = CASE g.class WHEN 6 THEN TYPE_ID(g.securable) ELSE OBJECT_ID(g.securable) END
+                   AND p.grantee_principal_id = DATABASE_PRINCIPAL_ID(g.grantee)
+                   AND p.permission_name COLLATE DATABASE_DEFAULT = g.permission_name)
+ ORDER BY g.grantee, g.securable;
+ IF @first IS NOT NULL
+  SET @problems += N' A grant is missing, starting with ' + @first + N'.';
+
+ IF LEN(@problems) > 0
+ BEGIN
+  DECLARE @message nvarchar(2048) = LEFT(N'AddCopilotConversationContent: NOT finished - the conversation_content store failed validation, so the upgrade is not recorded as applied.'
+   + @problems + N' Run the upgrade again as dbo or a member of db_owner: every step repairs what is missing.', 2048);
+  THROW 51190, @message, 1;
+ END;
 END;
 GO
 
@@ -559,50 +1047,57 @@ GRANT SELECT ON OBJECT::dbo.copilot_interaction_sessions TO conversation_content
 GRANT SELECT ON OBJECT::dbo.copilot_chats TO conversation_content_reader;
 GRANT EXECUTE ON OBJECT::conversation_content.read_access_audit TO conversation_content_auditor;
 GRANT EXECUTE ON OBJECT::conversation_content.get_content_status TO conversation_content_auditor;
+GRANT EXECUTE ON OBJECT::conversation_content.record_capture_state TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.capture_interaction_bodies TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.capture_response_summaries TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.record_capture_gap TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.read_conversations TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.expire_content TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.expire_access_audit TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.get_content_status TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.read_access_audit TO conversation_content_service;
+GRANT SELECT ON OBJECT::dbo.copilot_interactions TO conversation_content_service;
+GRANT SELECT ON OBJECT::dbo.copilot_interaction_types TO conversation_content_service;
+GRANT SELECT ON OBJECT::dbo.copilot_interaction_sessions TO conversation_content_service;
+GRANT SELECT ON OBJECT::dbo.copilot_chats TO conversation_content_service;
+GRANT EXECUTE ON TYPE::conversation_content.interaction_body_list TO conversation_content_service;
+GRANT EXECUTE ON TYPE::conversation_content.response_summary_list TO conversation_content_service;
+GO
+
+-- AddCopilotConversationContent.Up_Validate_Sql
+SET NOCOUNT ON;
+EXEC conversation_content.validate_install;
 GO
 
 /* =====================================================================================================
-   Record the migration in __MigrationHistory.
+   Record the migration in __MigrationHistory - only if the store passes validation.
 
-   The guard checks SCHEMA only: the schema and its owner, both roles, the DENY to public, every table,
-   index, table type and procedure the migration creates, and the grants to the two roles must exist,
-   and the predecessor must be stamped. It never checks data. It is reached on every path, including a
-   re-run against a database that is already up to date. The model blob is copied from the
-   predecessor's row, because this migration does not change the EF model: its .resx snapshot is
-   byte-identical to the predecessor's.
+   conversation_content.validate_install checks the schema owner, the roles, the DENY to public, every
+   column of every table and table type, the indexes, both cascading foreign keys, every procedure and
+   every grant. It runs again here because sqlcmd and SSMS carry on past a failed batch, so the
+   validation batch above failing does not by itself stop this one. It never checks data, and it is
+   reached on every path, including a re-run against a database that is already up to date. The model
+   blob is copied from the predecessor's row, because this migration does not change the EF model: its
+   .resx snapshot is byte-identical to the predecessor's.
    ===================================================================================================== */
-IF NOT EXISTS (SELECT 1 FROM sys.schemas AS s JOIN sys.database_principals AS p ON p.principal_id = s.principal_id
-               WHERE s.name = N'conversation_content' AND p.name = N'conversation_content_owner'
-               AND p.type = N'S' AND p.authentication_type = 0)
- OR NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'conversation_content_reader' AND type = N'R')
- OR NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'conversation_content_auditor' AND type = N'R')
- OR (SELECT COUNT(*) FROM sys.database_permissions
-     WHERE class = 3 AND major_id = SCHEMA_ID(N'conversation_content') AND grantee_principal_id = 0 AND state = 'D'
-     AND permission_name IN (N'SELECT', N'INSERT', N'UPDATE', N'DELETE')) <> 4
- OR OBJECT_ID(N'conversation_content.capture_state', N'U') IS NULL
- OR OBJECT_ID(N'conversation_content.interaction_bodies', N'U') IS NULL
- OR OBJECT_ID(N'conversation_content.response_summaries', N'U') IS NULL
- OR OBJECT_ID(N'conversation_content.read_audit', N'U') IS NULL
- OR NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.interaction_bodies') AND name = N'IX_conversation_content_interaction_bodies_created_utc')
- OR NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.response_summaries') AND name = N'IX_conversation_content_response_summaries_created_utc')
- OR NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.read_audit') AND name = N'IX_conversation_content_read_audit_read_utc')
- OR TYPE_ID(N'conversation_content.interaction_body_list') IS NULL
- OR TYPE_ID(N'conversation_content.response_summary_list') IS NULL
- OR OBJECT_ID(N'conversation_content.record_capture_state', N'P') IS NULL
- OR OBJECT_ID(N'conversation_content.capture_interaction_bodies', N'P') IS NULL
- OR OBJECT_ID(N'conversation_content.capture_response_summaries', N'P') IS NULL
- OR OBJECT_ID(N'conversation_content.read_conversations', N'P') IS NULL
- OR OBJECT_ID(N'conversation_content.expire_content', N'P') IS NULL
- OR OBJECT_ID(N'conversation_content.get_content_status', N'P') IS NULL
- OR OBJECT_ID(N'conversation_content.read_access_audit', N'P') IS NULL
- OR NOT EXISTS (SELECT 1 FROM sys.database_permissions
-                WHERE class = 1 AND major_id = OBJECT_ID(N'conversation_content.read_conversations') AND state = 'G'
-                AND permission_name = N'EXECUTE' AND grantee_principal_id = DATABASE_PRINCIPAL_ID(N'conversation_content_reader'))
- OR NOT EXISTS (SELECT 1 FROM sys.database_permissions
-                WHERE class = 1 AND major_id = OBJECT_ID(N'conversation_content.read_access_audit') AND state = 'G'
-                AND permission_name = N'EXECUTE' AND grantee_principal_id = DATABASE_PRINCIPAL_ID(N'conversation_content_auditor'))
+DECLARE @problem nvarchar(2048) = NULL;
+IF OBJECT_ID(N'conversation_content.validate_install', N'P') IS NULL
 BEGIN
-    RAISERROR('AddCopilotConversationContent: NOT stamped - the conversation_content schema is incomplete: its owner, a role, the DENY to public, a table, index, table type, procedure or grant is missing. Read the errors above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script as dbo or a member of db_owner; every step is guarded.', 16, 1) WITH NOWAIT;
+    SET @problem = N'the procedure conversation_content.validate_install does not exist, so an earlier batch failed.';
+END
+ELSE
+BEGIN
+    BEGIN TRY
+        EXEC conversation_content.validate_install;
+    END TRY
+    BEGIN CATCH
+        SET @problem = ERROR_MESSAGE();
+    END CATCH;
+END
+
+IF @problem IS NOT NULL
+BEGIN
+    RAISERROR('AddCopilotConversationContent: NOT stamped - %s Read the errors above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script as dbo or a member of db_owner; every step repairs what is missing.', 16, 1, @problem) WITH NOWAIT;
 END
 ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041500001_AddCopilotConversationContent')
 BEGIN
