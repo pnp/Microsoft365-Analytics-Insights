@@ -755,8 +755,11 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// The API reports facts and the page writes the sentences: each figure's kind is a stable key and its dates are UTC,
-        /// and whatever does not apply - or could not be read in time - is left out rather than sent as a wrong value.
+        /// The API reports facts and the page writes the sentences: each figure's kind is a stable key, its record dates are
+        /// UTC days and its refresh is an exact UTC time, and whatever does not apply - or could not be read in time - is left
+        /// out rather than sent as a wrong value. The stub supplies record dates as production does, already midnight UTC
+        /// (<see cref="RetainedDates_AreSentAsTheirUtcDay_NeverTheTimeOfARecord"/> and
+        /// <see cref="RetainedDates_AreReadOnlyThroughAnIndexOnTheDate_AsTheWebAppsReader"/> prove the truncation).
         /// </summary>
         [TestMethod]
         public async Task Figures_SendTheirFactsAsKeysAndUtcDates_AndLeaveOutWhatDoesNotApply()
@@ -772,8 +775,8 @@ namespace Tests.UnitTests
                     new NamedCountModel("auditEvents", "Audit events", 12_345_678, "synthetic")
                     {
                         Kind = DataFigureKinds.RetainedActivity,
-                        EarliestUtc = new DateTime(2025, 1, 31, 23, 30, 0, DateTimeKind.Utc),
-                        NewestUtc = new DateTime(2026, 11, 30, 8, 0, 0, DateTimeKind.Utc),
+                        EarliestUtc = new DateTime(2025, 1, 31, 0, 0, 0, DateTimeKind.Utc),
+                        NewestUtc = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc),
                     },
                 });
 
@@ -793,8 +796,8 @@ namespace Tests.UnitTests
                     StringAssert.Contains(json, "\"kind\":\"inventory\"");
                     StringAssert.Contains(json, "\"kind\":\"retainedActivity\"");
                     StringAssert.Contains(json, "\"lastRefreshUtc\":\"2026-11-30T06:15:00Z\"");
-                    StringAssert.Contains(json, "\"earliestUtc\":\"2025-01-31T23:30:00Z\"");
-                    StringAssert.Contains(json, "\"newestUtc\":\"2026-11-30T08:00:00Z\"");
+                    StringAssert.Contains(json, "\"earliestUtc\":\"2025-01-31T00:00:00Z\"");
+                    StringAssert.Contains(json, "\"newestUtc\":\"2026-11-30T00:00:00Z\"");
 
                     var figures = (JArray)JObject.Parse(json)["dataCounts"];
                     var users = (JObject)figures[0];
