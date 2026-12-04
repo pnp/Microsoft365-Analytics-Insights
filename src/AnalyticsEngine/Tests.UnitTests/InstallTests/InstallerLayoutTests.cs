@@ -268,6 +268,28 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
+        /// <summary>Conversation content is a config-file setting the wizard has no page for: saving from the wizard
+        /// must keep it, or re-running the installer would silently switch capture off or on.</summary>
+        [TestMethod]
+        public void ConversationContent_ConfigFileSettingSurvivesTheWizard()
+        {
+            RunOnSta(() =>
+            {
+                using (var wizard = new InstallSPOSitesControl())
+                {
+                    var config = SolutionInstallConfig.NewConfig();
+                    config.ConversationContent.FullCaptureEnabled = true;
+                    config.ConversationContent.RetentionDays = 14;
+                    wizard.ConfigureUI(config);
+                    var state = wizard.GetConfigurationState().ConversationContent;
+                    Assert.IsTrue(state.FullCaptureEnabled);
+                    Assert.AreEqual(14, state.RetentionDays);
+                    wizard.ConfigureUI(SolutionInstallConfig.NewConfig());
+                    Assert.IsFalse(wizard.GetConfigurationState().ConversationContent.FullCaptureEnabled);
+                }
+            });
+        }
+
         [TestMethod]
         public void HealthMonitoring_RoundTripsThroughWizard_AndOptOutDisablesFields()
         {

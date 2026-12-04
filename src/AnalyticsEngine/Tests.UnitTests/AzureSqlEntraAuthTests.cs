@@ -1310,6 +1310,13 @@ namespace Tests.UnitTests
 
             StringAssert.Contains(sql, "GRANT EXECUTE TO [contoso-analytics-web];");
 
+            // On an upgrade this runs before the migration that creates the conversation-content role, so the role
+            // is created here when it is missing - and only that one: a fixed db_* role always exists.
+            StringAssert.Contains(sql, "IF DATABASE_PRINCIPAL_ID(N'conversation_content_service') IS NULL");
+            StringAssert.Contains(sql, "CREATE ROLE [conversation_content_service] AUTHORIZATION [dbo];");
+            StringAssert.Contains(sql, "ALTER ROLE [conversation_content_service] ADD MEMBER [contoso-analytics-web];");
+            Assert.IsFalse(sql.Contains("CREATE ROLE [db_"));
+
             // No Microsoft Graph lookup, so the SQL server does not need the Directory Readers role.
             Assert.IsFalse(sql.Contains("FROM EXTERNAL PROVIDER"));
         }

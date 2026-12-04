@@ -147,6 +147,56 @@ namespace Tests.UnitTests
             Assert.IsTrue(forever.SummaryModelConfigured);
         }
 
+        /// <summary>
+        /// The installer writes what the importer reads; a config with summaries off clears the model so it cannot
+        /// be reused by accident; the model's key is never written, so one an administrator set survives; and an
+        /// older config file loads with both switches off.
+        /// </summary>
+        [TestMethod]
+        public void InstallerConfig_WritesTheSettingsTheImporterReads_AndOlderConfigsLoadWithContentOff()
+        {
+            var config = new Common.Entities.Installer.ConversationContentInstallConfig
+            {
+                FullCaptureEnabled = true,
+                SummariesEnabled = true,
+                RetentionDays = 14,
+                AuditRetentionDays = 0,
+                SummariesMaxPerCycle = 250,
+                SummaryEndpoint = "https://contoso.openai.azure.com/",
+                SummaryDeployment = "contoso-summary"
+            };
+            var written = config.ToAppSettings();
+            Assert.IsFalse(written.ContainsKey(ConversationContentSettings.SummaryKeyName), "The model's key is never installer-managed.");
+            var read = ConversationContentSettings.Read(name => written.TryGetValue(name, out var v) ? v : null);
+            Assert.IsTrue(read.FullCaptureEnabled && read.SummariesEnabled && read.SummaryModelConfigured);
+            Assert.AreEqual(14, read.RetentionDays);
+            Assert.AreEqual(0, read.AuditRetentionDays);
+            Assert.AreEqual(250, read.SummariesMaxPerCycle);
+            Assert.AreEqual(0, read.InvalidSettings.Count);
+
+            config.SummariesEnabled = false;
+            written = config.ToAppSettings();
+            Assert.AreEqual("", written[ConversationContentSettings.SummaryEndpointName]);
+            Assert.AreEqual("", written[ConversationContentSettings.SummaryDeploymentName]);
+            Assert.AreEqual("false", written[ConversationContentSettings.SummariesEnabledName]);
+
+            config.SummariesEnabled = true;
+            config.SummaryEndpoint = "https://contoso.example/";
+            config.RetentionDays = 0;
+            var errors = config.GetErrors();
+            Assert.IsTrue(errors.Any(e => e.Contains("SummaryEndpoint")));
+            Assert.IsTrue(errors.Any(e => e.Contains("RetentionDays")));
+            Assert.ThrowsException<InvalidOperationException>(() => config.ToAppSettings());
+
+            var older = JsonConvert.DeserializeObject<Common.Entities.Installer.BaseSolutionInstallConfig>("{}");
+            Assert.IsFalse(older.ConversationContent.FullCaptureEnabled || older.ConversationContent.SummariesEnabled);
+            Assert.AreEqual("false", older.ConversationContent.ToAppSettings()[ConversationContentSettings.FullCaptureEnabledName]);
+            var saved = new Common.Entities.Installer.BaseSolutionInstallConfig();
+            saved.ConversationContent.FullCaptureEnabled = true;
+            Assert.IsTrue(JsonConvert.DeserializeObject<Common.Entities.Installer.BaseSolutionInstallConfig>(JsonConvert.SerializeObject(saved))
+                .ConversationContent.FullCaptureEnabled);
+        }
+
         [TestMethod]
         public void BodyBatches_AreCappedByRowsAndBytes_AndAnOversizedBodyGoesAlone()
         {

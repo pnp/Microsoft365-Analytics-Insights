@@ -136,6 +136,7 @@ namespace App.ControlPanel.Frames.InstallWizard
                 Tuple.Create("Storage account", Value(config.StorageAccountName)),
                 Tuple.Create("Language service", config.CognitiveServicesEnabled ? Value(config.CognitiveServiceName) : "Disabled"),
                 Tuple.Create("Prompt categorisation", config.FoundryPromptEnabled ? Value(config.FoundryPromptResourceName) : "Disabled"),
+                Tuple.Create("Conversation content", ConversationContent(config.ConversationContent)),
                 Tuple.Create("Network", config.NetworkConfig?.Enabled == true
                     ? config.NetworkConfig.AllowPublicAccess ? "VNet enabled; public access allowed" : "Private network only - installer needs line-of-sight"
                     : "VNet integration not selected"),
@@ -152,6 +153,16 @@ namespace App.ControlPanel.Frames.InstallWizard
                     ? $"Enabled - up to 7 billable rules; email {Value(config.HealthMonitoring.NotificationEmail)}, heartbeat missing for {config.HealthMonitoring.MissingHeartbeatMinutes} minutes; details in Hosting & services"
                     : "Disabled - owned rules and active checks will be disabled; basic telemetry remains")
             };
+        }
+
+        /// <summary>Set in the config file only; shown here so an operator can see it before deploying.</summary>
+        internal static string ConversationContent(Common.Entities.Installer.ConversationContentInstallConfig content)
+        {
+            if (content == null || (!content.FullCaptureEnabled && !content.SummariesEnabled))
+                return "Not kept (config-file setting ConversationContent)";
+            var kept = content.FullCaptureEnabled && content.SummariesEnabled ? "Full prompts and responses, and response summaries"
+                : content.FullCaptureEnabled ? "Full prompts and responses" : "Response summaries only";
+            return $"{kept}; kept {content.RetentionDays} days; reading needs Portal.ConversationContent or conversation_content_reader";
         }
 
     }

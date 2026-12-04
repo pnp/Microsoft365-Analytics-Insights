@@ -57,7 +57,10 @@ namespace Common.Entities.Installer
         //          before this build can't read (they say the password is wrong). The first save over a file
         //          with version 1 secrets writes a byte-for-byte <name>.v1-backup.json next to it first
         //          (Version1ConfigBackup).
-        const string CONFIG_VERSION = "3.6.0";
+        //          3.6.0 -> 3.7.0 added ConversationContent (opt-in Copilot conversation content: full prompts and
+        //          responses, response summaries with their own model settings, content and access-audit
+        //          retention). Additive: older configs load with both switches off. Milestone 27.
+        const string CONFIG_VERSION = "3.7.0";
 
         public BaseSolutionInstallConfig()
         {
@@ -83,11 +86,16 @@ namespace Common.Entities.Installer
         /// <summary>Deep Teams channel reads per Team/cycle; zero disables budgeting. Config-file setting.</summary>
         public int TeamsMaxChannelsPerTeamPerCycle { get; set; }
 
+        /// <summary>Copilot conversation content (milestone 27). Config-file setting; both switches are off by default.</summary>
+        public ConversationContentInstallConfig ConversationContent { get; set; } = new ConversationContentInstallConfig();
+
         public override List<string> ValidatInputAndGetErrors()
         {
             var errors = base.ValidatInputAndGetErrors();
             if (TeamsMaxChannelsPerTeamPerCycle < 0)
                 errors.Add("TeamsMaxChannelsPerTeamPerCycle must be zero or positive.");
+            if (ConversationContent != null)
+                errors.AddRange(ConversationContent.GetErrors());
             return errors;
         }
 
