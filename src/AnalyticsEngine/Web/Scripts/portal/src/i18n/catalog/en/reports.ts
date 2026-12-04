@@ -121,6 +121,8 @@ export const reports = {
   // The prompt-sentiment chart's legend (PromptSentimentLegend). Not under reports.chart.*: those keys mirror what the
   // API sends, and the API sends only the coverage counts - the sentences are the SPA's.
   'reports.copilotSentiment.coverage': 'Scored prompts: {scored} of {total} in this period ({percent}). Prompts without a score are left out of the average.',
+  'reports.copilotSentiment.percentBelow': 'less than {percent}',
+  'reports.copilotSentiment.percentAbove': 'more than {percent}',
   'reports.copilotSentiment.toggle': 'How to read this chart',
   'reports.copilotSentiment.meaning': "The score is Azure AI Language's confidence, from 0 to 1, that a prompt is worded positively. It measures the tone of the wording only - not whether the person was satisfied, and not how good the prompt was.",
   'reports.copilotSentiment.examplesHeading': 'For example',
@@ -134,7 +136,7 @@ export const reports = {
   'reports.copilotSentiment.unscored.old': 'The prompt was more than 7 days old (the default) when it was imported, as happens when older history is backfilled.',
   'reports.copilotSentiment.unscored.language': "Azure AI Language does not support the prompt's language, or the request failed.",
   'reports.copilotSentiment.responses': "Copilot's responses are never scored, and are not counted here.",
-  'reports.copilotSentiment.deferred': 'If the import has a per-cycle scoring budget and it runs out, the people it has not reached yet are left for a later cycle, which imports their prompts and normally scores them. Until then those prompts are in neither count, so the latest week can be incomplete.',
+  'reports.copilotSentiment.deferred': 'If the import has a per-cycle scoring budget and it runs out, the people it has not reached yet are left for a later cycle. Their prompts are in neither count until that cycle imports them, so the latest week can be incomplete. Once imported, the same sentiment settings and checks apply to them as to any other prompt.',
   'reports.chart.copilot-languages.title': 'Prompt languages',
   'reports.chart.copilot-languages.description': 'Languages detected in Copilot prompts across the window.',
   'reports.chart.copilot-languages.valueLabel': 'Prompts',

@@ -349,11 +349,12 @@ namespace Web.AnalyticsWeb.Controllers
                 s => s.Copilot)
                 .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.CopilotChats), nameof(CopilotChat.TimeStampUtc))),
 
+            // Not RefreshedBy its import's stamp: that stamp also advances on a cycle in which every user failed (#956),
+            // so as "last refreshed" it could date a refresh that read nothing.
             new DataCountDefinition("copilotAiInteractions", "Copilot AI interactions", "From Graph AI interaction history",
                 TableOf(nameof(AnalyticsEntitiesContext.CopilotInteractions)),
                 s => s.CopilotInteractionHistory)
-                .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.CopilotInteractions), nameof(CopilotInteraction.CreatedUtc)))
-                .RefreshedBy(ImportScheduleKeys.CopilotInteractionHistory, s => s.CopilotInteractionHistory),
+                .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.CopilotInteractions), nameof(CopilotInteraction.CreatedUtc))),
 
             new DataCountDefinition("webHits", "Web page hits", "Page views from the SharePoint tracker",
                 TableOf(nameof(AnalyticsEntitiesContext.hits)),
@@ -648,8 +649,9 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>
-        /// The earliest and newest record behind each dated activity figure that has any: how far back it reaches and how
-        /// recent it is. Best-effort - a figure whose dates cannot be read in time is shown without them.
+        /// The days of the earliest and newest record behind each dated activity figure that has any (<see cref="ToUtcDay"/>):
+        /// how far back it reaches and how recent it is. Best-effort - a figure whose dates cannot be read in time is shown
+        /// without them.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -717,8 +719,8 @@ namespace Web.AnalyticsWeb.Controllers
                     if (row == null) continue;
 
                     var figure = figureByKey[definition.Key];
-                    figure.EarliestUtc = AsUtc(row.Earliest);
-                    figure.NewestUtc = AsUtc(row.Newest);
+                    figure.EarliestUtc = ToUtcDay(row.Earliest);
+                    figure.NewestUtc = ToUtcDay(row.Newest);
                 }
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -789,8 +791,12 @@ namespace Web.AnalyticsWeb.Controllers
                 ? name
                 : throw new InvalidOperationException($"'{name}' is not a plain SQL identifier, so it is not put into a query.");
 
-        private static DateTime? AsUtc(DateTime? value)
-            => value.HasValue ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc) : (DateTime?)null;
+        /// <summary>
+        /// A record's date as its UTC day, for every reader. The page shows only the day. The time of the earliest or newest
+        /// record is a fact about one act by one person, and with a handful of people imported it would say whose act it was.
+        /// </summary>
+        internal static DateTime? ToUtcDay(DateTime? value)
+            => value.HasValue ? DateTime.SpecifyKind(value.Value.Date, DateTimeKind.Utc) : (DateTime?)null;
 
         /// <summary>A table and one of its columns; also the shape of a row of <see cref="BuildIndexGuardSql"/>.</summary>
         internal sealed class TableColumn : IEquatable<TableColumn>

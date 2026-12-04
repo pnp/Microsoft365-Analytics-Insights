@@ -572,9 +572,12 @@ namespace Tests.UnitTests
             StringAssert.Contains(sql, "COUNT_BIG(i.sentiment_score) AS Scored");
             StringAssert.Contains(sql, "COUNT_BIG(*) AS Prompts");
 
-            // Only user prompts are ever scored, so only they are counted: Copilot's responses would halve the coverage.
-            StringAssert.Contains(sql, "INNER JOIN dbo.copilot_interaction_types AS t ON t.id = i.interaction_type_id");
-            StringAssert.Contains(sql, "t.[name] = N'userPrompt'");
+            // Only user prompts are ever scored, so only they are counted: Copilot's responses would halve the coverage. The
+            // prompt type's id is resolved once, before the scan, rather than joined to every row of the window.
+            StringAssert.Contains(sql,
+                "DECLARE @promptType int = (SELECT t.id FROM dbo.copilot_interaction_types AS t WHERE t.[name] = N'userPrompt');");
+            StringAssert.Contains(sql, "i.interaction_type_id = @promptType");
+            Assert.IsFalse(sql.Contains("JOIN"), "The type table is read once for its id, not joined to the interactions.");
 
             StringAssert.Contains(sql, "i.created_utc >= @from");
             StringAssert.Contains(sql, "OPTION (RECOMPILE)");

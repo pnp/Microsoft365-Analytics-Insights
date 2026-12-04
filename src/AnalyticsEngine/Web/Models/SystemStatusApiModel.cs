@@ -71,22 +71,23 @@ namespace Web.AnalyticsWeb.Models
         public int? WindowDays { get; set; }
 
         /// <summary>
-        /// For activity, the date of the earliest record still held (UTC): how far back the figure reaches. Read with one
-        /// index seek, and only where an index leads on the date; otherwise absent.
+        /// For activity, the day (UTC) of the earliest record still held: how far back the figure reaches. Read with one
+        /// index seek, and only where an index leads on the date; otherwise absent. Always midnight: the time of a single
+        /// record is never sent.
         /// </summary>
         [JsonProperty("earliestUtc", NullValueHandling = NullValueHandling.Ignore)]
         public DateTime? EarliestUtc { get; set; }
 
         /// <summary>
-        /// For activity, the date of the newest record held (UTC). The date in the data, not when an import last ran: a
-        /// quiet tenant's newest record can be days old while its import ran an hour ago.
+        /// For activity, the day (UTC) of the newest record held. The date in the data, not when an import last ran: a
+        /// quiet tenant's newest record can be days old while its import ran an hour ago. Always midnight, as above.
         /// </summary>
         [JsonProperty("newestUtc", NullValueHandling = NullValueHandling.Ignore)]
         public DateTime? NewestUtc { get; set; }
 
         /// <summary>
         /// When the import that maintains this figure last completed successfully (UTC), from the importer's completion
-        /// stamp. Only for the imports that keep one (users and licences, Teams, Copilot AI interaction history).
+        /// stamp. Only for the imports whose stamp means that (users and licences, Teams).
         /// </summary>
         [JsonProperty("lastRefreshUtc", NullValueHandling = NullValueHandling.Ignore)]
         public DateTime? LastRefreshUtc { get; set; }

@@ -1,5 +1,5 @@
 import { Text, makeStyles, tokens } from '@fluentui/react-components';
-import { formatNumber, useT } from '../i18n';
+import { formatNumber, translateActive, useT } from '../i18n';
 import type { ReportChartCoverage } from '../types/reports';
 
 const useStyles = makeStyles({
@@ -31,12 +31,17 @@ const useStyles = makeStyles({
 
 /**
  * A share as a whole percentage - except where rounding would say something false: a few scored prompts out of a
- * great many must not read "0%", and all but a few must not read "100%".
+ * great many must not read "0%" (or "0.0%"), and all but a few must not read "100%" (or "100.0%"). Past one decimal
+ * place it says "less than 0.1%" or "more than 99.9%"; only a share that is exactly none or all reads 0% or 100%.
+ * In the active language, like {@link formatNumber}.
  */
 export function coveragePercent(scored: number, total: number): string {
   const share = total > 0 ? scored / total : 0;
+  const percent = (value: number, digits: number) => formatNumber(value, { style: 'percent', maximumFractionDigits: digits });
+  if (share > 0 && share < 0.001) return translateActive('reports.copilotSentiment.percentBelow', { percent: percent(0.001, 1) });
+  if (share > 0.999 && share < 1) return translateActive('reports.copilotSentiment.percentAbove', { percent: percent(0.999, 1) });
   const nearlyNoneOrAll = (share > 0 && share < 0.01) || (share > 0.99 && share < 1);
-  return formatNumber(share, { style: 'percent', maximumFractionDigits: nearlyNoneOrAll ? 1 : 0 });
+  return percent(share, nearlyNoneOrAll ? 1 : 0);
 }
 
 /**

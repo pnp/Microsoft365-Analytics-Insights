@@ -573,9 +573,9 @@ namespace Tests.UnitTests
             }
 
             var dated = figures.Single(f => f.Key == indexed);
-            Assert.AreEqual(new DateTime(2025, 1, 31, 23, 30, 0), dated.EarliestUtc);
+            Assert.AreEqual(new DateTime(2025, 1, 31), dated.EarliestUtc, "The earliest record's day, not its 23:30.");
             Assert.AreEqual(DateTimeKind.Utc, dated.EarliestUtc.Value.Kind, "Sent as UTC, so the page shows it in the reader's own time zone.");
-            Assert.AreEqual(new DateTime(2026, 11, 30, 8, 0, 0), dated.NewestUtc);
+            Assert.AreEqual(new DateTime(2026, 11, 30), dated.NewestUtc, "The newest record's day, not its 08:00.");
             Assert.AreEqual(DateTimeKind.Utc, dated.NewestUtc.Value.Kind);
 
             foreach (var undated in figures.Where(f => f.Key != indexed))
@@ -594,6 +594,22 @@ namespace Tests.UnitTests
             await ExecuteAsync(db, "IF EXISTS (SELECT 1 FROM sys.partition_schemes WHERE name = N's26_dated_ps') DROP PARTITION SCHEME s26_dated_ps;");
             await ExecuteAsync(db, "IF EXISTS (SELECT 1 FROM sys.partition_functions WHERE name = N's26_dated_pf') DROP PARTITION FUNCTION s26_dated_pf;");
             await ExecuteAsync(db, $"IF USER_ID(N'{reader}') IS NOT NULL DROP USER [{reader}];");
+        }
+
+        /// <summary>
+        /// The dates go to every reader, and the page shows only the day. The time of the earliest or newest record is one
+        /// act by one person, so it never leaves the API (critique round 1 of #953).
+        /// </summary>
+        [TestMethod]
+        public void RetainedDates_AreSentAsTheirUtcDay_NeverTheTimeOfARecord()
+        {
+            var day = SystemStatusAPIController.ToUtcDay(new DateTime(2026, 3, 15, 23, 59, 59, 997, DateTimeKind.Unspecified));
+            Assert.AreEqual(new DateTime(2026, 3, 15), day);
+            Assert.AreEqual(TimeSpan.Zero, day.Value.TimeOfDay);
+            Assert.AreEqual(DateTimeKind.Utc, day.Value.Kind);
+
+            Assert.AreEqual(new DateTime(2026, 3, 15), SystemStatusAPIController.ToUtcDay(new DateTime(2026, 3, 15)), "Midnight is already its day.");
+            Assert.IsNull(SystemStatusAPIController.ToUtcDay(null), "An empty table has no dates.");
         }
 
         [TestMethod]
@@ -639,7 +655,40 @@ namespace Tests.UnitTests
             Assert.IsTrue(users.Values.All(k => k == ImportScheduleKeys.GraphUsersMetadata));
 
             var others = SystemStatusAPIController.RefreshStampsFor(all, new ImportTaskSettings { GraphTeams = true, CopilotInteractionHistory = true });
-            CollectionAssert.AreEquivalent(new[] { "teams", "teamsTracked", "copilotAiInteractions" }, others.Keys.ToArray());
+            CollectionAssert.AreEquivalent(new[] { "teams", "teamsTracked" }, others.Keys.ToArray());
+        }
+
+        /// <summary>
+        /// The interaction-history import's stamp also advances on a cycle in which every user failed (#956), so it is not
+        /// shown as the figure's last refresh, whatever the settings and whatever the stamp says.
+        /// </summary>
+        [TestMethod]
+        public void CopilotAiInteractions_NeverCarriesALastRefresh()
+        {
+            var everything = new ImportTaskSettings
+            {
+                GraphUsersMetadata = true,
+                GraphTeams = true,
+                CopilotInteractionHistory = true,
+                Copilot = true,
+                ActivityLog = true,
+            };
+            var definition = SystemStatusAPIController.AllCountDefinitions.Single(d => d.Key == "copilotAiInteractions");
+            Assert.IsNull(definition.RefreshStampKey);
+
+            var stampKeyByFigure = SystemStatusAPIController.RefreshStampsFor(SystemStatusAPIController.AllCountDefinitions, everything);
+            Assert.IsFalse(stampKeyByFigure.ContainsKey("copilotAiInteractions"));
+
+            var figures = new[] { new NamedCountModel("copilotAiInteractions", "Copilot AI interactions", 3), new NamedCountModel("teams", "Teams", 3) };
+            var stamps = new Dictionary<string, ImportStamp>
+            {
+                [ImportScheduleKeys.CopilotInteractionHistory] = new ImportStamp(StampStates.Recorded, new DateTime(2026, 11, 30, 6, 0, 0)),
+                [ImportScheduleKeys.GraphTeams] = new ImportStamp(StampStates.Recorded, new DateTime(2026, 11, 30, 5, 0, 0)),
+            };
+            SystemStatusAPIController.ApplyRefreshStamps(figures, stampKeyByFigure, stamps);
+
+            Assert.IsNull(figures[0].LastRefreshUtc, "A recorded interaction-history stamp is still not this figure's last refresh.");
+            Assert.IsNotNull(figures[1].LastRefreshUtc, "Other figures keep theirs.");
         }
 
         [TestMethod]
@@ -658,7 +707,7 @@ namespace Tests.UnitTests
         [TestMethod]
         public void RefreshDate_IsTakenOnlyFromAStampThatWasRecorded()
         {
-            var figures = new[] { "users", "licenceTypes", "teams", "copilotAiInteractions", "auditEvents" }
+            var figures = new[] { "users", "licenceTypes", "teams", "s26_synthetic", "auditEvents" }
                 .Select(k => new NamedCountModel(k, k, 3))
                 .ToList();
             var stampKeyByFigure = new Dictionary<string, string>
@@ -666,13 +715,13 @@ namespace Tests.UnitTests
                 ["users"] = ImportScheduleKeys.GraphUsersMetadata,
                 ["licenceTypes"] = ImportScheduleKeys.GraphUsersMetadata,
                 ["teams"] = ImportScheduleKeys.GraphTeams,
-                ["copilotAiInteractions"] = ImportScheduleKeys.CopilotInteractionHistory,
+                ["s26_synthetic"] = "s26_synthetic_stamp",
             };
             var stamps = new Dictionary<string, ImportStamp>
             {
                 [ImportScheduleKeys.GraphUsersMetadata] = new ImportStamp(StampStates.Recorded, new DateTime(2026, 11, 30, 6, 15, 0, DateTimeKind.Unspecified)),
                 [ImportScheduleKeys.GraphTeams] = new ImportStamp(StampStates.StorageUnavailable, new DateTime(2026, 11, 29)),
-                [ImportScheduleKeys.CopilotInteractionHistory] = new ImportStamp(StampStates.Recorded, null),
+                ["s26_synthetic_stamp"] = new ImportStamp(StampStates.Recorded, null),
             };
 
             SystemStatusAPIController.ApplyRefreshStamps(figures, stampKeyByFigure, stamps);

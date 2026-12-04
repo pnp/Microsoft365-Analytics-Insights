@@ -79,7 +79,8 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// The week of 1 June: prompts scored 0.9 and 0.1, two unscored ones (one late on Sunday) and two of Copilot's
-        /// responses. The week of 8 June: two prompts, neither scored. One scored prompt the day before the window.
+        /// responses. The week of 8 June: two prompts, neither scored. One scored prompt the day before the window. The
+        /// response type is created first, so the prompt type's id is 2: the query must look it up by name.
         /// </summary>
         private static void Seed(ScratchDatabase db)
         {
@@ -95,17 +96,17 @@ namespace Tests.UnitTests
                       sentiment_score float NULL);
                   CREATE NONCLUSTERED INDEX IX_created_utc ON dbo.copilot_interactions (created_utc);");
             db.Execute(
-                @"INSERT INTO dbo.copilot_interaction_types ([name]) VALUES (N'userPrompt'), (N'aiResponse');
+                @"INSERT INTO dbo.copilot_interaction_types ([name]) VALUES (N'aiResponse'), (N'userPrompt');
                   INSERT INTO dbo.copilot_interactions (user_id, interaction_type_id, created_utc, sentiment_score) VALUES
-                      (1, 1, '2026-06-01T09:00:00', 0.9),
-                      (2, 1, '2026-06-02T09:00:00', 0.1),
-                      (3, 1, '2026-06-03T09:00:00', NULL),
-                      (4, 1, '2026-06-07T23:59:00', NULL),
-                      (1, 2, '2026-06-01T09:00:05', NULL),
-                      (2, 2, '2026-06-02T09:00:05', NULL),
-                      (1, 1, '2026-06-08T10:00:00', NULL),
-                      (2, 1, '2026-06-09T10:00:00', NULL),
-                      (1, 1, '2026-05-31T23:59:00', 0.5);");
+                      (1, 2, '2026-06-01T09:00:00', 0.9),
+                      (2, 2, '2026-06-02T09:00:00', 0.1),
+                      (3, 2, '2026-06-03T09:00:00', NULL),
+                      (4, 2, '2026-06-07T23:59:00', NULL),
+                      (1, 1, '2026-06-01T09:00:05', NULL),
+                      (2, 1, '2026-06-02T09:00:05', NULL),
+                      (1, 2, '2026-06-08T10:00:00', NULL),
+                      (2, 2, '2026-06-09T10:00:00', NULL),
+                      (1, 2, '2026-05-31T23:59:00', 0.5);");
         }
     }
 }

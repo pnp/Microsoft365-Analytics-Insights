@@ -14,7 +14,7 @@ it('says how many of the period’s prompts the line stands for, and that the re
   expect(screen.getByText(/^“Summarise the Contoso Q3 plan” scores close to 0/)).toBeInTheDocument();
   expect(screen.getByText(/fewer than 3 words, by default/)).toBeInTheDocument();
   // A spent scoring budget leaves people's prompts unimported, in neither count, so it is not listed as a reason for no score.
-  expect(screen.getByText(/those prompts are in neither count/).closest('li')).toBeNull();
+  expect(screen.getByText(/Their prompts are in neither count until that cycle imports them/).closest('li')).toBeNull();
 });
 
 it('writes the coverage and the explanation in Spanish', async () => {
@@ -42,4 +42,39 @@ it('never rounds a few scored prompts down to 0%, or all but a few up to 100%', 
   expect(coveragePercent(0, 40)).toBe('0%');
   expect(coveragePercent(40, 40)).toBe('100%');
   expect(coveragePercent(1, 3)).toBe('33%');
+});
+
+it('says less than 0.1% or more than 99.9% where one decimal would still round to 0.0% or 100.0%, in English and Spanish', async () => {
+  setActiveLanguage('en');
+  expect(coveragePercent(1, 10_000)).toBe('less than 0.1%');
+  expect(coveragePercent(9_999, 10_000)).toBe('more than 99.9%');
+  expect(coveragePercent(10, 10_000)).toBe('0.1%');
+  expect(coveragePercent(9_990, 10_000)).toBe('99.9%');
+  expect(coveragePercent(0, 10_000)).toBe('0%');
+  expect(coveragePercent(10_000, 10_000)).toBe('100%');
+
+  await loadCatalog('es');
+  setActiveLanguage('es');
+  try {
+    expect(coveragePercent(1, 10_000)).toMatch(/^menos del 0,1\s%$/);
+    expect(coveragePercent(9_999, 10_000)).toMatch(/^más del 99,9\s%$/);
+    expect(coveragePercent(0, 10_000)).toMatch(/^0\s%$/);
+    expect(coveragePercent(10_000, 10_000)).toMatch(/^100\s%$/);
+  } finally {
+    setActiveLanguage('en');
+  }
+});
+
+it('writes the bound into the coverage sentence in both languages', async () => {
+  const english = renderWithProvider(<PromptSentimentLegend coverage={{ scored: 1, total: 10_000 }} />);
+  expect(
+    screen.getByText('Scored prompts: 1 of 10,000 in this period (less than 0.1%). Prompts without a score are left out of the average.'),
+  ).toBeInTheDocument();
+  english.unmount();
+
+  await loadCatalog('es');
+  renderWithProvider(<PromptSentimentLegend coverage={{ scored: 9_999, total: 10_000 }} />, { language: 'es' });
+  expect(
+    await screen.findByText(/^Solicitudes puntuadas: 9999 de 10\.000 en este periodo \(más del 99,9\s%\)\./),
+  ).toBeInTheDocument();
 });

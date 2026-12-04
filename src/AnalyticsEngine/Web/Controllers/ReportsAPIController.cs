@@ -492,36 +492,42 @@ namespace Web.AnalyticsWeb.Controllers
         /// <para>
         /// <c>Scored</c> and <c>Prompts</c> come from the same pass as the mean - one read of the window, not a second query.
         /// Only user prompts are ever scored (the enricher skips Copilot's responses), so the denominator is user prompts:
-        /// counting responses would halve the coverage of a tenant that scores every prompt.
+        /// counting responses would halve the coverage of a tenant that scores every prompt. The prompt type's id is looked
+        /// up once, in the same batch, from the small type table (its name is unique, <c>IX_name</c>), so the large table
+        /// is filtered on <c>interaction_type_id</c> directly instead of being hash-joined to the type table row by row.
         /// </para>
         /// <para>
         /// MEASURED on LocalDB 2019 against 10,000,000 synthetic interactions over 400 days (200,000 users, half of them
-        /// prompts, 60% of the prompts scored; 2.4 GB), medians of seven to nine runs after a discarded one. "Before" is the
-        /// query this replaced, which read only the scored prompts:
+        /// prompts, 2.4 GB), medians of seven runs after a discarded one, the three queries alternating run by run, table in
+        /// memory. "Before" is the query this replaced, which read only the scored prompts; "joined" is this query's first
+        /// form, which picked the prompts by joining the type table:
         ///
-        ///   Window     logical reads        CPU, in memory       elapsed, in memory   elapsed, from disk
-        ///   1 month    244,761 / 244,763      531 /   672 ms       544 /   897 ms     10.8 / 10.7 s
-        ///   3 months   244,761 / 244,763      704 /   859 ms       780 /   854 ms     11.5 / 13.1 s
-        ///   6 months   244,761 / 244,763    1,250 / 1,516 ms     1,841 / 1,642 ms      9.9 / 10.1 s
+        ///   Window (share of prompts scored)   logical reads, before / joined / now   CPU ms, before / joined / now
+        ///   1 month (60%)                      244,761 / 244,763 / 244,763              562 /   672 /   594
+        ///   3 months (60%)                     244,761 / 244,763 / 244,763              735 / 1,078 /   938
+        ///   6 months (60%)                     244,761 / 244,763 / 244,763              922 / 1,563 / 1,234
+        ///   6 months (none: scoring off)       244,761 / 244,763 / 244,763              469 / 1,468 / 1,031
+        ///   6 months (all)                     244,761 / 244,763 / 244,763            1,219 / 1,687 / 1,219
         ///
-        /// Both are the same clustered scan with a residual date filter: no index covers the score, and at these windows a
-        /// key lookup per row would cost more than the scan. So the reads are the same, apart from the two pages of the
-        /// type table that the hash join adds. The cost is CPU, 20-50% more, from the join and from sorting every prompt
-        /// into its week rather than only the scored ones. That is small beside the scan once the table is not all in
-        /// memory. The machine was shared, so elapsed times varied widely from run to run; reads and CPU are the steadier
-        /// measures.
+        /// All three are the same clustered scan with a residual filter: no index covers the score, and at these windows a
+        /// key lookup per row would cost more than the scan. The reads are the same; the two extra pages are the type
+        /// lookup. Dropping the join saved 12-30% of the CPU. What is left over "before" (none when every prompt is scored,
+        /// +6% to +34% at 60%, +120% when nothing is) is sorting the unscored prompts into their weeks, which is what
+        /// counting them costs. Elapsed time followed CPU in memory; with the table read from disk (a busier run) it was
+        /// the scan, about 10 s for all three alike. The scan of the whole table, whatever the window, is older than this
+        /// query (#957).
         /// </para>
         /// </remarks>
         internal static string BuildCopilotSentimentQuery()
         {
             var wb = WeekBucket("i.created_utc");
             return
+                "DECLARE @promptType int = (SELECT t.id FROM dbo.copilot_interaction_types AS t WHERE t.[name] = N'"
+                    + Common.Entities.CopilotSpend.CopilotSpendSql.PromptInteractionType + "');\r\n" +
                 $"SELECT {wb} AS WeekStart, AVG(i.sentiment_score) AS Value,\r\n" +
                 "  COUNT_BIG(i.sentiment_score) AS Scored, COUNT_BIG(*) AS Prompts\r\n" +
                 "FROM dbo.copilot_interactions AS i\r\n" +
-                "INNER JOIN dbo.copilot_interaction_types AS t ON t.id = i.interaction_type_id\r\n" +
-                "WHERE i.created_utc >= @from AND t.[name] = N'" + Common.Entities.CopilotSpend.CopilotSpendSql.PromptInteractionType + "'"
-                    + InteractionUserScope + "\r\n" +
+                "WHERE i.created_utc >= @from AND i.interaction_type_id = @promptType" + InteractionUserScope + "\r\n" +
                 $"GROUP BY {wb} ORDER BY WeekStart\r\n" +
                 "OPTION (RECOMPILE);";
         }
