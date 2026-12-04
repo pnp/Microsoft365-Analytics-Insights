@@ -36,9 +36,9 @@
           batch at 1,000-5,000 rows: locks held, escalation, plan, log, time per batch alone and with
           concurrent capture, a back-filled tail, and an expiry day of each shape
           (bench.expire_content_unordered keeps the previous shape for comparison);
-      F13 read_conversations (which pages the narrow keys first): sparse and empty capture, a skewed
-          agent filter (40% / 0.01% of threads), a deep keyset page, four concurrent readers, and two
-          candidate indexes on copilot_chats for the agent filter;
+      F13 read_conversations (which pages the narrow keys first), on the user and all-users paths: sparse
+          and empty capture, a deep keyset page and four concurrent readers. (M27 removed the agent-scoped
+          read, so there are no agent scenarios and no candidate copilot_chats indexes);
       F14 byte-budgeted capture TVP batches (2/8/32/64 MB) with a long-tail body distribution: rows/s,
           MB/s, client memory, tempdb, log, and the capture plan without column statistics.
 
@@ -1071,12 +1071,12 @@ function Get-ReadSql([string]$Proc) {
     return @"
 DECLARE @audit bigint, @more bit;
 EXEC $Proc @reason_code = 1, @case_reference = N'BENCH-0001', @from_utc = @from, @to_utc = @to,
-    @user_id = @user, @agent_id = @agent, @kinds = @kinds, @max_rows = @max,
+    @user_id = @user, @kinds = @kinds, @max_rows = @max,
     @after_created_utc = @afterUtc, @after_interaction_id = @afterId, @audit_id = @audit OUTPUT, @more_available = @more OUTPUT;
 "@
 }
 function Get-ReadParams($Sc) {
-    $p = @{ from = $Sc.From; to = $Sc.To; user = $Sc.User; agent = $Sc.Agent; kinds = [byte]$(if ($Sc.Kinds) { $Sc.Kinds } else { 7 }); max = $Sc.Max; afterUtc = $null; afterId = $null }
+    $p = @{ from = $Sc.From; to = $Sc.To; user = $Sc.User; kinds = [byte]$(if ($Sc.Kinds) { $Sc.Kinds } else { 7 }); max = $Sc.Max; afterUtc = $null; afterId = $null }
     if ($Sc.After) { $p.afterUtc = [datetime]$Sc.After.utc; $p.afterId = [int]$Sc.After.id }
     return $p
 }
@@ -1128,7 +1128,6 @@ $concurrentReadScript = {
         $p = $cmd.Parameters.Add('@from', [System.Data.SqlDbType]::DateTime); $p.Value = $From
         $p = $cmd.Parameters.Add('@to', [System.Data.SqlDbType]::DateTime); $p.Value = $To
         $p = $cmd.Parameters.Add('@user', [System.Data.SqlDbType]::Int); $p.Value = $(if ($null -eq $User) { [DBNull]::Value } else { [int]$User + $k * 3 })
-        $p = $cmd.Parameters.Add('@agent', [System.Data.SqlDbType]::Int); $p.Value = [DBNull]::Value
         $p = $cmd.Parameters.Add('@kinds', [System.Data.SqlDbType]::TinyInt); $p.Value = 7
         $p = $cmd.Parameters.Add('@max', [System.Data.SqlDbType]::Int); $p.Value = $Max
         $p = $cmd.Parameters.Add('@afterUtc', [System.Data.SqlDbType]::DateTime); $p.Value = [DBNull]::Value
@@ -1145,27 +1144,6 @@ $concurrentReadScript = {
 
 if ('M5' -in $Measurements -or 'F13' -in $Measurements) {
     $today = $nowUtc.Date.AddDays(1)
-    # F13 data shape: one agent on ~40% of threads, one on ~0.01% (whole threads; thread_id = session_ref here).
-    $agentPopular = Invoke-Scalar $conn "SELECT id FROM dbo.copilot_agents WHERE name = N'Contoso Agent Popular'"
-    if ($null -eq $agentPopular -or $agentPopular -is [DBNull]) {
-        Log "F13: skewing agents (40% / 0.01% of threads)"
-        Invoke-NonQuery $conn @"
-INSERT dbo.copilot_agents (name) VALUES (N'Contoso Agent Popular'), (N'Contoso Agent Rare');
-DECLARE @p int = (SELECT id FROM dbo.copilot_agents WHERE name = N'Contoso Agent Popular');
-DECLARE @r int = (SELECT id FROM dbo.copilot_agents WHERE name = N'Contoso Agent Rare');
-UPDATE dbo.copilot_chats SET agent_id = CASE WHEN ABS(CHECKSUM(thread_id)) % 100 < 40 THEN @p ELSE @r END
-WHERE ABS(CHECKSUM(thread_id)) % 100 < 40 OR ABS(CHECKSUM(thread_id)) % 10000 = 4242;
-UPDATE STATISTICS dbo.copilot_chats;
-"@
-        Invoke-NonQuery $conn "CHECKPOINT;"
-    }
-    $agentPopular = [int](Invoke-Scalar $conn "SELECT id FROM dbo.copilot_agents WHERE name = N'Contoso Agent Popular'")
-    $agentRare = [int](Invoke-Scalar $conn "SELECT id FROM dbo.copilot_agents WHERE name = N'Contoso Agent Rare'")
-    $agentShare = Invoke-Rows $conn "SELECT agent_id, COUNT(DISTINCT thread_id) AS threads, COUNT_BIG(*) AS chats FROM dbo.copilot_chats WHERE agent_id IN (@p, @r) GROUP BY agent_id;" @{ p = $agentPopular; r = $agentRare }
-    $threadTotal = [int64](Invoke-Scalar $conn "SELECT COUNT(DISTINCT thread_id) FROM dbo.copilot_chats")
-    $agentUser = [int](Invoke-Scalar $conn "SELECT TOP (1) user_id FROM dbo.copilot_chats WHERE agent_id = @a AND time_stamp >= DATEADD(DAY, -7, GETUTCDATE()) GROUP BY user_id ORDER BY COUNT_BIG(*) DESC" @{ a = $agentPopular })
-    $skewText = (($agentShare.Rows | ForEach-Object { "agent {0}: {1:N0} threads ({2:P2} of {3:N0}), {4:N0} chats" -f $_.agent_id, [int64]$_.threads, ([double]$_.threads / $threadTotal), $threadTotal, [int64]$_.chats }) -join '; ')
-    Log "  $skewText"
 
     $scenarios = @(
         @{ Name = 'one user x 7 d, max 200'; From = $today.AddDays(-7); To = $today; User = $typicalUser; Max = 200 },
@@ -1175,12 +1153,7 @@ UPDATE STATISTICS dbo.copilot_chats;
         @{ Name = 'all users x 1 d, max 200'; From = $today.AddDays(-2); To = $today.AddDays(-1); User = $null; Max = 200 },
         @{ Name = 'all users x 1 d, max 1000'; From = $today.AddDays(-2); To = $today.AddDays(-1); User = $null; Max = 1000 },
         @{ Name = 'all users x 92 d, max 200 (first page)'; From = $today.AddDays(-92); To = $today; User = $null; Max = 200 },
-        @{ Name = 'all users x 1 d, summaries only (kinds 4), max 1000'; From = $today.AddDays(-2); To = $today.AddDays(-1); User = $null; Max = 1000; Kinds = 4 },
-        @{ Name = 'popular agent (40%) x 7 d, all users, max 200'; From = $today.AddDays(-7); To = $today; User = $null; Agent = $agentPopular; Max = 200; IsAgent = $true },
-        @{ Name = 'popular agent (40%) x 92 d, all users, max 1000'; From = $today.AddDays(-92); To = $today; User = $null; Agent = $agentPopular; Max = 1000; IsAgent = $true },
-        @{ Name = 'rare agent (0.01%) x 7 d, all users, max 200'; From = $today.AddDays(-7); To = $today; User = $null; Agent = $agentRare; Max = 200; IsAgent = $true },
-        @{ Name = 'rare agent (0.01%) x 92 d, all users, max 200'; From = $today.AddDays(-92); To = $today; User = $null; Agent = $agentRare; Max = 200; IsAgent = $true },
-        @{ Name = 'popular agent (40%) x 7 d, one user, max 200'; From = $today.AddDays(-7); To = $today; User = $agentUser; Agent = $agentPopular; Max = 200; IsAgent = $true }
+        @{ Name = 'all users x 1 d, summaries only (kinds 4), max 1000'; From = $today.AddDays(-2); To = $today.AddDays(-1); User = $null; Max = 1000; Kinds = 4 }
     )
     $deep500 = Get-KeysetAfter $today.AddDays(-7) $today $null 99800
     if ($deep500) { $scenarios += @{ Name = 'all users x 7 d, page 500 (after row 99,800), max 200'; From = $today.AddDays(-7); To = $today; User = $null; Max = 200; After = $deep500 } }
@@ -1209,58 +1182,10 @@ UPDATE STATISTICS dbo.copilot_chats;
     }
     $raw.m5 = $m5; Save-Raw
     Write-Report "## M5 - read_conversations (client time includes DECOMPRESS and streaming every body; the procedure reads at most the retention period, $RetentionDays days, whatever range is asked for)`n"
-    Write-Report "Agents (F13 skew): $skewText.`n"
     Write-Report "| Scenario | Procedure | Rows (with content) | Same rows as shipped | Reads (LOB) | Physical | ms median (min-max) [warm runs] | Cold ms | CPU ms | Reads per table | Plan (statements on copilot_interactions) |"
     Write-Report "|---|---|---|---|---|---|---|---|---|---|---|"
     foreach ($r in $m5) { Write-Report ("| {0} | {1} | {2} ({3}) | {4} | {5:N0} ({6:N0}) | {7:N0} | {8:N1} ({9:N0}-{10:N0}) [{11}] | {12:N0} | {13:N0} | {14} | {15} |" -f $r.Scenario, $r.Proc, $r.Rows, $r.ContentRows, $(if ($r.Same) { 'yes' } else { '**NO**' }), $r.Reads, $r.LobReads, $r.Physical, $r.Ms, $r.MinMs, $r.MaxMs, $r.Runs, $r.ColdMs, $r.Cpu, $r.Tables, $r.Plan) }
     Write-Report ""
-
-    # F13: the agent thread set (#threads fill) under each chat index candidate, at two selectivities and two windows.
-    Log "F13: chat index candidates"
-    $fillShipped = "SELECT DISTINCT c.thread_id, c.user_id FROM dbo.copilot_chats c WHERE c.agent_id = @agent AND c.thread_id IS NOT NULL AND c.user_id IS NOT NULL AND c.time_stamp >= DATEADD(DAY, -1, @from) AND c.time_stamp < DATEADD(DAY, 1, @to) AND (@user IS NULL OR c.user_id = @user) OPTION (RECOMPILE);"
-    $indexStates = @(
-        @{ Name = 'shipped indexes'; Up = ''; Down = ''; Index = '' },
-        @{ Name = 'A: + IX (agent_id, time_stamp) INCLUDE (thread_id, user_id)'; Up = 'CREATE INDEX IX_bench_copilot_chats_agent_time ON dbo.copilot_chats (agent_id, time_stamp) INCLUDE (thread_id, user_id);'; Down = 'DROP INDEX IX_bench_copilot_chats_agent_time ON dbo.copilot_chats;'; Index = 'IX_bench_copilot_chats_agent_time' },
-        @{ Name = 'B: time_stamp index INCLUDE (+ thread_id)'; Up = 'CREATE INDEX IX_copilot_chats_time_stamp_user_id ON dbo.copilot_chats (time_stamp, user_id) INCLUDE (app_host, agent_id, thread_id) WITH (DROP_EXISTING = ON);'; Down = 'CREATE INDEX IX_copilot_chats_time_stamp_user_id ON dbo.copilot_chats (time_stamp, user_id) INCLUDE (app_host, agent_id) WITH (DROP_EXISTING = ON);'; Index = 'IX_copilot_chats_time_stamp_user_id' }
-    )
-    $agentScenarios = @($scenarios | Where-Object { $_.IsAgent })
-    $f13Index = @(); $f13Procs = @()
-    foreach ($ix in $indexStates) {
-        $ixMb = $null
-        if ($ix.Up) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew(); Invoke-NonQuery $conn $ix.Up; $sw.Stop()
-            $ixMb = [Math]::Round([double](Invoke-Scalar $conn "SELECT SUM(ps.used_page_count) * 8 / 1024.0 FROM sys.dm_db_partition_stats ps JOIN sys.indexes i ON i.object_id = ps.object_id AND i.index_id = ps.index_id WHERE ps.object_id = OBJECT_ID(N'dbo.copilot_chats') AND i.name = @n" @{ n = $ix.Index }), 1)
-            Log ("  {0}: built in {1:N1} s, {2} MB" -f $ix.Name, $sw.Elapsed.TotalSeconds, $ixMb)
-        }
-        foreach ($sc in $agentScenarios) {
-            $fp = @{ agent = $sc.Agent; from = $sc.From; to = $sc.To; user = $sc.User }
-            foreach ($fill in @(@{ Name = 'thread + user (shipped)'; Sql = $fillShipped })) {
-                $s = Measure-Adaptive $conn $fill.Sql $fp 'copilot_chats'
-                $f13Index += [pscustomobject]@{ Index = $ix.Name; IndexMB = $ixMb; Scenario = $sc.Name; Fill = $fill.Name; Rows = $s.Rows; Reads = $s.Reads; Ms = $s.ElapsedMs; Cpu = $s.CpuMs; Plan = $s.Plan }
-            }
-            if ($ix.Up) {
-                $p = Get-ReadParams $sc
-                foreach ($proc in $readProcs.Keys) {
-                    $s = Measure-Adaptive $conn (Get-ReadSql $readProcs[$proc]) $p 'copilot_interactions'
-                    $f13Procs += [pscustomobject]@{ Index = $ix.Name; Scenario = $sc.Name; Proc = $proc; Rows = $s.Rows; Reads = $s.Reads; Ms = $s.ElapsedMs; Cpu = $s.CpuMs; Tables = (Format-Tables $s.PerTable); Plan = $s.Plan }
-                }
-            }
-        }
-        if ($ix.Down) { Invoke-NonQuery $conn $ix.Down }
-    }
-    $raw.f13_index = $f13Index; $raw.f13_procs = $f13Procs; Save-Raw
-    Write-Report "## F13 - the agent thread set (#threads fill) under each chat index`n"
-    Write-Report "| Index | Index MB | Scenario | Fill | Threads | Reads | ms | CPU ms | Plan |"
-    Write-Report "|---|---|---|---|---|---|---|---|---|"
-    foreach ($r in $f13Index) { Write-Report ("| {0} | {1} | {2} | {3} | {4:N0} | {5:N0} | {6:N1} | {7:N0} | {8} |" -f $r.Index, $r.IndexMB, $r.Scenario, $r.Fill, $r.Rows, $r.Reads, $r.Ms, $r.Cpu, $r.Plan) }
-    Write-Report ""
-    if ($f13Procs.Count) {
-        Write-Report "Whole procedure with each candidate index (compare with the shipped-index rows of the M5 table):`n"
-        Write-Report "| Index | Scenario | Procedure | Rows | Reads | ms | CPU ms | Reads per table | Plan |"
-        Write-Report "|---|---|---|---|---|---|---|---|---|"
-        foreach ($r in $f13Procs) { Write-Report ("| {0} | {1} | {2} | {3} | {4:N0} | {5:N1} | {6:N0} | {7} | {8} |" -f $r.Index, $r.Scenario, $r.Proc, $r.Rows, $r.Reads, $r.Ms, $r.Cpu, $r.Tables, $r.Plan) }
-        Write-Report ""
-    }
 
     # F13: four concurrent readers, each making 6 calls (heaviest common page: all users x 1 day x 1,000 rows,
     # and one user x 92 days x 1,000 rows with a different user per call).
@@ -1304,7 +1229,6 @@ UPDATE STATISTICS dbo.copilot_chats;
     $sparseScenarios = @(
         @{ Name = 'sparse 1%: all users x 7 d, max 200'; From = $sparseFrom; To = $sparseTo; User = $null; Max = 200 },
         @{ Name = 'sparse 1%: power user x 7 d, max 200'; From = $sparseFrom; To = $sparseTo; User = $sparseUser; Max = 200 },
-        @{ Name = 'sparse 1%: popular agent x 7 d, all users, max 200'; From = $sparseFrom; To = $sparseTo; User = $null; Agent = $agentPopular; Max = 200 },
         @{ Name = 'empty: no-content user x 30 d, max 200'; From = $today.AddDays(-30); To = $today; User = $noContentUser; Max = 200 },
         @{ Name = 'outside retention: all users x 7 d (35-42 d ago), max 200'; From = $today.AddDays(-42); To = $today.AddDays(-35); User = $null; Max = 200 },
         @{ Name = 'dense: all users x 1 d, max 200'; From = $today.AddDays(-2); To = $today.AddDays(-1); User = $null; Max = 200 }
@@ -1425,10 +1349,10 @@ if ('M6' -in $Measurements) {
     Invoke-NonQuery $conn @"
 IF NOT EXISTS (SELECT 1 FROM conversation_content.read_audit WHERE case_reference = N'bench audit seed')
 INSERT conversation_content.read_audit (requested_utc, access_path, original_login, database_user, asserted_user_upn, asserted_user_object_id,
-    client_app, client_host, reason_code, case_reference, scope_user_id, scope_agent_id, scope_from_utc, scope_to_utc, kinds, max_rows,
+    client_app, client_host, reason_code, case_reference, scope_user_id, scope_from_utc, scope_to_utc, kinds, max_rows,
     materialized_utc, rows_materialized, content_items_materialized)
 SELECT DATEADD(MINUTE, -n.n * 10, SYSUTCDATETIME()), 2, N'CONTOSO\portal', N'portal',
-    N'auditor@contoso.com', '00000000-0000-0000-0000-000000000000', N'Contoso portal', N'web', 1, N'bench audit seed', n.n % 1000, NULL,
+    N'auditor@contoso.com', '00000000-0000-0000-0000-000000000000', N'Contoso portal', N'web', 1, N'bench audit seed', n.n % 1000,
     DATEADD(DAY, -7, SYSUTCDATETIME()), SYSUTCDATETIME(), 7, 200, DATEADD(MINUTE, -n.n * 10, SYSUTCDATETIME()), 200, 400
 FROM bench.n n WHERE n.n <= 60000;
 "@
