@@ -207,8 +207,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 }
 
                 // Whitespace is collapsed before the cut, so two prompts that differ only in their spacing are cut at the
-                // same place, send the same text and are analysed once. It is the text sent, and hashed.
-                var text = CognitiveTextPreparer.Cut(CognitiveTextPreparer.CollapseWhitespace(body), maxChars);
+                // same place, send the same text and are analysed once. It is the text sent, and hashed. Only as much of
+                // the prompt is collapsed as the cut can keep, so a long pasted document is not copied in full.
+                var text = CognitiveTextPreparer.PrepareForSending(body, maxChars);
                 if (string.IsNullOrWhiteSpace(text))
                     continue;
 

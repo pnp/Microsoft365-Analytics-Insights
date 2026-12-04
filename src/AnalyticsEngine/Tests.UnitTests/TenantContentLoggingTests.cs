@@ -190,6 +190,73 @@ namespace Tests.UnitTests
                 "A RequestFailedException's message carries the service's response, so it is never logged: " + everything);
         }
 
+        /// <summary>
+        /// A failed Teams key phrase call fails that Team's save, and the Teams importer logs the message and the
+        /// exception it catches. Neither may carry the service's response, or the text the call failed on.
+        /// </summary>
+        [TestMethod]
+        public async Task TeamsKeyPhrases_WhenTheServiceFails_EscapeWithItsStatusAndCodeOnly()
+        {
+            const string sentinel = "Contoso sentinel message text";
+            var service = new RecordingTextAnalyticsClient
+            {
+                KeyPhraseFailure = () => new RequestFailedException(400, "The service answered: " + sentinel, "InvalidArgument", new Exception(sentinel)),
+            };
+
+            var ex = await Assert.ThrowsAsync<CognitiveCallFailedException>(() => ExtractTeamsKeyPhrases(service));
+
+            Assert.IsFalse(ex.Message.Contains(sentinel), ex.Message);
+            Assert.IsFalse(ex.ToString().Contains(sentinel), ex.ToString());
+            Assert.IsNull(ex.InnerException, "The original's message carries the service's response.");
+            StringAssert.Contains(ex.Message, "HTTP 400");
+            StringAssert.Contains(ex.Message, "InvalidArgument");
+            Assert.AreEqual(400, ex.Status);
+            Assert.AreEqual("InvalidArgument", ex.ErrorCode);
+        }
+
+        [TestMethod]
+        public async Task TeamsKeyPhrases_WhenAnythingElseFails_EscapeWithItsTypeOnly()
+        {
+            const string sentinel = "Contoso sentinel message text";
+            var service = new RecordingTextAnalyticsClient { KeyPhraseFailure = () => new InvalidOperationException("Failed on: " + sentinel) };
+
+            var ex = await Assert.ThrowsAsync<CognitiveCallFailedException>(() => ExtractTeamsKeyPhrases(service));
+
+            StringAssert.Contains(ex.Message, nameof(InvalidOperationException));
+            Assert.IsFalse(ex.ToString().Contains(sentinel), ex.ToString());
+            Assert.IsNull(ex.InnerException);
+            Assert.IsNull(ex.Status);
+        }
+
+        /// <summary>The Teams crawl tells a stop from a timeout by the exception's type, so a cancellation is not replaced.</summary>
+        [DataTestMethod]
+        [DataRow(typeof(OperationCanceledException))]
+        [DataRow(typeof(TaskCanceledException))]
+        public async Task TeamsKeyPhrases_WhenCancelled_PassTheSameExceptionThrough(Type cancellation)
+        {
+            var thrown = (Exception)Activator.CreateInstance(cancellation);
+            var service = new RecordingTextAnalyticsClient { KeyPhraseFailure = () => thrown };
+
+            var ex = await Assert.ThrowsAsync<OperationCanceledException>(() => ExtractTeamsKeyPhrases(service));
+
+            Assert.AreSame(thrown, ex);
+        }
+
+        [TestMethod]
+        public async Task TeamsKeyPhrases_AskTheServiceNotToKeepTheText()
+        {
+            var service = new RecordingTextAnalyticsClient();
+
+            var results = await ExtractTeamsKeyPhrases(service);
+
+            Assert.AreEqual(1, results.Count);
+            Assert.AreEqual(true, service.Sent(RecordingTextAnalyticsClient.KeyPhrases).Single().DisableServiceLogs);
+        }
+
+        private static Task<List<ExtractKeyPhrasesResult>> ExtractTeamsKeyPhrases(RecordingTextAnalyticsClient service) =>
+            WebJob.Office365ActivityImporter.Engine.Graph.Teams.TeamsCognitiveExtensions.ExtractKeyPhrasesAsync(
+                new CognitiveServicesClient(service), new List<string> { TenantText });
+
         /// <summary>Detects English for every document except "b", and rejects document "a" in sentiment analysis.</summary>
         private sealed class RejectingTextAnalyticsClient : TextAnalyticsClient
         {

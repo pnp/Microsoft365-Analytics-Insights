@@ -301,6 +301,82 @@ namespace Tests.UnitTests
                 CognitiveTextPreparer.CollapseWhitespace("  Summarise \t the   forecast \r\n\r\n then  the memo \n"));
         }
 
+        /// <summary>
+        /// Collapsing only as far as the cut needs must not change what is sent: compared with collapsing the whole
+        /// prompt and then cutting it, over generated prompts whose collapsed length sits either side of the cap.
+        /// </summary>
+        [TestMethod]
+        public void PrepareForSending_SendsWhatCollapsingTheWholePromptThenCuttingWould()
+        {
+            var random = new Random(948);
+            foreach (var maxChars in new[] { 1, 2, 10, 1000 })
+            {
+                for (var i = 0; i < 1000; i++)
+                {
+                    // Collapsed lengths from maxChars - 3 to maxChars + 3, and every eighth prompt a long one.
+                    var target = i % 8 == 7 ? maxChars * 4 + random.Next(100) : Math.Max(0, maxChars - 3 + i % 8);
+                    var prompt = GeneratePrompt(random, target);
+                    Assert.AreEqual(target, CognitiveTextPreparer.CollapseWhitespace(prompt).Length, "The generator missed its target.");
+
+                    Assert.AreEqual(CognitiveTextPreparer.Cut(CognitiveTextPreparer.CollapseWhitespace(prompt), maxChars),
+                        CognitiveTextPreparer.PrepareForSending(prompt, maxChars), $"maxChars {maxChars}, prompt {i}");
+                }
+            }
+        }
+
+        [TestMethod]
+        public void PrepareForSending_ALongPastedDocument_IsSentAtMostMaxChars()
+        {
+            var document = string.Concat(Enumerable.Repeat("Contoso  forecast,\r\n\tnorthern \u00A0region ", 3000));
+            Assert.IsTrue(document.Length >= 100_000);
+
+            foreach (var maxChars in new[] { 1, 1000, 5000 })
+            {
+                var sent = CognitiveTextPreparer.PrepareForSending(document, maxChars);
+
+                Assert.IsTrue(sent.Length <= maxChars, $"{sent.Length} characters sent for a cap of {maxChars}.");
+                Assert.AreEqual(CognitiveTextPreparer.Cut(CognitiveTextPreparer.CollapseWhitespace(document), maxChars), sent);
+            }
+        }
+
+        /// <summary>
+        /// A synthetic prompt whose collapsed length is exactly <paramref name="collapsedLength"/>: words of ASCII, CJK
+        /// and surrogate pairs, separated by runs of assorted whitespace (each collapses to one character) or joined
+        /// directly, with optional runs at either end (which collapse to nothing).
+        /// </summary>
+        private static string GeneratePrompt(Random random, int collapsedLength)
+        {
+            var words = new[] { "Contoso", "forecast", "Q3", "a", "I", "7", "?", "\u6E2C\u8A66", "\u65E5\u672C\u8A9E\u306E", "\u6E2C",
+                "\uD83D\uDE00", "x\uD83D\uDC4Dy" };
+            var spaces = new[] { " ", "\t", "\r\n", "\n", "\u00A0", "\u2003", "\u3000", "\u2028", "\u0085" };
+            string Run() => string.Concat(Enumerable.Range(0, 1 + random.Next(4)).Select(_ => spaces[random.Next(spaces.Length)]));
+
+            var prompt = new System.Text.StringBuilder();
+            if (random.Next(3) == 0)
+                prompt.Append(Run());
+
+            var length = 0;
+            while (length < collapsedLength)
+            {
+                // A separator counts one character, and only before a word, so it needs room for a word after it.
+                if (length > 0 && collapsedLength - length >= 2 && random.Next(4) != 0)
+                {
+                    prompt.Append(Run());
+                    length++;
+                }
+
+                var room = collapsedLength - length;
+                var fitting = words.Where(w => w.Length <= room).ToList();
+                var word = fitting[random.Next(fitting.Count)];
+                prompt.Append(word);
+                length += word.Length;
+            }
+
+            if (random.Next(3) == 0)
+                prompt.Append(Run());
+            return prompt.ToString();
+        }
+
         [TestMethod]
         public async Task Enricher_SkipsTrivialPrompts_UnlessTheCheckIsOff()
         {

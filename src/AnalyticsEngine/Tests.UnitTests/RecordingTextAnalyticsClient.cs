@@ -37,6 +37,9 @@ namespace Tests.UnitTests
         /// <summary>What a failing detection call throws. Default HTTP 503.</summary>
         public Func<Exception> DetectionFailure { get; set; } = () => new RequestFailedException(503, "Service unavailable (synthetic).");
 
+        /// <summary>What every key phrase call throws, when set. A failing call's documents are recorded first.</summary>
+        public Func<Exception> KeyPhraseFailure { get; set; }
+
         public IReadOnlyList<SentDocument> Sent(string operation)
         {
             lock (_gate) return _sent.Where(d => d.Operation == operation).ToList();
@@ -90,6 +93,9 @@ namespace Tests.UnitTests
         {
             var inputs = documents.ToList();
             Record(KeyPhrases, inputs.Select(d => new SentDocument(KeyPhrases, d.Id, d.Language, d.Text, options?.DisableServiceLogs)));
+            var failure = KeyPhraseFailure?.Invoke();
+            if (failure != null)
+                return Task.FromException<Response<ExtractKeyPhrasesResultCollection>>(failure);
 
             var results = inputs.Select(d => IsUnsupported(d)
                 ? TextAnalyticsModelFactory.ExtractKeyPhrasesResult(d.Id, Error("UnsupportedLanguageCode"))
@@ -97,6 +103,11 @@ namespace Tests.UnitTests
                     TextAnalyticsModelFactory.KeyPhraseCollection(new List<string> { "contoso forecast" }, new List<TextAnalyticsWarning>()))).ToList();
             return Ok(TextAnalyticsModelFactory.ExtractKeyPhrasesResultCollection(results, Batch(results.Count), "test"));
         }
+
+        /// <summary>The Teams path sends bare texts, with one language for the batch. The SDK numbers them from "0".</summary>
+        public override Task<Response<ExtractKeyPhrasesResultCollection>> ExtractKeyPhrasesBatchAsync(
+            IEnumerable<string> documents, string language = null, TextAnalyticsRequestOptions options = null, CancellationToken cancellationToken = default) =>
+            ExtractKeyPhrasesBatchAsync(documents.Select((text, i) => new TextDocumentInput(i.ToString(), text) { Language = language }), options, cancellationToken);
 
         private Task<Response<AnalyzeSentimentResultCollection>> AnalyzeSentiment(IEnumerable<TextDocumentInput> documents, bool? disableServiceLogs)
         {

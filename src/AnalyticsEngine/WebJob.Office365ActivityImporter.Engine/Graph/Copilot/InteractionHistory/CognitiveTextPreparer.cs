@@ -138,6 +138,55 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             return collapsed.ToString();
         }
 
+        /// <summary>
+        /// The text sent for analysis: exactly <c>Cut(CollapseWhitespace(text), maxChars)</c>, without collapsing more of
+        /// a long prompt than the cut can keep.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="Cut"/> reads no character past index <paramref name="maxChars"/>, and only asks whether the text is
+        /// longer than that. Any prefix of the collapsed text holding at least <paramref name="maxChars"/> + 1 characters
+        /// is therefore cut exactly as the whole of it would be, so the collapse stops there.
+        /// </remarks>
+        internal static string PrepareForSending(string text, int maxChars)
+        {
+            // A text no longer than the cap is never cut, so there is nothing to save; this also keeps maxChars + 1 from overflowing.
+            if (string.IsNullOrEmpty(text) || maxChars <= 0 || maxChars >= text.Length)
+                return Cut(CollapseWhitespace(text), maxChars);
+
+            return Cut(CollapseWhitespace(text, maxChars + 1), maxChars);
+        }
+
+        /// <summary>
+        /// The start of <see cref="CollapseWhitespace(string)"/>, stopping once it holds <paramref name="stopAfter"/>
+        /// characters (one more when the last step wrote a separator and a character). The same loop, kept separate so
+        /// the unbounded form stays an independent check on this one.
+        /// </summary>
+        private static string CollapseWhitespace(string text, int stopAfter)
+        {
+            var collapsed = new StringBuilder(Math.Min(text.Length, stopAfter + 1));
+            var inRun = false;
+            var runHasLineBreak = false;
+            foreach (var c in text)
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    inRun = true;
+                    runHasLineBreak |= IsLineBreak(c);
+                    continue;
+                }
+
+                if (inRun && collapsed.Length > 0)
+                    collapsed.Append(runHasLineBreak ? '\n' : ' ');
+                inRun = false;
+                runHasLineBreak = false;
+                collapsed.Append(c);
+                if (collapsed.Length >= stopAfter)
+                    break;
+            }
+
+            return collapsed.ToString();
+        }
+
         private static bool IsLineBreak(char c) =>
             c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029';
 

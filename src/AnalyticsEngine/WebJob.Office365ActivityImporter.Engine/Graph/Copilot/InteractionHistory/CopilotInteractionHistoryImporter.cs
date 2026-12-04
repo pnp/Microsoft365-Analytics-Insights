@@ -361,9 +361,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 return new List<UserImportState>();
 
             // An incomplete resolution is the import failing to do its job, not a quiet no-op. Recorded on
-            // the run log so it surfaces on the health page rather than only in a log line nobody reads
-            // (issue #297) - a pilot group sitting past the discovery cap used to look exactly like an
-            // idle, healthy import.
+            // the run log (copilot_interaction_import_log.error) as well as logged (issue #297) - a pilot
+            // group sitting past the discovery cap used to look exactly like an idle, healthy import.
             if (resolution.IsIncomplete)
             {
                 var message = "Copilot interaction history: the pilot scope could not be resolved in full - "
