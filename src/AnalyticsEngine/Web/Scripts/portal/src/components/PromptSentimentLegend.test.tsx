@@ -13,6 +13,8 @@ it('says how many of the period’s prompts the line stands for, and that the re
   // The scale is explained with examples, and the reasons a prompt goes unscored are listed.
   expect(screen.getByText(/^“Summarise the Contoso Q3 plan” scores close to 0/)).toBeInTheDocument();
   expect(screen.getByText(/fewer than 3 words, by default/)).toBeInTheDocument();
+  // A spent scoring budget leaves people's prompts unimported, in neither count, so it is not listed as a reason for no score.
+  expect(screen.getByText(/those prompts are in neither count/).closest('li')).toBeNull();
 });
 
 it('writes the coverage and the explanation in Spanish', async () => {

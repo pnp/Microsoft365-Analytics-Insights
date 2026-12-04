@@ -81,10 +81,11 @@ export default function PromptSentimentLegend({ coverage }: { coverage?: ReportC
             <li><Text size={200}>{t('reports.copilotSentiment.unscored.off')}</Text></li>
             <li><Text size={200}>{t('reports.copilotSentiment.unscored.short')}</Text></li>
             <li><Text size={200}>{t('reports.copilotSentiment.unscored.old')}</Text></li>
-            <li><Text size={200}>{t('reports.copilotSentiment.unscored.budget')}</Text></li>
             <li><Text size={200}>{t('reports.copilotSentiment.unscored.language')}</Text></li>
           </ul>
           <Text size={200}>{t('reports.copilotSentiment.responses')}</Text>
+          {/* Not a reason for "no score": a spent budget defers the person's whole import, so their prompts are in neither count. */}
+          <Text size={200}>{t('reports.copilotSentiment.deferred')}</Text>
         </div>
       </details>
     </div>
