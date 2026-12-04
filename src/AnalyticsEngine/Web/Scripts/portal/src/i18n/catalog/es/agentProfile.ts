@@ -45,7 +45,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.kpi.turns.what':
     'Cuántas veces se usó este agente en el periodo. Una petición y la respuesta del agente son un turno.',
   'agentProfile.kpi.turns.how':
-    'Registros de interacción de Copilot que nombran este agente, contados como los cuentan todos los informes de agentes: un turno registrado dos veces cuenta una sola vez, y las pruebas de un creador en el panel de pruebas de Copilot Studio no cuentan. El inventario de agentes de Adopción de Copilot llama Interacciones a esta misma cifra. Se incluyen los turnos que no se han podido asociar a ninguna persona.',
+    'Registros de interacción de Copilot que nombran este agente, contados como los cuentan todos los informes de agentes: un turno registrado dos veces cuenta una sola vez, y las pruebas de un creador en el panel de pruebas de Copilot Studio no cuentan. El inventario de agentes de Adopción de Copilot cuenta sus Interacciones con las mismas reglas, sobre el periodo del propio inventario. Se incluyen los turnos que no se han podido asociar a ninguna persona.',
   'agentProfile.kpi.people': 'Personas',
   'agentProfile.kpi.people.what': 'Las distintas personas con al menos un turno contabilizado con este agente en el periodo.',
   'agentProfile.kpi.people.how':

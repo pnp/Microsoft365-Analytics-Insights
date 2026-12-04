@@ -58,6 +58,12 @@ namespace Tests.UnitTests
         /// <summary>A billing id exactly as wide as <c>copilot_studio_credit_daily.agent_id</c>, as one cut to fit would be stored.</summary>
         private static readonly string LedgerAgentIdWidth = ("CopilotStudio.Contoso." + new string('0', 200)).Substring(0, 200);
 
+        /// <summary>A billing id the ledger stores only with a trailing space, which <c>=</c> alone ignores (#955 review).</summary>
+        private const string SpacedLedgerKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000b1";
+
+        /// <summary>The first 199 characters of a billing id the ledger stores 200 characters wide, ending in a space.</summary>
+        private static readonly string CutSpacedLedgerKey = ("CopilotStudio.Contoso.Spaced." + new string('1', 200)).Substring(0, 199);
+
         /// <summary>The clock every test runs at. The default period is the 28 dates ending on its date.</summary>
         private static readonly DateTime Now = new DateTime(2026, 9, 30, 12, 0, 0, DateTimeKind.Utc);
         private static readonly DateTime Today = Now.Date;
@@ -259,6 +265,33 @@ namespace Tests.UnitTests
             Assert.IsNull(costs.StudioCredits.BilledCredits);
         }
 
+        [TestMethod]
+        public async Task AStoredIdEndingInASpace_IsNotTheKeyWithoutIt_EvenAtTheLedgersFullWidth()
+        {
+            Assert.AreEqual(AgentProfileController.LedgerAgentIdLength - 1, CutSpacedLedgerKey.Length);
+            using (var connection = new SqlConnection(_connectionString))
+            using (var command = new SqlCommand(
+                "SELECT COUNT(*) FROM dbo.copilot_studio_credit_daily WHERE agent_id = @spaced OR agent_id = @cut;", connection))
+            {
+                command.Parameters.AddWithValue("@spaced", SpacedLedgerKey);
+                command.Parameters.AddWithValue("@cut", CutSpacedLedgerKey);
+                connection.Open();
+                Assert.AreEqual(2, Convert.ToInt32(command.ExecuteScalar()), "= alone ignores trailing spaces, so it finds both stored ids.");
+            }
+
+            var controller = NewController();
+            var spaced = await controller.BuildCostsAsync(SpacedLedgerKey, DefaultWindow(), seePii: true, CancellationToken.None);
+            Assert.AreEqual(AgentProfileCreditStates.NoMatchingLines, spaced.StudioCredits.State,
+                "The ledger's only line for this id stores it with a trailing space, so it is another id.");
+
+            var cut = await controller.BuildCostsAsync(CutSpacedLedgerKey, DefaultWindow(), seePii: true, CancellationToken.None);
+            Assert.AreEqual(AgentProfileCreditStates.NoMatchingLines, cut.StudioCredits.State,
+                "A 200-character stored id ending in a space is not its 199-character start.");
+
+            var asStored = await controller.BuildCostsAsync(SpacedLedgerKey + " ", DefaultWindow(), seePii: true, CancellationToken.None);
+            Assert.AreEqual(2m, asStored.StudioCredits.BilledCredits, "The id as stored, its trailing space included, is matched.");
+        }
+
         #endregion
 
         #region The actions
@@ -394,6 +427,8 @@ namespace Tests.UnitTests
                 db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-2), "env-a", "Contoso Production", "00000000-0000-0000-0000-0000000000c1", 99m, 9,
                     agentName: "Contoso Travel Assistant"));
                 db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-2), "env-c", "Contoso Sandbox", LedgerAgentIdWidth, 3m, 9));
+                db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-2), "env-c", "Contoso Sandbox", SpacedLedgerKey + " ", 2m, 9));
+                db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-2), "env-c", "Contoso Sandbox", CutSpacedLedgerKey + " ", 2m, 9));
                 db.SaveChanges();
 
                 // A turn's extra record (#699), and a turn whose person the importer could not find.

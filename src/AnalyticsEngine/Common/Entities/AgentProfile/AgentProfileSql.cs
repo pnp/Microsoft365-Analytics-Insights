@@ -159,7 +159,10 @@ namespace Common.Entities.AgentProfile
         /// <summary>
         /// The ledger lines of <c>[@ledgerFrom, @toExclusive)</c> whose <c>agent_id</c> is exactly <c>@agentKey</c>, each
         /// with whether the privacy floor for <c>@minPeople</c> shows it (<see cref="CopilotStudioLedgerFloor.LinesCte"/>).
-        /// Exact, never by name: a name is not an identity, and two agents can share one.
+        /// Exact, never by name: a name is not an identity, and two agents can share one. <c>=</c> ignores trailing spaces,
+        /// so the lengths in bytes, trailing spaces included, must match too: a stored id that ends in a space is not the key
+        /// without it. The column is nvarchar(200), and the caller sends no key of 200 characters or more, so the cast never
+        /// cuts one. The equality stays the index seek; the length is a residual predicate on the rows it finds.
         /// </summary>
         public const string CreditLinesSql =
             "WITH " + CopilotStudioLedgerFloor.LinesCte +
@@ -167,6 +170,7 @@ namespace Common.Entities.AgentProfile
             "       l.billed_credits AS BilledCredits, l.shown AS Shown\r\n" +
             "FROM ledger AS l\r\n" +
             "WHERE l.agent_id = @agentKey\r\n" +
+            "  AND DATALENGTH(l.agent_id) = DATALENGTH(CAST(@agentKey AS nvarchar(200)))\r\n" +
             "ORDER BY l.usage_date;";
 
         /// <summary>1 when the ledger holds any line, for any agent, in <c>[@ledgerFrom, @toExclusive)</c>; otherwise 0.</summary>

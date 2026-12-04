@@ -130,6 +130,7 @@ CREATE TABLE dbo.__MigrationHistory (
                 StringAssert.Contains(first, "widening [IX_agent_id]");
                 StringAssert.Contains(first, "creating [" + LedgerAgentIndex + "]");
                 StringAssert.Contains(first, "widening [IX_usage_date_dimension_hash]");
+                Assert.IsFalse(first.Contains("WARNING"), "The model's unique index is there and unique: " + first);
 
                 var second = RunCapturingMessages(db, IndexAgentProfileLookups.Up_Sql);
                 Assert.AreEqual(3, Regex.Matches(second, "already has this shape; skipping").Count, second);
@@ -157,6 +158,37 @@ CREATE TABLE dbo.__MigrationHistory (
                 AssertWidenedAgentIndex(db);
                 AssertLedgerAgentIndex(db);
                 Assert.IsFalse(db.IndexExists(Ledger, LedgerUniqueIndex), "The migration must not recreate the EF model's unique index.");
+            }
+        }
+
+        /// <summary>
+        /// The EF model expects <c>IX_usage_date_dimension_hash</c> to be UNIQUE, and the migration neither creates it nor
+        /// makes it unique, so it warns - informational, never an error - and carries on.
+        /// </summary>
+        [TestMethod]
+        public void UpSql_WarnsWhenTheUniqueLedgerIndexIsNotUniqueOrMissing_AndCarriesOn()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxWarn"))
+            {
+                db.Execute("DROP INDEX [IX_usage_date_dimension_hash] ON dbo.copilot_studio_credit_daily;"
+                    + " CREATE INDEX [IX_usage_date_dimension_hash] ON dbo.copilot_studio_credit_daily (usage_date, dimension_hash);");
+
+                var notUnique = RunCapturingMessages(db, IndexAgentProfileLookups.Up_Sql);
+
+                StringAssert.Contains(notUnique, "WARNING - [IX_usage_date_dimension_hash] on copilot_studio_credit_daily is not UNIQUE");
+                StringAssert.Contains(notUnique, "expects a UNIQUE index on (usage_date, dimension_hash)");
+                StringAssert.Contains(notUnique, "GROUP BY usage_date, dimension_hash HAVING COUNT(*) > 1");
+                Assert.IsTrue(db.IndexHasColumn(Ledger, LedgerUniqueIndex, "distinct_users", 0, true), "It is still widened.");
+                Assert.AreEqual(false, db.Scalar("SELECT is_unique FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily') AND name = N'IX_usage_date_dimension_hash';"),
+                    "Uniqueness is never changed.");
+                AssertWidenedAgentIndex(db);
+                AssertLedgerAgentIndex(db);
+
+                db.Execute("DROP INDEX [IX_usage_date_dimension_hash] ON dbo.copilot_studio_credit_daily;");
+                var missing = RunCapturingMessages(db, IndexAgentProfileLookups.Up_Sql);
+
+                StringAssert.Contains(missing, "WARNING - [IX_usage_date_dimension_hash] on copilot_studio_credit_daily is missing");
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerUniqueIndex));
             }
         }
 
@@ -238,6 +270,59 @@ CREATE TABLE dbo.__MigrationHistory (
         }
 
         /// <summary>
+        /// Stamped without its predecessor - a state only a hand edit of <c>__MigrationHistory</c> makes - the script must
+        /// still stop before it changes anything. Run across its GO batches as sqlcmd and SSMS run it, carrying on past the
+        /// failed one, it must also leave the session as it found it.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_StampedWithoutThePredecessor_StillStops_AndLeavesTheSessionUsable()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxOwnStamp"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + MigrationId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                var run = RunLikeSqlcmd(db, ManualScript());
+
+                StringAssert.Contains(run.Errors, "NOT stamped");
+                StringAssert.Contains(run.Errors, PredecessorId);
+                Assert.IsTrue(run.LaterStatementRan, "The script's last SET NOEXEC OFF must restore the session, so a later statement runs.");
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), "Nothing may be changed before the predecessor is stamped.");
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex));
+                Assert.AreEqual(2, db.IndexColumnCount(Ledger, LedgerUniqueIndex));
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"), "Only the hand-made row.");
+            }
+        }
+
+        /// <summary>
+        /// The stamp holds back when an index has more key columns than its shape, as the migration's own test of
+        /// "current" does: an <c>IX_agent_id</c> with an extra key column is not the widened index.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_DoesNotStamp_AnAgentIndexWithAnExtraKeyColumn()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxExtraKey"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                db.Execute("ALTER TABLE dbo.copilot_chats ADD extra_key int NULL;");
+                db.Execute("CREATE INDEX [IX_agent_id] ON dbo.copilot_chats (agent_id, time_stamp, extra_key) INCLUDE (user_id, app_host) WITH (DROP_EXISTING = ON);");
+                var stampBatch = StampBatch();
+
+                var error = Assert.ThrowsException<SqlException>(() => db.ExecuteScript(stampBatch, quotedIdentifierOn: false));
+
+                StringAssert.Contains(error.Message, "NOT stamped");
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"));
+
+                db.Execute("CREATE INDEX [IX_agent_id] ON dbo.copilot_chats (agent_id, time_stamp) INCLUDE (user_id, app_host) WITH (DROP_EXISTING = ON);");
+                db.ExecuteScript(stampBatch, quotedIdentifierOn: false);
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"),
+                    "With exactly its key columns, the same batch stamps.");
+            }
+        }
+
+        /// <summary>
         /// sqlcmd and SSMS carry on past a failed batch, so the pre-flight must turn <c>NOEXEC</c> on, and the script
         /// must turn it off again at the very end.
         /// </summary>
@@ -266,6 +351,54 @@ CREATE TABLE dbo.__MigrationHistory (
                 }
             }
             return messages.ToString();
+        }
+
+        /// <summary>
+        /// Runs a GO-separated script as sqlcmd and SSMS do: one connection, batch by batch, <c>QUOTED_IDENTIFIER</c> OFF,
+        /// carrying on past a batch that fails. Then runs one more statement on the same connection, which only returns its
+        /// value when <c>NOEXEC</c> is off.
+        /// </summary>
+        private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(ScratchDatabase db, string script)
+        {
+            var errors = new StringBuilder();
+            using (var connection = new SqlConnection(db.ConnectionString))
+            {
+                connection.Open();
+                using (var session = new SqlCommand("SET QUOTED_IDENTIFIER OFF;", connection))
+                {
+                    session.ExecuteNonQuery();
+                }
+
+                foreach (var batch in Regex.Split(script, @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    if (string.IsNullOrWhiteSpace(batch)) continue;
+                    try
+                    {
+                        using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
+                        {
+                            command.ExecuteNonQuery();
+                        }
+                    }
+                    catch (SqlException e)
+                    {
+                        errors.AppendLine(e.Message);
+                    }
+                }
+
+                using (var later = new SqlCommand("SELECT 42;", connection))
+                {
+                    return (errors.ToString(), Equals(later.ExecuteScalar(), 42));
+                }
+            }
+        }
+
+        /// <summary>The manual script's last batch: the guarded <c>__MigrationHistory</c> stamp and <c>SET NOEXEC OFF</c>.</summary>
+        private static string StampBatch()
+        {
+            var batches = Regex.Split(ManualScript(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            var stamp = batches[batches.Length - 1];
+            StringAssert.Contains(stamp, "INSERT dbo.__MigrationHistory");
+            return stamp;
         }
 
         private static string ManualScript() =>

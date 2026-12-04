@@ -57,11 +57,15 @@ namespace Common.Entities.Migrations
     /// Safety: idempotent and guarded. Each index's table, columns and current definition are checked, so a database
     /// that already has the shape is skipped and a missing table or column is skipped rather than erroring. A missing
     /// <c>IX_usage_date_dimension_hash</c> is not recreated: it belongs to the EF model, and a unique index can fail to
-    /// build on rows that are already there. Uniqueness is never changed. Each build attempts <c>ONLINE</c> on capable
-    /// editions (Enterprise 3 / Azure SQL DB 5 / MI 8) via <c>sp_executesql</c> inside <c>TRY/CATCH</c> - that error is
-    /// only catchable when issued that way - and falls back to an offline build, which locks the table while it runs.
-    /// On Standard or Express, run the upgrade in a maintenance window with the importer stopped. Runs outside the EF
-    /// transaction (<c>suppressTransaction: true</c>) so an interrupted upgrade converges on re-run.
+    /// build on rows that are already there. Uniqueness is never changed: a missing or non-unique
+    /// <c>IX_usage_date_dimension_hash</c> gets a warning (severity 10) with a query for its duplicate pairs, and the
+    /// upgrade carries on. Each build attempts <c>ONLINE</c> on capable editions (Enterprise 3 / Azure SQL DB 5 / MI 8)
+    /// via <c>sp_executesql</c> inside <c>TRY/CATCH</c> - that error is only catchable when issued that way - and falls
+    /// back to an offline build, which locks the table while it runs; each build's message ends "(online)" or
+    /// "(offline)". The timings above were measured offline; online builds take longer. On every edition, stop the
+    /// importer or at least plan a maintenance window: running alongside the importer is an option only where the
+    /// messages say "(online)". Runs outside the EF transaction (<c>suppressTransaction: true</c>) so an interrupted
+    /// upgrade converges on re-run.
     /// </summary>
     public sealed partial class IndexAgentProfileLookups : DbMigration
     {
@@ -126,6 +130,26 @@ SET @msg = @migration + N': starting at ' + CONVERT(nvarchar(30), @start, 121) +
         ELSE N'; ONLINE index builds are not supported on this edition, so each build locks its table while it runs - run this with the importer stopped, in a maintenance window.' END;
 RAISERROR(@msg, 0, 1) WITH NOWAIT;
 
+-- The Entity Framework model expects IX_usage_date_dimension_hash to be UNIQUE. This migration widens it where it
+-- exists, keeping its uniqueness, and never creates it or makes it unique: that can fail on rows already there. So
+-- a database where it is missing or not unique is warned, and the upgrade carries on.
+IF OBJECT_ID(N'dbo.copilot_studio_credit_daily', N'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes
+                   WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily')
+                     AND name = N'IX_usage_date_dimension_hash' AND is_unique = 1)
+BEGIN
+    SET @msg = @migration + N': WARNING - [IX_usage_date_dimension_hash] on copilot_studio_credit_daily is '
+        + CASE WHEN EXISTS (SELECT 1 FROM sys.indexes
+                            WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily')
+                              AND name = N'IX_usage_date_dimension_hash')
+               THEN N'not UNIQUE' ELSE N'missing' END
+        + N'. The Entity Framework model expects a UNIQUE index on (usage_date, dimension_hash). This migration neither'
+        + N' creates it nor changes its uniqueness, and carries on. Before recreating it as UNIQUE, find the duplicate'
+        + N' (usage_date, dimension_hash) pairs with: SELECT usage_date, dimension_hash, COUNT(*) AS lines'
+        + N' FROM dbo.copilot_studio_credit_daily GROUP BY usage_date, dimension_hash HAVING COUNT(*) > 1;';
+    RAISERROR(@msg, 10, 1) WITH NOWAIT;
+END
+
 WHILE 1 = 1
 BEGIN
     SELECT TOP (1) @step = step, @table = table_name, @index = index_name, @keys = key_list,
@@ -189,7 +213,7 @@ BEGIN
 
     IF @indexId IS NULL AND @createIfMissing = 0
     BEGIN
-        SET @msg = @migration + N': [' + @index + N'] on ' + @table + N' does not exist. It belongs to the Entity Framework model and a unique index can fail to build on the rows already there, so it is not recreated here; skipping.';
+        SET @msg = @migration + N': [' + @index + N'] on ' + @table + N' does not exist. It belongs to the Entity Framework model and a unique index can fail to build on the rows already there, so it is not recreated here (see the warning above); skipping.';
         RAISERROR(@msg, 0, 1) WITH NOWAIT;
         CONTINUE;
     END
@@ -285,7 +309,7 @@ END
 
         public override void Up()
         {
-            Console.WriteLine("DB SCHEMA: Applying 'IndexAgentProfileLookups'. Widens IX_agent_id on dbo.copilot_chats to (agent_id, time_stamp) INCLUDE (user_id, app_host), adds IX_copilot_studio_credit_daily_agent_id_usage_date to the Copilot Studio credit ledger and adds distinct_users to its IX_usage_date_dimension_hash, so the agent profile reads one agent's interactions and credit lines with index seeks. dbo.copilot_chats holds one row per Copilot interaction and reaches tens of millions of rows on a large tenant; where ONLINE index builds are unavailable the build locks the table while it runs, so run this with the importer stopped. Check the SQL session for live progress (RAISERROR ... WITH NOWAIT).");
+            Console.WriteLine("DB SCHEMA: Applying 'IndexAgentProfileLookups'. Widens IX_agent_id on dbo.copilot_chats to (agent_id, time_stamp) INCLUDE (user_id, app_host), adds IX_copilot_studio_credit_daily_agent_id_usage_date to the Copilot Studio credit ledger and adds distinct_users to its IX_usage_date_dimension_hash, so the agent profile reads one agent's interactions and credit lines with index seeks. dbo.copilot_chats holds one row per Copilot interaction and reaches tens of millions of rows on a large tenant. Each build tries ONLINE on Enterprise, Azure SQL Database and Managed Instance and otherwise locks its table while it runs, so stop the importer, or at least plan a maintenance window, on every edition. Check the SQL session for live progress (RAISERROR ... WITH NOWAIT).");
             Sql(Up_Sql, suppressTransaction: true);
         }
 

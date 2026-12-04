@@ -15,7 +15,8 @@ namespace Common.Entities.AgentProfile
     {
         /// <summary>
         /// The summary for its reader. <paramref name="minimumPeople"/> is the floor for a reader without See PII, or null for
-        /// a reader with it, who is given every figure.
+        /// a reader with it, who is given every figure. No copy, for either reader, carries
+        /// <see cref="AgentProfileSummary.UnattributedTurns"/>: only the floor reads it, from <paramref name="built"/>.
         /// </summary>
         public static AgentProfileSummary ForReader(AgentProfileSummary built, int? minimumPeople)
         {
@@ -24,6 +25,7 @@ namespace Common.Entities.AgentProfile
 
             var copy = built.Copy();
             copy.MinPeople = null;
+            copy.UnattributedTurns = 0;
             copy.Departments = copy.Departments.Take(AgentProfileSql.TopDepartments).ToList();
             copy.MoreDepartments = built.Departments.Count > AgentProfileSql.TopDepartments;
             return copy;
@@ -47,6 +49,15 @@ namespace Common.Entities.AgentProfile
         /// agent or a date whose only turns are such turns is withheld, and when the period has any, the smallest department
         /// listed is left out even when none is small, so the period's turns less the departments shown are never those
         /// turns alone.
+        /// <para>
+        /// The guarantee: every figure shown, and every difference between figures shown in one response, is of at least
+        /// <paramref name="minimumPeople"/> people a person was found for. It does not cover inference from per-person lower
+        /// bounds: everyone makes at least one turn, so when the people left out made one turn each, the turns left out can
+        /// give the exact number of turns no person was found for. Complement suppression allows the same reasoning wherever
+        /// it is used (a known gap, #955 review).
+        /// </para>
+        /// The copy never carries <see cref="AgentProfileSummary.UnattributedTurns"/>; the floor reads it from
+        /// <paramref name="built"/>.
         /// </summary>
         public static AgentProfileSummary WithoutSmallGroups(AgentProfileSummary built, int minimumPeople)
         {
@@ -55,6 +66,7 @@ namespace Common.Entities.AgentProfile
 
             var copy = built.Copy();
             copy.MinPeople = minimumPeople;
+            copy.UnattributedTurns = 0;
 
             if (SmallPopulations.IsSmall(PeopleBehind(built.Users ?? 0, built.Turns ?? 0), minimumPeople))
             {

@@ -43,7 +43,7 @@ export const agentProfile = {
   'agentProfile.kpi.turns.what':
     'How many times people used this agent in the period. A prompt and the agent’s answer are one turn.',
   'agentProfile.kpi.turns.how':
-    'Copilot interaction records that name this agent, counted as every agent report counts them: a turn recorded twice counts once, and a maker trying the agent out in the Copilot Studio test pane doesn’t count. The agent inventory on Copilot Adoption calls the same figure Interactions. Turns no person could be matched to are included.',
+    'Copilot interaction records that name this agent, counted as every agent report counts them: a turn recorded twice counts once, and a maker trying the agent out in the Copilot Studio test pane doesn’t count. The agent inventory on Copilot Adoption counts its Interactions by the same rules, over the inventory’s own period. Turns no person could be matched to are included.',
   'agentProfile.kpi.people': 'People',
   'agentProfile.kpi.people.what': 'The different people with at least one counted turn with this agent in the period.',
   'agentProfile.kpi.people.how':

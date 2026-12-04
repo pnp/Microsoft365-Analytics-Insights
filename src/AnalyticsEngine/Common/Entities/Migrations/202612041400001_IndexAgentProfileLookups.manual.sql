@@ -11,7 +11,8 @@
    RUN ORDER
      Run every manual script in migration-id order. This one runs straight after
      202610230900001_AddCopilotCostPreview.manual.sql: that migration must already be stamped in
-     __MigrationHistory. Without it this script changes nothing and stops with "NOT stamped".
+     __MigrationHistory. Without it this script changes nothing and stops with "NOT stamped", even
+     where this migration's own row is already there.
 
    WHAT IT DOES
      Indexes the agent profile's two single-agent reads:
@@ -61,16 +62,21 @@
      three runs on a shared machine: the ledger grows with agents x environments x billing features x
      days, never with people.
 
-     ONLINE only on Enterprise, Azure SQL Database and Azure SQL Managed Instance: there the builds run
-     ONLINE and the importer can keep running. On Standard or Express each build locks its table while it
-     runs - run this script in a MAINTENANCE WINDOW WITH THE IMPORTER STOPPED.
+     ONLINE is only ever TRIED, and only on Enterprise, Azure SQL Database and Azure SQL Managed Instance:
+     there each build first attempts ONLINE and, if that is refused, falls back to an offline build that
+     locks its table while it runs. On Standard or Express every build is offline. Each build's message
+     ends "(online)" or "(offline)", so the log says which happened. The timings above were measured
+     offline on LocalDB (Express); online builds were not measured and take longer.
+     On EVERY edition: STOP THE IMPORTER, or at least run this script in a MAINTENANCE WINDOW. Running it
+     alongside the importer is an option only where the messages show "(online)".
 
    SAFE TO RE-RUN
      Every index is checked before it is touched: one that already has its shape is skipped, a missing
      table or column is skipped rather than erroring, and the EF model's unique index is never recreated
-     if it is missing. Re-running the script against an upgraded database changes nothing and leaves the
-     stamp in place. No wrapping transaction (matches suppressTransaction: true); an interrupted run
-     converges on re-run. Touches no rows.
+     if it is missing, nor made unique if it is not: either case prints a WARNING with a query for the
+     duplicate (usage_date, dimension_hash) pairs, and the script carries on. Re-running the script
+     against an upgraded database changes nothing and leaves the stamp in place. No wrapping transaction
+     (matches suppressTransaction: true); an interrupted run converges on re-run. Touches no rows.
    ===================================================================================================== */
 
 SET NOCOUNT ON;
@@ -91,7 +97,6 @@ BEGIN
 END
 
 IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
-   AND NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
@@ -152,6 +157,26 @@ SET @msg = @migration + N': starting at ' + CONVERT(nvarchar(30), @start, 121) +
         THEN N'; ONLINE index builds will be attempted (with offline fallback).'
         ELSE N'; ONLINE index builds are not supported on this edition, so each build locks its table while it runs - run this with the importer stopped, in a maintenance window.' END;
 RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+-- The Entity Framework model expects IX_usage_date_dimension_hash to be UNIQUE. This migration widens it where it
+-- exists, keeping its uniqueness, and never creates it or makes it unique: that can fail on rows already there. So
+-- a database where it is missing or not unique is warned, and the upgrade carries on.
+IF OBJECT_ID(N'dbo.copilot_studio_credit_daily', N'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes
+                   WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily')
+                     AND name = N'IX_usage_date_dimension_hash' AND is_unique = 1)
+BEGIN
+    SET @msg = @migration + N': WARNING - [IX_usage_date_dimension_hash] on copilot_studio_credit_daily is '
+        + CASE WHEN EXISTS (SELECT 1 FROM sys.indexes
+                            WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily')
+                              AND name = N'IX_usage_date_dimension_hash')
+               THEN N'not UNIQUE' ELSE N'missing' END
+        + N'. The Entity Framework model expects a UNIQUE index on (usage_date, dimension_hash). This migration neither'
+        + N' creates it nor changes its uniqueness, and carries on. Before recreating it as UNIQUE, find the duplicate'
+        + N' (usage_date, dimension_hash) pairs with: SELECT usage_date, dimension_hash, COUNT(*) AS lines'
+        + N' FROM dbo.copilot_studio_credit_daily GROUP BY usage_date, dimension_hash HAVING COUNT(*) > 1;';
+    RAISERROR(@msg, 10, 1) WITH NOWAIT;
+END
 
 WHILE 1 = 1
 BEGIN
@@ -216,7 +241,7 @@ BEGIN
 
     IF @indexId IS NULL AND @createIfMissing = 0
     BEGIN
-        SET @msg = @migration + N': [' + @index + N'] on ' + @table + N' does not exist. It belongs to the Entity Framework model and a unique index can fail to build on the rows already there, so it is not recreated here; skipping.';
+        SET @msg = @migration + N': [' + @index + N'] on ' + @table + N' does not exist. It belongs to the Entity Framework model and a unique index can fail to build on the rows already there, so it is not recreated here (see the warning above); skipping.';
         RAISERROR(@msg, 0, 1) WITH NOWAIT;
         CONTINUE;
     END
@@ -277,8 +302,11 @@ GO
    It checks the SHAPE, not just the name: CREATE INDEX ... WITH (DROP_EXISTING = ON) is atomic, so a
    widening that fails leaves the narrow index in place under the same name, and a guard that only asked
    whether IX_agent_id exists would stamp a failed apply as complete, after which EF never retries it.
+   The shape is the one the migration itself treats as current: enabled, unfiltered, exactly its key
+   columns in order (no more, no fewer) and every INCLUDE column present.
    IX_usage_date_dimension_hash is checked only where it exists, because the migration widens it where it
-   exists and does not recreate it.
+   exists and does not recreate it; a missing or non-unique one gets the warning above and is no reason
+   to hold the stamp back, because the installer's path stamps the same Up whenever it succeeds.
 
    The model blob is copied from the predecessor's row, because this migration does not change the EF
    model: its .resx snapshot is byte-identical to the predecessor's.
@@ -312,6 +340,16 @@ IF EXISTS (
                AND NOT EXISTS (SELECT 1 FROM sys.indexes
                                WHERE object_id = OBJECT_ID(N'dbo.copilot_studio_credit_daily')
                                  AND name = N'IX_usage_date_dimension_hash')))
+   OR EXISTS (
+    SELECT 1
+    FROM (VALUES
+        (N'copilot_chats', N'IX_agent_id', 2),
+        (N'copilot_studio_credit_daily', N'IX_copilot_studio_credit_daily_agent_id_usage_date', 2),
+        (N'copilot_studio_credit_daily', N'IX_usage_date_dimension_hash', 2)
+    ) AS k (table_name, index_name, key_columns)
+    JOIN sys.indexes AS i ON i.object_id = OBJECT_ID(N'dbo.' + k.table_name) AND i.name = k.index_name
+    WHERE (SELECT COUNT(*) FROM sys.index_columns AS ic
+           WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0) <> k.key_columns)
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - an index this script builds is missing or does not have its new shape yet: IX_agent_id on dbo.copilot_chats, IX_copilot_studio_credit_daily_agent_id_usage_date or IX_usage_date_dimension_hash on dbo.copilot_studio_credit_daily. Read the messages above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script; every step is guarded.', 16, 1) WITH NOWAIT;
 END

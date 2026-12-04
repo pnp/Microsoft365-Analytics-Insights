@@ -1,6 +1,7 @@
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
+using System.Runtime.Serialization;
 
 namespace Common.Entities.AgentProfile
 {
@@ -74,9 +75,12 @@ namespace Common.Entities.AgentProfile
 
         /// <summary>
         /// The counted turns no person was found for: they count in <see cref="Turns"/> and in their dates, never in a
-        /// department. The floor needs it (<see cref="AgentProfileFloor.WithoutSmallGroups"/>); never sent to the portal.
+        /// department. The floor needs it (<see cref="AgentProfileFloor.WithoutSmallGroups"/>); never sent, in any format:
+        /// it is ignored by the JSON and XML serializers, and every copy <see cref="AgentProfileFloor.ForReader"/> returns
+        /// has it 0.
         /// </summary>
         [JsonIgnore]
+        [IgnoreDataMember]
         public long UnattributedTurns { get; set; }
 
         /// <summary>Different people with at least one counted turn.</summary>

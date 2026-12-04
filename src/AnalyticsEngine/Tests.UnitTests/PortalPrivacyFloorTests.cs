@@ -176,10 +176,17 @@ namespace Tests.UnitTests
                     Test<AgentProfileTests>(nameof(AgentProfileTests.AnAgentWhoseOnlyTurnsNoPersonWasFoundFor_IsWithheld_NotShownAsUsedByNobody)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.TurnsNoPersonWasFoundFor_OnADateOfFiveOrMorePeople_AreShownInThatDatesTurns)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsLeftOut_SoTheTurnsLessTheDepartmentsShownAreNeverThoseTurnsAlone)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.TheTurnsNoPersonWasFoundFor_AreOnNoCopyForAReader_AndNeverOnTheWire_InJsonOrXml)),
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheSummaryAction_HoldsAReaderWithoutSeePiiToTheFloor_WithoutEditingTheBuildAReaderWithSeePiiIsGiven)))
                 .Refusing("from, to",
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))
-                .WithKnownGap(CreditWindows),
+                .WithKnownGap(CreditWindows)
+                .WithKnownGap("#955 review, not fixed: the floor holds every shown figure, and every difference between shown figures "
+                    + "in one response, to five or more attributed people, but not inference from per-person lower bounds. Every "
+                    + "person makes at least one turn, so when the people left out made one turn each, the turns left out can give "
+                    + "the exact number of turns no person was found for, for example when a department of five is left out because "
+                    + "such turns exist. Complement suppression (WebActivitySmallGroups.WithoutSmallRows) allows the same reasoning "
+                    + "wherever it is used."),
             ["AgentProfileAPIController.Costs"] = Floored(
                     "The agent's billed Copilot Studio credits, in total, by date and by environment, add up only the ledger lines "
                     + "carrying exactly its key that the floor shows (CopilotStudioLedgerFloor, as on the Agent costs page). Lines that "

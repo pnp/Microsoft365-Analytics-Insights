@@ -7,6 +7,8 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
+using System.Net.Http.Formatting;
 using AgentProfileController = AnalyticsWeb::Web.AnalyticsWeb.Controllers.AgentProfileAPIController;
 using AgentRow = AnalyticsWeb::Web.AnalyticsWeb.Controllers.AgentProfileAPIController.AgentRow;
 
@@ -219,6 +221,29 @@ namespace Tests.UnitTests
             var withSeePii = AgentProfileFloor.ForReader(built, null);
             Assert.AreEqual(3, withSeePii.Departments.Count, "A reader with See PII is given every department.");
             Assert.IsFalse(withSeePii.MoreDepartments);
+        }
+
+        [TestMethod]
+        public void TheTurnsNoPersonWasFoundFor_AreOnNoCopyForAReader_AndNeverOnTheWire_InJsonOrXml()
+        {
+            var built = WithUnattributedTurns(Summary(users: 25, days: new[] { 25 }, departments: new[] { 12, 8, 5 }), day: 0, turns: 7);
+
+            foreach (var minimumPeople in new int?[] { Min, null })
+            {
+                var reader = minimumPeople.HasValue ? "a reader without See PII" : "a reader with See PII";
+                var shown = AgentProfileFloor.ForReader(built, minimumPeople);
+                Assert.AreEqual(0L, shown.UnattributedTurns, $"The copy for {reader} never carries the figure only the floor reads.");
+
+                foreach (var formatter in new MediaTypeFormatter[] { new JsonMediaTypeFormatter(), new XmlMediaTypeFormatter() })
+                {
+                    var wire = new ObjectContent<AgentProfileSummary>(shown, formatter).ReadAsStringAsync().Result;
+                    StringAssert.Contains(wire, DeclarativeKey, $"{formatter.GetType().Name} wrote the summary for {reader}.");
+                    Assert.IsFalse(wire.IndexOf("UnattributedTurns", StringComparison.OrdinalIgnoreCase) >= 0,
+                        $"{formatter.GetType().Name} sent the turns no person was found for to {reader}: {wire}");
+                }
+            }
+
+            Assert.AreEqual(7L, built.UnattributedTurns, "The shared build keeps the figure the floor reads.");
         }
 
         [TestMethod]
