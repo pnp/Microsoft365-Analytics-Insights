@@ -210,6 +210,19 @@ namespace Tests.UnitTests
             Assert.IsTrue(batches.Where(b => b.Count > 1).All(b => b.Sum(r => (long)r.Body.Length) <= ConversationContentStore.BodyBatchBytes));
             Assert.AreEqual(2501, batches.Sum(b => b.Count), "A repeated id is sent once.");
             Assert.AreEqual(1, batches.Single(b => b.Any(r => r.InteractionId == 9000)).Count, "An unusually large message is sent on its own, not truncated.");
+            CollectionAssert.AreEqual(new[] { 500, 500, 500, 500, 500, 1 }, batches.Select(b => b.Count).ToArray(),
+                "Small bodies go in 500-row calls: the call is superlinear in rows, so 1,000-row calls cost more than twice as much.");
+        }
+
+        [TestMethod]
+        public void BodyBatches_CloseAtTwoMegabytes_SoOneCallNeverHoldsTensOfMegabytes()
+        {
+            var rows = Enumerable.Range(1, 10).Select(i => Body(i, 600 * 1024)).ToList();
+
+            var batches = ConversationContentStore.BodyBatches(rows).ToList();
+
+            CollectionAssert.AreEqual(new[] { 3, 3, 3, 1 }, batches.Select(b => b.Count).ToArray(),
+                "Three 600 KB bodies fit in 2 MB and a fourth does not; an 8 MB cap would have sent all ten in one call.");
         }
 
         [TestMethod]

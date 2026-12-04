@@ -261,9 +261,12 @@ namespace Common.Entities.ConversationContent
         public const int StatusNotAuthorised = 51161;
         public const int GapNotAuthorised = 51171;
 
-        /// <summary>Rows and bytes per capture call, so each call's memory, network and log are bounded.</summary>
-        public const int BodyBatchRows = 1000;
-        public const int BodyBatchBytes = 8 * 1024 * 1024;
+        /// <summary>Rows and bytes per capture call, so each call's memory, network and log are bounded. Measured (#968
+        /// performance gate, synthetic data): the call is superlinear in rows (about 34 / 89 / 370 ms for 500 / 1,000 /
+        /// 2,000 rows), and a 2 MB cap held the send to a 648 ms median and 12 MB of client memory, against 1.95 s and
+        /// 24 MB at 8 MB.</summary>
+        public const int BodyBatchRows = 500;
+        public const int BodyBatchBytes = 2 * 1024 * 1024;
         public const int SummaryBatchRows = 500;
 
         /// <summary>Rows deleted per table in one <c>expire_content</c> or <c>expire_access_audit</c> call.</summary>
