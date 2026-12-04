@@ -31,7 +31,7 @@
           (b) vs (c) shows the FK-check and cascade operators and what they cost;
       F11 upgrade lock behaviour: a REPEATABLE READ reader holding locks on copilot_interactions while the
           migration runs (the Sch-M wait and the readers queued behind it), once shorter and once longer
-          than the script's own 30 s lock timeout (51150 / 1222, what is left behind), then a re-run;
+          than the foreign key batch's 30 s limit (51150 / 1222, what is left behind), then a re-run;
       F12 expiry statement shapes: the previous unordered DELETE TOP (n) against the shipped oldest-first
           batch at 1,000-5,000 rows: locks held, escalation, plan, log, time per batch alone and with
           concurrent capture, a back-filled tail, and an expiry day of each shape
@@ -786,7 +786,7 @@ if ('M0' -in $Measurements) {
 
 # ------------------------------------------------------------------------------------------------
 # F11 - upgrade lock behaviour: a REPEATABLE READ reader holding locks on copilot_interactions while the
-# migration's table batch runs; then the same with SET LOCK_TIMEOUT 30000; then a clean re-run.
+# migration runs, once shorter and once longer than the foreign key batch's 30 s limit; then a clean re-run.
 # ------------------------------------------------------------------------------------------------
 function Get-ContentObjects {
     $t = Invoke-Rows $conn @"
@@ -848,7 +848,7 @@ function Invoke-F11Pass([string]$Label, [int]$HoldSeconds, [int]$SecondWaveAt = 
         $sw.Stop()
         return [pscustomobject]@{ Ms = $sw.Elapsed.TotalMilliseconds; Code = $code; Out = ($out | Out-String); EndUtc = [DateTime]::UtcNow }
     }
-    Mark "migration started (sqlcmd without -b; its foreign key batch sets LOCK_TIMEOUT 30000)"
+    Mark "migration started (sqlcmd without -b; its foreign key batch gives up after 30 s)"
     Wait-Until 3
     $readers = @(Start-F11Readers 3 0)
     Mark "3 new short readers started (READ COMMITTED SNAPSHOT)"
@@ -880,8 +880,8 @@ function Invoke-F11Pass([string]$Label, [int]$HoldSeconds, [int]$SecondWaveAt = 
 if ('F11' -in $Measurements -and -not $contentExists) {
     Log "F11: upgrade lock behaviour"
     $f11 = @()
-    $f11 += Invoke-F11Pass "reader holds 15 s (shorter than the 30 s lock timeout)" 15
-    $f11 += Invoke-F11Pass "reader holds 50 s (longer than the 30 s lock timeout)" 50 38
+    $f11 += Invoke-F11Pass "reader holds 15 s (shorter than the 30 s limit)" 15
+    $f11 += Invoke-F11Pass "reader holds 50 s (longer than the 30 s limit)" 50 38
     # Re-run on the partial install left by the timeout.
     $rerunState = [hashtable]::Synchronized(@{ Stop = $false })
     $rerunMonitor = Start-Worker $monitorScript @($cs, $rerunState)

@@ -38,8 +38,10 @@ namespace Common.Entities.Migrations
     /// </para>
     /// <para>
     /// <b>Bounded lock wait.</b> Adding the two foreign keys needs a schema lock on <c>dbo.copilot_interactions</c>, which
-    /// a running import holds. That batch waits at most 30 seconds and then fails with error 51150, asking for the
-    /// Office 365 importer WebJob to be stopped; everything already created is kept and a re-run carries on.
+    /// a running import or a long report query holds. That batch never queues for the lock for more than a second at a
+    /// time, so it does not stall the importer or reports while it waits; after 30 seconds it fails with error 51150,
+    /// asking for the Office 365 importer WebJob to be stopped. Everything already created is kept and a re-run carries
+    /// on.
     /// </para>
     /// <para>
     /// <b>Validated before it is recorded.</b> The last batch runs <c>conversation_content.validate_install</c>, which
@@ -211,28 +213,47 @@ IF TYPE_ID(N'conversation_content.response_summary_list') IS NULL
 
         public const string Up_ForeignKeys_Sql = @"
 SET NOCOUNT ON;
--- Adding a foreign key needs a schema lock on dbo.copilot_interactions, which a running import holds. Wait at most
--- 30 seconds rather than for ever, and say what to do. A re-run adds whichever key is still missing.
-SET LOCK_TIMEOUT 30000;
-BEGIN TRY
- IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
-                AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
-  ALTER TABLE conversation_content.interaction_bodies WITH CHECK
-   ADD CONSTRAINT FK_conversation_content_interaction_bodies_interaction FOREIGN KEY (interaction_id)
-   REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE;
- IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
-                AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
-  ALTER TABLE conversation_content.response_summaries WITH CHECK
-   ADD CONSTRAINT FK_conversation_content_response_summaries_interaction FOREIGN KEY (interaction_id)
-   REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE;
- SET LOCK_TIMEOUT -1;
-END TRY
-BEGIN CATCH
- SET LOCK_TIMEOUT -1;
- IF ERROR_NUMBER() = 1222
-  THROW 51150, N'AddCopilotConversationContent: NOT finished - linking conversation content to dbo.copilot_interactions waited 30 seconds for a lock on that table, which a running import holds. Stop the Office 365 importer WebJob, then run the upgrade again. Everything already created is kept, and the re-run carries on from here.', 1;
- THROW;
-END CATCH;
+-- Adding a foreign key needs a schema-modification lock on dbo.copilot_interactions, which an import or a report
+-- query on that table holds while it runs. While such a lock request waits, every later query on the table queues
+-- behind it, so this batch never waits long: for 10 seconds it takes the lock only if it is free (retrying every
+-- 100 ms), then for 20 seconds it waits at most 1 second per attempt, with a 1 second pause between attempts. Both
+-- keys go in one transaction, so the lock is taken once. After 30 seconds it stops with error 51150 and says what
+-- to do. A re-run adds whichever key is still missing.
+DECLARE @started datetime2(3) = SYSUTCDATETIME();
+WHILE NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
+                  AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
+                  AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
+BEGIN
+ IF SYSUTCDATETIME() < DATEADD(SECOND, 10, @started) SET LOCK_TIMEOUT 0; ELSE SET LOCK_TIMEOUT 1000;
+ BEGIN TRY
+  BEGIN TRANSACTION;
+  IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
+                 AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
+   ALTER TABLE conversation_content.interaction_bodies WITH CHECK
+    ADD CONSTRAINT FK_conversation_content_interaction_bodies_interaction FOREIGN KEY (interaction_id)
+    REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE;
+  IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
+                 AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
+   ALTER TABLE conversation_content.response_summaries WITH CHECK
+    ADD CONSTRAINT FK_conversation_content_response_summaries_interaction FOREIGN KEY (interaction_id)
+    REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE;
+  COMMIT;
+ END TRY
+ BEGIN CATCH
+  IF @@TRANCOUNT > 0 ROLLBACK;
+  SET LOCK_TIMEOUT -1;
+  -- ALTER TABLE reports a lock time-out (1222) as 1750, could not create the constraint; 1205 is a deadlock.
+  IF ERROR_NUMBER() NOT IN (1205, 1222, 1750) THROW;
+  IF SYSUTCDATETIME() >= DATEADD(SECOND, 30, @started)
+  BEGIN
+   RAISERROR(N'AddCopilotConversationContent [51150]: NOT finished - linking conversation content to dbo.copilot_interactions could not get a brief lock on that table in 30 seconds. SQL Server''s errors follow: ""Lock request time out period exceeded"" means the table stayed busy, with a running import or a long query such as a Power BI refresh or an export. Stop the Office 365 importer WebJob, let long queries finish, then run the upgrade again. Everything already created is kept, and the re-run carries on from here.', 16, 1);
+   THROW;
+  END;
+  IF SYSUTCDATETIME() < DATEADD(SECOND, 10, @started) WAITFOR DELAY '00:00:00.100'; ELSE WAITFOR DELAY '00:00:01';
+ END CATCH;
+END;
+SET LOCK_TIMEOUT -1;
 ";
 
         public const string RecordCaptureState_Sql = @"

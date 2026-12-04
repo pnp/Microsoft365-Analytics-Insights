@@ -3,9 +3,13 @@ using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
+using System.Data;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Tests.UnitTests
 {
@@ -686,6 +690,96 @@ SELECT @d;";
                 Assert.AreEqual(2, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
                 Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.response_summaries"));
+            }
+        }
+
+        /// <summary>
+        /// Opens a transaction that has read dbo.copilot_interactions under REPEATABLE READ, so it keeps the locks that a
+        /// running import or a long report query holds, and that the foreign keys' schema lock has to wait for.
+        /// </summary>
+        private static SqlTransaction HoldInteractions(SqlConnection holder)
+        {
+            holder.Open();
+            var hold = holder.BeginTransaction(IsolationLevel.RepeatableRead);
+            using (var read = new SqlCommand("SELECT COUNT(*) FROM dbo.copilot_interactions;", holder, hold))
+            {
+                read.ExecuteScalar();
+            }
+            return hold;
+        }
+
+        [TestMethod]
+        public void WaitingForABusyInteractionsTableDoesNotHoldUpItsOtherQueries()
+        {
+            using (var db = NewDatabase())
+            using (var holder = new SqlConnection(db.ConnectionString))
+            using (var reader = new SqlConnection(db.ConnectionString))
+            {
+                var hold = HoldInteractions(holder);
+                var upgrade = Task.Run(() => RunLikeSqlcmd(db, Script()));
+
+                var waitForForeignKeys = Stopwatch.StartNew();
+                while (Count(db, "SELECT COUNT(*) FROM sys.dm_exec_requests AS r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) AS t " +
+                    "WHERE r.session_id <> @@SPID AND r.database_id = DB_ID() AND t.text LIKE N'%ADD CONSTRAINT FK[_]conversation[_]content[_]interaction[_]bodies[_]interaction%'") == 0)
+                {
+                    if (upgrade.IsCompleted) Assert.Fail("The upgrade ended before it reached its foreign keys: " + string.Join(Environment.NewLine, upgrade.Result));
+                    Assert.IsTrue(waitForForeignKeys.Elapsed < TimeSpan.FromMinutes(2), "The upgrade did not reach its foreign keys.");
+                    Thread.Sleep(50);
+                }
+
+                // The upgrade is now asking for its schema lock, and keeps asking for 5 seconds before the table frees up.
+                var release = Task.Run(() => { Thread.Sleep(TimeSpan.FromSeconds(5)); hold.Commit(); });
+                var slowest = TimeSpan.Zero;
+                reader.Open();
+                while (!upgrade.IsCompleted)
+                {
+                    var query = Stopwatch.StartNew();
+                    Scalar(reader, "SELECT COUNT(*) FROM dbo.copilot_interactions;");
+                    if (query.Elapsed > slowest) slowest = query.Elapsed;
+                    Thread.Sleep(20);
+                }
+                release.Wait();
+
+                var errors = upgrade.Result;
+                Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+                Assert.AreEqual(2, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
+                Assert.IsTrue(slowest < TimeSpan.FromSeconds(2),
+                    $"A query on dbo.copilot_interactions waited {slowest.TotalSeconds:N1} s behind the upgrade's request for its schema lock.");
+            }
+        }
+
+        [TestMethod]
+        public void WhenTheInteractionsTableStaysBusyTheUpgradeStopsAndSaysWhyAndARerunFinishesIt()
+        {
+            using (var db = NewDatabase())
+            {
+                List<string> errors;
+                var timer = Stopwatch.StartNew();
+                using (var holder = new SqlConnection(db.ConnectionString))
+                using (var hold = HoldInteractions(holder))
+                {
+                    // The last batch checks that the lock time-out and transaction count are put back on every path.
+                    errors = RunLikeSqlcmd(db, Script() + "\r\nGO\r\nDECLARE @lock_timeout int = @@LOCK_TIMEOUT, @trancount int = @@TRANCOUNT;\r\n" +
+                        "IF @lock_timeout <> -1 OR @trancount <> 0 RAISERROR(N'session left with LOCK_TIMEOUT %d and TRANCOUNT %d', 16, 1, @lock_timeout, @trancount);\r\n");
+                    hold.Commit();
+                }
+                timer.Stop();
+
+                var lockError = errors.SingleOrDefault(e => e.Contains("[51150]"));
+                Assert.IsNotNull(lockError, string.Join(Environment.NewLine, errors));
+                StringAssert.Contains(lockError, "Lock request time out period exceeded");
+                StringAssert.Contains(lockError, "Stop the Office 365 importer WebJob");
+                Assert.IsFalse(errors.Any(e => e.Contains("session left with")), string.Join(Environment.NewLine, errors));
+                Assert.IsTrue(errors.Last().Contains("NOT stamped"), errors.Last());
+                Assert.AreEqual(0, StampCount(db));
+                Assert.AreEqual(0, CascadingForeignKeys(db));
+                Assert.IsTrue(timer.Elapsed >= TimeSpan.FromSeconds(30), $"It gave up after {timer.Elapsed.TotalSeconds:N1} s.");
+
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+
+                Assert.AreEqual(2, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
             }
         }
 
