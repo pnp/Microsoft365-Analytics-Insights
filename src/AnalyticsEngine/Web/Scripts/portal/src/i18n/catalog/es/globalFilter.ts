@@ -39,6 +39,8 @@ const globalFilter: Record<keyof typeof en, string> = {
     'Las cifras de los equipos (colaboración y conversaciones) incluyen todos los equipos, porque un equipo no es una persona que el filtro pueda seleccionar.',
   'globalFilter.note.agentCosts':
     'Reduce la lista de personas. Las cifras de costes de agentes y de Azure abarcan toda la organización, porque pertenecen a los agentes y no a las personas.',
+  'globalFilter.note.agentProfile':
+    'Reduce el uso, los departamentos y las personas. Los costes abarcan toda la organización, porque pertenecen al agente y no a las personas.',
 
   'globalFilter.pill.lockedAria': '{condition}. Establecido por un administrador del portal.',
   'globalFilter.pill.unresolved': 'no consta para usted',

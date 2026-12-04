@@ -16,6 +16,7 @@ import enWebActivity from './en/webActivity';
 import enLicenceActivity from './en/licenceActivity';
 import enActivityAnalysis from './en/activityAnalysis';
 import enAgentCosts from './en/agentCosts';
+import enAgentProfile from './en/agentProfile';
 import enCopilotInvestment from './en/copilotInvestment';
 import enCopilotSpend from './en/copilotSpend';
 import enDlp from './en/dlp';
@@ -71,6 +72,7 @@ export const EN_MODULES = {
   licenceActivity: enLicenceActivity,
   activityAnalysis: enActivityAnalysis,
   agentCosts: enAgentCosts,
+  agentProfile: enAgentProfile,
   copilotInvestment: enCopilotInvestment,
   copilotSpend: enCopilotSpend,
   dlp: enDlp,

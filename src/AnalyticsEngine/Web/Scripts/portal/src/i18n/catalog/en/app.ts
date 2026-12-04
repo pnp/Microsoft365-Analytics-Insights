@@ -54,6 +54,7 @@ export const app = {
   'app.route.licenceActivity': 'Licence activity',
   'app.route.activityAnalysis': 'Activity analysis',
   'app.route.agentCosts': 'Agent costs',
+  'app.route.agentProfile': 'Agent profile',
   'app.route.copilotInvestment': 'Copilot investment',
   'app.route.copilotSpend': 'Copilot spend',
   'app.route.copilotInvestmentAssumptions': 'Copilot investment assumptions',

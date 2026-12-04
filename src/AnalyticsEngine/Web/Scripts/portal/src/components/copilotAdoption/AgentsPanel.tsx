@@ -12,10 +12,12 @@ import {
   Tooltip,
   MessageBar,
   MessageBarBody,
+  Link,
 } from '@fluentui/react-components';
 import { Dismiss16Regular, Search16Regular } from '@fluentui/react-icons';
 import type { AgentEstateSummary, AgentUsageRow, AgentUserRow, CopilotAdoptionOptions } from '../../types/copilotAdoption';
 import { AgentHealth } from '../../types/copilotAdoption';
+import { agentProfileHref } from '../../api/agentProfileApi';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import TreemapChart from '../charts/TreemapChart';
 import DonutChart from '../charts/DonutChart';
@@ -544,7 +546,14 @@ export default function AgentsPanel({
                         <td className={table.td}>
                           <span className={styles.agentName}>
                             <Text size={200} weight="semibold">
-                              {serverPlaceholderText(t, agent.name)}
+                              {agent.agentKey ? (
+                                // The profile is opened by the stable key, never the name, which can change.
+                                <Link href={agentProfileHref(agent.agentKey, options.windowDays)}>
+                                  {serverPlaceholderText(t, agent.name)}
+                                </Link>
+                              ) : (
+                                serverPlaceholderText(t, agent.name)
+                              )}
                             </Text>
                             {agent.agentKey && (
                               <Text size={100} className={styles.agentKey} title={agent.agentKey}>
