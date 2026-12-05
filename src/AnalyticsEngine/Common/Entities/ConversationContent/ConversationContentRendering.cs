@@ -100,7 +100,9 @@ namespace Common.Entities.ConversationContent
             switch (format)
             {
                 case ConversationContentFormat.Text:
-                    return Normalise(ReplaceMarkers(original, false, null, null));
+                    // Typed text keeps its spacing and indentation, as in code pasted into a prompt: only line endings and
+                    // the blank ends change. Text derived from HTML or an envelope is normalised in full.
+                    return TrimEnds(NormaliseLineEndings(ReplaceMarkers(original, false, null, null)));
                 case ConversationContentFormat.Html:
                     return Normalise(ReplaceMarkers(original, true, null, null));
                 case ConversationContentFormat.Envelope:
@@ -184,12 +186,19 @@ namespace Common.Entities.ConversationContent
 
         private static string Normalise(string text)
         {
-            text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            text = NormaliseLineEndings(text);
             text = Regex.Replace(text, @"[ \t\f\v\u00a0]+", " ");
             text = Regex.Replace(text, @" *\n *", "\n");
             text = Regex.Replace(text, @"\n{3,}", "\n\n");
             return text.Trim();
         }
+
+        private static string NormaliseLineEndings(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
+
+        /// <summary>Drops blank lines at the start and white space at the end, and keeps the first line's indentation.</summary>
+        private static string TrimEnds(string text) => LeadingBlankLines.Replace(text, string.Empty).TrimEnd();
+
+        private static readonly Regex LeadingBlankLines = new Regex(@"\A(?:[^\S\n]*\n)+", RegexOptions.CultureInvariant);
 
         private static void CollectTextBlocks(JToken token, List<JObject> blocks)
         {

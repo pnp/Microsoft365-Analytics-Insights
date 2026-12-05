@@ -95,6 +95,16 @@ namespace Tests.UnitTests
             Assert.AreEqual("Contoso plan & budget\n- One\n- Two", text);
         }
 
+        /// <summary>Code pasted into a prompt keeps its spacing and indentation; only line endings and blank ends change.</summary>
+        [TestMethod]
+        public void Rendering_Text_KeepsSpacingAndIndentation()
+        {
+            var text = ConversationContentRendering.ToPlainText(ConversationContentFormat.Text,
+                "\r\n  \r\n    if (contoso)\r\n    {\r\n        total  =  1;\t// synthetic\r\n    }\r\n\r\n\r\n\r\nEnd  \r\n");
+
+            Assert.AreEqual("    if (contoso)\n    {\n        total  =  1;\t// synthetic\n    }\n\n\n\nEnd", text);
+        }
+
         /// <summary>A body can name one attachment more than once; its text is shown once, at the first marker.</summary>
         [TestMethod]
         public void Rendering_RepeatedMarker_ShowsTheAttachmentOnce()
