@@ -598,6 +598,71 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// Read records are decided per chunk: a chunk that let content go without a gap leaves its people's records alone,
+        /// and the next chunk's people are still recorded. The pass as a whole can't vouch for the cycle.
+        /// </summary>
+        [TestMethod]
+        public async Task RecordReads_WithholdsAChunkThatLetContentGo_ButStillRecordsTheNextChunk()
+        {
+            var sink = new FakeSink
+            {
+                BodyFailure = () => new InvalidOperationException("Contoso synthetic store failure"),
+                GapFailure = () => new InvalidOperationException("Contoso synthetic gap failure")
+            };
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+            {
+                var first = new[] { Prompt("p1", Epoch.AddMinutes(1), "Contoso synthetic one") };
+                var stats = InteractionStatsExtractor.Extract(first);
+                capture.Collect(first, stats);
+                Save(capture, stats, firstId: 700);
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(1) });
+                Assert.AreEqual(0, sink.ReadCalls.Count, "The chunk lost content without a gap, so its person's record is left alone.");
+
+                sink.BodyFailure = null;
+                sink.GapFailure = null;
+                var second = new[] { Prompt("p2", Epoch.AddMinutes(2), "Contoso synthetic two") };
+                stats = InteractionStatsExtractor.Extract(second);
+                capture.Collect(second, stats);
+                Save(capture, stats, firstId: 710);
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(2) });
+
+                var call = sink.ReadCalls.Single();
+                CollectionAssert.AreEqual(new[] { 2 }, call.Reads.Select(r => r.UserId).ToList());
+                Assert.AreEqual((true, false), (call.FullCapture, call.Summaries), "With the switches it captured with.");
+                Assert.IsTrue(capture.PassIncomplete, "The first chunk's loss still keeps the cycle from recording a pass.");
+                Assert.AreEqual(1, capture.Counters.ReadsRecorded);
+                Assert.AreEqual(1, capture.Counters.ReadsWithheld);
+                capture.LogCycle();
+                StringAssert.Contains(log.Lines.Last(), "read records: 1 people recorded, 1 withheld;");
+            }
+        }
+
+        /// <summary>A read record the database refuses or does not take never fails the import, but no pass is recorded.</summary>
+        [TestMethod]
+        public async Task RecordReads_AFailureOrARecordNotTaken_NeverThrows_AndKeepsTheCycleFromRecordingAPass()
+        {
+            var sinks = new[]
+            {
+                new FakeSink { ReadsFailure = () => new TimeoutException() },
+                new FakeSink { ReadsTaken = _ => 1 },
+            };
+            foreach (var sink in sinks)
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch))
+            {
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(1), ReadOf(2) });
+
+                Assert.IsTrue(capture.PassIncomplete);
+                Assert.AreEqual(sink.ReadsFailure != null ? 2 : 1, capture.Counters.ReadsWithheld);
+                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual(0, sink.Passes.Count);
+            }
+        }
+
         [TestMethod]
         public async Task Capture_StopsWhenTheDatabaseSaysFullCaptureWasSwitchedOff()
         {
@@ -855,6 +920,11 @@ namespace Tests.UnitTests
                 Assert.AreEqual(run.RunStartedUtc.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
                     (await ConversationContentStore.GetStatusAsync(connection)).LastCycleUtc.Value,
                     "A cycle that read everyone in scope records how far content is complete: its start, less the overlap kept for late arrivals.");
+                var person = await ConversationContentStore.GetStatusAsync(connection, userId: userId);
+                Assert.IsTrue(person.UserReadFromUtc < run.RunStartedUtc,
+                    "A first-time person's read is recorded, once the watermark that ends it is saved, from where their window started.");
+                Assert.IsTrue(person.UserReadToUtc >= run.RunStartedUtc.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
+                    $"Read to the window's end less the overlap: {person.UserReadToUtc:o}.");
 
                 var read = await ConversationContentStore.ReadAsync(connection, new ConversationReadRequest
                 {
@@ -998,15 +1068,131 @@ namespace Tests.UnitTests
             CollectionAssert.Contains(coverage.Reasons, CoverageReasons.PendingImport);
         }
 
+        /// <summary>
+        /// Each person whose window was read is recorded from the start of the window their load asked for: a complete read
+        /// to the window's end less the overlap, and a read cut short by the page cap to just before its newest message's
+        /// second, which is where their next window starts (amendment B).
+        /// </summary>
+        [TestMethod]
+        public async Task Import_RecordsEachReadPersonFromTheirWindowsStart_ToWhereTheirNextWindowStarts()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var newest = now.AddMinutes(-10);
+            RecordingSource loads = null;
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, source: upns => loads = new RecordingSource(upns,
+                new PerUserSource(newest, (upn, r) => { if (upn == upns[1]) r.Truncated = true; })));
+
+            Assert.IsNull(result.Error);
+            var call = result.Sink.ReadCalls.Single();
+            Assert.AreEqual((true, false), (call.FullCapture, call.Summaries));
+            var reads = call.Reads.ToDictionary(r => r.UserId);
+            Assert.AreEqual(2, reads.Count);
+            var complete = reads[result.UserIds[0]];
+            Assert.AreEqual(loads.WindowStartOf(0), complete.WindowFromUtc, "From the start of the window the load asked for.");
+            Assert.AreEqual(now.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), complete.ReadToUtc,
+                "A complete read: to the window's end less the overlap, where the next window starts.");
+            var capped = reads[result.UserIds[1]];
+            Assert.AreEqual(loads.WindowStartOf(1), capped.WindowFromUtc);
+            Assert.AreEqual(newest.AddSeconds(-1), capped.ReadToUtc,
+                "Pages arrive oldest first and Graph filters at whole seconds: everything before the newest message's second was read.");
+            Assert.AreEqual(0, result.Sink.Passes.Count, "A read cut short still keeps the cycle from recording a pass.");
+        }
+
+        /// <summary>A read that failed, a person Graph has nothing for, and a capped read that returned nothing vouch for
+        /// nothing, so none of them is recorded.</summary>
+        [TestMethod]
+        public async Task Import_RecordsNoReadForAFailedRead_AnUnavailablePerson_OrACappedReadWithNothingRead()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var shapes = new (string Name, Action<AiInteractionLoadResult> Shape)[]
+            {
+                ("failed", r => r.Error = "synthetic-503"),
+                ("unavailable", r => r.UserNotAvailable = true),
+                ("capped with nothing read", r => { r.Truncated = true; r.Interactions = Array.Empty<AiInteraction>(); }),
+            };
+
+            foreach (var shape in shapes)
+            {
+                var result = await ImportTwoUsersAsync(now, cap: 2, shapeSecond: shape.Shape);
+
+                Assert.IsNull(result.Error, shape.Name);
+                CollectionAssert.AreEqual(new[] { result.UserIds[0] }, result.Sink.Reads.Select(r => r.UserId).ToList(), shape.Name);
+            }
+        }
+
+        /// <summary>
+        /// A chunk that let content go without a gap leaves its people's read records alone; the next chunk's people are
+        /// still recorded, and the cycle records no pass (amendment C).
+        /// </summary>
+        [TestMethod]
+        public async Task Import_DecidesReadRecordsPerChunk_SoOneChunksLossDoesNotStopTheNext()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var sink = new FakeSink();
+            sink.BodyFailure = () => { sink.BodyFailure = null; return new TimeoutException(); };
+            sink.GapFailure = () => { sink.GapFailure = null; return new TimeoutException(); };
+            RecordingSource loads = null;
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, userChunkSize: 1,
+                source: upns => loads = new RecordingSource(upns, new PerUserSource(now.AddMinutes(-10), null)));
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(2, loads.Loads.Count);
+            var secondChunk = result.UserIds[loads.IndexOf(loads.Loads[1].Upn)];
+            CollectionAssert.AreEqual(new[] { secondChunk }, result.Sink.Reads.Select(r => r.UserId).ToList(),
+                "Only the person in the chunk that kept or accounted for all its content is recorded.");
+            Assert.AreEqual(1, result.Sink.Bodies.Count, "The second chunk's text was kept.");
+            Assert.AreEqual(0, result.Sink.Passes.Count, "The first chunk's loss keeps the cycle from recording a pass.");
+        }
+
+        /// <summary>A read is recorded only once the watermark that ends it is saved: when that save fails, nothing is.</summary>
+        [TestMethod]
+        public async Task Import_RecordsNoReadWhenTheWatermarksCouldNotBeSaved()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, dbContextFactory: new WatermarkSaveFailsFactory());
+
+            Assert.IsNotNull(result.Error, "The failed save fails the run.");
+            Assert.AreEqual(2, result.Sink.Bodies.Count, "The chunk's content was flushed before the watermark save.");
+            Assert.AreEqual(0, result.Sink.ReadCalls.Count, "No read is recorded without the watermark that ends it.");
+            Assert.AreEqual(0, result.Sink.Passes.Count);
+        }
+
+        /// <summary>A <c>datetime</c> column rounds to the nearest 1/300 s, possibly upwards, so the latest value it can
+        /// hold for a time is the first one at or after it: a read record that runs to it reaches the importer's own resume
+        /// point, and never more than 1/300 s past it.</summary>
+        [TestMethod]
+        public void LatestStoredDatetime_IsTheFirstValueADatetimeColumnHoldsAtOrAfterTheTime()
+        {
+            var second = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            Assert.AreEqual(second, CopilotInteractionHistoryImporter.LatestStoredDatetime(second));
+            foreach (var milliseconds in new[] { 1, 2 })
+            {
+                var value = second.AddMilliseconds(milliseconds);
+                var latest = CopilotInteractionHistoryImporter.LatestStoredDatetime(value);
+                Assert.IsTrue(latest >= value && latest - value < TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 300), $"{milliseconds} ms: {latest:o}");
+                Assert.AreEqual(latest, new System.Data.SqlTypes.SqlDateTime(latest).Value, "A value the column holds as it is.");
+                Assert.IsTrue(new System.Data.SqlTypes.SqlDateTime(value).Value <= latest, "Whichever way the column rounds the time.");
+            }
+        }
+
         #endregion
 
         #region Helpers
 
         /// <summary>Two synthetic users in a pilot group, imported once through the real importer and SQL, with content going
         /// to <paramref name="sink"/>. <paramref name="source"/>, given the two user principal names, replaces the default
-        /// of one prompt each. The users, their rows and the run are removed afterwards.</summary>
-        private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run)> ImportTwoUsersAsync(DateTime now, int cap,
-            Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null)
+        /// of one prompt each. The users, their rows and the run are removed afterwards; <c>UserIds</c> are the users' ids,
+        /// in the order of their names.</summary>
+        private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run, int[] UserIds)> ImportTwoUsersAsync(DateTime now, int cap,
+            Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null,
+            int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null)
         {
             sink = sink ?? new FakeSink();
             sink.Status = new ConversationContentStatus
@@ -1038,6 +1224,7 @@ namespace Tests.UnitTests
                     ?? new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
                 var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
                     new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                    dbContextFactory: dbContextFactory, userChunkSize: userChunkSize,
                     clock: new FixedClock(now), promptClassifier: new PromptCategoryClassifier(null, null),
                     promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
                 {
@@ -1045,7 +1232,7 @@ namespace Tests.UnitTests
                 };
                 var run = await importer.ImportAsync();
                 runId = run.ID;
-                return (run.Error, sink, run);
+                return (run.Error, sink, run, userIds.ToArray());
             }
             finally
             {
@@ -1092,6 +1279,8 @@ namespace Tests.UnitTests
             Body = new byte[bytes],
             CreatedUtc = Epoch
         };
+
+        private static UserReadRow ReadOf(int userId) => new UserReadRow { UserId = userId, WindowFromUtc = Epoch, ReadToUtc = Epoch.AddHours(1) };
 
         private static AiInteraction Prompt(string id, DateTime created, string text) => new AiInteraction
         {
@@ -1335,6 +1524,44 @@ namespace Tests.UnitTests
             public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
             public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc) =>
                 Task.FromResult(new AiInteractionLoadResult { Interactions = _items });
+        }
+
+        /// <summary>Passes each load on, recording whose it was and where its window started, in the order they came.</summary>
+        private sealed class RecordingSource : IAiInteractionSourceLoader
+        {
+            private readonly string[] _upns;
+            private readonly IAiInteractionSourceLoader _inner;
+            public readonly List<(string Upn, DateTime FromUtc)> Loads = new List<(string, DateTime)>();
+            public RecordingSource(string[] upns, IAiInteractionSourceLoader inner) { _upns = upns; _inner = inner; }
+            public int IndexOf(string upn) => Array.IndexOf(_upns, upn);
+            public DateTime WindowStartOf(int index) { lock (Loads) return Loads.Single(l => l.Upn == _upns[index]).FromUtc; }
+            public Task<bool> HasInteractionReadAccessAsync() => _inner.HasInteractionReadAccessAsync();
+            public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc)
+            {
+                lock (Loads) Loads.Add((user.UserPrincipalName, fromUtc));
+                return _inner.LoadInteractionsForUserAsync(user, fromUtc, toUtc);
+            }
+        }
+
+        /// <summary>Contexts whose save fails while it holds a new or changed interaction watermark.</summary>
+        private sealed class WatermarkSaveFailsFactory : IAnalyticsDbContextFactory
+        {
+            public AnalyticsEntitiesContext Create() => new WatermarkSaveFailsContext();
+        }
+
+        private sealed class WatermarkSaveFailsContext : AnalyticsEntitiesContext
+        {
+            public WatermarkSaveFailsContext()
+            {
+                Database.SetInitializer<WatermarkSaveFailsContext>(null);
+            }
+
+            public override Task<int> SaveChangesAsync(CancellationToken cancellationToken)
+            {
+                if (ChangeTracker.Entries<CopilotInteractionUserWatermark>().Any(e => e.State == EntityState.Added || e.State == EntityState.Modified))
+                    throw new TimeoutException("Synthetic watermark save failure.");
+                return base.SaveChangesAsync(cancellationToken);
+            }
         }
 
         /// <summary>

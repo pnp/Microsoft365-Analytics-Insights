@@ -309,6 +309,52 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// A retained day earlier than the person's first read (their first window only looked back so far) has not been
+        /// read for them, so an empty search there is not "no activity". The person's read record arrives with the one
+        /// status read.
+        /// </summary>
+        [TestMethod]
+        public async Task Read_ForAPerson_ADayBeforeTheirFirstReadIsUnavailable_NotNoActivity()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                harness.Source.Status.UserReadFromUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc);
+                harness.Source.Status.UserReadToUtc = Now.AddHours(-1);
+                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-03", userPrincipalName = "person1@contoso.com" }));
+
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"]);
+                CollectionAssert.Contains(json["coverage"]["reasons"].Select(r => (string)r).ToList(), ConversationCoverageReasons.BeforeRead);
+                Assert.AreEqual(1, harness.Source.StatusCalls);
+                Assert.AreEqual(7, harness.Source.StatusUserId, "The status read carries the person.");
+
+                json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-05", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
+                Assert.AreEqual(ConversationResultStates.NoActivity, (string)json["resultState"], "From their first read on, an empty search is no activity.");
+            }
+        }
+
+        /// <summary>
+        /// The importer has never read a person outside its scope, so an empty search for them says so instead of "no
+        /// activity", however complete the passes over everyone it does read.
+        /// </summary>
+        [TestMethod]
+        public async Task Read_ForAPersonTheImporterHasNotRead_IsUnavailable_WithPersonNotRead()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person2@contoso.com" }));
+
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"]);
+                CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, json["coverage"]["reasons"].Select(r => (string)r).ToList());
+                Assert.AreEqual(1, harness.Source.StatusCalls);
+                Assert.AreEqual(8, harness.Source.StatusUserId);
+
+                json = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }));
+                Assert.AreEqual(ConversationResultStates.NoActivity, (string)json["resultState"], "Everyone's coverage stands on the complete passes.");
+                Assert.IsNull(harness.Source.StatusUserId);
+            }
+        }
+
         [TestMethod]
         public async Task Read_WhenTheStoreIsMissingOrThePortalCannotReadIt_SaysWhich()
         {
@@ -418,6 +464,95 @@ namespace Tests.UnitTests
             Assert.AreEqual(ConversationCoverageReasons.NotRecorded,
                 ConversationContentCoverage.Evaluate(new ConversationContentStatus { Installed = true, CallerIsService = true }, from, to, Now).Reasons.Single());
         }
+
+        /// <summary>
+        /// A person's coverage stands on their own read record, never on the complete passes: backed-off users and the
+        /// per-cycle cap mean a real tenant may rarely complete one (amendment A).
+        /// </summary>
+        [TestMethod]
+        public void Coverage_ForAPerson_StandsOnTheirReadRecord_EvenWithoutACompletePass()
+        {
+            var status = Ready();
+            status.LastCycleUtc = null;
+            status.CoveredFromUtc = null;
+            status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            status.UserReadToUtc = Now.AddHours(-1);
+
+            var person = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now, forPerson: true);
+            Assert.AreEqual(ConversationCoverageStates.Covered, person.Text);
+            Assert.AreEqual(ConversationCoverageStates.Covered, person.Summaries);
+            Assert.AreEqual(0, person.Reasons.Count, string.Join(",", person.Reasons));
+
+            var everyone = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now);
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, everyone.Text, "Everyone's coverage still needs a complete pass.");
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PendingImport }, everyone.Reasons);
+        }
+
+        [TestMethod]
+        public void Coverage_ForAPersonWithNoReadRecord_IsNotCovered_WithPersonNotRead()
+        {
+            var coverage = ConversationContentCoverage.Evaluate(Ready(), Day(2), Day(9), Now, forPerson: true);
+
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, coverage.Text);
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, coverage.Summaries);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, coverage.Reasons);
+            Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, coverage));
+        }
+
+        [TestMethod]
+        public void Coverage_ForAPersonFirstReadAfterThePeriodStarts_IsPartial_WithBeforeRead()
+        {
+            var status = Ready();
+            status.UserReadFromUtc = Day(4);
+            status.UserReadToUtc = Now.AddHours(-1);
+
+            var partly = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now, forPerson: true);
+            Assert.AreEqual(ConversationCoverageStates.Partial, partly.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.BeforeRead }, partly.Reasons);
+            Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, partly));
+
+            var wholly = ConversationContentCoverage.Evaluate(status, Day(2), Day(4), Now, forPerson: true);
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, wholly.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.BeforeRead }, wholly.Reasons);
+        }
+
+        /// <summary>A person no longer read (they left the scope) is covered up to their last read and no further.</summary>
+        [TestMethod]
+        public void Coverage_ForAPersonLastReadBeforeThePeriodEnds_IsPendingImportAfterThatRead()
+        {
+            var status = Ready();
+            status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            status.UserReadToUtc = Day(5);
+
+            var partly = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now, forPerson: true);
+            Assert.AreEqual(ConversationCoverageStates.Partial, partly.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PendingImport }, partly.Reasons);
+
+            var after = ConversationContentCoverage.Evaluate(status, Day(6), Day(9), Now, forPerson: true);
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, after.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PendingImport }, after.Reasons);
+        }
+
+        /// <summary>
+        /// Everyone's coverage starts where the latest complete pass's people were all read from, and says nothing while
+        /// no pass has said where that is.
+        /// </summary>
+        [TestMethod]
+        public void Coverage_ForEveryone_IsBoundByWhereTheLatestCompletePassReadFrom()
+        {
+            var status = Ready();
+            status.CoveredFromUtc = Day(4);
+            var partly = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now);
+            Assert.AreEqual(ConversationCoverageStates.Partial, partly.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.BeforeRead }, partly.Reasons);
+
+            status.CoveredFromUtc = null;
+            var unknown = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now);
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, unknown.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PendingImport }, unknown.Reasons);
+        }
+
+        private static DateTime Day(int february) => new DateTime(2026, 2, february, 0, 0, 0, DateTimeKind.Utc);
 
         [TestMethod]
         public void Cursors_RoundTrip_AndAnythingElseIsRefused()

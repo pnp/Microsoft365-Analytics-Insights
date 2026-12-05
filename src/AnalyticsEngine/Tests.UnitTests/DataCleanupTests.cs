@@ -1,4 +1,5 @@
 ﻿using Common.Entities;
+using Common.Entities.ConversationContent;
 using Common.Entities.Entities;
 using Common.Entities.Entities.AuditLog;
 using Common.Entities.Entities.Teams;
@@ -549,6 +550,49 @@ namespace Tests.UnitTests
             finally
             {
                 await ExecuteAsync($"IF OBJECT_ID(N'dbo.{blocker}', N'U') IS NOT NULL DROP TABLE dbo.{blocker};");
+            }
+        }
+
+        /// <summary>
+        /// <c>CleanDataByUser</c> deletes the person's Copilot interaction watermark, and with it, by cascade, the record of
+        /// how far the importer has read their conversations: a search for them can never claim a period was read once
+        /// their content is gone.
+        /// </summary>
+        [TestMethod]
+        public async Task CleanDataByUser_RemovesTheRecordOfHowFarThePersonsConversationsWereRead()
+        {
+            int userId;
+            using (var db = new AnalyticsEntitiesContext())
+            {
+                var user = new User { UserPrincipalName = "cdu-reads-" + Guid.NewGuid().ToString("N") + "@contoso.com", AccountEnabled = true };
+                db.users.Add(user);
+                await db.SaveChangesAsync();
+                userId = user.ID;
+            }
+            try
+            {
+                if (!(await ConversationContentStore.GetStatusAsync(ConnectionString())).Installed)
+                    Assert.Inconclusive("The test database has no conversation_content schema.");
+                await ExecuteAsync($@"INSERT INTO dbo.copilot_interaction_user_watermarks (user_id, consecutive_empty_or_failed) VALUES ({userId}, 0);
+INSERT INTO conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
+VALUES ({userId}, DATEADD(day, -2, SYSUTCDATETIME()), DATEADD(day, -1, SYSUTCDATETIME()));");
+                Assert.IsNotNull((await ConversationContentStore.GetStatusAsync(ConnectionString(), userId: userId)).UserReadFromUtc,
+                    "Their read is recorded before the purge.");
+
+                await CreateCleanDataByUserAsync();
+                await ExecuteCleanDataByUserAsync(userId);
+
+                Assert.AreEqual(0, Convert.ToInt32(await ScalarAsync($"SELECT COUNT(*) FROM conversation_content.user_reads WHERE user_id = {userId}")));
+                var after = await ConversationContentStore.GetStatusAsync(ConnectionString(), userId: userId);
+                Assert.IsNull(after.UserReadFromUtc);
+                Assert.IsNull(after.UserReadToUtc);
+            }
+            finally
+            {
+                await ExecuteAsync($@"IF OBJECT_ID(N'conversation_content.user_reads', N'U') IS NOT NULL
+    EXEC (N'DELETE FROM conversation_content.user_reads WHERE user_id = {userId};');
+DELETE FROM dbo.copilot_interaction_user_watermarks WHERE user_id = {userId};
+DELETE FROM dbo.users WHERE id = {userId};");
             }
         }
 
