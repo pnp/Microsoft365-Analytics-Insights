@@ -644,12 +644,17 @@ import records how far each of them has now been read:
   as a gap), and nothing for any chunk once a switch has been turned off during the cycle. Those people's records
   start again at their next read. A chunk that falls short doesn't hold back the chunks after it.
 * **Messages read again are checked first.** The window overlaps the previous one, so the import reads some messages
-  it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database
-  (`find_uncaptured`, which takes and returns message ids only) which of those duplicates lack content they should
-  have: their text while full capture is on, or a summary while summaries are on, for a message created since that
-  switch was turned on and still inside retention, with no gap recorded for it. It stores that text, and summarises
-  those responses, through the normal paths, under the same switches, summary cap and memory cap. Duplicates that
-  already have their content cost one query per chunk, and no store or model call. The cycle's content line counts
+  it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database which
+  of those duplicates lack content they should have: their text while full capture is on, or a summary while
+  summaries are on, for a message created since that switch was turned on and still inside retention, with no gap
+  recorded for it. That check, `find_uncaptured`, takes message ids with their exact Graph creation time
+  (`graph_created_utc`) and returns ids with two flags, never content; the import sends at most 5,000 ids a call. It
+  applies capture's eligibility (each kind's switch and epoch, and retention) plus the point before which expiry has
+  deleted everything (`content_lost_before_utc`, above), so it never asks for content a clear-all or a shortened
+  retention removed. It stores that text, and summarises those responses, through the normal paths, under the same
+  switches, summary cap and memory cap. Duplicates that already have their content cost one query for each 5,000 of
+  a chunk's duplicates (usually one a chunk), which reads no gap history at all, and no store or model call; the gap
+  history is checked only for messages that lack content. The cycle's content line counts
   what came back (`messages read again: ... bodies and ... summaries restored`). If the database can't be asked, the
   import logs `could not check whether ... message(s) read again have their content`, and if it reports content this
   cycle can't offer again, the chunk is treated as unaccounted for. Either way that chunk's reads aren't recorded, and
@@ -756,8 +761,12 @@ other builds. Real prompts and responses compress differently, so treat them as 
   so its cost grows with the gap rows from the period's start onwards. Measured: 16–20 logical reads with 0–65 gap
   rows; for the procedure's text at round 2 (before the loss bound; not re-measured), over 92 days with no gap rows,
   10 reads for everyone and 13 for one person;
-  and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. No run measured 600 rows. Past the
-  defaults (a much higher user cap with long retention), see issue #970.
+  and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. No run of it measured 600 rows. Past the
+  defaults (a much higher user cap with long retention), see issue #970. The re-read check (`find_uncaptured`,
+  above) reads `capture_gaps` only for messages that lack content. Measured on synthetic data with 25 and 5,000
+  messages a call: no gap reads at all when every message has its content, at 600 and at 240,000 gap rows; when some
+  lack it, one pass over the gaps newer than the oldest of them, 4–10 reads at 600 rows and 52–2,084 reads (at most
+  203 ms) at 240,000.
 * **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is 12 million stored messages and 6 million
   summaries: about 15 GB (12 million × 1,277 bytes). At the design's upper bound, 200,000 people at the same rate,
   it is about 307 GB. Size the database for your volume.
