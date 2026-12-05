@@ -54,11 +54,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 var listProcessor = new ParallelCallsForSingleReturnListHander<string, ExtractKeyPhrasesResult>();
 
                 // Break down API calls into chunks of 10 max and compile results
-                var keyPhrasesResponses = await listProcessor.CallAndCompileToSingleList(languageBatchInput.Select(i => i.Text), async (List<string> chunk) =>
-                {
-                    var result = await client.ExecuteAsync(c => c.ExtractKeyPhrasesBatchAsync(chunk));
-                    return result.Value.ToList();
-                }, 10);
+                var keyPhrasesResponses = await listProcessor.CallAndCompileToSingleList(languageBatchInput.Select(i => i.Text),
+                    chunk => ExtractKeyPhrasesAsync(client, chunk), 10);
 
 
                 if (sentimentAndLang == null)
@@ -95,6 +92,32 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         {
             public List<CognitiveStat> SentimentAndLanguages { get; set; }
             public List<string> KeyPhrases { get; set; } = new List<string>();
+        }
+
+        /// <summary>
+        /// Extracts the key phrases of one chunk of message texts. A failure still propagates and fails the Team's save,
+        /// but as a <see cref="CognitiveCallFailedException"/> that says only what failed: the Teams importer logs the
+        /// message and the exception it catches, and the original's message carries the service's response content.
+        /// </summary>
+        /// <remarks>
+        /// The wrap is outside <c>CognitiveServicesClient.ExecuteAsync</c>, so its RBAC fallback and the SDK's retries
+        /// run as before. A cancellation passes through as the same instance, so the Teams crawl still recognises it.
+        /// </remarks>
+        internal static async Task<List<ExtractKeyPhrasesResult>> ExtractKeyPhrasesAsync(CognitiveServicesClient client, List<string> chunk)
+        {
+            try
+            {
+                var result = await client.ExecuteAsync(c => c.ExtractKeyPhrasesBatchAsync(chunk, options: CognitiveRequestOptions.WithoutServiceLogs()));
+                return result.Value.ToList();
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new CognitiveCallFailedException("key phrase extraction", ex);
+            }
         }
 
 
