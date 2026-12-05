@@ -31,7 +31,7 @@ namespace Tests.UnitTests
     public class ConversationContentMigrationScriptTests
     {
         private const string MigrationId = "202612041500001_AddCopilotConversationContent";
-        private const string PredecessorId = "202610230900001_AddCopilotCostPreview";
+        private const string PredecessorId = "202612041400001_IndexAgentProfileLookups";
         private const string PredecessorModel = "0x1F8B0800AABBCCDD";
         private const string PortalUser = "@portal_user_upn = N'admin@contoso.com', @portal_user_object_id = '00000000-0000-0000-0000-000000000000'";
 

@@ -1,7 +1,7 @@
 /* =====================================================================================================
    MANUAL SQL UPGRADE SCRIPT
    Migration: 202612041500001_AddCopilotConversationContent
-   Predecessor: 202610230900001_AddCopilotCostPreview
+   Predecessor: 202612041400001_IndexAgentProfileLookups
    =====================================================================================================
    For operators / DBAs who upgrade the Analytics database BY HAND instead of running the installer. It
    applies the migration's SQL verbatim (AddCopilotConversationContent.Up_Security_Sql, Up_Tables_Sql,
@@ -32,8 +32,8 @@
 
    RUN ORDER
      Run every manual script in migration-id order. The prerequisite is
-     202610230900001_AddCopilotCostPreview, which must already be stamped in __MigrationHistory. Without
-     it this script creates nothing and stops with "NOT stamped".
+     202612041400001_IndexAgentProfileLookups, which must already be stamped in __MigrationHistory.
+     Without it this script creates nothing and stops with "NOT stamped".
 
    WHAT IT DOES
      Creates the governed store for Copilot conversation content: the full text of user prompts and
@@ -123,10 +123,10 @@ BEGIN
     SET NOEXEC ON;
 END
 
-IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
+IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
    AND NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041500001_AddCopilotConversationContent')
 BEGIN
-    RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is not stamped in __MigrationHistory. Run the manual scripts in migration-id order. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 
@@ -1178,15 +1178,15 @@ ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'20261
 BEGIN
     RAISERROR('AddCopilotConversationContent: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
 END
-ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
+ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
 BEGIN
-    RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
+    RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is not stamped in __MigrationHistory. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
 END
 ELSE
 BEGIN
     INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
     SELECT '202612041500001_AddCopilotConversationContent',ContextKey,Model,ProductVersion
-    FROM dbo.__MigrationHistory WHERE MigrationId='202610230900001_AddCopilotCostPreview';
+    FROM dbo.__MigrationHistory WHERE MigrationId='202612041400001_IndexAgentProfileLookups';
     RAISERROR('AddCopilotConversationContent: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
 END
 

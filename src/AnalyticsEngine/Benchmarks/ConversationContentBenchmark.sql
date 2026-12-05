@@ -69,7 +69,7 @@ BEGIN
   ProductVersion nvarchar(32) NOT NULL,
   CONSTRAINT [PK_dbo.__MigrationHistory] PRIMARY KEY (MigrationId, ContextKey));
  INSERT dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion)
- VALUES (N'202610230900001_AddCopilotCostPreview', N'Common.Entities.Migrations.Configuration', 0x00, N'6.4.4');
+ VALUES (N'202612041400001_IndexAgentProfileLookups', N'Common.Entities.Migrations.Configuration', 0x00, N'6.4.4');
 
  CREATE TABLE dbo.users (id int IDENTITY NOT NULL, user_name nvarchar(450) NOT NULL, CONSTRAINT [PK_dbo.users] PRIMARY KEY (id));
  CREATE TABLE dbo.languages (id int IDENTITY NOT NULL, name nvarchar(100) NULL, CONSTRAINT [PK_dbo.languages] PRIMARY KEY (id));
