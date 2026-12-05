@@ -370,7 +370,9 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                 foreach (var opening in new[] { "BEGIN TRANSACTION;", "SET IMPLICIT_TRANSACTIONS ON; SELECT COUNT(*) FROM dbo.users;" })
                 {
                     List<string> errors;
-                    using (var connection = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString))
+                    // Without MARS, like SSMS and sqlcmd: under MARS the server rolls back a transaction that a batch opened
+                    // when that batch ends (error 3997), so the caller's transaction would be gone before the script ran.
+                    using (var connection = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString))
                     {
                         connection.Open();
                         Execute(connection, opening);
