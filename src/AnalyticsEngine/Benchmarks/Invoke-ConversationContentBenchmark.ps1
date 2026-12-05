@@ -70,6 +70,11 @@
     "(localdb)\M27Perf". SQL Server 2025 LocalDB (Express) allows 50 GB per database, enough for 10M
     interactions with content; SQL Server 2019 LocalDB allows 10 GB.
 
+.PARAMETER DatabaseName
+    The fixture database. The harness marks the database it creates with the database extended property
+    m27_bench_fixture, and only ever drops or uses a database that carries it: given the name of any other
+    database, it stops before changing anything ("not a benchmark fixture; refusing to drop or use it").
+
 .PARAMETER Interactions
     Interactions to generate (half prompts, half responses), spread over -HistoryDays days. Content
     exists for the newest -RetentionDays days.
@@ -87,7 +92,7 @@
     the default matches production; use this only to compare.
 
 .PARAMETER SkipFixture
-    Reuse the database built by an earlier run (with -KeepDatabase).
+    Reuse the database built by an earlier run (with -KeepDatabase). It must carry the fixture mark.
 
 .PARAMETER CompareReadProc
     A second read procedure with read_conversations' parameters (e.g. an earlier build's body installed
@@ -430,6 +435,24 @@ function Format-Latency($Samples, [datetime]$From = [datetime]::MinValue, [datet
 # ------------------------------------------------------------------------------------------------
 # Fixture
 # ------------------------------------------------------------------------------------------------
+# The harness drops its database at the start of a fresh run and at the end unless -KeepDatabase, and
+# M7 deletes from it. So it marks the database it creates, and never drops or uses one without the mark:
+# a mistyped -DatabaseName or -ServerInstance cannot cost a real database.
+$fixtureMarker = 'm27_bench_fixture'
+$notAFixture = "[$DatabaseName] on $ServerInstance is not a benchmark fixture; refusing to drop or use it. The harness only drops or uses a database it created itself, which carries the database extended property $fixtureMarker. A fixture kept from a run before that mark existed can be marked by hand: EXEC [$DatabaseName].sys.sp_addextendedproperty @name = N'$fixtureMarker', @value = N'1';"
+function Get-FixtureState {
+    # 'absent': no database by that name; 'fixture': it carries the mark; 'foreign': it does not.
+    $m = Open-Conn $csMaster
+    try {
+        if ([int](Invoke-Scalar $m "SELECT CASE WHEN DB_ID(@db) IS NULL THEN 0 ELSE 1 END;" @{ db = $DatabaseName }) -eq 0) { return 'absent' }
+        $marked = Invoke-Scalar $m "SELECT COUNT(*) FROM [$DatabaseName].sys.extended_properties WHERE class = 0 AND name = @mark;" @{ mark = $fixtureMarker }
+        if ([int]$marked -eq 1) { return 'fixture' }
+        return 'foreign'
+    }
+    finally { $m.Close() }
+}
+if ((Get-FixtureState) -eq 'foreign') { throw $notAFixture }
+
 $machine = "{0} logical CPUs; {1}" -f [Environment]::ProcessorCount, (& $SqlcmdPath -S $ServerInstance -E -h -1 -W -Q "SET NOCOUNT ON; SELECT CONCAT(CONVERT(nvarchar(128), SERVERPROPERTY('Edition')), N' ', CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')))" | Select-Object -First 1)
 Set-Content -Path $OutputPath -Encoding utf8 -Value @"
 # Conversation content benchmark (M27) - $Interactions interactions
@@ -453,6 +476,7 @@ ALTER DATABASE [$DatabaseName] SET RECOVERY SIMPLE;
 ALTER DATABASE [$DatabaseName] SET READ_COMMITTED_SNAPSHOT ON;
 ALTER DATABASE [$DatabaseName] SET ALLOW_SNAPSHOT_ISOLATION ON;
 "@
+    Invoke-NonQuery $master "EXEC [$DatabaseName].sys.sp_addextendedproperty @name = @mark, @value = N'Synthetic fixture built by Invoke-ConversationContentBenchmark.ps1';" @{ mark = $fixtureMarker }
     if (-not $NoAdr) {
         # Azure SQL Database always runs with ADR. Express (LocalDB) cannot enable it: say so in the report.
         try { Invoke-NonQuery $master "ALTER DATABASE [$DatabaseName] SET ACCELERATED_DATABASE_RECOVERY = ON;" }
@@ -2496,9 +2520,12 @@ SELECT c.user_id FROM c CROSS JOIN m WHERE c.user_id % 100 <> 0 AND c.n BETWEEN 
 
 $conn.Close()
 if (-not $KeepDatabase) {
-    $master = Open-Conn $csMaster
-    Invoke-NonQuery $master "ALTER DATABASE [$DatabaseName] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$DatabaseName];"
-    $master.Close()
+    if ((Get-FixtureState) -eq 'fixture') {
+        $master = Open-Conn $csMaster
+        Invoke-NonQuery $master "ALTER DATABASE [$DatabaseName] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$DatabaseName];"
+        $master.Close()
+    }
+    else { Write-Warning $notAFixture }
 }
 Save-Raw
 Log "Report: $OutputPath"
