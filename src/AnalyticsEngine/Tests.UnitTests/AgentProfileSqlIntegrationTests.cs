@@ -55,6 +55,9 @@ namespace Tests.UnitTests
         private const string IdleAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000a3";
         private const string UnknownAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000ff";
 
+        /// <summary>An agent its own test seeds, used by six people of whom a purge deletes one mid-summary.</summary>
+        private const string PurgedAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000a4";
+
         /// <summary>A billing id exactly as wide as <c>copilot_studio_credit_daily.agent_id</c>, as one cut to fit would be stored.</summary>
         private static readonly string LedgerAgentIdWidth = ("CopilotStudio.Contoso." + new string('0', 200)).Substring(0, 200);
 
@@ -212,6 +215,64 @@ namespace Tests.UnitTests
             Assert.IsNull(typeof(AgentProfilePerson).GetProperties().FirstOrDefault(p =>
                     p.Name.IndexOf("cost", StringComparison.OrdinalIgnoreCase) >= 0 || p.Name.IndexOf("credit", StringComparison.OrdinalIgnoreCase) >= 0),
                 "No supported source bills an agent per person, so no person is given a cost.");
+        }
+
+        [TestMethod]
+        public async Task TheDepartments_AddUpToThePeriodsPeople_EvenWhenAPurgeDeletesSomeonesUserRowBeforeTheyAreRead()
+        {
+            // Its own agent and people, so the shared seed is untouched. The person the purge deletes makes three turns and
+            // everyone else two, so their turns can be told apart; no turn lacks a person, so nothing else hides a department.
+            int purgedUserId;
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var operation = db.event_operations.Single(o => o.Name == "CopilotInteraction");
+                var research = new UserDepartment { Name = "Research" };
+                var people = new[] { "hal", "ivy", "jo", "kim", "lou", "max" }
+                    .Select(name => new User { UserPrincipalName = name + "@contoso.com", Department = research })
+                    .ToList();
+                foreach (var person in people) db.users.Add(person);
+                var agent = new CopilotAgent { AgentID = PurgedAgentKey, Name = "Contoso Research Assistant" };
+                db.CopilotAgents.Add(agent);
+                db.SaveChanges();
+
+                foreach (var person in people)
+                {
+                    Turn(db, operation, person, agent, Today.AddDays(-3).AddHours(9));
+                    Turn(db, operation, person, agent, Today.AddDays(-3).AddHours(10));
+                }
+                var purged = people.Last();
+                Turn(db, operation, purged, agent, Today.AddDays(-3).AddHours(11));
+                db.SaveChanges();
+                purgedUserId = purged.ID;
+            }
+
+            var purge = new PurgeBeforeDepartmentsInterceptor(purgedUserId);
+            System.Data.Entity.Infrastructure.Interception.DbInterception.Add(purge);
+            AgentProfileSummary built;
+            try
+            {
+                built = await NewController().BuildSummaryAsync(PurgedAgentKey, DefaultWindow(), null, CancellationToken.None);
+            }
+            finally
+            {
+                System.Data.Entity.Infrastructure.Interception.DbInterception.Remove(purge);
+            }
+
+            Assert.AreEqual(1, purge.Purges, "The person was deleted after the grain was filled and before the departments were read.");
+            Assert.AreEqual(6, built.Users, "All six people were there when the grain was filled.");
+            Assert.AreEqual(13L, built.Turns);
+            Assert.AreEqual(0L, built.UnattributedTurns);
+            Assert.AreEqual(built.Users, built.Departments.Sum(d => d.Users), "The departments add up to the period's people.");
+            Assert.AreEqual(built.Turns - built.UnattributedTurns, built.Departments.Sum(d => d.Turns),
+                "The departments add up to the period's turns a person was found for.");
+            CollectionAssert.AreEqual(new[] { "Research|5|10", "|1|3" }, built.Departments.Select(d => $"{d.Name}|{d.Users}|{d.Turns}").ToArray(),
+                "The person whose users row is gone counts in the row of people with no department.");
+
+            var floored = AgentProfileFloor.ForReader(built, ReportScopeResolver.MinimumPeopleWithoutSeePii);
+            Assert.IsFalse(floored.Withheld, "Six people used the agent.");
+            var peopleNotInADepartmentShown = floored.Users.Value - floored.Departments.Sum(d => d.Users);
+            Assert.IsFalse(peopleNotInADepartmentShown > 0 && peopleNotInADepartmentShown < ReportScopeResolver.MinimumPeopleWithoutSeePii,
+                $"The period's people less the departments shown are {peopleNotInADepartmentShown}, which is one to four people.");
         }
 
         #endregion
@@ -522,6 +583,40 @@ UPDATE dbo.copilot_agents SET name_seen_utc = '{Today.AddDays(-15):yyyy-MM-dd}' 
                 command.CommandText = sql;
                 command.CommandTimeout = 0;
                 command.ExecuteNonQuery();
+            }
+        }
+
+        /// <summary>
+        /// Deletes one person as a scope purge does - their records, then their <c>users</c> row - on a connection of its
+        /// own, just before the summary reads its departments: the moment between the grain fill and the departments read
+        /// that no snapshot covers (critique round 4, #1). Only once, and only for this class's database.
+        /// </summary>
+        private sealed class PurgeBeforeDepartmentsInterceptor : System.Data.Entity.Infrastructure.Interception.DbCommandInterceptor
+        {
+            private readonly int _userId;
+
+            public PurgeBeforeDepartmentsInterceptor(int userId)
+            {
+                _userId = userId;
+            }
+
+            public int Purges { get; private set; }
+
+            public override void ReaderExecuting(System.Data.Common.DbCommand command,
+                System.Data.Entity.Infrastructure.Interception.DbCommandInterceptionContext<System.Data.Common.DbDataReader> interceptionContext)
+            {
+                if (Purges > 0
+                    || command.Connection.Database != _database
+                    || command.CommandText.Trim() != AgentProfileSql.DepartmentsSql.Trim())
+                {
+                    return;
+                }
+
+                Purges++;
+                Execute(_connectionString,
+                    $"DELETE FROM dbo.copilot_chats WHERE user_id = {_userId};\r\n" +
+                    $"DELETE FROM dbo.audit_events WHERE user_id = {_userId};\r\n" +
+                    $"DELETE FROM dbo.users WHERE id = {_userId};");
             }
         }
     }

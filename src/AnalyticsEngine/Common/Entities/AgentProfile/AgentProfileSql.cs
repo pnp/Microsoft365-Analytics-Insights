@@ -111,6 +111,13 @@ namespace Common.Entities.AgentProfile
         /// <c>@top</c>. Each person is in exactly one row - people with no department in the row with a NULL name - so the
         /// rows add up to the period's people. Department names are trimmed, as every report groups them.
         /// </summary>
+        /// <remarks>
+        /// A person with no <c>dbo.users</c> row counts in the NULL row too: the join to it is a LEFT JOIN. The grain was
+        /// filled by an earlier statement and no snapshot spans the two, so a scope purge can delete a person's records and
+        /// then their <c>users</c> row in between. An inner join would then drop that person, and the departments would add
+        /// up to one person fewer than the totals, giving away that person's exact turns past the privacy floor. So the rows
+        /// add up to the grain's people whatever runs at the same time (critique round 4, #1).
+        /// </remarks>
         public const string DepartmentsSql =
             "WITH per_user AS (\r\n" +
             "    SELECT g.user_id, SUM(g.turns) AS turns\r\n" +
@@ -119,7 +126,7 @@ namespace Common.Entities.AgentProfile
             "    GROUP BY g.user_id)\r\n" +
             "SELECT TOP (@top) d.Name, COUNT(*) AS Users, SUM(p.turns) AS Turns\r\n" +
             "FROM per_user AS p\r\n" +
-            "JOIN dbo.users AS u ON u.id = p.user_id\r\n" +
+            "LEFT JOIN dbo.users AS u ON u.id = p.user_id\r\n" +
             "LEFT JOIN dbo.user_departments AS dept ON dept.id = u.department_id\r\n" +
             "CROSS APPLY (SELECT NULLIF(LTRIM(RTRIM(dept.name)), N'') AS Name) AS d\r\n" +
             "GROUP BY d.Name\r\n" +
