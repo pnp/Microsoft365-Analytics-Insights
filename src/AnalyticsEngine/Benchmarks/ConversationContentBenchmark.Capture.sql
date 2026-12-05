@@ -40,7 +40,7 @@ BEGIN
  DECLARE @now datetime = DATEADD(MINUTE, -5, CAST(SYSUTCDATETIME() AS datetime));
  DECLARE @user int = 1 + ABS(CHECKSUM(NEWID()) % (SELECT MAX(id) FROM dbo.users));
  DECLARE @ref nvarchar(450) = LOWER(CONVERT(nvarchar(36), NEWID()));
- DECLARE @new TABLE (id int PRIMARY KEY, interaction_type_id int);
+ DECLARE @new TABLE (id int PRIMARY KEY, interaction_type_id int, created_utc datetime);
  DECLARE @session int;
 
  BEGIN TRANSACTION;
@@ -49,7 +49,7 @@ BEGIN
  INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, app_class_id,
   conversation_type_id, locale_id, device_id, created_utc, body_char_count, body_word_count, attachment_count, link_count,
   mention_count, context_count, response_latency_ms, sentiment_score, language_id)
- OUTPUT inserted.id, inserted.interaction_type_id INTO @new (id, interaction_type_id)
+ OUTPUT inserted.id, inserted.interaction_type_id, inserted.created_utc INTO @new (id, interaction_type_id, created_utc)
  SELECT CONVERT(nvarchar(200), NEWID()), @session, @user, CONVERT(nvarchar(200), p.n), t.type_id, 1, 2, 1, 1,
   DATEADD(MILLISECOND, p.n * 10 + t.type_id, @now), 400, 70, 0, 0, 0, 0, CASE WHEN t.type_id = 2 THEN 5000 END,
   CASE WHEN t.type_id = 1 THEN 0.5 END, CASE WHEN t.type_id = 1 THEN 1 END
@@ -68,8 +68,8 @@ BEGIN
  WHILE @from IS NOT NULL
  BEGIN
   DELETE @b;
-  INSERT @b (interaction_id, content_format, char_count, body)
-  SELECT TOP (@tvp_rows) n.id, bp.content_format, bp.char_count, bp.body
+  INSERT @b (interaction_id, graph_created_utc, content_format, char_count, body)
+  SELECT TOP (@tvp_rows) n.id, n.created_utc, bp.content_format, bp.char_count, bp.body
   FROM @new n JOIN bench.body_pool bp ON bp.kind = n.interaction_type_id AND bp.slot = n.id % @slots
   WHERE n.id >= @from ORDER BY n.id;
   SET @to = (SELECT MAX(interaction_id) FROM @b);
@@ -82,8 +82,8 @@ BEGIN
  WHILE @from IS NOT NULL
  BEGIN
   DELETE @s;
-  INSERT @s (interaction_id, outcome, summary, model_deployment)
-  SELECT TOP (500) n.id, 1, sp.summary, N'contoso-gpt-mini'
+  INSERT @s (interaction_id, graph_created_utc, outcome, summary, model_deployment)
+  SELECT TOP (500) n.id, n.created_utc, 1, sp.summary, N'contoso-gpt-mini'
   FROM @new n JOIN bench.summary_pool sp ON sp.slot = n.id % @slots
   WHERE n.id >= @from AND n.interaction_type_id = 2 ORDER BY n.id;
   SET @to = (SELECT MAX(interaction_id) FROM @s);
@@ -174,7 +174,7 @@ BEGIN
  JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
  JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id
  WHERE t.name IN (N'userPrompt', N'aiResponse')
-  AND i.created_utc >= @from
+  AND b.graph_created_utc >= @from
   AND NOT EXISTS (SELECT 1 FROM conversation_content.interaction_bodies x WITH (FORCESEEK) WHERE x.interaction_id = b.interaction_id);
  INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
  SELECT k.interaction_id, k.created_utc, k.kind, b.content_format, b.char_count, b.body

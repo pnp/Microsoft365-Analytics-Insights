@@ -213,12 +213,14 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversat
 IF TYPE_ID(N'conversation_content.interaction_body_list') IS NULL
  CREATE TYPE conversation_content.interaction_body_list AS TABLE (
   interaction_id int NOT NULL PRIMARY KEY,
+  graph_created_utc datetime2(7) NOT NULL,
   content_format tinyint NOT NULL,
   char_count int NOT NULL,
   body varbinary(max) NOT NULL);
 IF TYPE_ID(N'conversation_content.response_summary_list') IS NULL
  CREATE TYPE conversation_content.response_summary_list AS TABLE (
   interaction_id int NOT NULL PRIMARY KEY,
+  graph_created_utc datetime2(7) NOT NULL,
   outcome tinyint NOT NULL,
   summary nvarchar(1000) NULL,
   model_deployment nvarchar(128) NOT NULL);
@@ -368,7 +370,10 @@ BEGIN
  -- Stores the full text of prompts and responses the importer has just saved to dbo.copilot_interactions. Bodies
  -- arrive gzip-compressed UTF-16LE, which DECOMPRESS() reads back. The switch is read in the same transaction as
  -- the insert, under a shared lock held to commit. Only messages created since full capture was switched on, and
- -- still inside the retention period, are stored; anything else in the batch is skipped.
+ -- still inside the retention period, are stored; anything else in the batch is skipped. The epoch is compared
+ -- with graph_created_utc, when Graph says the message was created, to 100 ns, as the importer compares it:
+ -- dbo.copilot_interactions keeps created_utc as datetime, rounded to 1/300 s, which within 2 ms of an epoch can
+ -- fall on the other side of it. The row is stored with that created_utc, which every other table uses.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @captured = 0;
@@ -393,7 +398,7 @@ BEGIN
  JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
  JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id
  WHERE t.name IN (N'userPrompt', N'aiResponse')
-  AND i.created_utc >= @from
+  AND b.graph_created_utc >= @from
   AND NOT EXISTS (SELECT 1 FROM conversation_content.interaction_bodies x WHERE x.interaction_id = b.interaction_id);
  SET @captured = @@ROWCOUNT;
  COMMIT;
@@ -409,7 +414,7 @@ BEGIN
  -- Stores model-written summaries of Copilot responses: outcome 1 a summary, 2 nothing to summarise, 3 refused by the
  -- model's content filter. Independent of full capture: an organisation can keep summaries without keeping full
  -- text. Read under the same commit boundary as capture_interaction_bodies, for aiResponse messages created since
- -- summaries were switched on and still inside the retention period.
+ -- summaries were switched on (compared on graph_created_utc, as there) and still inside the retention period.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @captured = 0;
@@ -433,7 +438,7 @@ BEGIN
  JOIN dbo.copilot_interactions i ON i.id = s.interaction_id
  JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id
  WHERE t.name = N'aiResponse'
-  AND i.created_utc >= @from
+  AND s.graph_created_utc >= @from
   AND NOT EXISTS (SELECT 1 FROM conversation_content.response_summaries x WHERE x.interaction_id = s.interaction_id);
  SET @captured = @@ROWCOUNT;
  COMMIT;
@@ -907,10 +912,12 @@ BEGIN
   (N'read_audit', N'cursor_out_created_utc', N'datetime', 8, 1),
   (N'read_audit', N'cursor_out_interaction_id', N'int', 4, 1),
   (N'interaction_body_list', N'interaction_id', N'int', 4, 0),
+  (N'interaction_body_list', N'graph_created_utc', N'datetime2', 8, 0),
   (N'interaction_body_list', N'content_format', N'tinyint', 1, 0),
   (N'interaction_body_list', N'char_count', N'int', 4, 0),
   (N'interaction_body_list', N'body', N'varbinary', -1, 0),
   (N'response_summary_list', N'interaction_id', N'int', 4, 0),
+  (N'response_summary_list', N'graph_created_utc', N'datetime2', 8, 0),
   (N'response_summary_list', N'outcome', N'tinyint', 1, 0),
   (N'response_summary_list', N'summary', N'nvarchar', 2000, 1),
   (N'response_summary_list', N'model_deployment', N'nvarchar', 256, 0);

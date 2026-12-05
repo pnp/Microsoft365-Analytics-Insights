@@ -136,14 +136,16 @@ CREATE USER u_auditor WITHOUT LOGIN; ALTER ROLE conversation_content_auditor ADD
                     "summaries_since_utc = DATEADD(MINUTE, -5, SYSUTCDATETIME());");
                 AsUser(db, "u_service", connection => Execute(connection, @"
 DECLARE @bodies conversation_content.interaction_body_list;
-INSERT @bodies (interaction_id, content_format, char_count, body) VALUES
-    (1, 1, 22, COMPRESS(N'Contoso earlier prompt')), (2, 1, 24, COMPRESS(N'Contoso synthetic prompt')),
-    (3, 1, 26, COMPRESS(N'Contoso synthetic response'));
+INSERT @bodies (interaction_id, graph_created_utc, content_format, char_count, body) VALUES
+    (1, DATEADD(MINUTE, -10, SYSUTCDATETIME()), 1, 22, COMPRESS(N'Contoso earlier prompt')),
+    (2, DATEADD(MINUTE, -2, SYSUTCDATETIME()), 1, 24, COMPRESS(N'Contoso synthetic prompt')),
+    (3, DATEADD(MINUTE, -2, SYSUTCDATETIME()), 1, 26, COMPRESS(N'Contoso synthetic response'));
 DECLARE @captured int;
 EXEC conversation_content.capture_interaction_bodies @bodies = @bodies, @captured = @captured OUTPUT;
 IF @captured <> 2 THROW 50000, N'expected the two messages created since the epoch to be captured', 1;
 DECLARE @summaries conversation_content.response_summary_list;
-INSERT @summaries (interaction_id, outcome, summary, model_deployment) VALUES (3, 1, N'Contoso summary', N'contoso-summary');
+INSERT @summaries (interaction_id, graph_created_utc, outcome, summary, model_deployment)
+VALUES (3, DATEADD(MINUTE, -2, SYSUTCDATETIME()), 1, N'Contoso summary', N'contoso-summary');
 EXEC conversation_content.capture_response_summaries @summaries = @summaries, @captured = @captured OUTPUT;
 IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                 return db;
@@ -463,7 +465,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     "AND summaries_since_utc IS NOT NULL"));
 
                 var off = Refused(db, "u_service", @"DECLARE @b conversation_content.interaction_body_list;
-INSERT @b VALUES (1, 1, 22, COMPRESS(N'Contoso earlier prompt'));
+INSERT @b VALUES (1, SYSUTCDATETIME(), 1, 22, COMPRESS(N'Contoso earlier prompt'));
 EXEC conversation_content.capture_interaction_bodies @bodies = @b;");
                 Assert.AreEqual(51102, off.Number, off.Message);
                 Assert.AreEqual(2, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies"));
@@ -510,10 +512,13 @@ EXEC conversation_content.capture_interaction_bodies @bodies = @b;");
                     $"(N'g4', 1, 1, N'r4', 1, DATEADD(MILLISECOND, -2, {Literal(recorded)})), " +
                     $"(N'g5', 1, 1, N'r5', 1, DATEADD(MILLISECOND, -45, {Literal(recorded)})), " +
                     $"(N'g6', 1, 1, N'r6', 1, DATEADD(MILLISECOND, 5, {Literal(epoch)}));");
-                var captured = AsUser(db, "u_service", connection => Convert.ToInt32(Scalar(connection, @"
+                var captured = AsUser(db, "u_service", connection => Convert.ToInt32(Scalar(connection, $@"
 DECLARE @b conversation_content.interaction_body_list;
-INSERT @b (interaction_id, content_format, char_count, body)
-SELECT v.id, 1, LEN(v.body), COMPRESS(v.body) FROM (VALUES (4, N'Contoso prompt'), (5, N'Contoso prompt'), (6, N'Contoso prompt')) AS v (id, body);
+INSERT @b (interaction_id, graph_created_utc, content_format, char_count, body)
+SELECT v.id, v.created, 1, LEN(v.body), COMPRESS(v.body) FROM (VALUES
+    (4, DATEADD(MILLISECOND, -2, {Literal(recorded)}), N'Contoso prompt'),
+    (5, DATEADD(MILLISECOND, -45, {Literal(recorded)}), N'Contoso prompt'),
+    (6, DATEADD(MILLISECOND, 5, {Literal(epoch)}), N'Contoso prompt')) AS v (id, created, body);
 DECLARE @captured int;
 EXEC conversation_content.capture_interaction_bodies @bodies = @b, @captured = @captured OUTPUT;
 SELECT @captured;")));
@@ -522,6 +527,73 @@ SELECT @captured;")));
                 Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies WHERE interaction_id = 6"));
                 Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies WHERE interaction_id IN (4, 5)"),
                     "A message created a few milliseconds before the switch was recorded must never be stored.");
+            }
+        }
+
+        /// <summary>
+        /// dbo.copilot_interactions keeps created_utc as datetime, rounded to 1/300 s, which near an epoch can land on the
+        /// other side of it: 2.0 ms is stored as 3.3 ms and 1.0 ms as 0.0 ms. The importer decides on the time Graph gave,
+        /// so the procedures must too, from the TVP, at full precision through SqlClient.
+        /// </summary>
+        [TestMethod]
+        public async Task TheEpochIsComparedWithTheCreationTimeGraphGave_NotTheRoundedOne()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                var now = DateTime.UtcNow.AddMinutes(-30);
+                var second = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+                DateTime At(long ticks) => second.AddTicks(ticks);
+                var graphTimes = new Dictionary<string, (int Type, DateTime Created)>
+                {
+                    ["prompt-2.0ms"] = (1, At(20000)), ["response-2.0ms"] = (2, At(20000)),
+                    ["prompt-1.0ms"] = (1, At(10000)), ["response-1.0ms"] = (2, At(10000)),
+                    ["prompt-tick-before"] = (1, At(40003)), ["prompt-at-epoch"] = (1, At(40004)),
+                    ["response-tick-before"] = (2, At(40003)), ["response-at-epoch"] = (2, At(40004))
+                };
+                db.Execute("INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc) VALUES " +
+                    string.Join(", ", graphTimes.Select(m => $"(N'{m.Key}', 1, 1, N'{m.Key}', {m.Value.Type}, {Literal(m.Value.Created)})")) + ";");
+                int Id(string message) => Count(db, $"SELECT id FROM dbo.copilot_interactions WHERE graph_interaction_id = N'{message}'");
+
+                Assert.AreEqual(2, Count(db, "SELECT COUNT(*) FROM dbo.copilot_interactions " +
+                    $"WHERE graph_interaction_id IN (N'prompt-2.0ms', N'response-2.0ms') AND created_utc > {Literal(At(25000))}"),
+                    "Premise: datetime rounds 2.0 ms up past 2.5 ms.");
+                Assert.AreEqual(2, Count(db, "SELECT COUNT(*) FROM dbo.copilot_interactions " +
+                    $"WHERE graph_interaction_id IN (N'prompt-1.0ms', N'response-1.0ms') AND created_utc < {Literal(At(8000))}"),
+                    "Premise: datetime rounds 1.0 ms down below 0.8 ms.");
+
+                void Epochs(DateTime since) => db.Execute(
+                    $"UPDATE conversation_content.capture_state SET full_capture_since_utc = {Literal(since)}, summaries_since_utc = {Literal(since)};");
+                Task<int> Bodies(params string[] messages) => ConversationContentStore.CaptureBodiesAsync(db.ConnectionString,
+                    messages.Select(m => new InteractionBodyRow
+                    {
+                        InteractionId = Id(m), Format = ConversationContentFormat.Text, CharCount = 14,
+                        Body = ConversationContentCodec.Compress("Contoso prompt"), CreatedUtc = graphTimes[m].Created
+                    }).ToList());
+                Task<int> Summaries(params string[] messages) => ConversationContentStore.CaptureSummariesAsync(db.ConnectionString,
+                    messages.Select(m => new ResponseSummaryRow
+                    {
+                        InteractionId = Id(m), Outcome = ResponseSummaryOutcome.Summary, Summary = "Contoso summary",
+                        ModelDeployment = "contoso-summary", CreatedUtc = graphTimes[m].Created
+                    }).ToList());
+
+                Epochs(At(25000));
+                Assert.AreEqual(0, await Bodies("prompt-2.0ms", "response-2.0ms"), "Created at 2.0 ms, before an epoch at 2.5 ms.");
+                Assert.AreEqual(0, await Summaries("response-2.0ms"), "Created at 2.0 ms, before an epoch at 2.5 ms.");
+
+                Epochs(At(8000));
+                Assert.AreEqual(2, await Bodies("prompt-1.0ms", "response-1.0ms"), "Created at 1.0 ms, after an epoch at 0.8 ms.");
+                Assert.AreEqual(1, await Summaries("response-1.0ms"), "Created at 1.0 ms, after an epoch at 0.8 ms.");
+
+                Epochs(At(40004));
+                Assert.AreEqual(1, await Bodies("prompt-tick-before", "prompt-at-epoch"), "The TVP must carry the time to 100 ns.");
+                Assert.AreEqual(1, await Summaries("response-tick-before", "response-at-epoch"), "The TVP must carry the time to 100 ns.");
+                Assert.AreEqual(2, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies b " +
+                    "JOIN dbo.copilot_interactions i ON i.id = b.interaction_id WHERE i.graph_interaction_id IN (N'prompt-at-epoch', N'prompt-1.0ms')"));
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.response_summaries s " +
+                    "JOIN dbo.copilot_interactions i ON i.id = s.interaction_id WHERE i.graph_interaction_id = N'response-at-epoch'"));
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies b " +
+                    "JOIN dbo.copilot_interactions i ON i.id = b.interaction_id WHERE i.graph_interaction_id = N'prompt-1.0ms' AND b.created_utc = i.created_utc"),
+                    "The stored row keeps the interaction's own created_utc, which every other table uses.");
             }
         }
 

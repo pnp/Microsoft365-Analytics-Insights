@@ -301,9 +301,11 @@ responses and summaries are all conversation content: the same role, audit, rete
   switch as on (`full_capture_since_utc` and `summaries_since_utc` in `conversation_content.capture_state`). The
   database enforces this. The importer applies it again before any text is sent to the summary model. That moment
   is taken only after any batch still being stored has finished, and is kept to a ten-millionth of a second, not
-  rounded to the second. The one rounding left is in `copilot_interactions.created_utc`, a `datetime` that SQL
-  Server keeps to 1/300 of a second, so a message created within about 2 ms of the switch can fall on either side
-  of it. Nothing is backfilled: not the first-run lookback, not the overlap window, not responses imported before
+  rounded to the second. The importer and the database both compare it with the creation time Graph gave, to the
+  same precision: `copilot_interactions.created_utc` is a `datetime`, which SQL Server keeps to 1/300 of a second,
+  so the importer sends Graph's time with each body and summary rather than letting the database use the rounded
+  one, which within about 2 ms of the switch can fall on the other side of it. Nothing is backfilled: not the
+  first-run lookback, not the overlap window, not responses imported before
   summaries were switched on. Switching off and on again starts a new period, so messages created while it was off
   are never kept.
 * **The original, in its own format.** A body is stored as Graph sent it, flagged as text, HTML or an *envelope*. A

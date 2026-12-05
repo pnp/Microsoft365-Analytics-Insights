@@ -124,7 +124,9 @@ namespace Common.Entities.ConversationContent
         /// <summary><see cref="ConversationContentCodec.Compress"/> of the original.</summary>
         public byte[] Body { get; set; }
 
-        /// <summary>When the message was created. Not sent: used to record a capture gap if the batch fails.</summary>
+        /// <summary>When Graph says the message was created, to 100 ns. Sent with the body: the procedure compares it, not
+        /// the rounded <c>dbo.copilot_interactions.created_utc</c>, with the capture epoch, so it decides as the importer did.
+        /// Also used to record a capture gap if the batch fails.</summary>
         public DateTime CreatedUtc { get; set; }
     }
 
@@ -135,7 +137,8 @@ namespace Common.Entities.ConversationContent
         public string Summary { get; set; }
         public string ModelDeployment { get; set; }
 
-        /// <summary>When the response was created. Not sent: used to record a capture gap if the batch fails.</summary>
+        /// <summary>When Graph says the response was created, to 100 ns. Sent with the summary and compared with the
+        /// summaries epoch, as for <see cref="InteractionBodyRow.CreatedUtc"/>; also used to record a capture gap.</summary>
         public DateTime CreatedUtc { get; set; }
     }
 
@@ -336,11 +339,12 @@ namespace Common.Entities.ConversationContent
         {
             var table = new DataTable();
             table.Columns.Add("interaction_id", typeof(int));
+            table.Columns.Add("graph_created_utc", typeof(DateTime));
             table.Columns.Add("content_format", typeof(byte));
             table.Columns.Add("char_count", typeof(int));
             table.Columns.Add("body", typeof(byte[]));
             foreach (var body in batch)
-                table.Rows.Add(body.InteractionId, (byte)body.Format, body.CharCount, body.Body ?? new byte[0]);
+                table.Rows.Add(body.InteractionId, body.CreatedUtc, (byte)body.Format, body.CharCount, body.Body ?? new byte[0]);
             using (var connection = await OpenAsync(connectionString, cancellationToken))
             using (var command = Procedure(connection, "conversation_content.capture_interaction_bodies", 300))
             {
@@ -358,6 +362,7 @@ namespace Common.Entities.ConversationContent
         {
             var table = new DataTable();
             table.Columns.Add("interaction_id", typeof(int));
+            table.Columns.Add("graph_created_utc", typeof(DateTime));
             table.Columns.Add("outcome", typeof(byte));
             table.Columns.Add("summary", typeof(string));
             table.Columns.Add("model_deployment", typeof(string));
@@ -365,7 +370,7 @@ namespace Common.Entities.ConversationContent
             foreach (var summary in batch)
             {
                 if (!seen.Add(summary.InteractionId)) continue;
-                table.Rows.Add(summary.InteractionId, (byte)summary.Outcome,
+                table.Rows.Add(summary.InteractionId, summary.CreatedUtc, (byte)summary.Outcome,
                     summary.Outcome == ResponseSummaryOutcome.Summary ? (object)summary.Summary : DBNull.Value,
                     summary.ModelDeployment ?? string.Empty);
             }

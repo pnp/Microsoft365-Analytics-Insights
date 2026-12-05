@@ -1313,9 +1313,9 @@ if ('M3' -in $Measurements) {
             Invoke-NonQuery $conn @"
 DECLARE @b conversation_content.interaction_body_list, @c int;
 DECLARE @slots int = (SELECT COUNT(*) FROM bench.body_pool WHERE kind = 1);
-INSERT @b (interaction_id, content_format, char_count, body)
-SELECT i.id, bp.content_format, bp.char_count, bp.body
-FROM (SELECT TOP (@size) id, interaction_type_id FROM dbo.copilot_interactions ORDER BY id DESC) i
+INSERT @b (interaction_id, graph_created_utc, content_format, char_count, body)
+SELECT i.id, i.created_utc, bp.content_format, bp.char_count, bp.body
+FROM (SELECT TOP (@size) id, interaction_type_id, created_utc FROM dbo.copilot_interactions ORDER BY id DESC) i
 JOIN bench.body_pool bp ON bp.kind = i.interaction_type_id AND bp.slot = i.id % @slots;
 EXEC conversation_content.capture_interaction_bodies @bodies = @b, @captured = @c OUTPUT;
 "@ @{ size = $size } $tran
@@ -1746,10 +1746,11 @@ public static class CcbGzip
             $gzOne = 0.0; $null = [CcbGzip]::CompressAll($chunkTexts, [System.IO.Compression.CompressionLevel]::Optimal, 1, [ref]$gzOne)
             $gzMs += $gzOne
             $dt = New-Object System.Data.DataTable
-            [void]$dt.Columns.Add("interaction_id", [int]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
+            [void]$dt.Columns.Add("interaction_id", [int]); [void]$dt.Columns.Add("graph_created_utc", [DateTime]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
+            $created = [DateTime]::UtcNow.AddMinutes(-10)
             for ($j = 0; $j -lt $size; $j++) {
                 $text = $chunkTexts[$j]
-                [void]$dt.Rows.Add($ids[$j], [byte](1 + ($j % 2)), $text.Length, (Compress-Utf16 $text ([System.IO.Compression.CompressionLevel]::Optimal)))
+                [void]$dt.Rows.Add($ids[$j], $created, [byte](1 + ($j % 2)), $text.Length, (Compress-Utf16 $text ([System.IO.Compression.CompressionLevel]::Optimal)))
             }
             $log0 = Get-LogBytesWritten $conn
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1839,14 +1840,15 @@ if ('F14' -in $Measurements) {
         $hostProc.Refresh(); $priv0 = $hostProc.PrivateMemorySize64
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $dt = New-Object System.Data.DataTable
-        [void]$dt.Columns.Add("interaction_id", [int]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
+        [void]$dt.Columns.Add("interaction_id", [int]); [void]$dt.Columns.Add("graph_created_utc", [DateTime]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
+        $created = [DateTime]::UtcNow.AddMinutes(-5)
         $bytes = [int64]0; $budget = [int64]$BudgetMb * 1MB; $big = 0; $largest = 0
         while ($script:next -lt $f14Ids.Count) {
             $roll = $rng14.NextDouble()
             $src = if ($roll -lt 0.001) { $largePool[$rng14.Next($largePool.Count)] } elseif ($roll -lt 0.011) { $mediumPool[$rng14.Next($mediumPool.Count)] } else { $smallPool[$rng14.Next($smallPool.Count)] }
             if ($bytes + $src.Length -gt $budget -and $dt.Rows.Count -gt 0) { break }
             $body = [byte[]]$src.Clone()
-            [void]$dt.Rows.Add($f14Ids[$script:next], [byte]1, [int]($body.Length * 3), $body)
+            [void]$dt.Rows.Add($f14Ids[$script:next], $created, [byte]1, [int]($body.Length * 3), $body)
             $bytes += $body.Length; $script:next++
             if ($body.Length -ge 51200) { $big++ }
             if ($body.Length -gt $largest) { $largest = $body.Length }
