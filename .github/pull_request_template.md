@@ -63,6 +63,14 @@ keyword actually fires and the fix has genuinely reached customers.
 
 - [ ] `CONFIG_VERSION` bumped in `BaseSolutionInstallConfig.cs` with a `// History:` line
 
+### If this PR adds or changes functionality
+
+<!-- Delete this section for a pure refactor, test or documentation change. -->
+
+- [ ] The installer prerequisites (`App.ControlPanel.Engine/Prerequisites/DeploymentPrerequisites.cs`) list every permission, resource, setting and admin step the change needs, using the least-privileged grant
+- [ ] Test Configuration (`SolutionInstallVerifier.cs`) and `DeploymentPrerequisitesTests` match the prerequisites
+- [ ] If the prerequisites didn't change, the description says why
+
 ### If this PR adds or rewords text in the web portal (`src/AnalyticsEngine/Web/Scripts/portal`)
 
 <!-- Delete this section if no portal text changed. -->
