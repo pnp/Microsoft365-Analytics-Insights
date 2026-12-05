@@ -535,6 +535,11 @@ anything is read, then completed with what the call materialised. It never holds
   one content batch and one audit batch, each limited to 5 minutes.
 * **Reads apply retention too.** A read never returns content older than the retention period, even before expiry
   has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
+* **Expiry is remembered.** Each `expire_content` call records how far it has deleted
+  (`capture_state.content_lost_before_utc`, which only moves forward). The status reports content as retained only
+  from the later of that point and the retention cut-off (`retained_from_utc`). So raising the retention period
+  after a shorter one has deleted content, or after deleting everything, never makes the deleted period look
+  complete: it reads as expired, not as having no activity.
 * **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
   transaction. What is already stored is kept, and can still be read by the conversation-content role, until it
   expires. The portal says so, rather than implying that nothing is left to read.
@@ -618,10 +623,22 @@ import records how far each of them has now been read:
 * Nothing is recorded for a whole chunk if anything in it went unaccounted for (a message neither stored nor recorded
   as a gap), and nothing for any chunk once a switch has been turned off during the cycle. Those people's records
   start again at their next read. A chunk that falls short doesn't hold back the chunks after it.
+* **Messages read again are checked first.** The window overlaps the previous one, so the import reads some messages
+  it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database
+  (`find_uncaptured`, which takes and returns message ids only) which of those duplicates lack content they should
+  have: their text while full capture is on, or a summary while summaries are on, for a message created since that
+  switch was turned on and still inside retention, with no gap recorded for it. It stores that text, and summarises
+  those responses, through the normal paths, under the same switches, summary cap and memory cap. Duplicates that
+  already have their content cost one query per chunk, and no store or model call. The cycle's content line counts
+  what came back (`messages read again: ... bodies and ... summaries restored`). If the database can't be asked, the
+  import logs `could not check whether ... message(s) read again have their content`, and if it reports content this
+  cycle can't offer again, the chunk is treated as unaccounted for. Either way that chunk's reads aren't recorded, and
+  no pass is recorded for everyone.
 * Nothing is recorded until the watermark that ends the read has been saved. If it can't be saved, the window is
   read again next cycle.
-* Reads are recorded while either switch is on, so an organisation that keeps summaries without full text gets the
-  same answers.
+* A read is recorded only if at least one capture switch (full capture or summaries) is on in the database, and both
+  switches there match what the importer captured with. So an organisation that keeps summaries without full text
+  gets the same answers.
 * The cycle's content line counts them (`read records: ... people recorded, ... withheld`). If the database can't
   or won't record them, the import logs `how far ... people have been read could not be recorded` or `the database
   did not record how far some people have been read`, and no pass is recorded for everyone that cycle (below).
@@ -679,11 +696,13 @@ activity" across everyone says nothing about them. A search for that person answ
 
 Two gaps aren't recorded:
 * If the importer stops between saving interactions and storing their bodies, those messages are imported without
-  content, and they aren't retried.
+  content. The chunk's watermarks are saved only after its content, so the next cycle reads those messages again,
+  finds their content missing (above) and stores it before it records anyone as read.
 * If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
   identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
   says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either, so the records
-  of the people read that cycle start again at their next read, and no later pass covers that period.
+  of the people read that cycle start again at their next read, and no later pass covers that period. Only the
+  messages the next cycle's 5-minute overlap reads again get their content back.
 
 ### Scale and sizing
 
@@ -706,15 +725,18 @@ other builds. Real prompts and responses compress differently, so treat them as 
   once, and the import reads at most 5,000 messages (50 pages of 100) per person per cycle. So a chunk holds at most
   64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
   already holds for the same people while it reads them.
-* **Capture gaps stay small.** Once the cycle's summary cap is spent, each remaining chunk of people (25 a chunk)
-  writes one "not attempted" row to `capture_gaps`, and rows expire with the content. So there are at most
-  (chunks a cycle after the cap) × (cycles within the retention period) of them. At the defaults (up to 500 people a
-  cycle, one cycle a day, 30 days) that is 20 × 30 = 600 rows. A chunk that stops early at the memory cap adds a
-  chunk, up to one per person (500 a cycle) in the worst case. Model and storage failures add at most one row per
-  chunk, and one per failed storage batch. `get_content_status` reads the gaps through an index that holds every
-  column it needs, so its cost is bounded by the size of that index. The performance gate measured 16–20 logical
-  reads at realistic gap counts, and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. Past
-  the defaults (a much higher user cap with long retention), see issue #970.
+* **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap is spent, each remaining
+  chunk of people (25 a chunk) writes one "not attempted" row to `capture_gaps`, and rows expire with the content. So
+  routine rows number at most (chunks a cycle after the cap) × (cycles within the retention period). At the defaults
+  (up to 500 people a cycle, one cycle a day, 30 days) that is about 20 rows a day and 600 retained. That figure is
+  derived from the code, not measured, and real counts can be higher: a chunk that stops early at the memory cap adds
+  a chunk, up to one per person (500 a cycle) in the worst case; model and storage failures add at most one row per
+  chunk, and one per failed storage batch; and more cycles a day (a shorter interval, or a run that errored and runs
+  again) add their own rows. `get_content_status` reads the gaps through an index that holds every column it needs,
+  so its cost grows with the gap rows from the period's start onwards. Measured: 16–20 logical reads with 0–65 gap
+  rows; for the procedure's final text over 92 days with no gap rows, 10 reads for everyone and 13 for one person;
+  and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. No run measured 600 rows. Past the
+  defaults (a much higher user cap with long retention), see issue #970.
 * **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is 12 million stored messages and 6 million
   summaries: about 15 GB (12 million × 1,277 bytes). At the design's upper bound, 200,000 people at the same rate,
   it is about 307 GB. Size the database for your volume.
