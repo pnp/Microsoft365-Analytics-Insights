@@ -610,7 +610,8 @@ them before release.
   chunk, up to one per person (500 a cycle) in the worst case. Model and storage failures add at most one row per
   chunk, and one per failed storage batch. `get_content_status` reads the gaps through an index that holds every
   column it needs, so its cost is bounded by the size of that index. The performance gate measured 16–20 logical
-  reads at realistic gap counts, and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps.
+  reads at realistic gap counts, and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. Past
+    the defaults (a much higher user cap with long retention), see issue #970.
 * **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is about 12 million stored messages:
   roughly 11 GB, plus 3.6 GB of summaries. Size the database for your volume.
 * **Id range.** `copilot_interactions.id` is an `int`, and the content tables key on it. Starting from empty, it
