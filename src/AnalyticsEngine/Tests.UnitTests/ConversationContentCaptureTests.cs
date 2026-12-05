@@ -458,6 +458,77 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, sink.Bodies.Count, "Nothing more is kept this cycle.");
         }
 
+        /// <summary>
+        /// Summaries switched off in the database between two chunks: the second chunk calls no model. The capture asks
+        /// before each chunk's model calls, not only when a summary is stored, and a pass that stopped part-way can't vouch
+        /// for the period.
+        /// </summary>
+        [TestMethod]
+        public async Task Capture_AsksBeforeEachChunksModelCalls_AndCallsNoModelOnceSummariesAreSwitchedOff()
+        {
+            var sink = new FakeSink();
+            var model = new FakeSummariser();
+            var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model);
+            var first = new[] { Response("r1", Epoch.AddMinutes(1), "Contoso synthetic answer one") };
+            var stats = InteractionStatsExtractor.Extract(first);
+            capture.Collect(first, stats);
+            Save(capture, stats, firstId: 650);
+            await capture.FlushChunkAsync();
+            Assert.AreEqual(1, model.Inputs.Count);
+            Assert.AreEqual(1, sink.Summaries.Count);
+
+            sink.SummariesOn = false;
+            var second = new[] { Response("r2", Epoch.AddMinutes(2), "Contoso synthetic answer two") };
+            stats = InteractionStatsExtractor.Extract(second);
+            capture.Collect(second, stats);
+            Save(capture, stats, firstId: 660);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(2, sink.PolicyChecks, "Asked once per chunk.");
+            Assert.AreEqual(1, model.Inputs.Count, "No model call once the database says summaries are off.");
+            Assert.AreEqual(1, sink.Summaries.Count);
+            Assert.AreEqual(0, sink.Gaps.Count, "Switched off is policy, not a gap.");
+            Assert.IsTrue(capture.PassIncomplete);
+        }
+
+        /// <summary>Fail closed: when the database can't be asked, no model is called, the chunk's responses are recorded
+        /// as a gap, and the next chunk asks again.</summary>
+        [TestMethod]
+        public async Task Capture_CallsNoModelWhenItCannotConfirmSummariesAreOn_AndRecordsThoseResponsesAsAGap()
+        {
+            var sink = new FakeSink { PolicyFailure = () => new InvalidOperationException("Contoso synthetic text must not be logged") };
+            var model = new FakeSummariser();
+            var log = new RecordingLogger();
+            var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, logger: log);
+            var first = new[] { Response("r1", Epoch.AddMinutes(1), "Contoso synthetic one"), Response("r2", Epoch.AddMinutes(4), "Contoso synthetic two") };
+            var stats = InteractionStatsExtractor.Extract(first);
+            capture.Collect(first, stats);
+            Save(capture, stats, firstId: 670);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(0, model.Inputs.Count, "No model call without the database's confirmation.");
+            var gap = sink.Gaps.Single();
+            Assert.AreEqual(CaptureGapKind.Summaries, gap.Kind);
+            Assert.AreEqual(CaptureGapReason.NotAttempted, gap.Reason);
+            Assert.AreEqual(2, gap.Items);
+            Assert.AreEqual(Epoch.AddMinutes(1), gap.Oldest);
+            Assert.AreEqual(Epoch.AddMinutes(4), gap.Newest);
+            Assert.AreEqual(2, capture.Counters.SummariesCapped);
+            Assert.AreEqual("summary-policy-unexpected", capture.Counters.LastFailure);
+            Assert.IsFalse(capture.PassIncomplete, "The gap marks the period incomplete.");
+            Assert.IsFalse(log.Lines.Any(l => l.Contains("Contoso")), "Neither content nor an exception message is logged.");
+
+            sink.PolicyFailure = null;
+            var second = new[] { Response("r3", Epoch.AddMinutes(5), "Contoso synthetic three") };
+            stats = InteractionStatsExtractor.Extract(second);
+            capture.Collect(second, stats);
+            Save(capture, stats, firstId: 690);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(1, model.Inputs.Count, "The next chunk asks again, and is summarised.");
+            Assert.AreEqual(1, sink.Summaries.Count);
+        }
+
         [TestMethod]
         public async Task Capture_ChunkMemoryCap_IsReachedByCompressedBytes_AndResetByTheFlush()
         {
@@ -874,6 +945,17 @@ namespace Tests.UnitTests
             {
                 Summaries.AddRange(batch);
                 return Task.FromResult(batch.Count);
+            }
+
+            public bool SummariesOn = true;
+            public Func<Exception> PolicyFailure;
+            public int PolicyChecks;
+
+            public Task<bool> SummariesSwitchedOnAsync(CancellationToken cancellationToken)
+            {
+                PolicyChecks++;
+                if (PolicyFailure != null) throw PolicyFailure();
+                return Task.FromResult(SummariesOn);
             }
 
             public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,

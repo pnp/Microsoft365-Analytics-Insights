@@ -504,6 +504,10 @@ anything is read, then completed with what the call materialised. It never holds
   has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
 * **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
   transaction. What is already stored is kept until it expires.
+* **Switching summaries off stops model calls from the next chunk.** Before each chunk's summary calls (a chunk is up
+  to 25 people), the importer asks the database whether summaries are still on, and calls no model unless it says
+  so. If the database can't be asked, that chunk's responses are recorded as a gap and the next chunk asks again.
+  A chunk that has already asked makes the rest of its calls, and their summaries are refused when stored.
 * **Deleting everything now.** As `dbo`, a `db_owner` member or a member of `conversation_content_service`:
 
   ```sql

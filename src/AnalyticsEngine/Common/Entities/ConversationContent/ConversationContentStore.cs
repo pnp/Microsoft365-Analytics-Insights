@@ -381,6 +381,26 @@ namespace Common.Entities.ConversationContent
         }
 
         /// <summary>
+        /// Whether the database records response summaries as switched on now. Asks <c>capture_response_summaries</c> with
+        /// nothing to store, so the answer comes from the check that decides whether a summary is stored, under the same
+        /// lock, and nothing is written. False when the procedure refuses because summaries are off; any other failure
+        /// throws.
+        /// </summary>
+        public static async Task<bool> SummariesSwitchedOnAsync(string connectionString,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            try
+            {
+                await CaptureSummariesAsync(connectionString, new ResponseSummaryRow[0], cancellationToken);
+                return true;
+            }
+            catch (Exception ex) when (SqlErrorNumber(ex) == SummariesOff)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Records that every message created before <paramref name="coveredToUtc"/> has been read, and its content kept or
         /// recorded as a gap. Only for a pass that read everyone in scope, with the switches it captured with: the procedure
         /// records nothing unless they match the recorded ones, and never moves the time back. Returns whether it moved.

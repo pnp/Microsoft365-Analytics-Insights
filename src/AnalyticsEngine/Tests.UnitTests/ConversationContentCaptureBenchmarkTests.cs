@@ -511,6 +511,8 @@ namespace Tests.UnitTests
             public Task<int> CaptureSummariesAsync(IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken) =>
                 _inner.CaptureSummariesAsync(batch, cancellationToken);
 
+            public Task<bool> SummariesSwitchedOnAsync(CancellationToken cancellationToken) => _inner.SummariesSwitchedOnAsync(cancellationToken);
+
             public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
                 DateTime newestCreatedUtc, CancellationToken cancellationToken)
             {
