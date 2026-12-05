@@ -1169,6 +1169,50 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
+        /// <summary>What decides, on switching back, is where the page is, not how it got there. In manual entry the operator
+        /// scrolls sideways, away from where manual entry left the page, and a resize then pushes the page back onto that
+        /// position: nothing of the operator's position is left, so switching back restores the picker's position. At 770 px that
+        /// is the one that shows Enter manually and Refresh whole; staying at the left edge would leave Refresh off the page
+        /// (review round 4).</summary>
+        [TestMethod]
+        public void SubscriptionManualEntry_AScrollThatAResizePushesBackToWhereManualEntryLeftIt_RestoresThePickersPosition()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(750))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    var refresh = Find<Control>(azure, "btnRefreshSubs");
+                    var saved = -azure.AutoScrollPosition.X;
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(azure.HorizontalScroll.Visible, "At 750 px wide, manual entry scrolls sideways.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    ResizeInManualEntry(form, azure, 750, true);
+                    var range = azure.DisplayRectangle.Width - azure.ClientSize.Width;
+                    Assert.AreEqual(0, -azure.AutoScrollPosition.X, "Widened to 770 px and narrowed to 750 px again, manual entry is not at its left edge.");
+                    Assert.IsTrue(range > 0, "Narrowed to 750 px again, manual entry has no sideways range to scroll.");
+                    azure.AutoScrollPosition = new Point(range, -azure.AutoScrollPosition.Y);
+                    Application.DoEvents();
+                    var scrolledTo = -azure.AutoScrollPosition.X;
+                    Assert.IsTrue(scrolledTo > 0, "The operator's sideways scroll in manual entry did not happen.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    Assert.AreEqual(0, -azure.AutoScrollPosition.X, "Widened to 770 px again, manual entry is not back at its left edge.");
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var where = $"Scrolled {scrolledTo} px sideways in manual entry at 750 px, then pushed back to the left edge, where manual entry left the page, by a resize to 770 px";
+                    var problems = SidewaysOffsetProblems(azure, saved, where);
+                    foreach (var control in new Control[] { toggle, refresh })
+                    {
+                        if (!ShownWhole(control))
+                            problems.Add($"{where}: back on the picker, {control.Name} {control.Parent.RectangleToScreen(control.Bounds)} is cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
         /// <summary>If the operator scrolls sideways in manual entry, switching back keeps their position, clamped to the picker's
         /// range, and still does when a resize then clamps it: in a window 740 px wide manual entry scrolls 13 px sideways, and
         /// at 750 px, 3 px (review round 3).</summary>

@@ -374,8 +374,10 @@ namespace App.ControlPanel.Frames.InstallWizardPages
             MakeRoomForManualSubscription(method == SubscriptionInputMethod.Manual);
 
             // Manual entry is narrower than the picker and its Refresh button, so it can't scroll as far sideways. Going back
-            // to the picker returns to the picker's own sideways position, unless the operator scrolled the page sideways in
-            // between. A resize doesn't count: OnLayout follows the moves it makes.
+            // to the picker returns to the picker's own sideways position if the page is still where manual entry left it,
+            // and leaves the page where it is if the operator has scrolled it somewhere else. What decides is where the page is
+            // now, not how it got there: OnLayout moves "where manual entry left it" with a resize, and a scroll that a resize
+            // has since pushed back onto that position has left nothing of the operator's to keep.
             var x = -scrolled.X;
             if (method == SubscriptionInputMethod.Picker && previous == SubscriptionInputMethod.Manual && x == _manualScrollX)
             {
@@ -390,8 +392,8 @@ namespace App.ControlPanel.Frames.InstallWizardPages
         }
 
         // A resize moves the page sideways by itself: layout clamps the position to the new scroll range, and returns it to the
-        // left edge when the sideways scroll bar goes. That is not the operator scrolling, so in manual entry the position that
-        // switching back to the picker compares with moves with it.
+        // left edge when the sideways scroll bar goes. That is not the operator scrolling, so while manual entry shows and the
+        // page is still where manual entry left it, the position that switching back to the picker compares with moves with it.
         protected override void OnLayout(LayoutEventArgs e)
         {
             var before = -AutoScrollPosition.X;
