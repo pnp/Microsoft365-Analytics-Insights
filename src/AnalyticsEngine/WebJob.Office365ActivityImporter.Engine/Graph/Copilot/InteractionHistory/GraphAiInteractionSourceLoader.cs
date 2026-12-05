@@ -201,6 +201,18 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         // Read the body only to extract Graph's error code - never to log or return it.
                         var errorCode = ExtractGraphErrorCode(await response.Content.ReadAsStringAsync());
 
+                        if (IsTerminalForUser(response.StatusCode, errorCode) && page > 1)
+                        {
+                            // The earlier pages show this user does have interactions, so this is not "nothing to
+                            // give": it is a window read only in part. Backing the user off would let the cycle
+                            // count them as read in full (see 1. above), so it fails like any other page.
+                            return new AiInteractionLoadResult
+                            {
+                                Error = $"Graph returned HTTP {(int)response.StatusCode} (code '{errorCode ?? "unknown"}') on page {page}, " +
+                                        "after earlier pages were read."
+                            };
+                        }
+
                         if (IsTerminalForUser(response.StatusCode, errorCode))
                         {
                             _logger.LogDebug(

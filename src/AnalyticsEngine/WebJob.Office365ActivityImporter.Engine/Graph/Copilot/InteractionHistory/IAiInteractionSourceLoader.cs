@@ -76,7 +76,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <summary>
         /// True when Graph said this user has nothing to give us - no Copilot licence, no mailbox, or the
         /// user no longer exists. Terminal for this user, so the caller applies a back-off rather than
-        /// counting it as a failure.
+        /// counting it as a failure. Only ever said of the first page: the same answer on a later page is an
+        /// <see cref="Error"/>, because the pages before it were read.
         /// </summary>
         public bool UserNotAvailable { get; set; }
 

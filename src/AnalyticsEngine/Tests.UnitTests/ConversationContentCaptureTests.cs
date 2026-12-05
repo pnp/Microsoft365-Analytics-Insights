@@ -1,3 +1,5 @@
+extern alias AnalyticsWeb;
+
 using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.ConversationContent;
@@ -17,6 +19,9 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
+using Coverage = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationContentCoverage;
+using CoverageReasons = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationCoverageReasons;
+using ResultStates = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationResultStates;
 
 namespace Tests.UnitTests
 {
@@ -902,14 +907,71 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, lost.Sink.Passes.Count, "Content was let go without a gap.");
         }
 
+        /// <summary>
+        /// Graph's "nothing for this user" answer means the user has nothing only when it comes on the first page. On a later
+        /// page the pages before it were read, so the window is read only in part: a failed read, retried next cycle.
+        /// </summary>
+        [TestMethod]
+        public async Task Loader_ATerminalStatusAfterTheFirstPage_IsAFailedRead_NotAnUnavailableUser()
+        {
+            var graph = new InteractionPages(Epoch);
+            graph.LaterPageGone.Add("later@contoso.com");
+            graph.Unavailable.Add("unlicensed@contoso.com");
+            var loader = graph.Loader();
+
+            var later = await loader.LoadInteractionsForUserAsync(new User { UserPrincipalName = "later@contoso.com" }, Epoch.AddDays(-1), Epoch.AddHours(1));
+            Assert.IsTrue(later.Failed, "Page 1 was read, so a 404 on page 2 is a failed read.");
+            Assert.IsFalse(later.UserNotAvailable);
+            Assert.AreEqual(0, later.Interactions.Count, "Nothing of a failed read is used.");
+            StringAssert.Contains(later.Error, "page 2");
+
+            var first = await loader.LoadInteractionsForUserAsync(new User { UserPrincipalName = "unlicensed@contoso.com" }, Epoch.AddDays(-1), Epoch.AddHours(1));
+            Assert.IsTrue(first.UserNotAvailable, "On the first page it still means the user has nothing to give, and is backed off.");
+            Assert.IsFalse(first.Failed);
+        }
+
+        /// <summary>
+        /// A user whose second page answers "nothing for this user" is counted as failed, so the cycle records no pass, and a
+        /// period that ended before this cycle's start, after the previous pass, is never reported as one with no activity.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_ATerminalStatusOnALaterPage_FailsTheUser_AndRecordsNoPass()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var previousPass = now.AddHours(-1);
+            var graph = new InteractionPages(now.AddMinutes(-40));
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, source: upns =>
+            {
+                graph.LaterPageGone.Add(upns[1]);
+                return graph.Loader();
+            });
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(1, result.Run.UsersFailed, "The user whose later page failed is a failed read, not a user with nothing.");
+            Assert.AreEqual(0, result.Sink.Passes.Count, "A cycle that failed someone records no pass.");
+            var after = new ConversationContentStatus
+            {
+                Installed = true, CallerIsService = true, StateRecorded = true, FullCaptureEnabled = true,
+                FullCaptureSinceUtc = now.AddDays(-1), RetentionDays = 30,
+                LastCycleUtc = result.Sink.Passes.Count > 0 ? result.Sink.Passes.Last().CoveredTo : previousPass
+            };
+            var coverage = Coverage.Evaluate(after, now.AddMinutes(-50), now.AddMinutes(-10), now);
+            Assert.AreNotEqual(ResultStates.NoActivity, Coverage.ResultState(0, coverage),
+                "The second user's interactions in this period were never read.");
+            CollectionAssert.Contains(coverage.Reasons, CoverageReasons.PendingImport);
+        }
+
         #endregion
 
         #region Helpers
 
         /// <summary>Two synthetic users in a pilot group, imported once through the real importer and SQL, with content going
-        /// to <paramref name="sink"/>. The users, their rows and the run are removed afterwards.</summary>
-        private static async Task<(string Error, FakeSink Sink)> ImportTwoUsersAsync(DateTime now, int cap,
-            Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null)
+        /// to <paramref name="sink"/>. <paramref name="source"/>, given the two user principal names, replaces the default
+        /// of one prompt each. The users, their rows and the run are removed afterwards.</summary>
+        private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run)> ImportTwoUsersAsync(DateTime now, int cap,
+            Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null)
         {
             sink = sink ?? new FakeSink();
             sink.Status = new ConversationContentStatus
@@ -937,8 +999,9 @@ namespace Tests.UnitTests
                     CopilotInteractionHistoryMaxUsersPerCycle = cap,
                     ConversationContent = ConversationContentSettings.Read(name => name == ConversationContentSettings.FullCaptureEnabledName ? "true" : null)
                 };
-                var source = new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
-                var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, source,
+                var loader = source?.Invoke(upns)
+                    ?? new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
+                var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
                     new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
                     clock: new FixedClock(now), promptClassifier: new PromptCategoryClassifier(null, null),
                     promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
@@ -947,7 +1010,7 @@ namespace Tests.UnitTests
                 };
                 var run = await importer.ImportAsync();
                 runId = run.ID;
-                return (run.Error, sink);
+                return (run.Error, sink, run);
             }
             finally
             {
@@ -1221,6 +1284,52 @@ namespace Tests.UnitTests
             public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
             public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc) =>
                 Task.FromResult(new AiInteractionLoadResult { Interactions = _items });
+        }
+
+        /// <summary>
+        /// Graph's interaction history, for the real loader: one synthetic prompt per user on one page. A user in
+        /// <see cref="LaterPageGone"/> has a second page, which answers 404 <c>ResourceNotFound</c>; a user in
+        /// <see cref="Unavailable"/> gets that answer on the first page.
+        /// </summary>
+        private sealed class InteractionPages : HttpMessageHandler
+        {
+            private const string NextPagePath = "/v1.0/synthetic-next-page/";
+            private readonly DateTime _created;
+            public readonly HashSet<string> LaterPageGone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> Unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            public InteractionPages(DateTime created) { _created = created; }
+
+            public GraphAiInteractionSourceLoader Loader() => new GraphAiInteractionSourceLoader(
+                new WebJob.Office365ActivityImporter.Engine.Graph.ManualGraphCallClient(this, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance),
+                null, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var path = request.RequestUri.AbsolutePath;
+                if (path.StartsWith(NextPagePath, StringComparison.Ordinal)) return Task.FromResult(NotFound());
+
+                // /v1.0/copilot/users/{user}/interactionHistory/getAllEnterpriseInteractions
+                var user = Uri.UnescapeDataString(path.Split('/')[4]);
+                if (Unavailable.Contains(user)) return Task.FromResult(NotFound());
+
+                var page = new JObject
+                {
+                    ["value"] = new JArray(JObject.Parse(JsonConvert.SerializeObject(
+                        Prompt("p-" + Guid.NewGuid().ToString("N"), _created, "Contoso synthetic prompt"),
+                        new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore })))
+                };
+                if (LaterPageGone.Contains(user)) page["@odata.nextLink"] = "https://graph.microsoft.com" + NextPagePath + Uri.EscapeDataString(user);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(page.ToString(Formatting.None), System.Text.Encoding.UTF8, "application/json")
+                });
+            }
+
+            private static HttpResponseMessage NotFound() => new HttpResponseMessage(HttpStatusCode.NotFound)
+            {
+                Content = new StringContent("{\"error\":{\"code\":\"ResourceNotFound\",\"message\":\"Synthetic.\"}}", System.Text.Encoding.UTF8, "application/json")
+            };
         }
 
         #endregion
