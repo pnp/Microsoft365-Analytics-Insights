@@ -1263,6 +1263,12 @@ SELECT @d;";
         public void WaitingForABusyWatermarksTableDoesNotHoldUpItsOtherQueries() =>
             WaitingForABusyTableDoesNotHoldUpItsOtherQueries(WatermarksTable);
 
+        /// <summary>
+        /// The table stays busy past the switch from attempts that never wait to attempts that wait up to a second, at 10
+        /// seconds, while queries on both tables the keys refer to keep running. A queued request for a schema lock holds up
+        /// every later query on its table, so the 2-second bound on the slowest query is what proves each timed attempt is
+        /// short: an attempt that waited several seconds would fail it.
+        /// </summary>
         private static void WaitingForABusyTableDoesNotHoldUpItsOtherQueries(string table)
         {
             using (var db = NewDatabase())
@@ -1281,25 +1287,41 @@ SELECT @d;";
                     Thread.Sleep(50);
                 }
 
-                // The upgrade is now asking for its schema lock, and keeps asking for 5 seconds before the table frees up.
-                var release = Task.Run(() => { Thread.Sleep(TimeSpan.FromSeconds(5)); hold.Commit(); });
-                var slowest = TimeSpan.Zero;
+                // The upgrade is now asking for its schema lock: without waiting for 10 seconds, then waiting up to a second
+                // per attempt. The table stays busy for 15 seconds, so the upgrade makes about five timed attempts first.
+                var sinceForeignKeys = Stopwatch.StartNew();
+                var waitingWhenReleased = false;
+                var release = Task.Run(() =>
+                {
+                    Thread.Sleep(TimeSpan.FromSeconds(15));
+                    waitingWhenReleased = !upgrade.IsCompleted;
+                    hold.Commit();
+                });
+                var slowest = new Dictionary<string, TimeSpan> { [InteractionsTable] = TimeSpan.Zero, [WatermarksTable] = TimeSpan.Zero };
+                var queriesDuringTimedAttempts = 0;
                 reader.Open();
                 while (!upgrade.IsCompleted)
                 {
-                    var query = Stopwatch.StartNew();
-                    Scalar(reader, $"SELECT COUNT(*) FROM {table};");
-                    if (query.Elapsed > slowest) slowest = query.Elapsed;
+                    foreach (var queried in slowest.Keys.ToList())
+                    {
+                        var query = Stopwatch.StartNew();
+                        Scalar(reader, $"SELECT COUNT(*) FROM {queried};");
+                        if (query.Elapsed > slowest[queried]) slowest[queried] = query.Elapsed;
+                    }
+                    if (sinceForeignKeys.Elapsed > TimeSpan.FromSeconds(11) && !release.IsCompleted) queriesDuringTimedAttempts++;
                     Thread.Sleep(20);
                 }
                 release.Wait();
 
                 var errors = upgrade.Result;
                 Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+                foreach (var queried in slowest)
+                    Assert.IsTrue(queried.Value < TimeSpan.FromSeconds(2),
+                        $"A query on {queried.Key} waited {queried.Value.TotalSeconds:N1} s while the upgrade asked for its schema lock on {table}.");
+                Assert.IsTrue(waitingWhenReleased, "The upgrade finished before the table was released, so it never made a timed attempt.");
+                Assert.IsTrue(queriesDuringTimedAttempts > 0, "No query ran while the upgrade made its timed attempts.");
                 Assert.AreEqual(3, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
-                Assert.IsTrue(slowest < TimeSpan.FromSeconds(2),
-                    $"A query on {table} waited {slowest.TotalSeconds:N1} s behind the upgrade's request for its schema lock.");
             }
         }
 
