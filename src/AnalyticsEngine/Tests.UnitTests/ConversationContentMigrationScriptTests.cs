@@ -80,7 +80,13 @@ CREATE TABLE dbo.copilot_interactions (id int IDENTITY PRIMARY KEY, graph_intera
     session_id int NOT NULL REFERENCES dbo.copilot_interaction_sessions (id) ON DELETE CASCADE,
     user_id int NOT NULL REFERENCES dbo.users (id), request_id nvarchar(200) NULL,
     interaction_type_id int NULL REFERENCES dbo.copilot_interaction_types (id), created_utc datetime NOT NULL);
+CREATE TABLE dbo.copilot_interaction_user_watermarks (id int IDENTITY PRIMARY KEY,
+    user_id int NOT NULL REFERENCES dbo.users (id) ON DELETE CASCADE, last_interaction_utc datetime NULL,
+    last_run_utc datetime NULL, consecutive_empty_or_failed int NOT NULL DEFAULT (0), skip_until_utc datetime NULL,
+    last_error nvarchar(500) NULL);
+CREATE UNIQUE INDEX IX_user_id ON dbo.copilot_interaction_user_watermarks (user_id);
 INSERT dbo.users (user_name) VALUES (N'alex@contoso.com');
+INSERT dbo.copilot_interaction_user_watermarks (user_id, last_interaction_utc) VALUES (1, DATEADD(MINUTE, -1, GETUTCDATE()));
 INSERT dbo.copilot_interaction_types (name) VALUES (N'userPrompt'), (N'aiResponse');
 INSERT dbo.copilot_interaction_sessions (session_ref, user_id) VALUES (N'contoso-thread', 1);
 INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc) VALUES
@@ -276,8 +282,11 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             "SELECT COUNT(*) FROM sys.database_permissions WHERE class = 3 AND major_id = SCHEMA_ID(N'conversation_content') " +
             "AND grantee_principal_id = 0 AND state = 'D' AND permission_name IN (N'SELECT', N'INSERT', N'UPDATE', N'DELETE')");
 
+        /// <summary>The conversation_content foreign keys that cascade from the interactions (content) or from the
+        /// watermarks (read records): two and one once the upgrade has finished.</summary>
         private static int CascadingForeignKeys(ScratchDatabase db) => Count(db,
-            "SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID(N'dbo.copilot_interactions') " +
+            "SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id IN (OBJECT_ID(N'dbo.copilot_interactions'), " +
+            "OBJECT_ID(N'dbo.copilot_interaction_user_watermarks')) " +
             "AND delete_referential_action = 1 AND is_disabled = 0 AND SCHEMA_NAME(schema_id) = N'conversation_content'");
 
         [TestMethod]
@@ -292,11 +301,11 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     "WHERE s.name = N'conversation_content' AND p.type = N'S' AND p.authentication_type = 0"),
                     "The schema must be owned by a user without login, so nothing in dbo can chain into it.");
                 Assert.AreEqual(4, DeniesToPublic(db), "SELECT, INSERT, UPDATE and DELETE must be denied to public.");
-                Assert.AreEqual(5, Count(db, "SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
-                Assert.AreEqual(11, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
+                Assert.AreEqual(6, Count(db, "SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
+                Assert.AreEqual(12, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
                 Assert.AreEqual(3, Count(db, "SELECT COUNT(*) FROM sys.database_principals WHERE type = N'R' AND name IN " +
                     "(N'conversation_content_reader', N'conversation_content_auditor', N'conversation_content_service')"));
-                Assert.AreEqual(2, CascadingForeignKeys(db));
+                Assert.AreEqual(3, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
                 Assert.AreEqual("yes", db.Scalar(
                     $"SELECT CASE WHEN (SELECT Model FROM dbo.__MigrationHistory WHERE MigrationId = N'{MigrationId}') = " +
@@ -405,7 +414,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             {
                 foreach (var user in new[] { "u_datareader", "u_writer", "u_runtime", "u_service", "u_reader", "u_auditor" })
                 {
-                    foreach (var table in new[] { "interaction_bodies", "response_summaries", "capture_gaps", "read_audit", "capture_state" })
+                    foreach (var table in new[] { "interaction_bodies", "response_summaries", "capture_gaps", "read_audit", "capture_state", "user_reads" })
                     {
                         var read = Refused(db, user, $"SELECT COUNT(*) FROM conversation_content.{table};");
                         Assert.AreEqual(229, read.Number, $"{user} read {table}: {read.Message}");
@@ -432,6 +441,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     ["DECLARE @s conversation_content.response_summary_list; EXEC conversation_content.capture_response_summaries @summaries = @s;"] = 51103,
                     ["DECLARE @t datetime = GETUTCDATE(); EXEC conversation_content.record_capture_gap @content_kind = 1, @reason = 1, @items = 1, @oldest_created_utc = @t, @newest_created_utc = @t;"] = 51171,
                     ["DECLARE @t datetime2(7) = SYSUTCDATETIME(); EXEC conversation_content.record_capture_pass @covered_to_utc = @t, @full_capture_enabled = 1, @summaries_enabled = 1;"] = 51181,
+                    ["DECLARE @r conversation_content.user_read_list; EXEC conversation_content.record_user_reads @reads = @r, @full_capture_enabled = 1, @summaries_enabled = 1;"] = 51151,
                     ["EXEC conversation_content.expire_content @retention_days = 0;"] = 51121,
                     ["EXEC conversation_content.expire_access_audit @audit_retention_days = 30;"] = 51125,
                     [Window + "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to, " + PortalUser + ";"] = 51112,
@@ -690,6 +700,156 @@ SELECT @captured;")));
         /// <summary>A datetime2(7) literal, to the 100 ns.</summary>
         private static string Literal(DateTime utc) =>
             "CAST(N'" + utc.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture) + "' AS datetime2(7))";
+
+        /// <summary>One row of a conversation_content.user_read_list, as a VALUES tuple.</summary>
+        private static string Read(int userId, DateTime windowFrom, DateTime readTo) =>
+            $"({userId}, {Literal(windowFrom)}, {Literal(readTo)})";
+
+        /// <summary>Records what the importer read, as the service, and returns how many people's records it wrote.</summary>
+        private static int RecordReads(ScratchDatabase db, int full, int summaries, params string[] reads) =>
+            AsUser(db, "u_service", connection => Convert.ToInt32(Scalar(connection,
+                "DECLARE @reads conversation_content.user_read_list; " +
+                (reads.Length == 0 ? "" : "INSERT @reads (user_id, window_from_utc, read_to_utc) VALUES " + string.Join(", ", reads) + "; ") +
+                $"DECLARE @recorded int; EXEC conversation_content.record_user_reads @reads = @reads, @full_capture_enabled = {full}, " +
+                $"@summaries_enabled = {summaries}, @recorded = @recorded OUTPUT; SELECT @recorded;")));
+
+        private static bool RecordPass(ScratchDatabase db, DateTime coveredTo) => AsUser(db, "u_service", connection => (bool)Scalar(connection,
+            $"DECLARE @t datetime2(7) = {Literal(coveredTo)}; DECLARE @r bit; " +
+            "EXEC conversation_content.record_capture_pass @covered_to_utc = @t, @full_capture_enabled = 1, " +
+            "@summaries_enabled = 1, @recorded = @r OUTPUT; SELECT @r;"));
+
+        private static object PersonStatus(ScratchDatabase db, int userId, string column) => AsUser(db, "u_service", connection =>
+        {
+            using (var command = new SqlCommand($"EXEC conversation_content.get_content_status @user_id = {userId};", connection))
+            using (var reader = command.ExecuteReader())
+            {
+                Assert.IsTrue(reader.Read(), "get_content_status always returns one row.");
+                return reader[column];
+            }
+        });
+
+        /// <summary>
+        /// A person's read record says over which period the importer has read their conversations without a break. A
+        /// window that starts within the record extends it; one that starts after its end leaves a period nobody read, so
+        /// the record starts again. It never ends in the future, and never moves back.
+        /// </summary>
+        [TestMethod]
+        public void APersonsReadRecordChainsAcrossWindowsAndStartsAgainAfterAGap()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 1, "user_read_from_utc"), "Nobody has been read yet.");
+                var t0 = DateTime.UtcNow.AddDays(-3);
+
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, t0, t0.AddDays(1))));
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"), "Kept to the 100 ns.");
+                Assert.AreEqual(t0.AddDays(1), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, t0.AddDays(1).AddMinutes(-5), t0.AddDays(2))),
+                    "The next window starts five minutes before the last one ended, as the importer's overlap does.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+
+                RecordReads(db, 1, 1, Read(1, t0.AddHours(1), t0.AddDays(1)));
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"), "An earlier end never moves it back.");
+
+                var restart = t0.AddDays(2).AddTicks(1);
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, restart, t0.AddDays(2.5))));
+                Assert.AreEqual(restart, (DateTime)PersonStatus(db, 1, "user_read_from_utc"), "Nothing vouches for the 100 ns between the two.");
+                Assert.AreEqual(t0.AddDays(2.5), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+
+                RecordReads(db, 1, 1, Read(1, t0.AddDays(2.5), DateTime.UtcNow.AddDays(1)));
+                var end = (DateTime)PersonStatus(db, 1, "user_read_to_utc");
+                Assert.IsTrue(end <= DateTime.UtcNow.AddSeconds(5), "Never past the present.");
+                Assert.AreEqual(restart, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+
+                Assert.AreEqual(0, RecordReads(db, 1, 1, Read(1, DateTime.UtcNow.AddDays(2), DateTime.UtcNow.AddDays(3))),
+                    "A window that starts after the present has been read by nobody.");
+                Assert.AreEqual(end, (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+                Assert.AreEqual(restart, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+            }
+        }
+
+        /// <summary>
+        /// A read made with other switches than the recorded ones, or with both off, vouches for nothing. A read needs the
+        /// person's watermark, which the importer saves before it records the read.
+        /// </summary>
+        [TestMethod]
+        public void AReadIsRecordedOnlyWithTheRecordedSwitchesOneOfThemOnAndThePersonsWatermark()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                var t0 = DateTime.UtcNow.AddDays(-1);
+                Assert.AreEqual(0, RecordReads(db, 1, 0, Read(1, t0, t0.AddHours(1))), "The recorded switches are both on.");
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 1, "user_read_from_utc"));
+
+                AsUser(db, "u_service", connection => Execute(connection,
+                    "EXEC conversation_content.record_capture_state @full_capture_enabled = 0, @summaries_enabled = 0, @retention_days = 30;"));
+                Assert.AreEqual(0, RecordReads(db, 0, 0, Read(1, t0, t0.AddHours(1))), "With both switches off nothing is captured.");
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 1, "user_read_from_utc"));
+
+                AsUser(db, "u_service", connection => Execute(connection,
+                    "EXEC conversation_content.record_capture_state @full_capture_enabled = 0, @summaries_enabled = 1, " +
+                    "@retention_days = 30, @summary_model_deployment = N'contoso-summary';"));
+                Assert.AreEqual(1, RecordReads(db, 0, 1, Read(1, t0, t0.AddHours(1))), "Summaries on their own are captured content.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+
+                db.Execute("INSERT dbo.users (user_name) VALUES (N'sam@contoso.com');");
+                var noWatermark = Assert.ThrowsException<SqlException>(() => RecordReads(db, 0, 1, Read(2, t0, t0.AddHours(1))));
+                Assert.AreEqual(547, noWatermark.Number, noWatermark.Message);
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"));
+            }
+        }
+
+        /// <summary>
+        /// A pass vouches for everyone from the latest start among the read records that reach it, which are those of the
+        /// people it read; someone read only up to an earlier time is not among them. A pass that read nobody vouches for
+        /// nothing before its own end.
+        /// </summary>
+        [TestMethod]
+        public void APassVouchesForEveryoneFromTheLatestStartAmongThePeopleItRead()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute("INSERT dbo.users (user_name) VALUES (N'sam@contoso.com'), (N'kim@contoso.com'); " +
+                    "INSERT dbo.copilot_interaction_user_watermarks (user_id) VALUES (2), (3);");
+                var coveredTo = DateTime.UtcNow.AddMinutes(-10);
+                var t0 = DateTime.UtcNow.AddDays(-20);
+                Assert.AreEqual(3, RecordReads(db, 1, 1, Read(1, t0, coveredTo.AddMinutes(4)), Read(2, t0.AddDays(5), coveredTo),
+                    Read(3, t0.AddDays(10), coveredTo.AddHours(-1))));
+                Assert.AreEqual(DBNull.Value, Status(db, "covered_from_utc"), "Reads alone vouch for nobody.");
+
+                Assert.IsTrue(RecordPass(db, coveredTo));
+                Assert.AreEqual(t0.AddDays(5), (DateTime)Status(db, "covered_from_utc"),
+                    "The second person was first read on day 5; the third was not read by this pass.");
+                Assert.AreEqual(coveredTo, (DateTime)Status(db, "last_cycle_utc"));
+
+                var later = coveredTo.AddMinutes(5);
+                Assert.IsTrue(RecordPass(db, later));
+                Assert.AreEqual(later, (DateTime)Status(db, "covered_from_utc"), "It is overwritten, not kept at its maximum.");
+            }
+        }
+
+        /// <summary>
+        /// Deleting a person's watermark, as the user purge and CleanDataByUser do, deletes their read record by cascade,
+        /// even for an identity the content tables are denied to, so the record never vouches for content that is gone.
+        /// </summary>
+        [TestMethod]
+        public void DeletingAPersonsWatermarkDeletesTheirReadRecord()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                var t0 = DateTime.UtcNow.AddDays(-2);
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, t0, t0.AddDays(1))));
+
+                AsUser(db, "u_runtime", connection => Execute(connection, "DELETE dbo.copilot_interaction_user_watermarks WHERE user_id = 1;"));
+
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.user_reads"));
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 1, "user_read_from_utc"));
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 1, "user_read_to_utc"));
+            }
+        }
 
         [TestMethod]
         public void AReaderReadsThroughTheProcedureAndTheReadIsAuditedWithoutItsText()
@@ -1009,7 +1169,7 @@ SELECT @d;";
                 db.ExecuteScript(Script(), quotedIdentifierOn: false);
 
                 db.Execute("EXEC conversation_content.validate_install;");
-                Assert.AreEqual(2, CascadingForeignKeys(db));
+                Assert.AreEqual(3, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
                 Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.response_summaries"));
             }
@@ -1071,28 +1231,41 @@ SELECT @d;";
             "AND c.name IN (N'content_kind', N'oldest_created_utc', N'items')");
 
         /// <summary>
-        /// Opens a transaction that has read dbo.copilot_interactions under REPEATABLE READ, so it keeps the locks that a
-        /// running import or a long report query holds, and that the foreign keys' schema lock has to wait for.
+        /// Opens a transaction that has read <paramref name="table"/> under REPEATABLE READ, so it keeps the locks that a
+        /// running import or a long report query holds, and that a foreign key's schema lock has to wait for.
         /// </summary>
-        private static SqlTransaction HoldInteractions(SqlConnection holder)
+        private static SqlTransaction HoldTable(SqlConnection holder, string table)
         {
             holder.Open();
             var hold = holder.BeginTransaction(IsolationLevel.RepeatableRead);
-            using (var read = new SqlCommand("SELECT COUNT(*) FROM dbo.copilot_interactions;", holder, hold))
+            using (var read = new SqlCommand($"SELECT COUNT(*) FROM {table};", holder, hold))
             {
                 read.ExecuteScalar();
             }
             return hold;
         }
 
+        private const string InteractionsTable = "dbo.copilot_interactions";
+        private const string WatermarksTable = "dbo.copilot_interaction_user_watermarks";
+
+        private static SqlTransaction HoldInteractions(SqlConnection holder) => HoldTable(holder, InteractionsTable);
+
         [TestMethod]
-        public void WaitingForABusyInteractionsTableDoesNotHoldUpItsOtherQueries()
+        public void WaitingForABusyInteractionsTableDoesNotHoldUpItsOtherQueries() =>
+            WaitingForABusyTableDoesNotHoldUpItsOtherQueries(InteractionsTable);
+
+        /// <summary>The read records' key refers to the watermarks, which the importer writes for every chunk.</summary>
+        [TestMethod]
+        public void WaitingForABusyWatermarksTableDoesNotHoldUpItsOtherQueries() =>
+            WaitingForABusyTableDoesNotHoldUpItsOtherQueries(WatermarksTable);
+
+        private static void WaitingForABusyTableDoesNotHoldUpItsOtherQueries(string table)
         {
             using (var db = NewDatabase())
             using (var holder = new SqlConnection(db.ConnectionString))
             using (var reader = new SqlConnection(db.ConnectionString))
             {
-                var hold = HoldInteractions(holder);
+                var hold = HoldTable(holder, table);
                 var upgrade = Task.Run(() => RunLikeSqlcmd(db, Script()));
 
                 var waitForForeignKeys = Stopwatch.StartNew();
@@ -1111,7 +1284,7 @@ SELECT @d;";
                 while (!upgrade.IsCompleted)
                 {
                     var query = Stopwatch.StartNew();
-                    Scalar(reader, "SELECT COUNT(*) FROM dbo.copilot_interactions;");
+                    Scalar(reader, $"SELECT COUNT(*) FROM {table};");
                     if (query.Elapsed > slowest) slowest = query.Elapsed;
                     Thread.Sleep(20);
                 }
@@ -1119,22 +1292,33 @@ SELECT @d;";
 
                 var errors = upgrade.Result;
                 Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
-                Assert.AreEqual(2, CascadingForeignKeys(db));
+                Assert.AreEqual(3, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
                 Assert.IsTrue(slowest < TimeSpan.FromSeconds(2),
-                    $"A query on dbo.copilot_interactions waited {slowest.TotalSeconds:N1} s behind the upgrade's request for its schema lock.");
+                    $"A query on {table} waited {slowest.TotalSeconds:N1} s behind the upgrade's request for its schema lock.");
             }
         }
 
         [TestMethod]
-        public void WhenTheInteractionsTableStaysBusyTheUpgradeStopsAndSaysWhyAndARerunFinishesIt()
+        public void WhenTheInteractionsTableStaysBusyTheUpgradeStopsAndSaysWhyAndARerunFinishesIt() =>
+            WhenATableStaysBusyTheUpgradeStopsAndSaysWhyAndARerunFinishesIt(InteractionsTable, keysAddedMeanwhile: 0);
+
+        /// <summary>
+        /// The two keys to the interactions commit on their own before the key to the watermarks is tried, so they are
+        /// kept, and the re-run adds only the missing one.
+        /// </summary>
+        [TestMethod]
+        public void WhenTheWatermarksTableStaysBusyTheUpgradeStopsAndSaysWhyAndARerunFinishesIt() =>
+            WhenATableStaysBusyTheUpgradeStopsAndSaysWhyAndARerunFinishesIt(WatermarksTable, keysAddedMeanwhile: 2);
+
+        private static void WhenATableStaysBusyTheUpgradeStopsAndSaysWhyAndARerunFinishesIt(string table, int keysAddedMeanwhile)
         {
             using (var db = NewDatabase())
             {
                 List<string> errors;
                 var timer = Stopwatch.StartNew();
                 using (var holder = new SqlConnection(db.ConnectionString))
-                using (var hold = HoldInteractions(holder))
+                using (var hold = HoldTable(holder, table))
                 {
                     // The last batch checks that the lock time-out and transaction count are put back on every path.
                     errors = RunLikeSqlcmd(db, Script() + "\r\nGO\r\nDECLARE @lock_timeout int = @@LOCK_TIMEOUT, @trancount int = @@TRANCOUNT;\r\n" +
@@ -1147,18 +1331,19 @@ SELECT @d;";
                 Assert.IsNotNull(lockError, string.Join(Environment.NewLine, errors));
                 StringAssert.Contains(lockError, "Lock request time out period exceeded");
                 StringAssert.Contains(lockError, "Stop the Office 365 importer WebJob");
+                StringAssert.Contains(lockError, table);
                 Assert.IsFalse(errors.Any(e => e.Contains("session left with")), string.Join(Environment.NewLine, errors));
                 Assert.IsTrue(errors.Last().Contains("NOT stamped"), errors.Last());
-                StringAssert.Contains(errors.Last(), "not linked to dbo.copilot_interactions");
+                StringAssert.Contains(errors.Last(), "not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks");
                 Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
-                    "Nothing that could store content may exist before both tables are linked to their interactions.");
+                    "Nothing that could store content or a read record may exist before all three keys do.");
                 Assert.AreEqual(0, StampCount(db));
-                Assert.AreEqual(0, CascadingForeignKeys(db));
+                Assert.AreEqual(keysAddedMeanwhile, CascadingForeignKeys(db));
                 Assert.IsTrue(timer.Elapsed >= TimeSpan.FromSeconds(30), $"It gave up after {timer.Elapsed.TotalSeconds:N1} s.");
 
                 db.ExecuteScript(Script(), quotedIdentifierOn: false);
 
-                Assert.AreEqual(2, CascadingForeignKeys(db));
+                Assert.AreEqual(3, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
                 db.Execute("EXEC conversation_content.validate_install;");
             }

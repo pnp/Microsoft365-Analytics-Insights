@@ -553,9 +553,11 @@ anything is read, then completed with what the call materialised. It never holds
   The schema and the access audit stay.
 * **Rolling back.** The migration's `Down()` deliberately drops nothing. An older build ignores the schema, but also
   stops expiring content, so use the command above if you roll back.
-* **The upgrade needs a brief schema lock** on `dbo.copilot_interactions`, to link the new tables to it. It never
-  queues for that lock for more than a second at a time, so waiting for it doesn't hold up the importer or reports.
-  If a running import or a long report query keeps the table busy for 30 seconds, the upgrade stops and stamps
+* **The upgrade needs a brief schema lock** on `dbo.copilot_interactions` and on
+  `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. It never queues for a lock for more than
+  a second at a time, so waiting for one doesn't hold up the importer or reports, and it never holds the lock on one
+  table while it waits for the other.
+  If a running import or a long report query keeps a table busy for 30 seconds, the upgrade stops and stamps
   nothing, with an error that starts `AddCopilotConversationContent [51150]: NOT finished`, followed by SQL Server's
   own lock time-out errors (1222, then 1750). The installer logs it as `outcome=Failed ... sqlError=50000`. Stop the
   Office 365 importer WebJob, run the upgrade again (what it already created is kept), then start the importer.

@@ -437,6 +437,8 @@ namespace Common.Entities.UserScope.Purge
                 // DELETE to everyone but its owner, and cascades are not permission-checked on the referencing table.
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interactions", "id", ByUser("user_id"), "user_id", "session_id"),
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_sessions", "id", ByUser("user_id"), "user_id"),
+                // Deleting a watermark also deletes the person's read record (conversation_content.user_reads) through its
+                // ON DELETE CASCADE foreign key, for the same reason as the content above.
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_user_watermarks", "id", ByUser("user_id"), "user_id"),
 
                 Delete(UserScopePurgePhases.LicencesAndCredits, "user_license_history", "id", ByUser("user_id"), "user_id"),

@@ -1437,6 +1437,18 @@ JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.p
         };
 
         /// <summary>
+        /// Columns a purge removes without a step of its own: the row goes by ON DELETE CASCADE when a step deletes the row
+        /// its foreign key refers to. Each names that referenced table, and
+        /// <see cref="EveryTableNamingAPerson_IsPurgedOrDeliberatelyExempt"/> checks both the cascade and the step.
+        /// </summary>
+        private static readonly Dictionary<string, string> PurgedByCascade = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            // When the importer read a person's conversations with capture on. It goes with their watermark, which the
+            // CopilotInteractions phase deletes; the conversation-content schema denies DELETE to everyone but its owner.
+            ["conversation_content.user_reads.user_id"] = "copilot_interaction_user_watermarks",
+        };
+
+        /// <summary>
         /// Every column that refers to a user row or names a person - by foreign key, or by holding a user id, user
         /// principal name, email address or Microsoft Entra object id - is either taken care of by a step of the plan, or
         /// listed in <see cref="PurgeExemptions"/> with the reason it stays. A new per-person table that nobody added to the
@@ -1479,10 +1491,36 @@ WHERE t.is_ms_shipped = 0 AND t.name <> N'__MigrationHistory';", connection))
                 }
             }
 
-            var problems = found.Where(c => !handled.Contains(c) && !PurgeExemptions.ContainsKey(c))
+            var problems = found.Where(c => !handled.Contains(c) && !PurgeExemptions.ContainsKey(c) && !PurgedByCascade.ContainsKey(c))
                 .Select(c => $"{c} names a person, but no purge step takes care of it and it is not in PurgeExemptions").ToList();
-            problems.AddRange(PurgeExemptions.Keys.Where(c => !found.Contains(c))
-                .Select(c => $"PurgeExemptions lists {c}, which is not a person column in this database any more"));
+            problems.AddRange(PurgeExemptions.Keys.Concat(PurgedByCascade.Keys).Where(c => !found.Contains(c))
+                .Select(c => $"PurgeExemptions or PurgedByCascade lists {c}, which is not a person column in this database any more"));
+            foreach (var cascade in PurgedByCascade)
+            {
+                var column = cascade.Key.Substring(cascade.Key.LastIndexOf('.') + 1);
+                var table = cascade.Key.Substring(0, cascade.Key.LastIndexOf('.'));
+                if (!UserScopePurgePlan.Steps.Any(s => s.Kind == UserScopePurgeStepKind.Delete && s.Schema == "dbo" && s.Table == cascade.Value))
+                {
+                    problems.Add($"{cascade.Key} is meant to go with dbo.{cascade.Value}, which no purge step deletes");
+                }
+                using (var connection = new SqlConnection(ConnectionString))
+                using (var command = new SqlCommand(@"
+SELECT COUNT(*) FROM sys.foreign_keys fk
+JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id
+WHERE fk.parent_object_id = OBJECT_ID(@table) AND c.name = @column AND fk.referenced_object_id = OBJECT_ID(@referenced)
+  AND fk.delete_referential_action = 1 AND fk.is_disabled = 0;", connection))
+                {
+                    command.Parameters.AddWithValue("@table", table);
+                    command.Parameters.AddWithValue("@column", column);
+                    command.Parameters.AddWithValue("@referenced", "dbo." + cascade.Value);
+                    await connection.OpenAsync();
+                    if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 1)
+                    {
+                        problems.Add($"{cascade.Key} has no enabled ON DELETE CASCADE foreign key to dbo.{cascade.Value}");
+                    }
+                }
+            }
             Assert.AreEqual(0, problems.Count, string.Join(Environment.NewLine, problems));
             Assert.IsTrue(found.Count > 30, $"The schema scan found only {found.Count} person column(s); it is not reading the analytics database.");
         }

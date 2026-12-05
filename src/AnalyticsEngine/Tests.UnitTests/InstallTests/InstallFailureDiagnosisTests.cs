@@ -167,7 +167,7 @@ namespace Tests.UnitTests.InstallTests
         // exceptions carrying the text, as a SqlException cannot be constructed here.
         private const string InteractionsLockTimeoutText =
             "AddCopilotConversationContent [51150]: NOT finished - linking conversation content to dbo.copilot_interactions " +
-            "could not get a brief lock on that table in 30 seconds.";
+            "and dbo.copilot_interaction_user_watermarks could not get a brief lock on one of those tables in 30 seconds.";
 
         [TestMethod]
         public void InteractionsLockTimeout_GetsStopTheImporterAdvice_EvenWhenWrapped()
