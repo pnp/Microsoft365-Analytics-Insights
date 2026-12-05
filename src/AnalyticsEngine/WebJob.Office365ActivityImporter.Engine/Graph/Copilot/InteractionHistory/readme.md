@@ -172,7 +172,9 @@ membership is small by definition.
 
 On top of that the import is **incremental**: each user has a watermark, so a steady-state cycle only asks for
 interactions created since the last successful run. The whole section is additionally cadence-gated by
-`CopilotInteractionHistoryIntervalHours` (default 24), so it runs at most daily. A single user is also capped
+`CopilotInteractionHistoryIntervalHours` (default 24; 0 runs it every WebJob loop), counted from its last
+successful run, so by default it normally runs once a day. A run that ends with an error writes no stamp, so
+the next loop runs it again, and `ForceGraphMetadataImport=true` skips the gate. A single user is also capped
 at 50 pages per cycle, so one very heavy user cannot consume the whole run.
 
 ### How the watermark moves, and why it matters
