@@ -517,6 +517,10 @@ namespace Tests.UnitTests
                 Interlocked.Increment(ref Gaps);
                 return _inner.RecordCaptureGapAsync(kind, reason, items, oldestCreatedUtc, newestCreatedUtc, cancellationToken);
             }
+
+            public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
+                CancellationToken cancellationToken) =>
+                _inner.RecordCapturePassAsync(coveredToUtc, fullCaptureEnabled, summariesEnabled, cancellationToken);
         }
 
         private sealed class SyntheticSource : IAiInteractionSourceLoader

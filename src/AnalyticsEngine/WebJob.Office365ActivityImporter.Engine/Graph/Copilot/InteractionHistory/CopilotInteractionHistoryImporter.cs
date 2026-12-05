@@ -116,6 +116,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private PromptCategoryClassifier _promptClassifier;
         private PromptCategoryRunStore _promptRunStore;
         private ConversationContentCapture _content;
+        private int _usersTruncated;
 
         /// <summary>Test seams for conversation-content capture; production uses SQL and the configured summary model.</summary>
         internal IConversationContentSink ConversationContentSink { get; set; }
@@ -172,10 +173,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
+            _usersTruncated = 0;
             _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
             _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend);
 
+            var stoppedEarly = false;
             try
             {
                 var due = await SelectDueUsersAsync(runLog);
@@ -229,7 +232,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 for (int i = 0; i < due.Count || carried.Count > 0;)
                 {
                     if (CognitiveBudgetSpent(runLog, due.Count - i))
+                    {
+                        stoppedEarly = true;
                         break;
+                    }
 
                     // GetRange, not Skip().Take(): Skip on a List walks every preceding element, making a
                     // chunking loop quadratic.
@@ -245,8 +251,28 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 runLog.Error = Truncate(GraphHttpException.DescribeForStorage(ex), 1000);
             }
 
+            if (_content != null && !stoppedEarly && ReadEveryoneInScope(runLog))
+            {
+                // Each user's window ran to at least the pass's start, less the overlap kept for late arrivals.
+                await _content.RecordPassAsync(runLog.RunStartedUtc.AddSeconds(-WatermarkOverlapSeconds));
+            }
+
             return await FinishRunAsync(runLog, sw);
         }
+
+        /// <summary>
+        /// True when this cycle read every in-scope user's window in full: nobody past the per-cycle cap, backed off,
+        /// deferred, failed or cut short by the page cap, and no content let go without a gap. Only such a pass may tell
+        /// the portal that a period without content had no activity; a pass that falls short says nothing.
+        /// </summary>
+        private bool ReadEveryoneInScope(CopilotInteractionImportLog runLog) =>
+            string.IsNullOrEmpty(runLog.Error)
+            && runLog.UsersInScope > 0
+            && runLog.UsersScanned == runLog.UsersInScope
+            && runLog.UsersSkipped == 0
+            && runLog.UsersFailed == 0
+            && _usersTruncated == 0
+            && !_content.PassIncomplete;
 
         #region Scope and scheduling
 
@@ -1356,6 +1382,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                     if (result.Truncated)
                     {
+                        _usersTruncated++;
                         // We stopped at the page cap, so the window was only partly read. Advance only as far
                         // as the newest interaction actually received; the rest resumes next cycle. Not
                         // counted as empty - this user is clearly active.

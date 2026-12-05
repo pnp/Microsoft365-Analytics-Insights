@@ -9,7 +9,7 @@ namespace Common.Entities.Migrations
     /// <remarks>
     /// <para>
     /// <b>Purely additive.</b> One new schema, <c>conversation_content</c>, holding five empty tables, two table types and
-    /// ten procedures, plus a user without login that owns the schema and three database roles. Two foreign keys point
+    /// eleven procedures, plus a user without login that owns the schema and three database roles. Two foreign keys point
     /// from the new tables at <c>dbo.copilot_interactions</c>, so deleting an interaction deletes its content. Nothing
     /// existing is altered, rebuilt or dropped, so there is no "before" query to measure and the benchmark gate for
     /// performance-motivated schema changes does not apply. The EF model is unchanged (the .resx snapshot is the
@@ -107,7 +107,7 @@ IF OBJECT_ID(N'conversation_content.capture_state', N'U') IS NULL
   summaries_since_utc datetime2(7) NULL,
   summary_model_deployment nvarchar(128) NULL,
   audit_retention_days int NULL,
-  last_cycle_utc datetime2(0) NOT NULL,
+  last_cycle_utc datetime2(7) NULL,
   last_expiry_utc datetime2(0) NULL,
   last_audit_expiry_utc datetime2(0) NULL,
   failed_bodies bigint NOT NULL CONSTRAINT DF_conversation_content_capture_state_failed_bodies DEFAULT (0),
@@ -269,7 +269,8 @@ CREATE OR ALTER PROCEDURE conversation_content.record_capture_state
 AS
 BEGIN
  -- The importer records its conversation-content settings here at the start of every cycle, so that a reader can
- -- tell content that was never captured from a conversation that never happened. Switching full capture or
+ -- tell content that was never captured from a conversation that never happened. It does not move last_cycle_utc:
+ -- only record_capture_pass does, after a pass that read everyone in scope. Switching full capture or
  -- summaries on starts an epoch (full_capture_since_utc, summaries_since_utc): only messages created at or after
  -- it are ever stored. The capture procedures read the switch under a shared lock held to their commit. This
  -- procedure locks the row exclusively before it reads the clock, so it waits for any batch being stored, nothing is
@@ -301,16 +302,50 @@ BEGIN
      summaries_enabled = @summaries_enabled,
      retention_days = @retention_days,
      summary_model_deployment = @deployment,
-     audit_retention_days = @audit_retention_days,
-     last_cycle_utc = @now
+     audit_retention_days = @audit_retention_days
  WHERE singleton = 1;
  IF @@ROWCOUNT = 0
   INSERT conversation_content.capture_state (singleton, full_capture_enabled, summaries_enabled, retention_days,
-   full_capture_since_utc, summaries_since_utc, summary_model_deployment, audit_retention_days, last_cycle_utc)
+   full_capture_since_utc, summaries_since_utc, summary_model_deployment, audit_retention_days)
   VALUES (1, @full_capture_enabled, @summaries_enabled, @retention_days,
    CASE WHEN @full_capture_enabled = 1 THEN @now END, CASE WHEN @summaries_enabled = 1 THEN @now END, @deployment,
-   @audit_retention_days, @now);
+   @audit_retention_days);
  COMMIT;
+END;
+";
+
+        public const string RecordCapturePass_Sql = @"
+CREATE OR ALTER PROCEDURE conversation_content.record_capture_pass
+ @covered_to_utc datetime2(7),
+ @full_capture_enabled bit,
+ @summaries_enabled bit,
+ @recorded bit = NULL OUTPUT
+AS
+BEGIN
+ -- The interaction import calls this only after a pass that read everyone in scope: nobody past the per-cycle cap,
+ -- backed off, deferred, failed or cut short by a page cap, and every message it could not keep recorded as a gap.
+ -- last_cycle_utc then says that every message created before it has been read. A reader treats a period up to it
+ -- as covered and anything later as not imported yet. Nothing else moves it, so a pass that falls short leaves it
+ -- where it was, and a period nobody has read is never reported as having no activity.
+ -- @full_capture_enabled and @summaries_enabled are what the pass captured. Unless they match the recorded switches
+ -- nothing is recorded: a pass that ran with a switch off cannot vouch for a period while it was on. The value
+ -- only moves forward, and never past the present.
+ SET NOCOUNT ON;
+ SET XACT_ABORT ON;
+ SET @recorded = 0;
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51181, N'record_capture_pass: only the analytics service identity (conversation_content_service) or a database owner can record a capture pass.', 1;
+ IF @covered_to_utc IS NULL OR @full_capture_enabled IS NULL OR @summaries_enabled IS NULL
+  THROW 51182, N'record_capture_pass: give @covered_to_utc, and say whether the pass captured full text and response summaries.', 1;
+ DECLARE @now datetime2(7) = SYSUTCDATETIME();
+ IF @covered_to_utc > @now SET @covered_to_utc = @now;
+ UPDATE conversation_content.capture_state
+ SET last_cycle_utc = @covered_to_utc
+ WHERE singleton = 1
+  AND full_capture_enabled = @full_capture_enabled
+  AND summaries_enabled = @summaries_enabled
+  AND (last_cycle_utc IS NULL OR last_cycle_utc < @covered_to_utc);
+ IF @@ROWCOUNT = 1 SET @recorded = 1;
 END;
 ";
 
@@ -812,7 +847,7 @@ BEGIN
   (N'capture_state', N'summaries_since_utc', N'datetime2', 8, 1),
   (N'capture_state', N'summary_model_deployment', N'nvarchar', 256, 1),
   (N'capture_state', N'audit_retention_days', N'int', 4, 1),
-  (N'capture_state', N'last_cycle_utc', N'datetime2', 6, 0),
+  (N'capture_state', N'last_cycle_utc', N'datetime2', 8, 1),
   (N'capture_state', N'last_expiry_utc', N'datetime2', 6, 1),
   (N'capture_state', N'last_audit_expiry_utc', N'datetime2', 6, 1),
   (N'capture_state', N'failed_bodies', N'bigint', 8, 0),
@@ -922,7 +957,7 @@ BEGIN
   SET @problems += N' interaction_bodies and response_summaries must each have an enabled foreign key on interaction_id to dbo.copilot_interactions (id) with ON DELETE CASCADE; without it, deleting an interaction or purging a user leaves its content behind.';
 
  DECLARE @procedures TABLE (name sysname NOT NULL PRIMARY KEY);
- INSERT @procedures (name) VALUES (N'record_capture_state'), (N'capture_interaction_bodies'),
+ INSERT @procedures (name) VALUES (N'record_capture_state'), (N'record_capture_pass'), (N'capture_interaction_bodies'),
   (N'capture_response_summaries'), (N'record_capture_gap'), (N'read_conversations'), (N'expire_content'),
   (N'expire_access_audit'), (N'get_content_status'), (N'read_access_audit'), (N'validate_install');
  SET @first = NULL;
@@ -942,6 +977,7 @@ BEGIN
   (1, N'conversation_content.read_access_audit', N'conversation_content_auditor', N'EXECUTE'),
   (1, N'conversation_content.get_content_status', N'conversation_content_auditor', N'EXECUTE'),
   (1, N'conversation_content.record_capture_state', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.record_capture_pass', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.capture_interaction_bodies', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.capture_response_summaries', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.record_capture_gap', N'conversation_content_service', N'EXECUTE'),
@@ -986,6 +1022,7 @@ GRANT SELECT ON OBJECT::dbo.copilot_interaction_sessions TO conversation_content
 GRANT EXECUTE ON OBJECT::conversation_content.read_access_audit TO conversation_content_auditor;
 GRANT EXECUTE ON OBJECT::conversation_content.get_content_status TO conversation_content_auditor;
 GRANT EXECUTE ON OBJECT::conversation_content.record_capture_state TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.record_capture_pass TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.capture_interaction_bodies TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.capture_response_summaries TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.record_capture_gap TO conversation_content_service;
@@ -1012,6 +1049,7 @@ EXEC conversation_content.validate_install;
             Sql(Up_Tables_Sql, suppressTransaction: true);
             Sql(Up_ForeignKeys_Sql, suppressTransaction: true);
             Sql(RecordCaptureState_Sql, suppressTransaction: true);
+            Sql(RecordCapturePass_Sql, suppressTransaction: true);
             Sql(CaptureBodies_Sql, suppressTransaction: true);
             Sql(CaptureSummaries_Sql, suppressTransaction: true);
             Sql(RecordCaptureGap_Sql, suppressTransaction: true);

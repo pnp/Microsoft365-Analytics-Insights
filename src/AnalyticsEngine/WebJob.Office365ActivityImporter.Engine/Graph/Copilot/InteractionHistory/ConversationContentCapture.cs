@@ -21,6 +21,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         Task<int> CaptureSummariesAsync(IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken);
         Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
             DateTime newestCreatedUtc, CancellationToken cancellationToken);
+        Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken);
     }
 
     public sealed class SqlConversationContentSink : IConversationContentSink
@@ -41,6 +43,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
             DateTime newestCreatedUtc, CancellationToken cancellationToken) =>
             ConversationContentStore.RecordCaptureGapAsync(_connectionString, kind, reason, items, oldestCreatedUtc, newestCreatedUtc, cancellationToken);
+
+        public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken) =>
+            ConversationContentStore.RecordCapturePassAsync(_connectionString, coveredToUtc, fullCaptureEnabled, summariesEnabled, cancellationToken);
     }
 
     /// <summary>
@@ -80,6 +86,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private long _chunkBytes;
         private volatile bool _bodiesStopped;
         private volatile bool _summariesStopped;
+        private volatile bool _passIncomplete;
         private int _summaryRequests;
 
         /// <summary>Messages created at or after this are stored in full; null when full capture is not active.</summary>
@@ -87,6 +94,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>Responses created at or after this are summarised; null when summaries are not active.</summary>
         public DateTime? SummariesFromUtc { get; }
+
+        /// <summary>True once this cycle has let content go without recording it as a gap, or stopped keeping a kind of
+        /// content part-way. The pass then cannot vouch for the period it read, so <see cref="RecordPassAsync"/> records
+        /// nothing.</summary>
+        public bool PassIncomplete => _passIncomplete;
 
         public ConversationContentCounters Counters { get; } = new ConversationContentCounters();
 
@@ -261,11 +273,39 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
             catch (Exception ex)
             {
+                _passIncomplete = true;
                 _logger.LogWarning($"Copilot conversation content: storing this chunk's content stopped early ({ConversationContentStore.Classify(ex)}). Interaction statistics are kept.");
             }
             finally
             {
                 ResetChunk();
+            }
+        }
+
+        /// <summary>
+        /// Records that every message created before <paramref name="coveredToUtc"/> has been read, and its content kept or
+        /// recorded as a gap, so the portal can say a period without content had no activity. The importer calls it only
+        /// after a pass that read everyone in scope; nothing is recorded when <see cref="PassIncomplete"/>, or when the
+        /// database's switches differ from the ones this cycle captured with. Never throws.
+        /// </summary>
+        public async Task<bool> RecordPassAsync(DateTime coveredToUtc)
+        {
+            if (_passIncomplete) return false;
+            try
+            {
+                bool recorded;
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    recorded = await _sink.RecordCapturePassAsync(coveredToUtc, BodiesFromUtc != null, SummariesFromUtc != null, timeout.Token);
+                _logger.LogInformation(recorded
+                    ? $"Copilot conversation content: everyone in scope has been read, so content is complete for messages created before {coveredToUtc:u}."
+                    : "Copilot conversation content: the database records other switches than this cycle captured with, or a later pass, so the period known to be complete is unchanged.");
+                return recorded;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Copilot conversation content: the completed pass could not be recorded ({ConversationContentStore.Classify(ex)}), " +
+                    "so the portal reports recent periods as not imported yet until a later pass is recorded.");
+                return false;
             }
         }
 
@@ -331,6 +371,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     {
                         // Switched off since the cycle started: the database is the authority, so nothing more is kept.
                         _bodiesStopped = true;
+                        _passIncomplete = true;
                         _logger.LogInformation("Copilot conversation content: full capture was switched off during this cycle, so no more text is kept.");
                     }
                     catch (Exception ex)
@@ -406,6 +447,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.SummariesOff)
                     {
                         _summariesStopped = true;
+                        _passIncomplete = true;
                         _logger.LogInformation("Copilot conversation content: response summaries were switched off during this cycle, so no more are kept.");
                     }
                     catch (Exception ex)
@@ -491,6 +533,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
             catch (Exception ex)
             {
+                _passIncomplete = true;
                 _logger.LogWarning($"Copilot conversation content: a capture gap of {created.Count} item(s) could not be recorded " +
                     $"({ConversationContentStore.Classify(ex)}), so the portal may not show that period as incomplete.");
             }

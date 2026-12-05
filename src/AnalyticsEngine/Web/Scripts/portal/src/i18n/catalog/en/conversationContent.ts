@@ -13,8 +13,8 @@ export const conversationContent = {
   'conversationContent.policy.summariesOff': 'Response summaries: not written.',
   'conversationContent.policy.retention.one': 'Content is deleted {days} day after the message was created.',
   'conversationContent.policy.retention.other': 'Content is deleted {days} days after the message was created.',
-  'conversationContent.policy.lastImport': 'Last import that recorded conversation content: {date}.',
-  'conversationContent.policy.noImport': 'No import has recorded conversation content yet.',
+  'conversationContent.policy.lastImport': 'Complete for messages created before {date}: by then, the importer had read everyone in scope.',
+  'conversationContent.policy.noImport': 'No import has read everyone in scope yet, so no period is shown as having no activity.',
   'conversationContent.policy.bothOff': 'This deployment keeps no conversation content. An administrator can switch it on in the installer.',
 
   'conversationContent.form.from': 'From',
@@ -69,7 +69,7 @@ export const conversationContent = {
   'conversationContent.coverage.expired': 'Part of this period is older than the retention period, and its content has been deleted.',
   'conversationContent.coverage.captureFailures': 'Some messages in this period could not be stored, so the text is incomplete. The importer log has the details.',
   'conversationContent.coverage.summaryGaps': 'Some responses in this period have no summary, because summarising failed or reached its limit for the run.',
-  'conversationContent.coverage.pendingImport': 'Part of this period has not been imported yet.',
+  'conversationContent.coverage.pendingImport': 'Part of this period has not been imported for everyone in scope yet.',
 
   'conversationContent.error.conversationRequestInvalid': "That request wasn't valid. Check the dates, the reason and the other fields.",
   'conversationContent.error.conversationReasonRequired': 'Choose why you are reading this content. The reason is recorded in the access audit.',

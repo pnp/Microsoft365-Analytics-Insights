@@ -542,14 +542,41 @@ phrases like that.
 ### Telling "not captured" from "no activity"
 
 Before the portal says a period had no activity, it checks the period was fully covered. That means capture was
-on, the period is inside retention, and no gaps were recorded.
-* `capture_state` records the switches and when they changed.
+on, the period is inside retention, no gaps were recorded, and an import has read everyone in scope for the whole
+period.
+* `capture_state` records the switches and when they changed, and how far content is known to be complete
+  (`last_cycle_utc`).
 * `capture_gaps` records, by time range and without any text, the messages that couldn't be stored, and the
   summaries that weren't attempted or failed.
 * `get_content_status` reports both, with how far behind expiry is.
 
-One gap isn't recorded: if the importer stops between saving interactions and storing their bodies, those messages
-are imported without content, and they aren't retried.
+**How far content is complete.** Only the interaction import moves `last_cycle_utc`, by calling
+`record_capture_pass`, and only after a pass that read everyone in scope. That means nobody was past the per-cycle
+cap (`CopilotInteractionHistoryMaxUsersPerCycle`), backed off, deferred by the prompt-scoring budget, failed or cut
+short by the page cap, and every message the pass couldn't keep was recorded as a gap. The value recorded is the
+pass's start, less the 5-minute overlap the import keeps for messages Graph shows late. Nothing else moves it:
+* The maintenance stage records the switches at the start of every cycle, before the import has read anything, so
+  it never moves it.
+* A pass that ran with other switches than the database records changes nothing. For example, summaries switched on
+  in settings with no summary model configured.
+* It only moves forward.
+
+Anything after `last_cycle_utc` is reported as "not imported for everyone in scope yet", never as no activity, and
+so is every period until the first such pass.
+
+In a large tenant that can be most of the time. With more people in scope than
+`CopilotInteractionHistoryMaxUsersPerCycle` (500 by default), or with people the import backs off because they
+haven't used Copilot lately, no single pass reads everyone, so recent periods stay "not imported for everyone in
+scope yet". Content that was kept is still shown. Only the "no activity" answer is held back, because it would be a
+claim about people nobody has read yet.
+
+Two gaps aren't recorded:
+* If the importer stops between saving interactions and storing their bodies, those messages are imported without
+  content, and they aren't retried.
+* If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
+  identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
+  says so (`nothing is captured this cycle`), but no gap row is written, so a later complete pass covers that
+  period too.
 
 ### Scale and sizing
 

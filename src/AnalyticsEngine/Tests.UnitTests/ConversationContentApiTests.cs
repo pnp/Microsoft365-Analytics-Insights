@@ -293,6 +293,8 @@ namespace Tests.UnitTests
                 ("before opt-in", s => s.FullCaptureSinceUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc), "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.BeforeFullCapture),
                 ("expired", s => { }, "2026-01-02", "2026-01-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.Expired),
                 ("not yet imported", s => s.LastCycleUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc), "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.PendingImport),
+                ("no complete pass yet", s => s.LastCycleUtc = null, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.PendingImport),
+                ("after the last complete pass", s => s.LastCycleUtc = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc), "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.PendingImport),
             };
 
             foreach (var c in cases)

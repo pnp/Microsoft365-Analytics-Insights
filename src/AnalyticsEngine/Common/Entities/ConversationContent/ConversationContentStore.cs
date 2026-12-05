@@ -167,6 +167,8 @@ namespace Common.Entities.ConversationContent
         public DateTime? SummariesSinceUtc { get; set; }
         public string SummaryModelDeployment { get; set; }
         public int? AuditRetentionDays { get; set; }
+        /// <summary>Every message created before this has been read for everyone in scope, and its content kept or recorded as
+        /// a gap. Moved only by a completed capture pass (<c>record_capture_pass</c>); null until the first.</summary>
         public DateTime? LastCycleUtc { get; set; }
         public DateTime? LastExpiryUtc { get; set; }
         public DateTime? LastAuditExpiryUtc { get; set; }
@@ -263,6 +265,7 @@ namespace Common.Entities.ConversationContent
         public const int StateNotAuthorised = 51131;
         public const int StatusNotAuthorised = 51161;
         public const int GapNotAuthorised = 51171;
+        public const int PassNotAuthorised = 51181;
 
         /// <summary>Rows and bytes per capture call, so each call's memory, network and log are bounded. Measured (#968
         /// performance gate, synthetic data): the call is superlinear in rows (about 34 / 89 / 370 ms for 500 / 1,000 /
@@ -374,6 +377,26 @@ namespace Common.Entities.ConversationContent
                 var output = Output(command, "@captured", SqlDbType.Int);
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 return output.Value is int n ? n : 0;
+            }
+        }
+
+        /// <summary>
+        /// Records that every message created before <paramref name="coveredToUtc"/> has been read, and its content kept or
+        /// recorded as a gap. Only for a pass that read everyone in scope, with the switches it captured with: the procedure
+        /// records nothing unless they match the recorded ones, and never moves the time back. Returns whether it moved.
+        /// </summary>
+        public static async Task<bool> RecordCapturePassAsync(string connectionString, DateTime coveredToUtc, bool fullCaptureEnabled,
+            bool summariesEnabled, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.record_capture_pass", 60))
+            {
+                Add(command, "@covered_to_utc", SqlDbType.DateTime2, coveredToUtc);
+                Add(command, "@full_capture_enabled", SqlDbType.Bit, fullCaptureEnabled);
+                Add(command, "@summaries_enabled", SqlDbType.Bit, summariesEnabled);
+                var recorded = Output(command, "@recorded", SqlDbType.Bit);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return recorded.Value is bool r && r;
             }
         }
 
@@ -614,6 +637,7 @@ namespace Common.Entities.ConversationContent
                 case AuditExpiryNotAuthorised:
                 case StateNotAuthorised:
                 case GapNotAuthorised:
+                case PassNotAuthorised:
                 case PortalReadRefused: return "service-role-missing";
                 case NotAReader: return "not-a-reader";
                 case StatusNotAuthorised: return "no-content-role";

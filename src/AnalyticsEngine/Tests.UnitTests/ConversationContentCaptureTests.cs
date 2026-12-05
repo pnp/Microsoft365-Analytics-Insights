@@ -395,6 +395,42 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, capture.Counters.BodiesFailed);
             Assert.IsFalse(log.Lines.Any(l => l.Contains("Contoso")), "Neither content nor an exception message is logged.");
             StringAssert.Contains(log.Lines.Last(), "0 bodies captured of 2 offered");
+            Assert.IsFalse(capture.PassIncomplete, "A failure recorded as a gap still lets the pass vouch for the period: the gap marks it incomplete.");
+        }
+
+        /// <summary>
+        /// A pass tells the store the switches it captured with, so the store can refuse it when they have changed. Content
+        /// let go without a gap means the pass can't vouch for what it read: it records nothing and says nothing more.
+        /// </summary>
+        [TestMethod]
+        public async Task RecordPass_SendsTheSwitchesItCapturedWith_AndNothingOnceContentWasLetGoWithoutAGap()
+        {
+            var sink = new FakeSink();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch))
+            {
+                Assert.IsTrue(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual((Epoch.AddDays(1), true, false), sink.Passes.Single());
+            }
+
+            sink = new FakeSink
+            {
+                BodyFailure = () => new InvalidOperationException("Contoso synthetic store failure"),
+                GapFailure = () => new InvalidOperationException("Contoso synthetic gap failure")
+            };
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+            {
+                var payloads = new[] { Prompt("p1", Epoch.AddMinutes(1), "Contoso synthetic one") };
+                var stats = InteractionStatsExtractor.Extract(payloads);
+                capture.Collect(payloads, stats);
+                Save(capture, stats, firstId: 450);
+                await capture.FlushChunkAsync();
+
+                Assert.IsTrue(capture.PassIncomplete);
+                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual(0, sink.Passes.Count, "The store is not asked.");
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("complete for messages created before")));
+            }
         }
 
         [TestMethod]
@@ -411,6 +447,7 @@ namespace Tests.UnitTests
 
             Assert.AreEqual(0, sink.Gaps.Count, "Switched off is policy, not a failure.");
             Assert.AreEqual(0, capture.Counters.BodiesFailed);
+            Assert.IsTrue(capture.PassIncomplete, "Text stopped being kept part-way through the pass, so it can't vouch for the period.");
 
             sink.BodyFailure = null;
             var second = new[] { Prompt("p2", Epoch.AddMinutes(2), "Contoso synthetic two") };
@@ -545,6 +582,9 @@ namespace Tests.UnitTests
                 Assert.IsNull(run.Error);
                 Assert.AreEqual(3, run.InteractionsSaved);
                 Assert.AreEqual("Contoso summarise me", model.Inputs.Single(), "The model is given the card's text, never the envelope or markup.");
+                Assert.AreEqual(run.RunStartedUtc.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
+                    (await ConversationContentStore.GetStatusAsync(connection)).LastCycleUtc.Value,
+                    "A cycle that read everyone in scope records how far content is complete: its start, less the overlap kept for late arrivals.");
 
                 var read = await ConversationContentStore.ReadAsync(connection, new ConversationReadRequest
                 {
@@ -600,10 +640,99 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// The importer tells the store how far content is complete only after a cycle that read everyone in scope, and as
+        /// of the cycle's start less the overlap kept for late arrivals. A cycle that left someone for a later cycle, failed
+        /// someone, stopped at the page cap or let content go without a gap records nothing, so the portal never reads a
+        /// period it hasn't finished as one with no activity.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_RecordsACompletePass_OnlyAfterReadingEveryoneInScope()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+
+            var clean = await ImportTwoUsersAsync(now, cap: 2);
+            Assert.IsNull(clean.Error);
+            Assert.AreEqual(2, clean.Sink.Bodies.Count);
+            Assert.AreEqual((now.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), true, false), clean.Sink.Passes.Single(),
+                "One pass, as of the cycle's start less the overlap, with the switches it captured with.");
+
+            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 1)).Sink.Passes.Count, "Someone in scope was left for a later cycle.");
+            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 2, shapeSecond: r => r.Error = "synthetic-503")).Sink.Passes.Count,
+                "Someone's read failed.");
+            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 2, shapeSecond: r => r.Truncated = true)).Sink.Passes.Count,
+                "Someone's read stopped at the page cap.");
+            var lost = await ImportTwoUsersAsync(now, cap: 2, sink: new FakeSink
+            {
+                BodyFailure = () => new TimeoutException(),
+                GapFailure = () => new TimeoutException()
+            });
+            Assert.AreEqual(0, lost.Sink.Passes.Count, "Content was let go without a gap.");
+        }
+
         #endregion
 
         #region Helpers
 
+        /// <summary>Two synthetic users in a pilot group, imported once through the real importer and SQL, with content going
+        /// to <paramref name="sink"/>. The users, their rows and the run are removed afterwards.</summary>
+        private static async Task<(string Error, FakeSink Sink)> ImportTwoUsersAsync(DateTime now, int cap,
+            Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null)
+        {
+            sink = sink ?? new FakeSink();
+            sink.Status = new ConversationContentStatus
+            {
+                Installed = true, CallerIsService = true, FullCaptureEnabled = true, FullCaptureSinceUtc = now.AddDays(-1), RetentionDays = 30
+            };
+            var upns = new[] { "pass-a-", "pass-b-" }.Select(p => p + Guid.NewGuid().ToString("N") + "@contoso.com").ToArray();
+            var userIds = new List<int>();
+            int? runId = null;
+            try
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    foreach (var upn in upns)
+                    {
+                        var user = new User { UserPrincipalName = upn, AccountEnabled = true };
+                        db.users.Add(user);
+                        await db.SaveChangesAsync();
+                        userIds.Add(user.ID);
+                    }
+                }
+
+                var settings = new AppConfig
+                {
+                    CopilotInteractionHistoryMaxUsersPerCycle = cap,
+                    ConversationContent = ConversationContentSettings.Read(name => name == ConversationContentSettings.FullCaptureEnabledName ? "true" : null)
+                };
+                var source = new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
+                var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, source,
+                    new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                    clock: new FixedClock(now), promptClassifier: new PromptCategoryClassifier(null, null),
+                    promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
+                {
+                    ConversationContentSink = sink
+                };
+                var run = await importer.ImportAsync();
+                runId = run.ID;
+                return (run.Error, sink);
+            }
+            finally
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    foreach (var id in userIds)
+                        await db.Database.ExecuteSqlCommandAsync(
+                            @"DELETE dbo.copilot_interactions WHERE user_id=@id;
+                              DELETE dbo.copilot_interaction_sessions WHERE user_id=@id;
+                              DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@id;
+                              DELETE dbo.users WHERE id=@id;", new SqlParameter("@id", id));
+                    if (runId != null)
+                        await db.Database.ExecuteSqlCommandAsync("DELETE dbo.copilot_interaction_import_log WHERE id=@id", new SqlParameter("@id", runId.Value));
+                }
+            }
+        }
         private static ConversationContentCapture NewCapture(FakeSink sink, DateTime? bodiesFrom = null, DateTime? summariesFrom = null,
             IResponseSummaryBackend summariser = null, int summaryCap = 1000, long chunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes,
             Microsoft.Extensions.Logging.ILogger logger = null) =>
@@ -750,8 +879,19 @@ namespace Tests.UnitTests
             public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
                 DateTime newestCreatedUtc, CancellationToken cancellationToken)
             {
+                if (GapFailure != null) throw GapFailure();
                 lock (Gaps) Gaps.Add((kind, reason, items, oldestCreatedUtc, newestCreatedUtc));
                 return Task.CompletedTask;
+            }
+
+            public readonly List<(DateTime CoveredTo, bool FullCapture, bool Summaries)> Passes = new List<(DateTime, bool, bool)>();
+            public Func<Exception> GapFailure;
+
+            public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
+                CancellationToken cancellationToken)
+            {
+                Passes.Add((coveredToUtc, fullCaptureEnabled, summariesEnabled));
+                return Task.FromResult(true);
             }
         }
 
@@ -808,10 +948,28 @@ namespace Tests.UnitTests
 
         private sealed class Pilot : IPilotGroupMemberResolver
         {
-            private readonly string _upn;
-            public Pilot(string upn) { _upn = upn; }
+            private readonly string[] _upns;
+            public Pilot(params string[] upns) { _upns = upns; }
             public Task<PilotGroupResolution> GetMemberUpnsAsync(UserGroupsFilterModel filter) =>
-                Task.FromResult(new PilotGroupResolution(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _upn }));
+                Task.FromResult(new PilotGroupResolution(new HashSet<string>(_upns, StringComparer.OrdinalIgnoreCase)));
+        }
+
+        /// <summary>One synthetic prompt for each user, shaped per user by the test.</summary>
+        private sealed class PerUserSource : IAiInteractionSourceLoader
+        {
+            private readonly DateTime _created;
+            private readonly Action<string, AiInteractionLoadResult> _shape;
+            public PerUserSource(DateTime created, Action<string, AiInteractionLoadResult> shape) { _created = created; _shape = shape; }
+            public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
+            public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc)
+            {
+                var result = new AiInteractionLoadResult
+                {
+                    Interactions = new[] { Prompt("p-" + Guid.NewGuid().ToString("N"), _created, "Contoso synthetic prompt") }
+                };
+                _shape?.Invoke(user.UserPrincipalName, result);
+                return Task.FromResult(result);
+            }
         }
 
         private sealed class FixedSource : IAiInteractionSourceLoader

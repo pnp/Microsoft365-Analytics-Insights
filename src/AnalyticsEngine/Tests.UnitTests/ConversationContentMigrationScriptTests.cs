@@ -291,7 +291,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     "The schema must be owned by a user without login, so nothing in dbo can chain into it.");
                 Assert.AreEqual(4, DeniesToPublic(db), "SELECT, INSERT, UPDATE and DELETE must be denied to public.");
                 Assert.AreEqual(5, Count(db, "SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
-                Assert.AreEqual(10, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
+                Assert.AreEqual(11, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
                 Assert.AreEqual(3, Count(db, "SELECT COUNT(*) FROM sys.database_principals WHERE type = N'R' AND name IN " +
                     "(N'conversation_content_reader', N'conversation_content_auditor', N'conversation_content_service')"));
                 Assert.AreEqual(2, CascadingForeignKeys(db));
@@ -427,6 +427,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     ["DECLARE @b conversation_content.interaction_body_list; EXEC conversation_content.capture_interaction_bodies @bodies = @b;"] = 51101,
                     ["DECLARE @s conversation_content.response_summary_list; EXEC conversation_content.capture_response_summaries @summaries = @s;"] = 51103,
                     ["DECLARE @t datetime = GETUTCDATE(); EXEC conversation_content.record_capture_gap @content_kind = 1, @reason = 1, @items = 1, @oldest_created_utc = @t, @newest_created_utc = @t;"] = 51171,
+                    ["DECLARE @t datetime2(7) = SYSUTCDATETIME(); EXEC conversation_content.record_capture_pass @covered_to_utc = @t, @full_capture_enabled = 1, @summaries_enabled = 1;"] = 51181,
                     ["EXEC conversation_content.expire_content @retention_days = 0;"] = 51121,
                     ["EXEC conversation_content.expire_access_audit @audit_retention_days = 30;"] = 51125,
                     [Window + "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to, " + PortalUser + ";"] = 51112,
@@ -573,6 +574,42 @@ SELECT @captured;")));
                 var epoch = (DateTime)Status(db, "full_capture_since_utc");
                 Assert.IsTrue(epoch >= committed,
                     $"The epoch {epoch:O} is earlier than {committed:O}, when the batch that the switch waited for committed.");
+            }
+        }
+
+        /// <summary>
+        /// How far content is complete moves only when the importer records a pass that read everyone in scope. Recording
+        /// the switches never moves it, a pass made with other switches than the recorded ones is refused, and it never
+        /// moves back or past the present.
+        /// </summary>
+        [TestMethod]
+        public void OnlyACompletedPassWithTheRecordedSwitchesMovesTheCompletePeriodForward()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                Assert.AreEqual(DBNull.Value, Status(db, "last_cycle_utc"), "Recording the switches says nothing about what has been read.");
+                AsUser(db, "u_service", connection => Execute(connection,
+                    "EXEC conversation_content.record_capture_state @full_capture_enabled = 1, @summaries_enabled = 1, " +
+                    "@retention_days = 30, @summary_model_deployment = N'contoso-summary', @audit_retention_days = 365;"));
+                Assert.AreEqual(DBNull.Value, Status(db, "last_cycle_utc"), "Nor does recording them again.");
+
+                Func<string, int, int, bool> pass = (coveredTo, full, summaries) => AsUser(db, "u_service", connection => (bool)Scalar(connection,
+                    $"DECLARE @t datetime2(7) = {coveredTo}; DECLARE @r bit; " +
+                    $"EXEC conversation_content.record_capture_pass @covered_to_utc = @t, @full_capture_enabled = {full}, " +
+                    $"@summaries_enabled = {summaries}, @recorded = @r OUTPUT; SELECT @r;"));
+
+                Assert.IsFalse(pass("DATEADD(MINUTE, -10, SYSUTCDATETIME())", 1, 0), "A pass that summarised nothing can't vouch for summaries.");
+                Assert.AreEqual(DBNull.Value, Status(db, "last_cycle_utc"));
+
+                var covered = DateTime.UtcNow.AddMinutes(-10);
+                Assert.IsTrue(pass(Literal(covered), 1, 1));
+                Assert.AreEqual(covered, (DateTime)Status(db, "last_cycle_utc"), "Kept to the 100 ns.");
+
+                Assert.IsFalse(pass(Literal(covered.AddMinutes(-1)), 1, 1), "It never moves back.");
+                Assert.AreEqual(covered, (DateTime)Status(db, "last_cycle_utc"));
+
+                Assert.IsTrue(pass("DATEADD(DAY, 1, SYSUTCDATETIME())", 1, 1));
+                Assert.IsTrue((DateTime)Status(db, "last_cycle_utc") <= DateTime.UtcNow.AddSeconds(5), "Never past the present.");
             }
         }
 

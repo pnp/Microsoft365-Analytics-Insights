@@ -15,8 +15,8 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.policy.summariesOff': 'Resúmenes de respuestas: no se escriben.',
   'conversationContent.policy.retention.one': 'El contenido se elimina {days} día después de crearse el mensaje.',
   'conversationContent.policy.retention.other': 'El contenido se elimina {days} días después de crearse el mensaje.',
-  'conversationContent.policy.lastImport': 'Última importación que registró contenido de conversaciones: {date}.',
-  'conversationContent.policy.noImport': 'Ninguna importación ha registrado todavía contenido de conversaciones.',
+  'conversationContent.policy.lastImport': 'Completo para los mensajes creados antes del {date}: hasta entonces, el importador había leído a todas las personas del ámbito.',
+  'conversationContent.policy.noImport': 'Ninguna importación ha leído todavía a todas las personas del ámbito, así que ningún período se muestra como sin actividad.',
   'conversationContent.policy.bothOff': 'Esta implementación no conserva contenido de conversaciones. Un administrador puede activarlo en el instalador.',
 
   'conversationContent.form.from': 'Desde',
@@ -71,7 +71,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.coverage.expired': 'Parte de este período supera el período de retención, y su contenido se ha eliminado.',
   'conversationContent.coverage.captureFailures': 'Algunos mensajes de este período no se pudieron almacenar, así que el texto está incompleto. El registro del importador tiene los detalles.',
   'conversationContent.coverage.summaryGaps': 'Algunas respuestas de este período no tienen resumen, porque el resumen falló o alcanzó su límite para la ejecución.',
-  'conversationContent.coverage.pendingImport': 'Parte de este período todavía no se ha importado.',
+  'conversationContent.coverage.pendingImport': 'Parte de este período todavía no se ha importado para todas las personas del ámbito.',
 
   'conversationContent.error.conversationRequestInvalid': 'La solicitud no era válida. Compruebe las fechas, el motivo y los demás campos.',
   'conversationContent.error.conversationReasonRequired': 'Elija por qué lee este contenido. El motivo se registra en la auditoría de acceso.',
