@@ -71,9 +71,12 @@
     interactions with content; SQL Server 2019 LocalDB allows 10 GB.
 
 .PARAMETER DatabaseName
-    The fixture database. The harness marks the database it creates with the database extended property
-    m27_bench_fixture, and only ever drops or uses a database that carries it: given the name of any other
-    database, it stops before changing anything ("not a benchmark fixture; refusing to drop or use it").
+    The fixture database. A fresh run creates it, and stops before changing anything if a database by that
+    name already exists ("already exists ... Nothing was changed"): it never replaces one. At the end it
+    drops only the database it created itself, identified by the database_id and create_date it recorded
+    when it created it, so a database restored or recreated under that name in the meantime is left alone.
+    It also marks the database with the database extended property m27_bench_fixture, and -SkipFixture uses
+    only a database that carries it ("not a benchmark fixture; refusing to drop or use it").
 
 .PARAMETER Interactions
     Interactions to generate (half prompts, half responses), spread over -HistoryDays days. Content
@@ -92,7 +95,8 @@
     the default matches production; use this only to compare.
 
 .PARAMETER SkipFixture
-    Reuse the database built by an earlier run (with -KeepDatabase). It must carry the fixture mark.
+    Reuse the database built by an earlier run (with -KeepDatabase). It must carry the fixture mark. This run
+    didn't create it, so it never drops it, with or without -KeepDatabase.
 
 .PARAMETER CompareReadProc
     A second read procedure with read_conversations' parameters (e.g. an earlier build's body installed
@@ -102,7 +106,7 @@
     .\Invoke-ConversationContentBenchmark.ps1 -Interactions 1000000 -KeepDatabase
 
 .EXAMPLE
-    .\Invoke-ConversationContentBenchmark.ps1 -Interactions 1000000 -SkipFixture -KeepDatabase -Measurements M5
+    .\Invoke-ConversationContentBenchmark.ps1 -Interactions 1000000 -SkipFixture -Measurements M5
 
 .NOTES
     Output: a markdown report in Benchmarks\artifacts\ (git-ignored), one section per measurement, written
@@ -435,9 +439,11 @@ function Format-Latency($Samples, [datetime]$From = [datetime]::MinValue, [datet
 # ------------------------------------------------------------------------------------------------
 # Fixture
 # ------------------------------------------------------------------------------------------------
-# The harness drops its database at the start of a fresh run and at the end unless -KeepDatabase, and
-# M7 deletes from it. So it marks the database it creates, and never drops or uses one without the mark:
-# a mistyped -DatabaseName or -ServerInstance cannot cost a real database.
+# A fresh run creates its database and drops it at the end unless -KeepDatabase, and M7 deletes from it. So it
+# never replaces a database: it refuses to start if one by that name exists. It drops only the database it created,
+# identified by the database_id and create_date it recorded then, so a mistyped -DatabaseName or -ServerInstance, or
+# a database restored under that name during the run, cannot cost a real database. It also marks what it creates,
+# and -SkipFixture, which never drops, uses only a database with the mark.
 $fixtureMarker = 'm27_bench_fixture'
 $notAFixture = "[$DatabaseName] on $ServerInstance is not a benchmark fixture; refusing to drop or use it. The harness only drops or uses a database it created itself, which carries the database extended property $fixtureMarker. A fixture kept from a run before that mark existed can be marked by hand: EXEC [$DatabaseName].sys.sp_addextendedproperty @name = N'$fixtureMarker', @value = N'1';"
 function Get-FixtureState {
@@ -451,7 +457,16 @@ function Get-FixtureState {
     }
     finally { $m.Close() }
 }
-if ((Get-FixtureState) -eq 'foreign') { throw $notAFixture }
+$fixtureState = Get-FixtureState
+if ($SkipFixture) {
+    if ($fixtureState -eq 'absent') { throw "[$DatabaseName] does not exist on $ServerInstance, so -SkipFixture has nothing to reuse. Run without -SkipFixture to build it." }
+    if ($fixtureState -eq 'foreign') { throw $notAFixture }
+}
+elseif ($fixtureState -ne 'absent') {
+    throw "[$DatabaseName] already exists on $ServerInstance. A fresh run never replaces a database, even a fixture an earlier run left behind (-KeepDatabase, or a run that stopped part-way). Reuse a fixture with -SkipFixture, drop it by hand if you no longer need it, or choose another -DatabaseName. Nothing was changed."
+}
+# The database this run created, as sys.databases identified it then; only that database is dropped at the end.
+$createdDb = $null
 
 $machine = "{0} logical CPUs; {1}" -f [Environment]::ProcessorCount, (& $SqlcmdPath -S $ServerInstance -E -h -1 -W -Q "SET NOCOUNT ON; SELECT CONCAT(CONVERT(nvarchar(128), SERVERPROPERTY('Edition')), N' ', CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')))" | Select-Object -First 1)
 Set-Content -Path $OutputPath -Encoding utf8 -Value @"
@@ -467,9 +482,11 @@ if (-not $SkipFixture) {
     Log "Creating database $DatabaseName"
     $master = Open-Conn $csMaster
     $dataMb = [Math]::Max(1024, [int]($Interactions / 1000000.0 * 2600))
+    Invoke-NonQuery $master "CREATE DATABASE [$DatabaseName];"
+    $createdRow = (Invoke-Rows $master "SELECT database_id, create_date FROM sys.databases WHERE name = @db;" @{ db = $DatabaseName }).Rows[0]
+    $createdDb = @{ Id = [int]$createdRow.database_id; CreateDate = [datetime]$createdRow.create_date }
+    Log ("Created database {0} (database_id {1}, created {2:yyyy-MM-dd HH:mm:ss.fff})" -f $DatabaseName, $createdDb.Id, $createdDb.CreateDate)
     Invoke-NonQuery $master @"
-IF DB_ID(N'$DatabaseName') IS NOT NULL BEGIN ALTER DATABASE [$DatabaseName] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$DatabaseName]; END;
-CREATE DATABASE [$DatabaseName];
 ALTER DATABASE [$DatabaseName] MODIFY FILE (NAME = N'$DatabaseName', SIZE = ${dataMb}MB, FILEGROWTH = 1024MB);
 ALTER DATABASE [$DatabaseName] MODIFY FILE (NAME = N'${DatabaseName}_log', SIZE = 2048MB, FILEGROWTH = 1024MB);
 ALTER DATABASE [$DatabaseName] SET RECOVERY SIMPLE;
@@ -829,12 +846,13 @@ function Get-ContentObjects {
     $t = Invoke-Rows $conn @"
 SELECT (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'conversation_content')) AS tables,
        (SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID(N'dbo.copilot_interactions') AND OBJECT_SCHEMA_NAME(parent_object_id) = N'conversation_content') AS fks,
+       (SELECT COUNT(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID(N'dbo.copilot_interaction_user_watermarks') AND OBJECT_SCHEMA_NAME(parent_object_id) = N'conversation_content') AS watermark_fks,
        (SELECT COUNT(*) FROM sys.types WHERE schema_id = SCHEMA_ID(N'conversation_content')) AS types,
        (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')) AS procs,
        (SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041500001_AddCopilotConversationContent') AS stamped;
 "@
     $r = $t.Rows[0]
-    return "schema $(if ([int](Invoke-Scalar $conn "SELECT CASE WHEN SCHEMA_ID(N'conversation_content') IS NULL THEN 0 ELSE 1 END") -eq 1) { 'yes' } else { 'no' }), $($r.tables) tables, $($r.fks) FKs to copilot_interactions, $($r.types) table types, $($r.procs) procedures, stamped $($r.stamped)"
+    return "schema $(if ([int](Invoke-Scalar $conn "SELECT CASE WHEN SCHEMA_ID(N'conversation_content') IS NULL THEN 0 ELSE 1 END") -eq 1) { 'yes' } else { 'no' }), $($r.tables) tables, $($r.fks) FKs to copilot_interactions, $($r.watermark_fks) to copilot_interaction_user_watermarks, $($r.types) table types, $($r.procs) procedures, stamped $($r.stamped)"
 }
 
 function Get-F11LockWaits {
@@ -2521,13 +2539,26 @@ SELECT c.user_id FROM c CROSS JOIN m WHERE c.user_id % 100 <> 0 AND c.n BETWEEN 
 }
 
 $conn.Close()
-if (-not $KeepDatabase) {
-    if ((Get-FixtureState) -eq 'fixture') {
-        $master = Open-Conn $csMaster
-        Invoke-NonQuery $master "ALTER DATABASE [$DatabaseName] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$DatabaseName];"
-        $master.Close()
-    }
-    else { Write-Warning $notAFixture }
+if ($SkipFixture) {
+    if (-not $KeepDatabase) { Log "[$DatabaseName] was not created by this run (-SkipFixture), so it is left in place." }
+}
+elseif (-not $KeepDatabase) {
+    # One batch: drop the database only while it is still the one this run created.
+    $master = Open-Conn $csMaster
+    $dropped = Invoke-Scalar $master @"
+SET NOCOUNT ON;
+IF DB_ID(@db) = @created_id
+   AND EXISTS (SELECT 1 FROM sys.databases WHERE database_id = @created_id AND name = @db AND create_date = @created_date)
+BEGIN
+    DECLARE @quoted nvarchar(260) = QUOTENAME(@db);
+    EXEC (N'ALTER DATABASE ' + @quoted + N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ' + @quoted + N';');
+    SELECT 1;
+END
+ELSE SELECT 0;
+"@ @{ db = $DatabaseName; created_id = $createdDb.Id; created_date = $createdDb.CreateDate }
+    $master.Close()
+    if ([int]$dropped -eq 1) { Log "Dropped database $DatabaseName (database_id $($createdDb.Id))." }
+    else { Write-Warning "[$DatabaseName] on $ServerInstance is no longer the database this run created (database_id $($createdDb.Id), created $($createdDb.CreateDate.ToString('yyyy-MM-dd HH:mm:ss.fff'))), so it was left alone. Drop it by hand if it is yours." }
 }
 Save-Raw
 Log "Report: $OutputPath"
