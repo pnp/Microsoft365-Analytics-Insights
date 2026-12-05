@@ -299,9 +299,13 @@ responses and summaries are all conversation content: the same role, audit, rete
 
 * **Forward only.** A message is kept only if it was *created* at or after the moment the importer recorded the
   switch as on (`full_capture_since_utc` and `summaries_since_utc` in `conversation_content.capture_state`). The
-  database enforces this. The importer applies it again before any text is sent to the summary model. Nothing is
-  backfilled: not the first-run lookback, not the overlap window, not responses imported before summaries were
-  switched on. Switching off and on again starts a new period, so messages created while it was off are never kept.
+  database enforces this. The importer applies it again before any text is sent to the summary model. That moment
+  is taken only after any batch still being stored has finished, and is kept to a ten-millionth of a second, not
+  rounded to the second. The one rounding left is in `copilot_interactions.created_utc`, a `datetime` that SQL
+  Server keeps to 1/300 of a second, so a message created within about 2 ms of the switch can fall on either side
+  of it. Nothing is backfilled: not the first-run lookback, not the overlap window, not responses imported before
+  summaries were switched on. Switching off and on again starts a new period, so messages created while it was off
+  are never kept.
 * **The original, in its own format.** A body is stored as Graph sent it, flagged as text, HTML or an *envelope*. A
   Microsoft 365 Copilot Chat response's `body` can be nothing but an `<attachment id="…"></attachment>` marker,
   with the answer in that attachment's inline `content`: an Adaptive Card, as a JSON string. Storing the body alone

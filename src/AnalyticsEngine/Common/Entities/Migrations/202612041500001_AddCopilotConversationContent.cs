@@ -103,8 +103,8 @@ IF OBJECT_ID(N'conversation_content.capture_state', N'U') IS NULL
   full_capture_enabled bit NOT NULL,
   summaries_enabled bit NOT NULL,
   retention_days int NOT NULL,
-  full_capture_since_utc datetime2(0) NULL,
-  summaries_since_utc datetime2(0) NULL,
+  full_capture_since_utc datetime2(7) NULL,
+  summaries_since_utc datetime2(7) NULL,
   summary_model_deployment nvarchar(128) NULL,
   audit_retention_days int NULL,
   last_cycle_utc datetime2(0) NOT NULL,
@@ -271,8 +271,10 @@ BEGIN
  -- The importer records its conversation-content settings here at the start of every cycle, so that a reader can
  -- tell content that was never captured from a conversation that never happened. Switching full capture or
  -- summaries on starts an epoch (full_capture_since_utc, summaries_since_utc): only messages created at or after
- -- it are ever stored. The capture procedures read the switch under a shared lock held to their commit, so this
- -- update waits for any batch being stored, and nothing is stored after a switch-off commits.
+ -- it are ever stored. The capture procedures read the switch under a shared lock held to their commit. This
+ -- procedure locks the row exclusively before it reads the clock, so it waits for any batch being stored, nothing is
+ -- stored after a switch-off commits, and an epoch is never earlier than the moment the switch was recorded. Epochs
+ -- are kept to 100 ns, not rounded to the second.
  -- @audit_retention_days: how long the access audit is kept; 0 keeps it for ever.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
@@ -284,10 +286,12 @@ BEGIN
   THROW 51133, N'record_capture_state: @retention_days must be between 1 and 3650.', 1;
  IF @audit_retention_days IS NOT NULL AND @audit_retention_days <> 0 AND @audit_retention_days NOT BETWEEN 30 AND 3650
   THROW 51134, N'record_capture_state: @audit_retention_days must be 0 (keep the access audit for ever) or between 30 and 3650.', 1;
- DECLARE @now datetime2(0) = SYSUTCDATETIME();
+ DECLARE @now datetime2(7), @held tinyint;
  DECLARE @deployment nvarchar(128) =
   CASE WHEN @summaries_enabled = 1 THEN NULLIF(LTRIM(RTRIM(@summary_model_deployment)), N'') END;
  BEGIN TRANSACTION;
+ SELECT @held = singleton FROM conversation_content.capture_state WITH (XLOCK, ROWLOCK, HOLDLOCK) WHERE singleton = 1;
+ SET @now = SYSUTCDATETIME();
  UPDATE conversation_content.capture_state WITH (UPDLOCK, HOLDLOCK)
  SET full_capture_since_utc = CASE WHEN @full_capture_enabled = 0 THEN NULL
                                    WHEN full_capture_enabled = 1 THEN full_capture_since_utc ELSE @now END,
@@ -325,7 +329,7 @@ BEGIN
  SET @captured = 0;
  IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51101, N'capture_interaction_bodies: only the analytics service identity (conversation_content_service) can store conversation content.', 1;
- DECLARE @since datetime2(0), @retention_days int;
+ DECLARE @since datetime2(7), @retention_days int;
  BEGIN TRANSACTION;
  SELECT @since = full_capture_since_utc, @retention_days = retention_days
  FROM conversation_content.capture_state WITH (REPEATABLEREAD)
@@ -335,7 +339,7 @@ BEGIN
   ROLLBACK;
   THROW 51102, N'capture_interaction_bodies: full capture is not switched on in conversation_content.capture_state, so nothing was stored.', 1;
  END;
- DECLARE @from datetime = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ DECLARE @from datetime2(7) = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
  IF @from < @since SET @from = @since;
  INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
  SELECT b.interaction_id, i.created_utc, CASE t.name WHEN N'userPrompt' THEN 1 ELSE 2 END,
@@ -366,7 +370,7 @@ BEGIN
  SET @captured = 0;
  IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51103, N'capture_response_summaries: only the analytics service identity (conversation_content_service) can store conversation content.', 1;
- DECLARE @since datetime2(0), @retention_days int;
+ DECLARE @since datetime2(7), @retention_days int;
  BEGIN TRANSACTION;
  SELECT @since = summaries_since_utc, @retention_days = retention_days
  FROM conversation_content.capture_state WITH (REPEATABLEREAD)
@@ -376,7 +380,7 @@ BEGIN
   ROLLBACK;
   THROW 51104, N'capture_response_summaries: response summaries are not switched on in conversation_content.capture_state, so nothing was stored.', 1;
  END;
- DECLARE @from datetime = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ DECLARE @from datetime2(7) = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
  IF @from < @since SET @from = @since;
  INSERT conversation_content.response_summaries (interaction_id, created_utc, outcome, summary, model_deployment)
  SELECT s.interaction_id, i.created_utc, s.outcome, s.summary, s.model_deployment
@@ -804,8 +808,8 @@ BEGIN
   (N'capture_state', N'full_capture_enabled', N'bit', 1, 0),
   (N'capture_state', N'summaries_enabled', N'bit', 1, 0),
   (N'capture_state', N'retention_days', N'int', 4, 0),
-  (N'capture_state', N'full_capture_since_utc', N'datetime2', 6, 1),
-  (N'capture_state', N'summaries_since_utc', N'datetime2', 6, 1),
+  (N'capture_state', N'full_capture_since_utc', N'datetime2', 8, 1),
+  (N'capture_state', N'summaries_since_utc', N'datetime2', 8, 1),
   (N'capture_state', N'summary_model_deployment', N'nvarchar', 256, 1),
   (N'capture_state', N'audit_retention_days', N'int', 4, 1),
   (N'capture_state', N'last_cycle_utc', N'datetime2', 6, 0),

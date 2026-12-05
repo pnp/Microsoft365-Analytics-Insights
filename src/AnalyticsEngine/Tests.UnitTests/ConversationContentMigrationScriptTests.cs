@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -472,6 +473,112 @@ EXEC conversation_content.capture_interaction_bodies @bodies = @b;");
                     "Switching full capture on again starts a new epoch.");
             }
         }
+
+        [TestMethod]
+        public void AMessageCreatedLessThanASecondBeforeTheSwitchWasRecordedIsNeverStored()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+
+                // Switch on early in a second, where an epoch rounded to the whole second would fall before the switch
+                // and let in a message created between the two.
+                var recorded = AsUser(db, "u_service", connection =>
+                {
+                    var waited = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        var now = (DateTime)Scalar(connection, "SELECT SYSUTCDATETIME();");
+                        if (now.Millisecond >= 50 && now.Millisecond < 250)
+                        {
+                            Execute(connection, "EXEC conversation_content.record_capture_state @full_capture_enabled = 1, " +
+                                "@summaries_enabled = 0, @retention_days = 30;");
+                            return now;
+                        }
+                        Assert.IsTrue(waited.Elapsed < TimeSpan.FromSeconds(30), "The clock never came round to the start of a second.");
+                        Thread.Sleep(now.Millisecond < 50 ? 60 - now.Millisecond : 1060 - now.Millisecond);
+                    }
+                });
+                var epoch = (DateTime)Status(db, "full_capture_since_utc");
+                Assert.IsTrue(epoch >= recorded, $"The epoch {epoch:O} is earlier than the switch, which was recorded after {recorded:O}.");
+
+                // Interactions 4 and 5: prompts created 2 ms and 45 ms before the switch. 6: one created just after it.
+                db.Execute("INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc) VALUES " +
+                    $"(N'g4', 1, 1, N'r4', 1, DATEADD(MILLISECOND, -2, {Literal(recorded)})), " +
+                    $"(N'g5', 1, 1, N'r5', 1, DATEADD(MILLISECOND, -45, {Literal(recorded)})), " +
+                    $"(N'g6', 1, 1, N'r6', 1, DATEADD(MILLISECOND, 5, {Literal(epoch)}));");
+                var captured = AsUser(db, "u_service", connection => Convert.ToInt32(Scalar(connection, @"
+DECLARE @b conversation_content.interaction_body_list;
+INSERT @b (interaction_id, content_format, char_count, body)
+SELECT v.id, 1, LEN(v.body), COMPRESS(v.body) FROM (VALUES (4, N'Contoso prompt'), (5, N'Contoso prompt'), (6, N'Contoso prompt')) AS v (id, body);
+DECLARE @captured int;
+EXEC conversation_content.capture_interaction_bodies @bodies = @b, @captured = @captured OUTPUT;
+SELECT @captured;")));
+
+                Assert.AreEqual(1, captured, "Only the message created after the switch may be stored.");
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies WHERE interaction_id = 6"));
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies WHERE interaction_id IN (4, 5)"),
+                    "A message created a few milliseconds before the switch was recorded must never be stored.");
+            }
+        }
+
+        [TestMethod]
+        public void AnEpochIsNeverEarlierThanTheBatchBeingStoredWhenTheSwitchWasRecorded()
+        {
+            using (var db = NewDatabase())
+            using (var holder = new SqlConnection(db.ConnectionString))
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+                AsUser(db, "u_service", connection => Execute(connection,
+                    "EXEC conversation_content.record_capture_state @full_capture_enabled = 0, @summaries_enabled = 1, @retention_days = 30, " +
+                    "@summary_model_deployment = N'contoso-summary';"));
+
+                // A batch of summaries being stored keeps its shared lock on the switch until it commits.
+                holder.Open();
+                var batch = holder.BeginTransaction(IsolationLevel.RepeatableRead);
+                int holderSession;
+                using (var read = new SqlCommand("SELECT summaries_since_utc FROM conversation_content.capture_state WHERE singleton = 1;", holder, batch))
+                {
+                    read.ExecuteScalar();
+                }
+                using (var session = new SqlCommand("SELECT @@SPID;", holder, batch))
+                {
+                    holderSession = Convert.ToInt32(session.ExecuteScalar());
+                }
+
+                var switchOn = Task.Run(() => AsUser(db, "u_service", connection => Execute(connection,
+                    "EXEC conversation_content.record_capture_state @full_capture_enabled = 1, @summaries_enabled = 1, @retention_days = 30, " +
+                    "@summary_model_deployment = N'contoso-summary';")));
+                var waiting = Stopwatch.StartNew();
+                while (Count(db, $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = {holderSession}") == 0)
+                {
+                    if (switchOn.IsCompleted)
+                    {
+                        switchOn.Wait();
+                        Assert.Fail("Switching full capture on did not wait for the batch being stored.");
+                    }
+                    Assert.IsTrue(waiting.Elapsed < TimeSpan.FromSeconds(30), "Switching full capture on never reached the batch's lock.");
+                    Thread.Sleep(20);
+                }
+
+                Thread.Sleep(TimeSpan.FromSeconds(1));
+                DateTime committed;
+                using (var clock = new SqlCommand("SELECT SYSUTCDATETIME();", holder, batch))
+                {
+                    committed = (DateTime)clock.ExecuteScalar();
+                }
+                batch.Commit();
+                Assert.IsTrue(switchOn.Wait(TimeSpan.FromSeconds(30)), "Switching full capture on did not finish once the batch had committed.");
+
+                var epoch = (DateTime)Status(db, "full_capture_since_utc");
+                Assert.IsTrue(epoch >= committed,
+                    $"The epoch {epoch:O} is earlier than {committed:O}, when the batch that the switch waited for committed.");
+            }
+        }
+
+        /// <summary>A datetime2(7) literal, to the 100 ns.</summary>
+        private static string Literal(DateTime utc) =>
+            "CAST(N'" + utc.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture) + "' AS datetime2(7))";
 
         [TestMethod]
         public void AReaderReadsThroughTheProcedureAndTheReadIsAuditedWithoutItsText()

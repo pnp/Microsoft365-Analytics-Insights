@@ -155,7 +155,7 @@ BEGIN
  SET @captured = 0;
  IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51101, N'capture_interaction_bodies_keys_first: only the analytics service identity can store conversation content.', 1;
- DECLARE @since datetime2(0), @retention_days int;
+ DECLARE @since datetime2(7), @retention_days int;
  DECLARE @keys TABLE (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL);
  BEGIN TRANSACTION;
  SELECT @since = full_capture_since_utc, @retention_days = retention_days
@@ -166,7 +166,7 @@ BEGIN
   ROLLBACK;
   THROW 51102, N'capture_interaction_bodies_keys_first: full capture is not switched on.', 1;
  END;
- DECLARE @from datetime = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ DECLARE @from datetime2(7) = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
  IF @from < @since SET @from = @since;
  INSERT @keys (interaction_id, created_utc, kind)
  SELECT b.interaction_id, i.created_utc, CASE t.name WHEN N'userPrompt' THEN 1 ELSE 2 END
