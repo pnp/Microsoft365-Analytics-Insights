@@ -104,6 +104,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private readonly IInteractionCognitiveEnricher _cognitiveEnricher;
         private readonly IPilotGroupMemberResolver _pilotGroupResolver;
         private readonly UserGroupsFilterModel _userGroupsFilter;
+        private readonly IPilotGroupMemberResolver _historyGroupResolver;
+        private readonly UserGroupsFilterModel _historyGroupsFilter;
+        private InteractionCognitiveCycleStats _cognitiveCycle = new InteractionCognitiveCycleStats();
+        private bool _scopeEmptyExplained;
         private readonly IAnalyticsDbContextFactory _dbContextFactory;
         private readonly IClock _clock;
         private readonly int _userChunkSize;
@@ -123,7 +127,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             int graphLoadParallelism = DefaultGraphLoadParallelism,
             IClock clock = null,
             PromptCategoryClassifier promptClassifier = null,
-            PromptCategoryRunStore promptRunStore = null)
+            PromptCategoryRunStore promptRunStore = null,
+            IPilotGroupMemberResolver historyGroupResolver = null,
+            UserGroupsFilterModel historyGroupsFilter = null)
             : base(logger, settings)
         {
             _promptRunStore = promptRunStore;
@@ -131,6 +137,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             _cognitiveEnricher = cognitiveEnricher ?? NullInteractionCognitiveEnricher.Instance;
             _pilotGroupResolver = pilotGroupResolver;
             _userGroupsFilter = userGroupsFilter ?? new UserGroupsFilterModel();
+            _historyGroupResolver = historyGroupResolver;
+            _historyGroupsFilter = historyGroupsFilter ?? new UserGroupsFilterModel(settings?.CopilotInteractionHistoryGroupsFilter);
             _dbContextFactory = dbContextFactory ?? DefaultAnalyticsDbContextFactory.Instance;
             _clock = clock ?? SystemClock.Instance;
             _userChunkSize = userChunkSize > 0 ? userChunkSize : DefaultUserChunkSize;
@@ -158,6 +166,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
+            _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
 
             try
@@ -166,10 +175,17 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                 if (runLog.UsersInScope == 0)
                 {
-                    if (!string.IsNullOrEmpty(runLog.Error))
+                    if (!string.IsNullOrEmpty(runLog.Error) || _scopeEmptyExplained)
                     {
-                        // Already reported as a failure by the scope resolver - don't follow it with a
-                        // reassuring "nothing to do", which is what made this case easy to miss.
+                        // Already reported as a failure by the scope resolver, or already explained by the
+                        // history scope - don't follow it with a reassuring "nothing to do", which is what made
+                        // this case easy to miss.
+                    }
+                    else if (_historyGroupsFilter.IsNarrowing || _settings.CopilotInteractionHistoryCopilotLicensedOnly)
+                    {
+                        _logger.LogWarning(
+                            $"No enabled users are in scope for the Copilot interaction history import{DescribeScopeForLog()}, " +
+                            "so there is nothing to do. Check the group name(s) and the licence settings.");
                     }
                     else if (_userGroupsFilter.Patterns.Count > 0)
                     {
@@ -197,12 +213,15 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                 _logger.LogInformation(
                     $"Copilot interaction history: {runLog.UsersInScope} user(s) in scope" +
-                    $"{(_userGroupsFilter.Patterns.Count > 0 ? $" (narrowed by UserGroupsFilter '{_settings.UserGroupsFilter}')" : " (no UserGroupsFilter set - every enabled user is eligible)")}, " +
+                    $"{DescribeScopeForLog()}, " +
                     $"calling Graph for {due.Count} of them this cycle (cap {_settings.CopilotInteractionHistoryMaxUsersPerCycle}, " +
                     $"least-recently-run first). Cognitive enrichment is {(_cognitiveEnricher.IsEnabled ? "enabled" : "disabled")}.");
 
                 for (int i = 0; i < due.Count; i += _userChunkSize)
                 {
+                    if (CognitiveBudgetSpent(runLog, due.Count - i))
+                        break;
+
                     // GetRange, not Skip().Take(): Skip on a List walks every preceding element, making a
                     // chunking loop quadratic.
                     var chunk = due.GetRange(i, Math.Min(_userChunkSize, due.Count - i));
@@ -238,8 +257,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// ones already up to date.
         /// </para>
         /// <para>
-        /// The two paths are deliberately different. Narrowed, the member list is small, so users are fetched
-        /// by UPN in chunks and ordered in memory. Unnarrowed - now the default - the whole selection is done
+        /// The two paths are deliberately different. Narrowed, the member list is small, so members are looked up by
+        /// UPN in chunks as narrow rows and ordered in memory, and only the capped users' full rows are loaded.
+        /// Unnarrowed - now the default - the whole selection is done
         /// in SQL: joined to the watermarks, back-off filtered, ordered and <c>TOP</c>-capped, so the cycle
         /// materialises at most <c>CopilotInteractionHistoryMaxUsersPerCycle</c> users no matter how large the
         /// directory is. Pulling 200,000 users back to filter them in memory would otherwise become the normal
@@ -252,6 +272,28 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var cap = _settings.CopilotInteractionHistoryMaxUsersPerCycle > 0
                 ? _settings.CopilotInteractionHistoryMaxUsersPerCycle
                 : AppConfig.DefaultCopilotInteractionHistoryMaxUsersPerCycle;
+
+            _scopeEmptyExplained = false;
+
+            // CopilotInteractionHistoryGroupsFilter exists only to narrow this import, so a value that can't - it names
+            // no group, or matches every group - is a mistake to surface, not a request to widen. Nobody is imported
+            // until it is fixed or cleared: no group is resolved and Graph is not called.
+            if (HistoryGroupsFilterCannotNarrow)
+            {
+                var message = $"Copilot interaction history: CopilotInteractionHistoryGroupsFilter ('{HistoryGroupsFilterForLog}') " +
+                    "can't narrow the import, because it names no group or matches every group, so nobody is imported this " +
+                    "cycle. Name the group(s) to import, or clear the setting to import everyone UserGroupsFilter allows.";
+                _logger.LogWarning(message);
+                runLog.Error = Truncate(message, 1000);
+                runLog.UsersInScope = 0;
+                _scopeEmptyExplained = true;
+                return new List<UserImportState>();
+            }
+
+            // CopilotInteractionHistoryGroupsFilter narrows this import only, on top of UserGroupsFilter, so it is
+            // resolved group-first like a pilot group - whatever UserGroupsFilter says.
+            if (_historyGroupsFilter.IsNarrowing)
+                return await SelectDueUsersInGroupsAsync(runLog, now, cap);
 
             if (_userGroupsFilter.Patterns.Count > 0)
             {
@@ -298,28 +340,29 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// Narrowed path: resolve the group's members from Graph, then fetch just those users.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// Resolution is deliberately group-first - list the group's members, then look those up in the users
         /// table - rather than asking "is this user in the group?" for every user in the database. The latter
         /// is one Graph call per tenant user, which at the ~200k-user design target would spend 200,000 calls
         /// just working out who to import, before reading a single interaction.
+        /// </para>
+        /// <para>
+        /// Selection is two-phase, so a large group never loads every member's full rows to keep the cap's worth.
+        /// Phase one reads a narrow row - id, last run, back-off - per member, 1,000 members a query; the in-scope and
+        /// backed-off counts and the order come from those. Phase two loads the full user and watermark rows of the
+        /// capped users only.
+        /// </para>
         /// </remarks>
         private async Task<List<UserImportState>> SelectDueUsersInGroupsAsync(
             CopilotInteractionImportLog runLog, DateTime now, int cap)
         {
-            if (_pilotGroupResolver == null)
-            {
-                _logger.LogWarning(
-                    "A UserGroupsFilter is configured but no group resolver is available, so membership can't be " +
-                    "checked. Skipping this cycle rather than silently widening the scope to every user.");
+            var resolution = await ResolveScopeMembersAsync();
+            if (resolution == null)
                 return new List<UserImportState>();
-            }
-
-            var resolution = await _pilotGroupResolver.GetMemberUpnsAsync(_userGroupsFilter);
 
             // An incomplete resolution is the import failing to do its job, not a quiet no-op. Recorded on
-            // the run log so it surfaces on the health page rather than only in a log line nobody reads
-            // (issue #297) - a pilot group sitting past the discovery cap used to look exactly like an
-            // idle, healthy import.
+            // the run log (copilot_interaction_import_log.error) as well as logged (issue #297) - a pilot
+            // group sitting past the discovery cap used to look exactly like an idle, healthy import.
             if (resolution.IsIncomplete)
             {
                 var message = "Copilot interaction history: the pilot scope could not be resolved in full - "
@@ -335,16 +378,67 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 return new List<UserImportState>();
             }
 
-            var candidates = new List<UserImportState>();
             using (var db = _dbContextFactory.Create())
             {
+                var scopedUsers = await ApplyCopilotLicenceScopeAsync(db, db.users);
+                if (scopedUsers == null)
+                {
+                    runLog.UsersInScope = 0;
+                    return new List<UserImportState>();
+                }
+
+                // Phase one: id, last run and back-off per member.
+                var members = new Dictionary<int, ScopeCandidate>();
                 foreach (var upnChunk in ChunkStrings(memberUpns.ToList()))
                 {
                     // Scope selection keeps every eligible legacy duplicate, not the writer lookup's lowest id.
                     var ids = await Common.Entities.LookupCaches.ExistingUserIds.FindEnabledIdsAsync(db, upnChunk);
-                    var rows = await db.users
+                    var rows = await scopedUsers
+                        .AsNoTracking()
                         .Where(u => ids.Contains(u.ID)
                                     && (u.AccountEnabled == null || u.AccountEnabled == true))
+                        .GroupJoin(
+                            db.CopilotInteractionUserWatermarks,
+                            u => u.ID,
+                            w => w.UserId,
+                            (u, ws) => new
+                            {
+                                u.ID,
+                                LastRunUtc = ws.Select(w => w.LastRunUtc).FirstOrDefault(),
+                                SkipUntilUtc = ws.Select(w => w.SkipUntilUtc).FirstOrDefault(),
+                            })
+                        .ToListAsync();
+
+                    foreach (var row in rows)
+                        members[row.ID] = new ScopeCandidate { UserId = row.ID, LastRunUtc = row.LastRunUtc, SkipUntilUtc = row.SkipUntilUtc };
+                }
+
+                runLog.UsersInScope = members.Count;
+
+                var due = new List<ScopeCandidate>(members.Count);
+                foreach (var member in members.Values)
+                {
+                    if (member.SkipUntilUtc != null && member.SkipUntilUtc.Value > now)
+                    {
+                        runLog.UsersSkipped++;
+                        continue;
+                    }
+                    due.Add(member);
+                }
+
+                var selectedIds = due
+                    .OrderBy(d => d.LastRunUtc ?? DateTime.MinValue)
+                    .ThenBy(d => d.UserId)
+                    .Take(cap)
+                    .Select(d => d.UserId)
+                    .ToList();
+
+                // Phase two: the full rows, for the capped users only, returned in phase one's order.
+                var loaded = new Dictionary<int, UserImportState>(selectedIds.Count);
+                foreach (var idChunk in ChunkIds(selectedIds))
+                {
+                    var rows = await db.users
+                        .Where(u => idChunk.Contains(u.ID))
                         .GroupJoin(
                             db.CopilotInteractionUserWatermarks,
                             u => u.ID,
@@ -353,27 +447,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         .ToListAsync();
 
                     foreach (var row in rows)
-                        candidates.Add(new UserImportState { User = row.User, Watermark = row.Watermark });
+                        loaded[row.User.ID] = new UserImportState { User = row.User, Watermark = row.Watermark };
                 }
+
+                return selectedIds
+                    .Where(loaded.ContainsKey)
+                    .Select(id => loaded[id])
+                    .ToList();
             }
-
-            runLog.UsersInScope = candidates.Count;
-
-            var due = new List<UserImportState>(candidates.Count);
-            foreach (var candidate in candidates)
-            {
-                if (candidate.Watermark?.SkipUntilUtc != null && candidate.Watermark.SkipUntilUtc.Value > now)
-                {
-                    runLog.UsersSkipped++;
-                    continue;
-                }
-                due.Add(candidate);
-            }
-
-            return due
-                .OrderBy(d => d.Watermark?.LastRunUtc ?? DateTime.MinValue)
-                .Take(cap)
-                .ToList();
         }
 
         /// <summary>
@@ -388,6 +469,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 var eligible = db.users
                     .Where(u => u.UserPrincipalName != null && u.UserPrincipalName != ""
                                 && (u.AccountEnabled == null || u.AccountEnabled == true));
+
+                eligible = await ApplyCopilotLicenceScopeAsync(db, eligible);
+                if (eligible == null)
+                {
+                    runLog.UsersInScope = 0;
+                    return new List<UserImportState>();
+                }
 
                 // Reported for the run log so an operator can see the ratio of scope to per-cycle budget.
                 // One COUNT per cycle (daily by default) against the Graph calls that follow it.
@@ -416,6 +504,170 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     .ToList();
             }
         }
+
+        #endregion
+
+        #region History scope and cognitive budget (#949, #952)
+
+        /// <summary>
+        /// The members of every group filter that narrows this import: <c>UserGroupsFilter</c>'s, intersected with
+        /// <c>CopilotInteractionHistoryGroupsFilter</c>'s when both are set. Null when a filter can't be resolved at all,
+        /// which skips the cycle rather than widening the scope.
+        /// </summary>
+        private async Task<PilotGroupResolution> ResolveScopeMembersAsync()
+        {
+            PilotGroupResolution pilot = null;
+            if (_userGroupsFilter.IsNarrowing)
+            {
+                if (_pilotGroupResolver == null)
+                {
+                    _logger.LogWarning(
+                        "A UserGroupsFilter is configured but no group resolver is available, so membership can't be " +
+                        "checked. Skipping this cycle rather than silently widening the scope to every user.");
+                    return null;
+                }
+                pilot = await _pilotGroupResolver.GetMemberUpnsAsync(_userGroupsFilter);
+            }
+
+            if (!_historyGroupsFilter.IsNarrowing)
+                return pilot ?? new PilotGroupResolution(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+            if (_historyGroupResolver == null)
+            {
+                _logger.LogWarning(
+                    "CopilotInteractionHistoryGroupsFilter is configured but no group resolver is available, so membership " +
+                    "can't be checked. Skipping this cycle rather than silently widening the scope.");
+                _scopeEmptyExplained = true;
+                return null;
+            }
+
+            var history = await _historyGroupResolver.GetMemberUpnsAsync(_historyGroupsFilter);
+            var historyIncomplete = history.IsIncomplete ? "CopilotInteractionHistoryGroupsFilter: " + history.IncompleteReason : null;
+            if (pilot == null)
+            {
+                if (history.MemberUpns.Count == 0 && !history.IsIncomplete)
+                {
+                    _logger.LogWarning(
+                        $"No users matched CopilotInteractionHistoryGroupsFilter ('{_settings.CopilotInteractionHistoryGroupsFilter}') " +
+                        "for the Copilot interaction history import, so there is nothing to do. Check the group name(s) - the " +
+                        "filter matches Entra ID group display names and supports * wildcards.");
+                    _scopeEmptyExplained = true;
+                }
+                return new PilotGroupResolution(history.MemberUpns, historyIncomplete);
+            }
+
+            var shared = new HashSet<string>(pilot.MemberUpns, StringComparer.OrdinalIgnoreCase);
+            shared.IntersectWith(history.MemberUpns);
+            if (shared.Count == 0 && pilot.MemberUpns.Count > 0 && !pilot.IsIncomplete && !history.IsIncomplete)
+            {
+                _logger.LogWarning(
+                    $"No user is in both UserGroupsFilter ('{_settings.UserGroupsFilter}') and CopilotInteractionHistoryGroupsFilter " +
+                    $"('{_settings.CopilotInteractionHistoryGroupsFilter}'), so the Copilot interaction history import has nothing " +
+                    "to do. This import takes only the users both filters select.");
+                _scopeEmptyExplained = true;
+            }
+
+            var reasons = new[] { pilot.IncompleteReason, historyIncomplete }.Where(r => !string.IsNullOrEmpty(r)).ToList();
+            return new PilotGroupResolution(shared, reasons.Count > 0 ? string.Join("; ", reasons) : null);
+        }
+
+        /// <summary>
+        /// Narrows <paramref name="users"/> to holders of a Microsoft 365 Copilot seat when
+        /// <c>CopilotInteractionHistoryCopilotLicensedOnly</c> is on; otherwise returns it unchanged. Null when no user
+        /// can be confirmed as holding a seat, after a warning that says why.
+        /// </summary>
+        /// <remarks>
+        /// The seat test is an <c>EXISTS</c> on <c>user_license_type_lookups</c>, which its unique
+        /// <c>(license_type_id, user_id)</c> index answers by seek. The selection stays one query at directory scale.
+        /// </remarks>
+        private async Task<IQueryable<Common.Entities.User>> ApplyCopilotLicenceScopeAsync(
+            AnalyticsEntitiesContext db, IQueryable<Common.Entities.User> users)
+        {
+            if (!_settings.CopilotInteractionHistoryCopilotLicensedOnly)
+                return users;
+
+            var (licenceTypes, seats) = await CopilotSeatLicenceTypes.LoadAsync(db);
+
+            // An array, so the query uses Enumerable.Contains, which EF translates to IN.
+            var seatIds = seats.ToArray();
+            string why = null;
+            if (licenceTypes == 0)
+                why = "no licence data has been imported yet";
+            else if (seatIds.Length == 0)
+                why = $"none of the tenant's {licenceTypes} licence type(s) is a Microsoft 365 Copilot seat";
+            else if (!await db.UserLicenseTypeLookups.AnyAsync(l => seatIds.Contains(l.LicenseTypeId)))
+                why = "no user holds a Microsoft 365 Copilot seat in the imported licence data";
+
+            if (why != null)
+            {
+                _logger.LogWarning(
+                    $"CopilotInteractionHistoryCopilotLicensedOnly is on, but {why}, so no user is eligible for the Copilot " +
+                    "interaction history import this cycle. The user import loads licences: check it has run, or switch the " +
+                    "setting off.");
+                _scopeEmptyExplained = true;
+                return null;
+            }
+
+            return users.Where(u => db.UserLicenseTypeLookups.Any(l => l.UserId == u.ID && seatIds.Contains(l.LicenseTypeId)));
+        }
+
+        /// <summary>
+        /// True when <c>CopilotInteractionHistoryGroupsFilter</c> is set - to anything but blank - and still narrows
+        /// nothing: no usable group name (<c>;</c>), or a pattern that matches every group (<c>*</c>, <c>Pilot;*</c>).
+        /// </summary>
+        private bool HistoryGroupsFilterCannotNarrow =>
+            !_historyGroupsFilter.IsNarrowing
+            && (_historyGroupsFilter.Patterns.Count > 0 || !string.IsNullOrWhiteSpace(_settings?.CopilotInteractionHistoryGroupsFilter));
+
+        private string HistoryGroupsFilterForLog =>
+            !string.IsNullOrWhiteSpace(_settings?.CopilotInteractionHistoryGroupsFilter)
+                ? _settings.CopilotInteractionHistoryGroupsFilter
+                : string.Join(";", _historyGroupsFilter.Patterns);
+
+        /// <summary>What narrows this import, for the log, e.g. " (narrowed by UserGroupsFilter 'Pilot')".</summary>
+        private string DescribeScopeForLog()
+        {
+            var narrowing = new List<string>();
+            if (_userGroupsFilter.Patterns.Count > 0)
+                narrowing.Add($"UserGroupsFilter '{_settings.UserGroupsFilter}'");
+            if (_historyGroupsFilter.IsNarrowing)
+                narrowing.Add($"CopilotInteractionHistoryGroupsFilter '{_settings.CopilotInteractionHistoryGroupsFilter}'");
+            if (_settings.CopilotInteractionHistoryCopilotLicensedOnly)
+                narrowing.Add("Microsoft 365 Copilot seat holders only (CopilotInteractionHistoryCopilotLicensedOnly)");
+
+            return narrowing.Count == 0
+                ? " (no UserGroupsFilter set - every enabled user is eligible)"
+                : $" (narrowed by {string.Join(", ", narrowing)})";
+        }
+
+        /// <summary>
+        /// True once this cycle has sent <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c> prompts to Azure AI
+        /// Language. The remaining due users are then left for the next cycle with their watermarks untouched, so they
+        /// sort first next time: users are taken least-recently-run first.
+        /// </summary>
+        /// <remarks>
+        /// Checked before each chunk of users, so a chunk can take the cycle past the budget: a soft ceiling. It stops
+        /// the Graph calls as well as the scoring, because statistics imported without their scores would never be
+        /// scored: the next cycle starts after the watermark.
+        /// </remarks>
+        private bool CognitiveBudgetSpent(CopilotInteractionImportLog runLog, int remainingUsers)
+        {
+            var budget = _settings.CopilotInteractionCognitiveMaxPromptsPerCycle;
+            if (budget <= 0 || !_cognitiveEnricher.IsEnabled || runLog.CognitiveDocsScored < budget)
+                return false;
+
+            _cognitiveCycle.BudgetReached = true;
+            _cognitiveCycle.UsersDeferred = remainingUsers;
+            _logger.LogInformation(
+                $"Copilot interaction history: {runLog.CognitiveDocsScored} prompt(s) sent to Azure AI Language reached " +
+                $"CopilotInteractionCognitiveMaxPromptsPerCycle ({budget}), so the remaining {remainingUsers} due user(s) " +
+                "are deferred to the next cycle, where they go first.");
+            return true;
+        }
+
+        /// <summary>The cost counters for the finish line, or nothing when no prompt could have been sent.</summary>
+        private string DescribeCognitiveCycleForLog() =>
+            _cognitiveEnricher.IsEnabled && _cognitiveCycle != null ? " " + _cognitiveCycle.Describe() + "." : string.Empty;
 
         #endregion
 
@@ -1223,7 +1475,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 $"Copilot interaction history import finished in {sw.Elapsed.TotalSeconds:N0}s: " +
                 $"{runLog.UsersInScope} in scope, {runLog.UsersScanned} called, {runLog.UsersSkipped} backed off, " +
                 $"{runLog.UsersFailed} failed; {runLog.InteractionsRead} interaction(s) read, " +
-                $"{runLog.InteractionsSaved} saved, {runLog.CognitiveDocsScored} prompt(s) scored.");
+                $"{runLog.InteractionsSaved} saved, {runLog.CognitiveDocsScored} prompt(s) scored." +
+                DescribeCognitiveCycleForLog());
 
             return runLog;
         }
@@ -1283,6 +1536,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             public Common.Entities.User User { get; set; }
             public CopilotInteractionUserWatermark Watermark { get; set; }
+        }
+
+        /// <summary>A group member as the group path's first phase reads it: only what decides whether, and when, it is called.</summary>
+        private class ScopeCandidate
+        {
+            public int UserId { get; set; }
+            public DateTime? LastRunUtc { get; set; }
+            public DateTime? SkipUntilUtc { get; set; }
         }
 
         private class UserLoadResult

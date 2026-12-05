@@ -28,7 +28,7 @@ namespace Tests.UnitTests
     /// quietly turn into one Graph call per user across the whole tenant.
     /// </remarks>
     [TestClass]
-    public class CopilotInteractionHistoryTests
+    public partial class CopilotInteractionHistoryTests
     {
         // A real Greek prompt. Per the repo's character-set rule, non-ASCII belongs in test data so
         // truncation and round-trip bugs surface here rather than in a customer tenant.
