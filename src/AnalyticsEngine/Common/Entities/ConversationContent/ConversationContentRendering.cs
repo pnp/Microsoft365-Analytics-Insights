@@ -172,11 +172,9 @@ namespace Common.Entities.ConversationContent
                 var segment = content.Substring(at, marker.Index - at);
                 result.Append(html ? HtmlToText(segment) : segment);
                 var id = marker.Groups[1].Success ? marker.Groups[1].Value : WebUtility.HtmlDecode(marker.Groups[2].Value);
-                if (texts != null && texts.TryGetValue(id, out var text))
-                {
-                    used?.Add(id);
+                // Each attachment is rendered once, at its first marker: a body that repeats a marker must not repeat its text.
+                if (texts != null && texts.TryGetValue(id, out var text) && (used == null || used.Add(id)))
                     result.Append(text);
-                }
                 at = marker.Index + marker.Length;
             }
             var rest = content.Substring(at);

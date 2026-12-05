@@ -312,8 +312,8 @@ responses and summaries are all conversation content: the same role, audit, rete
   would keep only the marker. So such a message is stored as a versioned JSON envelope of the body plus every
   attachment that has inline content. An attachment that is only a link (`contentUrl`) is never fetched.
 * **Shown as text, never as HTML.** The portal and the summary model get a plain-text rendering: HTML converted to
-  text, and each attachment marker replaced by the card's text. Direct SQL readers get the stored original
-  (`body_format` 1 text, 2 HTML, 3 envelope).
+  text, and each attachment marker replaced by the card's text, once, at its first marker. Direct SQL readers get the
+  stored original (`body_format` 1 text, 2 HTML, 3 envelope).
 * **Compressed, not truncated.** The importer gzips each body (UTF-16LE) before it leaves the process.
   `CAST(DECOMPRESS(body) AS nvarchar(max))` reads it back in SQL.
 * **Same scope as the import.** Content is captured only for the interactions this import reads, so only for the

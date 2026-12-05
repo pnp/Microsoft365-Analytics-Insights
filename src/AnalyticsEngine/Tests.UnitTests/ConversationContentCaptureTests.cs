@@ -95,6 +95,22 @@ namespace Tests.UnitTests
             Assert.AreEqual("Contoso plan & budget\n- One\n- Two", text);
         }
 
+        /// <summary>A body can name one attachment more than once; its text is shown once, at the first marker.</summary>
+        [TestMethod]
+        public void Rendering_RepeatedMarker_ShowsTheAttachmentOnce()
+        {
+            var marker = $"<attachment id=\"{ZeroGuid}\"></attachment>";
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = ZeroGuid, contentType = "text", content = "Contoso synthetic attachment" })
+            };
+            var original = ConversationContentRendering.BuildOriginal("text", $"Before {marker} between {marker} after", attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            Assert.AreEqual("Before Contoso synthetic attachment between after",
+                ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
         [TestMethod]
         public void Codec_IsGzipOfUtf16_SoSqlDecompressCanReadIt()
         {
