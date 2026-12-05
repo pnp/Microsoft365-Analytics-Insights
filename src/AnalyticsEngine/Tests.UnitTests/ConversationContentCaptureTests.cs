@@ -1354,23 +1354,25 @@ namespace Tests.UnitTests
         /// F1: messages saved with no content and no gap, as a run that stopped between saving them and storing their content
         /// leaves them, are read again with their watermarks not moved on. Their text and summaries are stored through the
         /// normal paths, by the ids they were saved with, before anyone is recorded as read, so a search over that period
-        /// can't report it as having no activity while their content is missing.
+        /// can't report it as having no activity while their content is missing: not between the runs, and not after the
+        /// next one.
         /// </summary>
         [TestMethod]
         public async Task Import_MessagesSavedWithoutTheirContent_AreRestoredBeforeThePeopleAreRecordedAsRead()
         {
             LocalDbConnectionStringOrInconclusive();
             var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var next = now.AddMinutes(30);
+            var replayed = InTheOverlap(now);
             var model = new FakeSummariser();
             var sink = new FakeSink();
             var saved = new List<int>();
+            var searches = new List<string>();
 
-            var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, summariser: model, laterCycles: new[] { now.AddMinutes(30) },
-                source: upns => new FixedSource(new[]
-                {
-                    Prompt("replay-prompt", now.AddMinutes(-10), "Contoso synthetic prompt"),
-                    Response("replay-response", now.AddMinutes(-10).AddSeconds(1), "Contoso synthetic answer")
-                }),
+            var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, summariser: model, laterCycles: new[] { next },
+                source: upns => new WindowSource(
+                    Prompt("replay-prompt", replayed, "Contoso synthetic prompt"),
+                    Response("replay-response", replayed.AddSeconds(1), "Contoso synthetic answer")),
                 beforeCycle: async (cycle, userIds) =>
                 {
                     // Cycle 0 saves the messages and keeps no content: what a stop between the save and the flush leaves.
@@ -1385,9 +1387,18 @@ namespace Tests.UnitTests
                                 new SqlParameter("@id", id)).ToListAsync());
                         }
                     }
+                    // Between the runs, with capture on as it was when the run stopped.
+                    foreach (var id in userIds) searches.Add(await PersonSearchAsync(sink, id, now, next));
+                },
+                afterCycle: async (cycle, userIds) =>
+                {
+                    if (cycle == 1) foreach (var id in userIds) searches.Add(await PersonSearchAsync(sink, id, now, next));
                 });
 
             Assert.IsNull(result.Error);
+            CollectionAssert.AreEqual(new[] { ResultStates.Unavailable, ResultStates.Unavailable, ResultStates.Content, ResultStates.Content }, searches,
+                "A search over the replayed period never says there was no activity while the content is missing, and finds it once restored: "
+                + string.Join(", ", searches));
             Assert.AreEqual(0, result.Run.InteractionsSaved, "The second cycle read only messages saved already.");
             Assert.AreEqual(4, saved.Count, "A prompt and a response for each person.");
             CollectionAssert.AreEquivalent(saved, sink.Bodies.Select(b => b.InteractionId).ToList(), "Every saved message's text is stored, by its saved id.");
@@ -1413,7 +1424,7 @@ namespace Tests.UnitTests
             var readsAfterFirstCycle = -1;
 
             var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, laterCycles: new[] { now.AddMinutes(30) },
-                source: upns => new FixedSource(new[] { Prompt("overlap-prompt", now.AddMinutes(-10), "Contoso synthetic prompt") }),
+                source: upns => new WindowSource(Prompt("overlap-prompt", InTheOverlap(now), "Contoso synthetic prompt")),
                 beforeCycle: (cycle, userIds) =>
                 {
                     if (cycle == 1)
@@ -1447,11 +1458,9 @@ namespace Tests.UnitTests
             var before = (Bodies: -1, Summaries: -1, Inputs: -1, ReadCalls: -1, Probes: -1);
 
             var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, summariser: model, laterCycles: new[] { now.AddMinutes(30) },
-                source: upns => new FixedSource(new[]
-                {
-                    Prompt("steady-prompt", now.AddMinutes(-10), "Contoso synthetic prompt"),
-                    Response("steady-response", now.AddMinutes(-10).AddSeconds(1), "Contoso synthetic answer")
-                }),
+                source: upns => new WindowSource(
+                    Prompt("steady-prompt", InTheOverlap(now), "Contoso synthetic prompt"),
+                    Response("steady-response", InTheOverlap(now).AddSeconds(1), "Contoso synthetic answer")),
                 beforeCycle: (cycle, userIds) =>
                 {
                     if (cycle == 1) before = (sink.Bodies.Count, sink.Summaries.Count, model.Inputs.Count, sink.ReadCalls.Count, sink.ProbeCalls.Count);
@@ -1471,28 +1480,44 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// F1: when the database can't be asked whether messages read again have their content, the chunk's reads are
-        /// withheld and the cycle records no pass, and the import carries on.
+        /// withheld and the cycle records no pass, and the import carries on. Here the first cycle lost the text without a
+        /// gap, so the content is missing when the probe fails, and a search over the replayed period says it is unavailable,
+        /// never that there was no activity.
         /// </summary>
         [TestMethod]
         public async Task Import_AProbeFailure_WithholdsTheReads_AndThePass_AndTheImportCarriesOn()
         {
             LocalDbConnectionStringOrInconclusive();
             var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
-            var sink = new FakeSink();
+            var next = now.AddMinutes(30);
+            var sink = new FakeSink { BodyFailure = () => new TimeoutException(), GapFailure = () => new TimeoutException() };
+            var searches = new List<string>();
 
-            var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, laterCycles: new[] { now.AddMinutes(30) },
-                source: upns => new FixedSource(new[] { Prompt("probe-prompt", now.AddMinutes(-10), "Contoso synthetic prompt") }),
+            var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, laterCycles: new[] { next },
+                source: upns => new WindowSource(Prompt("probe-prompt", InTheOverlap(now), "Contoso synthetic prompt")),
                 beforeCycle: (cycle, userIds) =>
                 {
-                    if (cycle == 1) sink.ProbeFailure = () => new TimeoutException();
+                    if (cycle == 1)
+                    {
+                        sink.BodyFailure = sink.GapFailure = null;
+                        sink.ProbeFailure = () => new TimeoutException();
+                    }
                     return Task.CompletedTask;
+                },
+                afterCycle: async (cycle, userIds) =>
+                {
+                    if (cycle == 1) foreach (var id in userIds) searches.Add(await PersonSearchAsync(sink, id, now, next));
                 });
 
             Assert.IsNull(result.Error, "A probe failure is never fatal to the import.");
+            CollectionAssert.AreEqual(new[] { ResultStates.Unavailable, ResultStates.Unavailable }, searches,
+                "The probe failed while the text was missing, so a search over the replayed period must not say there was no activity: "
+                + string.Join(", ", searches));
             Assert.AreEqual(0, result.Run.UsersFailed);
-            Assert.AreEqual(2, sink.Bodies.Count, "The first cycle stored both prompts' text.");
-            Assert.AreEqual(1, sink.ReadCalls.Count, "Only the first cycle recorded reads.");
-            Assert.AreEqual(1, sink.Passes.Count, "Only the first cycle recorded a pass.");
+            Assert.AreEqual(1, sink.ProbeAttempts, "The second cycle read both prompts again in the overlap and asked about them once.");
+            Assert.AreEqual(0, sink.Bodies.Count, "Nothing was restored.");
+            Assert.AreEqual(0, sink.ReadCalls.Count, "No reads: the first cycle lost text without a gap, the second could not ask about it.");
+            Assert.AreEqual(0, sink.Passes.Count, "Nor a pass.");
         }
 
         #endregion
@@ -1505,11 +1530,12 @@ namespace Tests.UnitTests
         /// each of <paramref name="laterCycles"/> runs the import again at that time with the same source and sink. The
         /// users, their rows and the runs are removed afterwards; <c>UserIds</c> are the users' ids, in the order of their
         /// names, and <c>Run</c> is the last run. With <paramref name="summariser"/>, responses are summarised too, and
-        /// <paramref name="beforeCycle"/> runs before each cycle with its index (0 first) and the users' ids.</summary>
+        /// <paramref name="beforeCycle"/> runs before each cycle with its index (0 first) and the users' ids, and
+        /// <paramref name="afterCycle"/> after it, while the users' rows are still there.</summary>
         private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run, int[] UserIds)> ImportTwoUsersAsync(DateTime now, int cap,
             Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null,
             int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null, DateTime?[] watermarks = null, DateTime[] laterCycles = null,
-            IResponseSummaryBackend summariser = null, Func<int, int[], Task> beforeCycle = null)
+            IResponseSummaryBackend summariser = null, Func<int, int[], Task> beforeCycle = null, Func<int, int[], Task> afterCycle = null)
         {
             sink = sink ?? new FakeSink();
             sink.Status = new ConversationContentStatus
@@ -1565,6 +1591,7 @@ namespace Tests.UnitTests
                     };
                     run = await importer.ImportAsync();
                     runIds.Add(run.ID);
+                    if (afterCycle != null) await afterCycle(cycleIndex - 1, userIds.ToArray());
                 }
                 return (run.Error, sink, run, userIds.ToArray());
             }
@@ -1583,6 +1610,52 @@ namespace Tests.UnitTests
                 }
             }
         }
+
+        /// <summary>A time the next complete read reads again: after its window's start, which is <paramref name="previousEnd"/>
+        /// less the overlap and the 4 ms rounding allowance, and before <paramref name="previousEnd"/>, where the previous
+        /// window ended.</summary>
+        private static DateTime InTheOverlap(DateTime previousEnd) =>
+            previousEnd.AddSeconds(1 - CopilotInteractionHistoryImporter.WatermarkOverlapSeconds);
+
+        /// <summary>
+        /// What an audited search for one person over the overlap before <paramref name="previousEnd"/> reports, decided as the
+        /// portal decides it: the status the database would give from what the import recorded in <paramref name="sink"/>
+        /// (the switches, and the person's read interval as <c>record_user_reads</c> builds it), then <c>Evaluate</c>, then
+        /// <c>ResultState</c> with the row count the read returns: the person's messages in the period with content held.
+        /// </summary>
+        private static async Task<string> PersonSearchAsync(FakeSink sink, int userId, DateTime previousEnd, DateTime nowUtc)
+        {
+            var fromUtc = previousEnd.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds);
+            List<int> ids;
+            using (var db = new AnalyticsEntitiesContext())
+                ids = await db.Database.SqlQuery<int>("SELECT id FROM dbo.copilot_interactions WHERE user_id=@id", new SqlParameter("@id", userId)).ToListAsync();
+
+            DateTime? readFrom = null, readTo = null;
+            foreach (var call in sink.ReadCalls.Where(c => c.FullCapture == sink.Status.FullCaptureEnabled && c.Summaries == sink.Status.SummariesEnabled))
+                foreach (var read in call.Reads.Where(r => r.UserId == userId && r.WindowFromUtc <= r.ReadToUtc))
+                {
+                    if (readTo == null || read.WindowFromUtc > readTo) { readFrom = read.WindowFromUtc; readTo = read.ReadToUtc; }
+                    else if (read.ReadToUtc > readTo) readTo = read.ReadToUtc;
+                }
+
+            bool InPeriod(DateTime createdUtc) => createdUtc >= fromUtc && createdUtc < previousEnd;
+            var status = new ConversationContentStatus
+            {
+                Installed = true, CallerIsService = true, StateRecorded = true,
+                FullCaptureEnabled = sink.Status.FullCaptureEnabled, FullCaptureSinceUtc = sink.Status.FullCaptureSinceUtc,
+                SummariesEnabled = sink.Status.SummariesEnabled, SummariesSinceUtc = sink.Status.SummariesSinceUtc,
+                RetentionDays = sink.Status.RetentionDays,
+                UserReadFromUtc = readFrom, UserReadToUtc = readTo,
+                PeriodBodyGapItems = sink.Gaps.Where(g => g.Kind == CaptureGapKind.Bodies && g.Oldest < previousEnd && g.Newest >= fromUtc).Sum(g => (long)g.Items),
+                PeriodSummaryGapItems = sink.Gaps.Where(g => g.Kind == CaptureGapKind.Summaries && g.Oldest < previousEnd && g.Newest >= fromUtc).Sum(g => (long)g.Items)
+            };
+            var coverage = Coverage.Evaluate(status, fromUtc, previousEnd, nowUtc, forPerson: true);
+            var rows = sink.Bodies.Where(b => ids.Contains(b.InteractionId) && InPeriod(b.CreatedUtc)).Select(b => b.InteractionId)
+                .Union(sink.Summaries.Where(s => ids.Contains(s.InteractionId) && InPeriod(s.CreatedUtc)).Select(s => s.InteractionId))
+                .Count();
+            return Coverage.ResultState(rows, coverage);
+        }
+
         private static ConversationContentCapture NewCapture(FakeSink sink, DateTime? bodiesFrom = null, DateTime? summariesFrom = null,
             IResponseSummaryBackend summariser = null, int summaryCap = 1000, long chunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes,
             Microsoft.Extensions.Logging.ILogger logger = null) =>
@@ -1784,11 +1857,14 @@ namespace Tests.UnitTests
             /// <summary>The type of the saved message with this id; by default read from the test database, as
             /// <c>find_uncaptured</c> reads it.</summary>
             public Func<int, string> TypeOf;
+            /// <summary>Every call to <c>find_uncaptured</c>, including those that fail.</summary>
+            public int ProbeAttempts;
 
             /// <summary>What <c>find_uncaptured</c> decides, from <see cref="Status"/>'s switches and epochs and what this sink
             /// holds: content of a switched-on kind that is neither stored nor covered by a gap of that kind.</summary>
             public Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken)
             {
+                Interlocked.Increment(ref ProbeAttempts);
                 if (ProbeFailure != null) throw ProbeFailure();
                 lock (ProbeCalls) ProbeCalls.Add(rows.ToList());
                 lock (Calls) Calls.Add("probe");
@@ -1902,6 +1978,20 @@ namespace Tests.UnitTests
             public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
             public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc) =>
                 Task.FromResult(new AiInteractionLoadResult { Interactions = _items });
+        }
+
+        /// <summary>The same messages for everyone, but only those created inside the window the importer asks for, from its
+        /// start up to but not including its end.</summary>
+        private sealed class WindowSource : IAiInteractionSourceLoader
+        {
+            private readonly AiInteraction[] _items;
+            public WindowSource(params AiInteraction[] items) { _items = items; }
+            public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
+            public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc) =>
+                Task.FromResult(new AiInteractionLoadResult
+                {
+                    Interactions = _items.Where(i => i.CreatedDateTime >= fromUtc && i.CreatedDateTime < toUtc).ToArray()
+                });
         }
 
         /// <summary>Passes each load on, recording whose it was and where its window started, in the order they came.</summary>
