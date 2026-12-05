@@ -309,12 +309,16 @@ responses and summaries are all conversation content: the same role, audit, rete
 * **The original, in its own format.** A body is stored as Graph sent it, flagged as text, HTML or an *envelope*. A
   Microsoft 365 Copilot Chat response's `body` can be nothing but an `<attachment id="…"></attachment>` marker,
   with the answer in that attachment's inline `content`: an Adaptive Card, as a JSON string. Storing the body alone
-  would keep only the marker. So such a message is stored as a versioned JSON envelope of the body plus every
-  attachment that has inline content. An attachment that is only a link (`contentUrl`) is never fetched.
+  would keep only the marker. So a message whose body holds marker syntax, or that has an attachment with inline
+  content, is stored as a versioned JSON envelope of the body, every attachment that has inline content and, in
+  `references`, the ids (never the names or URLs) of the attachments that have none. An attachment that is only a
+  link (`contentUrl`) is never fetched.
 * **Shown as text, never as HTML.** The portal and the summary model get a plain-text rendering: HTML converted to
-  text, and each attachment marker replaced by the card's text, once, at its first marker. A text body keeps its
-  spacing and indentation, such as code pasted into a prompt: only its line endings and blank ends change. Direct
-  SQL readers get the stored original (`body_format` 1 text, 2 HTML, 3 envelope).
+  text, and each marker that names an inline attachment replaced by its text, once, at its first marker. A marker
+  that names a reference attachment is dropped. Anything else that looks like a marker is text the person typed,
+  and is kept. A text body keeps its spacing and indentation, such as code pasted into a prompt: only its line
+  endings and blank ends change. Direct SQL readers get the stored original (`body_format` 1 text, 2 HTML, 3
+  envelope).
 * **Compressed, not truncated.** The importer gzips each body (UTF-16LE) before it leaves the process.
   `CAST(DECOMPRESS(body) AS nvarchar(max))` reads it back in SQL.
 * **Same scope as the import.** Content is captured only for the interactions this import reads, so only for the

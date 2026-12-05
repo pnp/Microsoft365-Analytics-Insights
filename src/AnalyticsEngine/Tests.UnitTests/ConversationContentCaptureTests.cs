@@ -121,6 +121,77 @@ namespace Tests.UnitTests
                 ConversationContentRendering.ToPlainText(original.Format, original.Text));
         }
 
+        /// <summary>
+        /// A person can type attachment syntax into a prompt. No attachment of the message has that id, so it is text and is
+        /// kept, with the prompt's spacing, as in a Text original.
+        /// </summary>
+        [TestMethod]
+        public void Rendering_TypedMarkerInAPlainPrompt_IsKept()
+        {
+            const string prompt = "  Explain this Contoso template line:\n    <attachment id=\"example\"/>  and <attachment id=\"other\"></attachment>";
+
+            var original = ConversationContentRendering.BuildOriginal("text", prompt, null);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format,
+                "A body with marker syntax is stored with the evidence of which ids are attachments.");
+            Assert.AreEqual(prompt, ConversationContentRendering.ToPlainText(original.Format, original.Text));
+            Assert.AreEqual("a <attachment id=\"example\"/> b",
+                ConversationContentRendering.ToPlainText(ConversationContentFormat.Text, "a <attachment id=\"example\"/> b"),
+                "A Text original has no markers by construction, so it is rendered as it is.");
+        }
+
+        /// <summary>A reference attachment (a file, never fetched) is stored as its id only, and its marker is dropped.</summary>
+        [TestMethod]
+        public void Rendering_ReferenceAttachmentMarker_IsDropped_AndOnlyItsIdIsStored()
+        {
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = ZeroGuid, contentType = "reference", contentUrl = "https://contoso.sharepoint.com/sites/synthetic/plan.docx", name = "plan.docx", content = (string)null })
+            };
+
+            var original = ConversationContentRendering.BuildOriginal("text", $"Summarise <attachment id=\"{ZeroGuid}\"></attachment> for the Contoso board.", attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            var envelope = JObject.Parse(original.Text);
+            CollectionAssert.AreEqual(new[] { ZeroGuid }, envelope["references"].Select(t => (string)t).ToArray());
+            Assert.AreEqual(0, ((JArray)envelope["attachments"]).Count);
+            Assert.IsFalse(original.Text.Contains("plan.docx") || original.Text.Contains("sharepoint"), "Never a name or a URL.");
+            Assert.AreEqual("Summarise for the Contoso board.", ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
+        /// <summary>One body with all three kinds: an inline attachment's marker (twice), a reference's, and typed syntax.</summary>
+        [TestMethod]
+        public void Rendering_InlineReferenceAndTypedMarkers_EachKeepTheirMeaning()
+        {
+            const string inlineId = "00000000-0000-0000-0000-000000000001";
+            const string referenceId = "00000000-0000-0000-0000-000000000002";
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = inlineId, contentType = "text", content = "Contoso inline" }),
+                JObject.FromObject(new { attachmentId = referenceId, contentType = "reference", contentUrl = "https://contoso.example/synthetic", content = (string)null })
+            };
+            var body = $"A <attachment id=\"{inlineId}\"></attachment> B <attachment id=\"{referenceId}\"></attachment> C " +
+                       $"<attachment id=\"{inlineId}\"/> D <attachment id=\"typed\"/>";
+
+            var original = ConversationContentRendering.BuildOriginal("text", body, attachments);
+
+            Assert.AreEqual("A Contoso inline B C D <attachment id=\"typed\"/>",
+                ConversationContentRendering.ToPlainText(original.Format, original.Text),
+                "The inline text appears once, the reference's marker goes, and the typed syntax stays.");
+        }
+
+        /// <summary>In an HTML body, typed marker syntax arrives escaped. With no attachment of that id, it is decoded and kept.</summary>
+        [TestMethod]
+        public void Rendering_HtmlEscapedTypedMarker_IsDecodedAndKept()
+        {
+            var original = ConversationContentRendering.BuildOriginal("html",
+                "<p>Type &lt;attachment id=&quot;example&quot;/&gt; in the Contoso template.</p>", null);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            Assert.AreEqual("Type <attachment id=\"example\"/> in the Contoso template.",
+                ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
         [TestMethod]
         public void Codec_IsGzipOfUtf16_SoSqlDecompressCanReadIt()
         {
