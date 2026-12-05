@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../test/renderWithProvider';
+import { LanguageSwitcher, loadCatalog } from '../i18n';
 import CopilotConversationsPage from './CopilotConversationsPage';
 import {
   fetchConversationStatus,
@@ -164,5 +165,28 @@ describe('Copilot conversations page', () => {
     expect(second).toEqual({ ...first, cursor: 'cursor-1' });
     expect(await screen.findByText('Access audit reference: 41 and 42')).toBeTruthy();
     expect(screen.getByText('2 messages shown.')).toBeTruthy();
+  });
+
+  // Last in this file: it switches the portal to Spanish.
+  it('drops a failed status check once a later one succeeds, as after a language change', async () => {
+    await loadCatalog('es');
+    vi.mocked(fetchConversationStatus).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(READY);
+    const user = userEvent.setup();
+    renderWithProvider(
+      <>
+        <LanguageSwitcher />
+        <CopilotConversationsPage />
+      </>,
+    );
+
+    expect(await screen.findByText("Couldn't reach the portal's server. Check your connection and try again.")).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /Language: English/ }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Espa\u00f1ol' }, { timeout: 5000 }));
+
+    expect(await screen.findByRole('button', { name: 'Mostrar conversaciones' }, { timeout: 5000 })).toBeTruthy();
+    expect(screen.queryByText(/Couldn't reach the portal's server/)).toBeNull();
+    expect(screen.queryByText(/No se pudo contactar con el servidor del portal/)).toBeNull();
+    expect(vi.mocked(fetchConversationStatus).mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });

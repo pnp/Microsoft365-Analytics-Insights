@@ -225,9 +225,14 @@ export default function CopilotConversationsPage() {
 
   useEffect(() => {
     let cancelled = false;
+    // Re-runs on a language change: a failure from an earlier attempt must not outlive a later success.
+    setStatusError(null);
     fetchConversationStatus()
       .then((next) => {
-        if (!cancelled) setStatus(next);
+        if (!cancelled) {
+          setStatus(next);
+          setStatusError(null);
+        }
       })
       .catch((e: unknown) => {
         if (!cancelled) setStatusError(knownErrorText(e) ?? t('conversationContent.unreachable'));
