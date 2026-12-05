@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import {
+  BotSparkle20Regular,
   ChartMultiple20Regular,
   ChatMultiple20Regular,
   DataLine20Regular,
@@ -42,6 +43,7 @@ const CopilotConversationsPage = lazyWithReload(() => import('./pages/CopilotCon
 const TeamsExplorerPage = lazyWithReload(() => import('./pages/TeamsExplorerPage'));
 const WebActivityPage = lazyWithReload(() => import('./pages/WebActivityPage'));
 const AgentCostsPage = lazyWithReload(() => import('./pages/AgentCostsPage'));
+const AgentProfilePage = lazyWithReload(() => import('./pages/AgentProfilePage'));
 const LicenceActivityPage = lazyWithReload(() => import('./pages/LicenceActivityPage'));
 const ActivityAnalysisPage = lazyWithReload(() => import('./pages/ActivityAnalysisPage'));
 const DlpPage = lazyWithReload(() => import('./pages/DlpPage'));
@@ -115,6 +117,11 @@ export interface PortalRoute {
   requires?: PortalPermission;
   workload?: WorkloadId;
   reportPage?: ReportPageDefinition;
+  /**
+   * Routed, but left out of the nav: a page about one thing, opened from a list that names it. A nav item would open
+   * it with nothing chosen.
+   */
+  hiddenFromNav?: boolean;
 }
 
 /**
@@ -225,6 +232,16 @@ export const ROUTES: PortalRoute[] = [
     icon: <Money20Regular />,
     element: <AgentCostsPage />,
     workload: 'agents',
+  },
+  {
+    area: 'insights',
+    path: '/insights/agent-profile',
+    labelKey: 'app.route.agentProfile',
+    icon: <BotSparkle20Regular />,
+    element: <AgentProfilePage />,
+    // Under Agents, so the nav opens that category on a profile, but opened from the agent lists rather than the nav.
+    workload: 'agents',
+    hiddenFromNav: true,
   },
   {
     area: 'insights',
@@ -417,6 +434,14 @@ export function visibleRoutesForArea(
   access: PortalPermissionFlags,
 ): PortalRoute[] {
   return routesForArea(area).filter((route) => missingPermission(route, access) === null);
+}
+
+/** The routes an area's nav lists for the current user: those they may see, less the ones opened only from a list. */
+export function navRoutesForArea(
+  area: AreaId,
+  access: Pick<PortalAccessValue, 'administration' | 'seePii'>,
+): PortalRoute[] {
+  return visibleRoutesForArea(area, access).filter((route) => !route.hiddenFromNav);
 }
 
 /**

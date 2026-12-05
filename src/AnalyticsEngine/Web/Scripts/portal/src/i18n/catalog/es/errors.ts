@@ -60,6 +60,13 @@ const errors: Record<keyof typeof en, string> = {
   'errors.agentCosts.filtersFailed': 'No se han podido cargar los filtros disponibles ({status}).',
   'errors.agentCosts.loadFailed': 'No se han podido cargar las cifras de costes de agentes. Si sigue ocurriendo, compruebe que la base de datos sea accesible y que las importaciones de costes de agentes se hayan ejecutado al menos una vez.',
 
+  'errors.agentProfile.summaryFailed': 'No se ha podido cargar el uso del agente ({status}).',
+  'errors.agentProfile.peopleFailed': 'No se han podido cargar las personas que usaron el agente ({status}).',
+  'errors.agentProfile.costsFailed': 'No se han podido cargar los costes del agente ({status}).',
+  'errors.agentProfile.agentNotFound': 'Ningún registro de interacción de Copilot ha nombrado un agente con este identificador.',
+  'errors.agentProfile.loadFailed': 'No se ha podido cargar el perfil del agente. Si sigue ocurriendo, compruebe que la base de datos sea accesible.',
+  'errors.agentProfile.invalidRequest': 'El servidor no ha aceptado la solicitud de este perfil de agente. Vuelva a abrir el perfil desde una lista de agentes.',
+
   // Copilot adoption API
   'errors.copilotAdoption.analysisStillRunning': 'El análisis de adopción de Copilot está tardando más de lo esperado y aún no ha finalizado. Sigue ejecutándose en el servidor; vuelva a cargar la página dentro de unos minutos.',
   'errors.copilotAdoption.analysisStillRunningWithReference': 'El análisis de adopción de Copilot está tardando más de lo esperado y aún no ha finalizado. Sigue ejecutándose en el servidor; vuelva a cargar la página dentro de unos minutos. Si sigue ocurriendo, incluya la referencia {runId} al notificarlo.',

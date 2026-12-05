@@ -64,6 +64,16 @@ export const errors = {
   'errors.agentCosts.filtersFailed': "Couldn't load the available filters ({status}).",
   'errors.agentCosts.loadFailed': 'The agent cost figures could not be loaded. If this keeps happening, check the database is reachable and that the agent cost imports have run at least once.',
 
+  // Agent profile API
+  'errors.agentProfile.summaryFailed': "Couldn't load how the agent was used ({status}).",
+  'errors.agentProfile.peopleFailed': "Couldn't load the people who used the agent ({status}).",
+  'errors.agentProfile.costsFailed': "Couldn't load the agent's costs ({status}).",
+  // English equal to the server's own message: AgentProfileAPIController.
+  'errors.agentProfile.agentNotFound': 'No Copilot interaction record has named an agent with this id.',
+  'errors.agentProfile.loadFailed': 'The agent profile could not be loaded. If this keeps happening, check the database is reachable.',
+  // The server's own message here varies with the request, so the reader gets this one instead.
+  'errors.agentProfile.invalidRequest': 'The server did not accept the request for this agent profile. Open the profile again from an agent list.',
+
   // Copilot adoption API
   'errors.copilotAdoption.analysisStillRunning': "The Copilot adoption analysis is taking longer than expected and hasn't finished yet. It is still running on the server - reload the page in a few minutes.",
   'errors.copilotAdoption.analysisStillRunningWithReference': "The Copilot adoption analysis is taking longer than expected and hasn't finished yet. It is still running on the server - reload the page in a few minutes. If this keeps happening, include reference {runId} when you report it.",

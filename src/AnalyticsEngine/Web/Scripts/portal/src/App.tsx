@@ -33,8 +33,8 @@ import {
   areaForPath,
   groupedRoutesForArea,
   missingPermission,
+  navRoutesForArea,
   visibleAreas,
-  visibleRoutesForArea,
   WORKLOADS,
   type PortalRoute,
 } from './navigation';
@@ -251,8 +251,8 @@ function AppShell() {
   // A bookmarked address in an area this user cannot see still needs a way out, so the navigation
   // falls back to the first area they can see while the page itself explains what is missing.
   const navArea = areas.some((a) => a.id === currentArea) ? currentArea : (areas[0]?.id ?? currentArea);
-  const navGroups = groupedRoutesForArea(navArea, visibleRoutesForArea(navArea, access));
-  const insightRoutes = visibleRoutesForArea('insights', access).filter(route =>
+  const navGroups = groupedRoutesForArea(navArea, navRoutesForArea(navArea, access));
+  const insightRoutes = navRoutesForArea('insights', access).filter(route =>
     !route.reportPage || route.path === location.pathname ||
     (reportAvailability.areas !== null && reportPageEnabled(route.reportPage, reportAvailability.areas)),
   );

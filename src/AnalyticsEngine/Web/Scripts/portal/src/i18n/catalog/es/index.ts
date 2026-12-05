@@ -15,6 +15,7 @@ import webActivity from './webActivity';
 import licenceActivity from './licenceActivity';
 import activityAnalysis from './activityAnalysis';
 import agentCosts from './agentCosts';
+import agentProfile from './agentProfile';
 import copilotInvestment from './copilotInvestment';
 import copilotSpend from './copilotSpend';
 import dlp from './dlp';
@@ -62,6 +63,7 @@ export const ES_MODULES = {
   licenceActivity,
   activityAnalysis,
   agentCosts,
+  agentProfile,
   copilotInvestment,
   copilotSpend,
   dlp,

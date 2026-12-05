@@ -3,6 +3,7 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models;
 using Common.Entities.ActivityAnalysis;
+using Common.Entities.AgentProfile;
 using Common.Entities.CopilotAdoption;
 using Common.Entities.CopilotInvestment;
 using Common.Entities.CopilotSpend;
@@ -153,6 +154,58 @@ namespace Tests.UnitTests
             ["AgentCostsAPIController.Filters"] = NoGroupedFigures(
                 "The agents, environments, harnesses and features that occur in the window, for the pickers: names, no figures. "
                 + "Without See PII, only values with a slice the floor shows, so no agent only one to four people used is offered."),
+
+            ["AgentProfileAPIController.Summary"] = Floored(
+                    "One agent's counted turns, people, active dates, daily trend and departments, never naming a person. When 1-4 "
+                    + "people used the agent in the period every figure is withheld (null, withheld: true), never 0. Otherwise a date "
+                    + "of 1-4 people is withheld, and with it the shown date of fewest people, because one person can be behind "
+                    + "several dates (SmallPopulations.WithholdOverlappingComplement); a department of 1-4 people is left out with "
+                    + "the smallest department still listed, as is the smallest when the list goes on past its top rows "
+                    + "(WebActivitySmallGroups.WithoutSmallRows), so the totals less the rows shown never give back a small one. "
+                    + "Turns no person was found for count as at least one person (AgentProfileFloor.PeopleBehind): an agent or a "
+                    + "date whose only turns are such turns is withheld, never shown as nobody's, and while the period has any, the "
+                    + "smallest department listed is left out too, so the turns less the departments shown are never those turns alone. "
+                    + "People per date are shown only with See PII: alongside the period's people they would give the number of "
+                    + "people absent on a date (critique round 3, #1), so a date shown keeps its turns and its people are null.")
+                .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AReaderWithoutSeePii_GetsEveryFigureWithheld_WhenOneToFourPeopleUsedTheAgent_NeverZero)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateOfOneToFourPeople_IsWithheldWithTheSmallestDateOfFiveOrMore_AndStaysInTheTrend)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.DatesOfOnlyFewPeople_AreAllWithheld_ButNotTheirTotal_WhenTheTotalIsOfFiveOrMore)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShown_KeepsItsTurnsButNeverItsPeople_SoThePeriodsPeopleLessADatesNeverGiveThoseAbsentThatDate)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShownToAReaderWithoutSeePii_GoesOnTheWireWithItsTurns_AndNullPeople_InJson)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentOfOneToFourPeople_IsLeftOut_WithTheSmallestDepartmentListed)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListThatGoesOnPastTheTop_LeavesOutItsSmallestListedDepartmentToo)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateWhoseTurnsNoPersonWasFoundFor_IsWithheld_WithTheSmallestDateOfFiveOrMore_NeverShownAsNobodysTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AnAgentWhoseOnlyTurnsNoPersonWasFoundFor_IsWithheld_NotShownAsUsedByNobody)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.TurnsNoPersonWasFoundFor_OnADateOfFiveOrMorePeople_AreShownInThatDatesTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsLeftOut_SoTheTurnsLessTheDepartmentsShownAreNeverThoseTurnsAlone)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.TheTurnsNoPersonWasFoundFor_AreOnNoCopyForAReader_AndNeverOnTheWire_InJsonOrXml)),
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheSummaryAction_HoldsAReaderWithoutSeePiiToTheFloor_WithoutEditingTheBuildAReaderWithSeePiiIsGiven)))
+                .Refusing("from, to",
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))
+                .WithKnownGap(CreditWindows)
+                .WithKnownGap("#955 review, not fixed: the floor holds every shown figure, and every difference between shown figures "
+                    + "in one response, to five or more attributed people, but not inference from per-person lower bounds. Every "
+                    + "person makes at least one turn, so when the people left out made one turn each, the turns left out can give "
+                    + "the exact number of turns no person was found for, for example when a department of five is left out because "
+                    + "such turns exist. Complement suppression (WebActivitySmallGroups.WithoutSmallRows) allows the same reasoning "
+                    + "wherever it is used."),
+            ["AgentProfileAPIController.Costs"] = Floored(
+                    "The agent's billed Copilot Studio credits, in total, by date and by environment, add up only the ledger lines "
+                    + "carrying exactly its key that the floor shows (CopilotStudioLedgerFloor, as on the Agent costs page). Lines that "
+                    + "matched but are all withheld give withheld: true and no figure, never 0, and someLinesWithheld says others were "
+                    + "left out, never how many. A line is shown or withheld by its calendar month, never by the period asked for, so "
+                    + "two periods differ only by lines shown. Billing names no person, and no figure divides a cost between people.")
+                .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.Credits))
+                .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
+                .ProvenBy(
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.BilledCredits_AddUpOnlyTheLinesTheLedgerFloorShows_AndSaySomeWereLeftOut)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.BilledCredits_AreWithheld_NeverZero_WhenTheFloorShowsNoneOfTheAgentsLines)),
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheCosts_AreTheLedgerLinesCarryingExactlyTheKey_HeldToTheLedgerFloor_AndNeverPerPerson)))
+                .WithKnownGap("#944 (owner's decision): a ledger line with no people count is billing per agent and is shown to every "
+                    + "reader, as on the Agent costs page. So an agent whose usage the summary withholds, because one to four people "
+                    + "used it, can still show what Microsoft billed for it in a month with no line of 1-4 people."),
 
             ["CallRecordWebhookController.Post"] = NoGroupedFigures(
                 "Microsoft Graph's call-record change notifications: echoes the validation token or accepts a notification."),

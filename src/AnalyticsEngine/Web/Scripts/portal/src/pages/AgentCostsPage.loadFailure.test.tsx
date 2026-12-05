@@ -77,7 +77,7 @@ const agentRow = (billedCredits: number): AgentCostBreakdownRow => ({
   withheld: false,
 });
 
-const breakdownRow = () => screen.getByText('Contoso helpdesk agent', { selector: 'td' }).closest('tr')!;
+const breakdownRow = () => screen.getByText('Contoso helpdesk agent', { selector: 'td a' }).closest('tr')!;
 
 beforeEach(() => {
   vi.clearAllMocks();

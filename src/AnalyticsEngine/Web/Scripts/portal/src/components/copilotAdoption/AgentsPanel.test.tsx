@@ -190,6 +190,22 @@ describe('AgentsPanel inventory', () => {
     // That was checked in a headless browser against a 180-character key.
     expect(screen.getByText(LONG_KEY)).toHaveAttribute('title', LONG_KEY);
   });
+
+  it("links each agent with an ID to its profile by that ID, on the period nearest the inventory's", () => {
+    renderPanel();
+
+    // 30 days snaps to the profile's 28; the name is only the link text, never the key.
+    const link = screen.getByRole('link', { name: 'Contoso Expenses Helper' });
+    expect(link).toHaveAttribute('href', '#/insights/agent-profile?agentKey=CopilotStudio.Declarative.T_expenses&days=28');
+    // The inventory reads its own history, so the link says which period the profile opens on.
+    expect(link).toHaveAttribute('title', 'Opens this agent’s profile for the last 28 days');
+    expect(
+      screen.getByText(/^An agent’s name opens its profile for the last 28 days.*counts by the same rules as this report but over its own period/),
+    ).toBeInTheDocument();
+    // No ID means nothing stable to open a profile by.
+    expect(screen.queryByRole('link', { name: 'Northwind Ticket Triage' })).not.toBeInTheDocument();
+    expect(screen.getByText('Northwind Ticket Triage')).toBeInTheDocument();
+  });
 });
 
 describe('AgentsPanel inventory paging', () => {
