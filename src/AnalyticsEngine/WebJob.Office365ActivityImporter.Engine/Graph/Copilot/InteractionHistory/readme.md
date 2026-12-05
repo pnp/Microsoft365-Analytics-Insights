@@ -436,10 +436,12 @@ EXEC conversation_content.read_conversations
   `interaction_id` as `@after_created_utc` and `@after_interaction_id`. A page can end between a prompt and its
   response, and stops early at about 16 MB of text.
 * **An empty page before `@retained_from_utc` proves nothing.** That output is the content floor in force once the
-  rows were read: the later of the retention cutoff and the point before which expiry has deleted everything (for
-  example after retention was shortened, or set to 0 to clear all content). Expiry can run between any status check
-  and the read, so the portal classifies each search against the later of the status's floor and this one, and never
-  calls a period with no rows "no activity" when part of it falls before the floor.
+  rows were read: the later of the retention cutoff and the content-loss bound, the point before which content may
+  already have been deleted (for example after retention was shortened, or set to 0 to clear all content). The bound
+  moves first and expiry then deletes in batches, so older rows can still be there for a while: it bounds what is
+  covered, it doesn't prove that everything before it is gone. Expiry can run between any status check and the read,
+  so the portal classifies each search against the later of the status's floor and this one, and never calls a
+  period with no rows "no activity" when part of it falls before the floor.
 * **By person and date range.** Conversation content can be read by person and date range. Reading by agent isn't
   in this release: content can only be tied to an agent through its conversation thread, which can mix several
   agents' turns, and that read's cost grew with the agent's activity rather than with the page. See
@@ -555,8 +557,10 @@ anything is read, then completed with what the call materialised. It never holds
   one content batch and one audit batch, each limited to 5 minutes.
 * **Reads apply retention too.** A read never returns content older than the retention period, even before expiry
   has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
-* **Expiry is remembered.** Each `expire_content` call records how far it has deleted
-  (`capture_state.content_lost_before_utc`, which only moves forward). The status reports content as retained only
+* **Expiry is remembered.** Each `expire_content` call first raises the content-loss bound
+  (`capture_state.content_lost_before_utc`, which only moves forward) to its cutoff and then deletes in batches, so
+  the bound marks where content may already have been deleted, not where deletion has finished. The status reports
+  content as retained only
   from the later of that point and the retention cut-off (`retained_from_utc`). So raising the retention period
   after a shorter one has deleted content, or after deleting everything, never makes the deleted period look
   complete: it reads as expired, not as having no activity.
@@ -649,9 +653,10 @@ import records how far each of them has now been read:
   summaries are on, for a message created since that switch was turned on and still inside retention, with no gap
   recorded for it. That check, `find_uncaptured`, takes message ids with their exact Graph creation time
   (`graph_created_utc`) and returns ids with two flags, never content; the import sends at most 5,000 ids a call. It
-  applies capture's eligibility (each kind's switch and epoch, and retention) plus the point before which expiry has
-  deleted everything (`content_lost_before_utc`, above), so it never asks for content a clear-all or a shortened
-  retention removed. It stores that text, and summarises those responses, through the normal paths, under the same
+  applies capture's eligibility (each kind's switch and epoch, and retention) plus the content-loss bound
+  (`content_lost_before_utc`, above: the point before which content may already have been deleted), so it never
+  asks for content a clear-all or a shortened retention removed. It stores that text, and summarises those responses,
+  through the normal paths, under the same
   switches, summary cap and memory cap. Duplicates that already have their content cost one query for each 5,000 of
   a chunk's duplicates (usually one a chunk), which reads no gap history at all, and no store or model call; the gap
   history is checked only for messages that lack content. The cycle's content line counts

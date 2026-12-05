@@ -1443,7 +1443,7 @@ SELECT @d;";
         }
 
         /// <summary>
-        /// Expiry records how far it has deleted content, and the status never reports anything earlier as retained. A
+        /// Expiry raises a loss bound before deleting, and the status never reports anything earlier as retained. A
         /// retention period that is shortened, expired and lengthened again, or a deletion of all content, therefore never
         /// leaves a period whose content and gaps were deleted looking complete, and a search over it never says that
         /// nothing happened.
@@ -1555,7 +1555,8 @@ WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 3, @m
 
         /// <summary>
         /// The read reports the content floor in force once its rows were read: the retention cutoff while nothing was
-        /// deleted early, and the point below which expiry has deleted everything once it has (R4-1).
+        /// deleted early, and the content-loss bound, the point before which content may already have been deleted, once
+        /// that is later (R4-1).
         /// </summary>
         [TestMethod]
         public void AReadReportsTheContentFloorInForceOnceItsRowsWereRead()
@@ -1748,7 +1749,7 @@ SELECT CASE id WHEN 8 THEN 1 ELSE 2 END, 1, 1, created_utc, created_utc FROM dbo
                 CollectionAssert.AreEqual(new[] { "1:1:0", "4:1:0", "5:1:0" }, Uncaptured(db), "Summaries are off.");
 
                 db.Execute("UPDATE conversation_content.capture_state SET content_lost_before_utc = SYSUTCDATETIME();");
-                CollectionAssert.AreEqual(new string[0], Uncaptured(db), "Expiry deleted everything before now.");
+                CollectionAssert.AreEqual(new string[0], Uncaptured(db), "Nothing before the content-loss bound is asked for.");
 
                 var refused = Refused(db, "u_writer",
                     "DECLARE @i conversation_content.interaction_id_list; EXEC conversation_content.find_uncaptured @ids = @i;");
