@@ -545,6 +545,467 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
+        /// <summary>The alert email has its own row, so neither health alert row ends in an ellipsis on the Overview at the main
+        /// window's default client size or its minimum window size (release audit F3).</summary>
+        [DataTestMethod]
+        [DataRow(1180, 800, true)]
+        [DataRow(1000, 680, false)]
+        public void Overview_HealthAlertRowsFitWithoutEllipsis(int width, int height, bool clientSize)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowWizardInMainWindow(new Size(width, height), clientSize))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    var facts = Find<ListView>(wizard, "configurationFacts");
+                    foreach (var alerts in HealthAlertStates())
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        ApplyHealthAlerts(config, alerts);
+                        wizard.ConfigureUI(config);
+                        ShowWizardPage(wizard, "tabTargets");
+                        ShowWizardPage(wizard, "tabOverview");
+                        AssertFactsFit(facts, $"Overview at {width}x{height}, alerts {Describe(alerts)}", "Default health alerts", "Health alert email");
+                    }
+                }
+            });
+        }
+
+        /// <summary>The review dialog shares the Overview's rows (release audit F4).</summary>
+        [TestMethod]
+        public void DeploymentReview_HealthAlertRowsFit_AtDefaultAndMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                foreach (var alerts in HealthAlertStates())
+                {
+                    var config = SolutionInstallConfig.NewConfig();
+                    ApplyHealthAlerts(config, alerts);
+                    ForReviewAtDefaultAndMinimumSize(config, (facts, where) =>
+                        AssertFactsFit(facts, $"{where}, alerts {Describe(alerts)}", "Default health alerts", "Health alert email"));
+                }
+            });
+        }
+
+        /// <summary>The App Service plan row keeps the plan name and a short note (release audit F5).</summary>
+        [TestMethod]
+        public void DeploymentReview_AppServicePlanRowFits_AtDefaultAndMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                var config = SolutionInstallConfig.NewConfig();
+                config.AppServicePlanName = "asp-contoso-analytics-insights-prod-weu1";
+                ForReviewAtDefaultAndMinimumSize(config, (facts, where) =>
+                {
+                    AssertFactsFit(facts, where, "App Service plan");
+                    StringAssert.StartsWith(facts.Items.Cast<ListViewItem>().Single(item => item.Text == "App Service plan").SubItems[1].Text,
+                        config.AppServicePlanName, where);
+                });
+            });
+        }
+
+        /// <summary>At the review dialog's minimum size, no value the installer writes itself is cut off, whichever networking and
+        /// alert options are chosen (release audit F6). Names and URLs that a user types can still be longer; the row's tooltip
+        /// shows them in full.</summary>
+        [TestMethod]
+        public void DeploymentReview_EveryRowOfANewConfigurationFits_AtMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                foreach (var network in new[] { "off", "private", "public" })
+                {
+                    foreach (var alerts in new[] { true, false })
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.NetworkConfig.Enabled = network != "off";
+                        config.NetworkConfig.AllowPublicAccess = network == "public";
+                        config.HealthMonitoring.Enabled = alerts;
+                        using (var review = new DeploymentReviewForm(config, new[] { "Usage reports" }))
+                        {
+                            review.StartPosition = FormStartPosition.Manual;
+                            review.Location = new Point(-3000, -3000);
+                            review.Show();
+                            review.Size = review.MinimumSize;
+                            Application.DoEvents();
+                            var facts = Find<ListView>(review, "reviewFacts");
+                            AssertFactsFit(facts, $"Review dialog at its minimum size, network {network}, alerts {(alerts ? "on" : "off")}",
+                                facts.Items.Cast<ListViewItem>().Select(item => item.Text).Distinct().ToArray());
+                        }
+                    }
+                }
+            });
+        }
+
+        /// <summary>A wrapped grid cell cuts a word wider than its column off without an ellipsis, and a permission name or a host
+        /// such as management.azure.com is one word. Every column, and its heading, stays at least as wide as its longest word
+        /// at the main window's default and minimum sizes, without pushing the grid into horizontal scrolling (release audit
+        /// F7). With much larger text, one wide column must not squeeze another into cutting words; the grid scrolls instead.</summary>
+        [DataTestMethod]
+        [DataRow(1180, 800, true, 1f)]
+        [DataRow(1000, 680, false, 1f)]
+        [DataRow(1000, 680, false, 1.5f)]
+        public void Prerequisites_NoColumnCutsAWordInHalf(int width, int height, bool clientSize, float fontScale)
+        {
+            RunOnSta(() =>
+            {
+                var config = SolutionInstallConfig.NewConfig();
+                var imports = config.SolutionConfig.ImportTaskSettings;
+                foreach (var import in imports.GetType().GetProperties()
+                    .Where(property => property.PropertyType == typeof(bool) && property.CanWrite && property.GetSetMethod() != null))
+                    import.SetValue(imports, true);
+                using (var form = ShowWizardInMainWindow(new Size(width, height), clientSize, config))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    ShowWizardPage(wizard, "tabPrerequisites");
+                    var grid = Find<DataGridView>(wizard, "prerequisiteRequirements");
+                    Assert.AreEqual("Runtime permission", grid.Columns["Requirement"].HeaderText, "The page opens on the runtime permissions by workload.");
+                    Assert.IsTrue(grid.Rows.Count > 0);
+                    if (fontScale != 1f)
+                    {
+                        grid.Font = new Font(grid.Font.FontFamily, grid.Font.Size * fontScale, grid.Font.Style);
+                        Application.DoEvents();
+                    }
+                    using (var graphics = grid.CreateGraphics())
+                    {
+                        foreach (var column in grid.Columns.Cast<DataGridViewColumn>().Where(column => column.Visible))
+                        {
+                            var heading = column.HeaderCell.InheritedStyle;
+                            // A heading loses its padding, 2 px of text margin on each side, up to 2 px of theme margin and its border.
+                            DataGridViewCell.MeasureTextHeight(graphics, column.HeaderText, heading.Font ?? grid.Font,
+                                column.Width - heading.Padding.Horizontal - 7, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix, out var headingCut);
+                            Assert.IsFalse(headingCut, $"At {width}x{height} and text x{fontScale} the {column.Width}px column cuts its heading '{column.HeaderText}' mid-word.");
+                            foreach (DataGridViewRow row in grid.Rows)
+                            {
+                                var cell = row.Cells[column.Index];
+                                var style = cell.InheritedStyle;
+                                DataGridViewCell.MeasureTextHeight(graphics, Convert.ToString(cell.Value), style.Font ?? grid.Font,
+                                    column.Width - style.Padding.Horizontal - 1, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix, out var cut);
+                                Assert.IsFalse(cut, $"At {width}x{height} and text x{fontScale} the {column.Width}px '{column.HeaderText}' column cuts '{cell.Value}' mid-word.");
+                            }
+                        }
+                    }
+                    if (fontScale == 1f)
+                        Assert.IsFalse(grid.Controls.OfType<HScrollBar>().Any(bar => bar.Visible),
+                            $"At {width}x{height} the columns' minimum widths pushed the grid into horizontal scrolling.");
+                }
+            });
+        }
+
+        /// <summary>Opening a configuration again, or another one for the same subscription, must not list that subscription
+        /// twice: each load creates a new AzureSubscription, and AzureSubscription has no value equality.</summary>
+        [TestMethod]
+        public void SubscriptionPicker_ReopeningAConfigurationListsItsSubscriptionOnce()
+        {
+            RunOnSta(() =>
+            {
+                using (var wizard = new InstallSPOSitesControl())
+                using (var host = ShowControl(wizard, new Size(1100, 750)))
+                {
+                    var id = Guid.Empty.ToString();
+                    foreach (var name in new[] { "Contoso subscription (synthetic)", "Contoso subscription (synthetic)", "Contoso subscription, renamed (synthetic)" })
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.Subscription = new AzureSubscription(id, name);
+                        wizard.ConfigureUI(config);
+                    }
+                    var picker = Find<ComboBox>(wizard, "cmbSubscriptions");
+                    Assert.AreEqual(1, picker.Items.Count, "Reopening a configuration listed its subscription again.");
+                    var saved = wizard.GetConfigurationState().Subscription;
+                    Assert.AreEqual(id, saved.SubId);
+                    Assert.AreEqual("Contoso subscription, renamed (synthetic)", saved.DisplayName, "The configuration opened last names the subscription.");
+
+                    var other = SolutionInstallConfig.NewConfig();
+                    other.Subscription = new AzureSubscription("00000000-0000-0000-0000-000000000001", "Contoso test subscription (synthetic)");
+                    wizard.ConfigureUI(other);
+                    Assert.AreEqual(2, picker.Items.Count, "A different subscription is still listed.");
+                    Assert.AreEqual(other.Subscription.SubId, wizard.GetConfigurationState().Subscription.SubId);
+                }
+            });
+        }
+
+        /// <summary>A long subscription name can be read in the closed picker, in its drop-down list (with room for the list's
+        /// scrollbar) and in a tooltip, and the refresh button moved with the wider picker (release audit F8).</summary>
+        [TestMethod]
+        public void SubscriptionPicker_ShowsALongSubscriptionNameInFull()
+        {
+            RunOnSta(() =>
+            {
+                const string name = "Contoso Analytics Insights production subscription (synthetic)";
+                var config = SolutionInstallConfig.NewConfig();
+                config.Subscription = new AzureSubscription(Guid.Empty.ToString(), name);
+                using (var form = ShowWizardInMainWindow(new Size(1000, 680), false, config))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    ShowWizardPage(wizard, "tabPageAzureConfig");
+                    var page = Find<Control>(wizard, "azureBaseConfigControl1");
+                    var picker = Find<ComboBox>(page, "cmbSubscriptions");
+                    var refresh = Find<Button>(page, "btnRefreshSubs");
+                    Assert.AreEqual(name, picker.Text);
+                    var nameWidth = MeasureLine(name, picker.Font);
+                    // The closed box loses its drop-down button and borders; the open list loses its borders.
+                    var boxText = picker.Width - SystemInformation.VerticalScrollBarWidth - 8;
+                    Assert.IsTrue(nameWidth <= boxText, $"The closed picker cuts the name: it needs {nameWidth}px and has {boxText}px.");
+                    Assert.IsTrue(nameWidth <= picker.DropDownWidth - 8, $"The drop-down list cuts the name: it needs {nameWidth}px in a {picker.DropDownWidth}px list.");
+                    Assert.AreEqual(name, SubscriptionToolTip(page).GetToolTip(picker));
+                    Assert.IsTrue(page.ClientRectangle.Contains(refresh.Bounds), $"The refresh button {refresh.Bounds} is outside the {page.ClientSize} page.");
+                    Assert.IsFalse(refresh.Bounds.IntersectsWith(picker.Bounds), "The refresh button covers the picker.");
+
+                    const string longest = "Contoso Analytics Insights subscription for the EMEA data boundary pilot (synthetic)";
+                    var subscriptions = Enumerable.Range(1, picker.MaxDropDownItems + 4)
+                        .Select(i => new AzureSubscription($"00000000-0000-0000-0000-{i:D12}", i == 3 ? longest : $"Contoso subscription {i} (synthetic)"))
+                        .ToList();
+                    page.GetType().GetMethod("refreshSubbackgroundWorker_RunWorkerCompleted", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(page, new object[] { null, new System.ComponentModel.RunWorkerCompletedEventArgs(subscriptions, null, false) });
+                    Assert.AreEqual(subscriptions.Count, picker.Items.Count);
+                    var listText = picker.DropDownWidth - 8 - SystemInformation.VerticalScrollBarWidth;
+                    Assert.IsTrue(MeasureLine(longest, picker.Font) <= listText,
+                        $"A scrolling drop-down list cuts the longest name: it needs {MeasureLine(longest, picker.Font)}px and has {listText}px.");
+                    Assert.AreEqual(subscriptions[0].DisplayName, SubscriptionToolTip(page).GetToolTip(picker));
+                }
+            });
+        }
+
+        /// <summary>The manual subscription entry no longer covers the "Tags for Azure Resources" heading: what is below it moves
+        /// down while it shows, stays on the page, and moves back when the picker returns (release audit F9).</summary>
+        [DataTestMethod]
+        [DataRow(1180, 800, true)]
+        [DataRow(1000, 680, false)]
+        public void SubscriptionManualEntry_DoesNotCoverTheTagsHeading_AndSwitchingBackRestoresTheLayout(int width, int height, bool clientSize)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowWizardInMainWindow(new Size(width, height), clientSize))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    ShowWizardPage(wizard, "tabPageAzureConfig");
+                    var page = Find<Control>(wizard, "azureBaseConfigControl1");
+                    var manual = Find<GroupBox>(page, "grpSubDetails");
+                    var toggle = Find<LinkLabel>(page, "btnSwitchSubscriptionInput");
+                    var tops = page.Controls.Cast<Control>().ToDictionary(control => control, control => control.Top);
+                    AssertChildrenOnPage(page, $"Picker at {width}x{height}");
+
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(manual.Visible);
+                    var tagsHeading = Find<Label>(page, "label8");
+                    Assert.IsTrue(tagsHeading.Top >= manual.Bottom,
+                        $"At {width}x{height} the manual entry {manual.Bounds} covers the '{tagsHeading.Text}' heading {tagsHeading.Bounds}.");
+                    // The subscription heading's AutoSize box ends 3 px into the picker's row, as it does above the picker itself,
+                    // so only what starts at or below that row is checked.
+                    foreach (var sibling in page.Controls.Cast<Control>().Where(control => control != manual && control.Visible && control.Top >= manual.Top))
+                        Assert.IsFalse(manual.Bounds.IntersectsWith(sibling.Bounds),
+                            $"At {width}x{height} the manual entry {manual.Bounds} covers {sibling.Name} {sibling.Bounds}.");
+                    AssertChildrenOnPage(page, $"Manual entry at {width}x{height}");
+
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsFalse(manual.Visible);
+                    foreach (var pair in tops)
+                        Assert.AreEqual(pair.Value, pair.Key.Top, $"{pair.Key.Name} did not move back with the picker.");
+                }
+            });
+        }
+
+        /// <summary>At the dialog's minimum size nothing is cut off at the right, including the fixed-width introduction
+        /// (release audit F10).</summary>
+        [TestMethod]
+        public void SqlDatabaseUsers_NothingIsCutOffAtMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new SqlDatabaseUsersForm(Array.Empty<Common.Entities.Installer.SqlDatabaseUser>()))
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.Show();
+                    form.Size = form.MinimumSize;
+                    Application.DoEvents();
+                    foreach (var control in form.Controls.Cast<Control>().Where(control => control.Visible))
+                        Assert.IsTrue(form.ClientRectangle.Contains(control.Bounds),
+                            $"{control.Name} {control.Bounds} is cut off by the {form.ClientSize} client area at the minimum size.");
+                }
+            });
+        }
+
+        /// <summary>Each AutoSize group on the database upgrade form is as tall as the table docked in it, including the extra
+        /// line a wrapped label needs, so neither the table's last line nor the group's frame is cut off (release audit F12).</summary>
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void DatabaseUpgrade_GroupsAreTallEnoughForTheirContent(bool minimumSize)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new DatabaseUpgradeForm())
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.ShowInTaskbar = false;
+                    form.Show();
+                    if (minimumSize) form.Size = form.MinimumSize;
+                    Application.DoEvents();
+                    var where = minimumSize ? "at the minimum size" : "at the default size";
+                    var groups = new[] { "grpConnectionString", "grpEntra" }.Select(name => Find<GroupBox>(form, name)).Where(group => group.Visible).ToArray();
+                    Assert.IsTrue(groups.Length > 0);
+                    foreach (var group in groups)
+                    {
+                        foreach (var content in group.Controls.Cast<Control>().Where(control => control.Visible))
+                            Assert.IsTrue(content.Bottom + group.Padding.Bottom <= group.Height,
+                                $"{group.Name} {where}: {content.Name} ends at {content.Bottom}px, but the group is {group.Height}px tall.");
+                    }
+                }
+            });
+        }
+
+        /// <summary>The main window opens at 1196x839, taller than a 1366x768 laptop's working area or a 1080p screen's at 150 %
+        /// scaling. It is fitted to the working area, so the wizard's buttons stay on screen; a screen with room leaves it alone
+        /// (release audit F15).</summary>
+        [TestMethod]
+        public void MainWindow_FitsTheWorkingArea()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new MainForm())
+                {
+                    var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
+                    form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
+                    form.LoadedConfig = SolutionInstallConfig.NewConfig();
+                    var state = typeof(MainForm).GetNestedType("MainVisualState", BindingFlags.NonPublic);
+                    typeof(MainForm).GetMethod("SetMenu", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(form, new[] { Enum.Parse(state, "MainMenu") });
+                    form.ShowInTaskbar = false;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -2800);
+                    form.Show();
+                    var designed = form.Size;
+                    var fit = typeof(MainForm).GetMethod("FitToWorkingArea", BindingFlags.Instance | BindingFlags.NonPublic);
+                    Assert.IsNotNull(fit, "The main window is not fitted to the screen it opens on.");
+
+                    // A 1080p screen at 150 % scaling: 1280x720, less a 48 px taskbar.
+                    var small = new Rectangle(-3000, -3000, 1280, 672);
+                    fit.Invoke(form, new object[] { small });
+                    Application.DoEvents();
+                    Assert.IsTrue(small.Contains(form.Bounds), $"The window {form.Bounds} does not fit the working area {small}.");
+                    Assert.AreEqual(new Size(designed.Width, small.Height), form.Size);
+                    Find<CheckBox>(form, "chkDisclaimer").Checked = true;
+                    Find<Button>(form, "btnStartInstall").PerformClick();
+                    Application.DoEvents();
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    foreach (var button in new[] { Find<Button>(wizard, "btnBack"), Find<Button>(wizard, "btnNext") })
+                        Assert.IsTrue(small.Contains(button.RectangleToScreen(button.ClientRectangle)), $"{button.Name} is off the screen.");
+                    Assert.IsFalse(Find<TableLayoutPanel>(wizard, "workspaceLayout").Bounds
+                        .IntersectsWith(Find<TableLayoutPanel>(wizard, "navigationLayout").Bounds));
+
+                    form.Size = designed;
+                    var roomy = new Rectangle(-3000, -3000, 1920, 1040);
+                    fit.Invoke(form, new object[] { roomy });
+                    Assert.AreEqual(designed, form.Size, "A working area with room must not resize the window.");
+                    Assert.IsTrue(roomy.Contains(form.Bounds));
+                }
+            });
+        }
+
+        /// <summary>The main window with the wizard open, sized like a user's window. Its Load handler, which reads the machine's
+        /// saved preferences and proxy configuration, is not run.</summary>
+        private static MainForm ShowWizardInMainWindow(Size size, bool clientSize, SolutionInstallConfig config = null)
+        {
+            var form = new MainForm();
+            var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
+            form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
+            form.LoadedConfig = config ?? SolutionInstallConfig.NewConfig();
+            var state = typeof(MainForm).GetNestedType("MainVisualState", BindingFlags.NonPublic);
+            typeof(MainForm).GetMethod("SetMenu", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(form, new[] { Enum.Parse(state, "MainMenu") });
+            form.ShowInTaskbar = false;
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-3000, -3000);
+            form.Show();
+            if (clientSize) form.ClientSize = size;
+            else form.Size = size;
+            Find<CheckBox>(form, "chkDisclaimer").Checked = true;
+            Find<Button>(form, "btnStartInstall").PerformClick();
+            Application.DoEvents();
+            return form;
+        }
+
+        private static void ShowWizardPage(Control wizard, string page)
+        {
+            var navigator = Find<TreeView>(wizard, "navigator");
+            navigator.SelectedNode = navigator.Nodes.Find(page, true).Single();
+            Application.DoEvents();
+        }
+
+        private static void ForReviewAtDefaultAndMinimumSize(SolutionInstallConfig config, Action<ListView, string> check)
+        {
+            using (var review = new DeploymentReviewForm(config, new[] { "Usage reports" }))
+            {
+                review.StartPosition = FormStartPosition.Manual;
+                review.Location = new Point(-3000, -3000);
+                review.Show();
+                Application.DoEvents();
+                var facts = Find<ListView>(review, "reviewFacts");
+                check(facts, "Review dialog at its default size");
+                review.Size = review.MinimumSize;
+                Application.DoEvents();
+                check(facts, "Review dialog at its minimum size");
+            }
+        }
+
+        /// <summary>Enabled with the longest threshold and a long address; enabled with no address yet; disabled.</summary>
+        private static Tuple<bool, string, int>[] HealthAlertStates() => new[]
+        {
+            Tuple.Create(true, "health-alerts.operations-team@contoso.example", 1440),
+            Tuple.Create(true, string.Empty, 15),
+            Tuple.Create(false, string.Empty, 15)
+        };
+
+        private static void ApplyHealthAlerts(SolutionInstallConfig config, Tuple<bool, string, int> alerts)
+        {
+            config.HealthMonitoring.Enabled = alerts.Item1;
+            config.HealthMonitoring.NotificationEmail = alerts.Item2;
+            config.HealthMonitoring.MissingHeartbeatMinutes = alerts.Item3;
+        }
+
+        private static string Describe(Tuple<bool, string, int> alerts) =>
+            !alerts.Item1 ? "off" : alerts.Item2.Length == 0 ? "on without an address" : "on with a long address";
+
+        /// <summary>A Details-view cell wider than its column ends in an ellipsis; 12 px is the cell's own text margin.</summary>
+        private static void AssertFactsFit(ListView facts, string where, params string[] settings)
+        {
+            Assert.IsTrue(facts.Columns[0].Width + facts.Columns[1].Width <= facts.ClientSize.Width, where + ": the value column runs past the list.");
+            foreach (var setting in settings)
+            {
+                var rows = facts.Items.Cast<ListViewItem>().Where(item => item.Text == setting).ToArray();
+                Assert.IsTrue(rows.Length > 0, $"{where}: there is no '{setting}' row.");
+                foreach (var row in rows)
+                {
+                    var text = row.SubItems[1].Text;
+                    var needed = MeasureLine(text, facts.Font) + 12;
+                    Assert.IsTrue(needed <= facts.Columns[1].Width,
+                        $"{where}: '{setting}' needs {needed}px but its column is {facts.Columns[1].Width}px, so '{text}' ends in an ellipsis.");
+                }
+            }
+        }
+
+        private static int MeasureLine(string text, Font font) =>
+            TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+
+        /// <summary>Nothing runs off the right or the bottom of the page. (The page's description label is placed at X=-3 by its
+        /// designer, so the left edge is not checked.)</summary>
+        private static void AssertChildrenOnPage(Control page, string where)
+        {
+            foreach (var control in page.Controls.Cast<Control>().Where(control => control.Visible))
+                Assert.IsTrue(control.Right <= page.ClientSize.Width && control.Bottom <= page.ClientSize.Height,
+                    $"{where}: {control.Name} {control.Bounds} runs off the {page.ClientSize} page.");
+        }
+
+        private static ToolTip SubscriptionToolTip(Control page)
+        {
+            var field = page.GetType().GetField("_subscriptionToolTip", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, "The subscription picker has no tooltip for a name it cannot show in full.");
+            return (ToolTip)field.GetValue(page);
+        }
+
         private static Form ShowControl(Control control, Size size)
         {
             var host = new Form
