@@ -105,7 +105,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 case PrerequisiteCategory.RuntimeAccess: return "Runtime RBAC & database access";
                 case PrerequisiteCategory.DeploymentAccess: return "One-time deployment access";
                 case PrerequisiteCategory.OperationalChecks: return "Licensing & setup checks";
-                default: return "Optional Copilot file, meeting and history features";
+                default: return "Optional extra permissions";
             }
         }
 
@@ -126,7 +126,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 case PrerequisiteCategory.OperationalChecks:
                     return "Checks for the named service, network or subscription owner. They do not all require a configuration change: if the stated condition is already met, no action is needed. This offline document has not tested those conditions.";
                 default:
-                    return "Only relevant to the Microsoft 365 Copilot audit workload: extra Graph access can add readable file/site and meeting context to audit events, or recover older audit history. These are not required for raw audit ingestion. They call graph.microsoft.com over HTTPS (TCP 443). Viewing this category enables nothing; historical recovery also needs runtime configuration. Azure AI Language/OpenAI options are listed separately under Azure resources.";
+                    return "Extra Graph access that adds detail to a selected import but is not needed for it to run: readable file/site and meeting context for Copilot audit events, recovery of older Copilot audit history, and the URL of a site that the SharePoint site usage report returns without one. These are not required for raw audit ingestion or for the rest of the usage reports. They call graph.microsoft.com over HTTPS (TCP 443). Viewing this category enables nothing; historical recovery is started from the portal. Azure AI Language/OpenAI options are listed separately under Azure resources.";
             }
         }
 
@@ -174,7 +174,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             }
             text.AppendLine().AppendLine(RemovalNotice).AppendLine();
             text.AppendLine("## Runtime API permissions by selected workload").AppendLine();
-            text.AppendLine("This is the runtime app registration's permission list, not the deployment account's Azure roles. Each selected import is listed with the API, permission type and its own reason. Application permissions require admin consent; delegated rows additionally need the connected reader described later. Optional Copilot context/recovery permissions are labelled as extras, not prerequisites for raw audit ingestion. A broader permission already required by another selected import is shown when it covers a narrower one.").AppendLine();
+            text.AppendLine("This is the runtime app registration's permission list, not the deployment account's Azure roles. Each selected import is listed with the API, permission type and its own reason. Application permissions require admin consent; delegated rows additionally need the connected reader described later. Optional extra permissions are labelled as such: the import that lists one runs without it, and its reason says what it adds. A broader permission already required by another selected import is shown when it covers a narrower one.").AppendLine();
             if (Workloads.Count == 0) text.AppendLine("No workload imports are selected.");
             foreach (var workload in Workloads)
             {
@@ -275,12 +275,13 @@ namespace App.ControlPanel.Engine.Prerequisites
             new WorkloadDefinition(nameof(ImportTaskSettings.GraphUsersMetadata), "User & licence inventory", b =>
             {
                 b.Permission("User.Read.All", "User delta, profiles, managers and assigned licences.");
-                b.Permission("Directory.Read.All", "The current user importer reads other users' directory memberships. Test Configuration explicitly checks this grant.");
+                b.Permission("Directory.Read.All", "Test Configuration requires this grant for the user import. The import uses it to read the members of the groups named in UserGroupsFilter, when that filter is set; GroupMember.Read.All alone would cover that read. Per-user group-membership reads were removed.");
                 b.Permission("Organization.Read.All", "Purchased SKU inventory, including prepaid and unassigned seats. Test Configuration explicitly checks this grant even when a broader directory grant is present.");
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.GraphUsageReports), "Microsoft 365 usage reports", b =>
             {
                 b.Reports("Read the Microsoft 365 activity reports for Teams, email, SharePoint, OneDrive, Viva Engage and app usage.");
+                b.OptionalSitesRead("Recommended: look up the URL of a site that the SharePoint site usage report returns without one (a known report issue). Without this grant, such a site's row is skipped unless its URL is already cached, and 'SPSiteIdToUrlCache: Error loading site URL' is logged; rows that include a URL still import. Sites hidden by concealed report names are skipped either way.");
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.GraphCopilotUsageReports), "Microsoft 365 Copilot usage reports", b =>
             {
@@ -292,6 +293,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             new WorkloadDefinition(nameof(ImportTaskSettings.GraphTeams), "Teams deep analytics", b =>
             {
                 b.Permission("Group.Read.All", "Enumerate groups, owners and members, and read Teams, channels and tabs. This build uses the existing Group.Read.All path; it does not install a resource-specific-consent Teams app.");
+                b.Permission("User.Read.All", "Resolve team owners and members to their directory user records.");
                 b.Add("teams-delegated", PrerequisiteCategory.DelegatedConnections, "Team.ReadBasic.All + ChannelMessage.Read.All",
                     "Microsoft Graph - delegated, admin consent", "Runtime app + connected Teams member",
                     "Channel messages and replies are read with per-Team delegated refresh tokens, not the runtime app-only token.",
@@ -308,34 +310,41 @@ namespace App.ControlPanel.Engine.Prerequisites
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.SentEmails), "Sent email metadata", b =>
             {
-                b.Permission("Mail.Read", "Read Sent Items message delta for the selected mailboxes. The current importer requests message properties, not just Mail.ReadBasic fields.");
+                if (b.Config?.CognitiveServicesEnabled == true)
+                    b.Permission("Mail.Read", "Read the Sent Items message delta of the selected mailboxes, including message bodies for Azure AI Language sentiment scoring. Without sentiment scoring, Mail.ReadBasic.All is enough.");
+                else
+                    b.Permission("Mail.ReadBasic.All", "Read the Sent Items message delta of the selected mailboxes: subject, sent time, sender and recipients. Message bodies are not read while sentiment scoring is off.");
                 b.Check("mail-inventory", "Mailbox inventory in the analytics database", "Solution administrator", "Approved Exchange Online mailboxes",
-                    "The sent-email importer scans users with a populated Mail field in SQL. Mail.Read alone does not populate that inventory.",
+                    "The sent-email importer scans users with a populated Mail field in SQL. The mail permission alone does not populate that inventory.",
                     "For a new deployment, enable User & licence inventory and approve its directory permissions, or supply an already populated supported inventory. Confirm Exchange Online mailboxes and apply mailbox access controls independently.", ProjectReference);
                 b.Check("mail-scope", "Mailbox access scope", "Exchange administrator", "Only the approved mailboxes",
-                    "Mail.Read application consent can expose all mailboxes unless Exchange access controls restrict it. A user-group import filter is not an authorisation boundary.",
-                    "The current Test Configuration checks the Entra Mail.Read token role. If retaining that grant, constrain it with a supported Application Access Policy. Exchange Application RBAC grants are additive: a scoped RBAC assignment does not restrict retained unscoped Entra consent. An RBAC-only alternative requires explicit validation of the importer and its permission checks. Prove allowed and denied mailbox access; never keep tenant-wide consent merely to silence a check.",
-                    "https://learn.microsoft.com/exchange/permissions-exo/application-rbac");
+                    "An application mail permission can read every mailbox unless Exchange access controls restrict it. A user-group import filter is not an authorisation boundary.",
+                    "This build's importer and Test Configuration look for the Entra mail permission in the runtime app's token. An application access policy (New-ApplicationAccessPolicy -AccessRight RestrictAccess) is the way to restrict that Entra grant to the approved mailboxes. Microsoft now says not to create new application access policies, because RBAC for Applications replaces them and existing policies will eventually need migrating, so agree that trade-off with the Exchange administrator. RBAC for Applications cannot restrict an Entra grant, because its grants are additive, and on its own it leaves the mail permission out of the token, so this build's sent-email import skips itself. A policy change can take more than an hour to reach Microsoft Graph, even after Test-ApplicationAccessPolicy shows the expected result. Prove that an allowed mailbox is read and a denied mailbox is refused; never keep tenant-wide consent merely to silence a check.",
+                    "https://learn.microsoft.com/powershell/module/exchangepowershell/new-applicationaccesspolicy");
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.ActivityLog), "SharePoint / OneDrive audit", b =>
                 b.Audit(false, "Read SharePoint and OneDrive audit events from the Audit.SharePoint content feed.")),
             new WorkloadDefinition(nameof(ImportTaskSettings.Copilot), "Microsoft 365 Copilot audit", b =>
             {
                 b.Audit(false, "Read CopilotInteraction audit events from the Audit.General content feed.");
-                b.Add("copilot-file-enrichment", PrerequisiteCategory.OptionalEnrichment, "Sites.Read.All + User.Read.All",
-                    Graph, GraphScope, "Resolve accessed SharePoint/OneDrive files and user context. Raw audit interaction import does not require these enrichment grants.",
-                    "Request only if file-context enrichment is approved. A /shares driveItem lookup additionally documents Files.ReadWrite.All for app-only access: do not grant tenant-wide write access just to clear enrichment warnings; review that optional path separately.",
-                    "https://learn.microsoft.com/graph/api/shares-get");
+                b.OptionalSitesRead("Resolve the SharePoint and OneDrive files and sites that Copilot audit events refer to, adding readable file/site context. Raw audit interaction import does not need it.");
                 b.Add("copilot-meeting-enrichment", PrerequisiteCategory.OptionalEnrichment, "OnlineMeetings.Read.All",
-                    Graph, "Approved meeting organisers", "Resolve meeting context referenced by Copilot audit records.",
-                    "Only if meeting enrichment is needed: consent the permission and configure a Teams application access policy for the approved organisers. The base audit feed does not require it.",
+                    Graph, "Copilot users in the audit records", "Resolve the Teams meeting that a Copilot audit event refers to, adding meeting context. Raw audit interaction import does not need it.",
+                    "Request it only if meeting context is wanted. After consent, a Teams administrator creates an application access policy for the runtime app (New-CsApplicationAccessPolicy) and grants it to the Copilot users whose meetings are looked up, per user or tenant-wide (Grant-CsApplicationAccessPolicy). Without the policy Graph refuses the read and the importer logs a warning naming these cmdlets. The lookup resolves each user by user principal name, which needs User.Read.All; request that too if no other selected import does. Meetings that a user attended but did not organise may still not resolve.",
                     "https://learn.microsoft.com/graph/cloud-communication-online-meeting-application-access-policy");
                 b.Add("copilot-backfill", PrerequisiteCategory.OptionalEnrichment, "AuditLogsQuery.Read.All",
-                    Graph, GraphScope, "Optional historical Copilot recovery through the Graph audit search path.",
-                    "Request only when enabling historical audit backfill in runtime settings. Confirm audit retention/licensing separately; the installer workload toggle alone does not enable every backfill option.", GraphReference);
+                    Graph, GraphScope, "Recover older Copilot audit history through the Microsoft Graph audit log query API. The regular Copilot audit import does not need it.",
+                    "Request it only if historical recovery is wanted; a Portal.Administration operator then starts the Copilot audit backfill from the portal. Without this grant the backfill job fails with 'AuditLogsQuery.Read.All is missing from the runtime app token', while the regular audit import carries on. Confirm audit retention and licensing for the period to recover.", GraphReference);
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.ImportPowerPlatform), "Power Platform audit activity", b =>
-                b.Audit(false, "Read Power Apps, Power Automate, Power BI and Copilot Studio activity from the Audit.General content feed.")),
+            {
+                b.Audit(false, "Read Power Apps, Power Automate, Power BI and Copilot Studio activity from the Audit.General content feed.");
+                b.Check("powerplatform-auditing", "Power Platform activity logging in each production environment", "Power Platform administrator (environment system administrator or customizer)",
+                    "Each Power Platform production environment to analyse",
+                    "Microsoft Purview auditing, which the Office 365 Management Activity API serves, gets an environment's user activity logs only after auditing is configured and 'Enable SAS Logging in Purview' is turned on for that environment. Only production environments are captured. Power Platform admin activity is collected by default.",
+                    "Configure auditing for each production environment, then in the Power Platform admin center go to Manage > Environments > {environment} > Settings > Product > Privacy and Security and turn on 'Enable SAS Logging in Purview' under Storage Shared Access Signature (SAS) Security Settings. Add https://*.api.powerplatformusercontent.com to the allow list first, or most SAS features stop working. The setting is only visible when the minimum Office licensing requirements are met.",
+                    "https://learn.microsoft.com/power-platform/admin/activity-logging-auditing/activity-logs-overview");
+            }),
             new WorkloadDefinition(nameof(ImportTaskSettings.ImportDlp), "Microsoft Purview DLP events", b =>
             {
                 b.Audit(true, "Read Microsoft Purview DLP policy events from the separate DLP.All content feed.");
@@ -347,7 +356,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             {
                 b.Check("tracker", "SharePoint tracker deployment", "SharePoint administrator + site-collection administrator",
                     "Tenant app catalog and each approved target site",
-                    "AITracker pushes page traffic to the portal. This workload needs no runtime Graph application permission just to collect page hits.",
+                    "AITracker sends page-view telemetry from browsers to Application Insights and reads its settings from the portal; the Application Insights importer then copies the hits to SQL, applying UserGroupsFilter. This workload needs no runtime Graph application permission just to collect page hits.",
                     "Approve tenant-wide SPFx package deployment; tracking remains enabled per selected site collection. The installer signs into SharePoint interactively, separately from the runtime app. Classic pages must permit the script/customisation path; browser clients must reach the portal and telemetry endpoint.", ProjectReference);
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.Agent365PackageCatalog), "Agent 365 package catalog", b =>
@@ -361,22 +370,22 @@ namespace App.ControlPanel.Engine.Prerequisites
             {
                 b.Permission("AiEnterpriseInteraction.Read.All", "Read per-user enterprise interaction history; separate from the Management Activity audit feed.");
                 b.Permission("User.Read.All", "Resolve users for per-user interaction-history reads.");
-                b.Permission("GroupMember.Read.All", "Resolve the mandatory interaction-history pilot group's members. Group.Read.All or Directory.Read.All already required by another selected workload can cover this read.");
-                b.Check("interaction-pilot", "Licensed, bounded interaction-history pilot", "Microsoft 365 administrator", "Approved licensed users",
-                    "Users need the M365_COPILOT_BUSINESS_CHAT service plan. At 200,000 users, an unscoped pass can issue at least 200,000 per-user requests.",
-                    "Start with an approved UserGroupsFilter pilot and runtime caps. Group filtering also needs Group.Read.All or GroupMember.Read.All; it is a processing filter, not a Graph security boundary.", GraphReference);
+                b.Check("interaction-pilot", "Interaction-history scope and licensing (recommended pilot)", "Microsoft 365 administrator", "Approved licensed users",
+                    "The import makes one Graph call per user, for at most CopilotInteractionHistoryMaxUsersPerCycle users per cycle (default 500), oldest watermark first. Only users with the M365_COPILOT_BUSINESS_CHAT service plan return data; others are backed off, and a user whose read returns nothing is retried after 72 hours.",
+                    "Start with a pilot: limit the import with CopilotInteractionHistoryGroupsFilter (intersected with UserGroupsFilter) or with UserGroupsFilter alone. Reading a group filter needs GroupMember.Read.All, Group.Read.All or Directory.Read.All. A group filter that cannot be resolved makes this import read nobody. The filter limits processing; it is not a Graph security boundary.", GraphReference);
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.CopilotStudioCredits), "Copilot Studio billed credits", b =>
             {
-                b.Add("studio-connection", PrerequisiteCategory.DelegatedConnections, "Power Platform billing reader connection",
-                    "Power Platform API - delegated", "https://api.powerplatform.com/.default",
-                    "The current consumption importer uses a connected Power Platform administrator. The application-only path reads capacity, not consumption. .default is an audience/scope request, not a named Licensing.Read permission.",
-                    "Have a Power Platform Administrator (or an approved equivalent with proven entitlement-read access) review the API's delegated consent and connect through Administration > Copilot Studio billing connection with Portal.Administration. Register the portal Web callback /signin-agent-costs and allow offline_access. The exact licensing-route entitlement must be validated by the connection probe; no invented granular permission or role is assumed.",
-                    "https://learn.microsoft.com/power-platform/admin/programmability-permission-reference");
-                b.Check("studio-capacity", "Application-only capacity access - administrator review", "Power Platform administrator",
-                    "Runtime service principal / Power Platform RBAC",
-                    "Without a delegated connection the source only attempts the capacity route. An RBAC assignment is not proof of access to the licensing entitlement routes.",
-                    "Review the supported Power Platform service-principal role assignment for this tenant and prove the capacity request succeeds. Do not assign tenant administrator roles to the runtime app, and do not expect an app-only grant to unlock consumption.", ProjectReference);
+                b.Add("studio-connection", PrerequisiteCategory.DelegatedConnections, "CopilotStudio.Licenses.Read + EnvironmentManagement.Environments.Read",
+                    "Power Platform API - delegated, admin consent", "Runtime app + connected Power Platform administrator",
+                    "The consumption importer reads Copilot Studio credit usage reports as a connected Power Platform administrator. The application-only path reads capacity, not consumption.",
+                    "Add these delegated permissions of the Power Platform API (application ID 8578e004-a5c6-46e7-913e-12f58912df43) to the runtime app and grant admin consent. CopilotStudio.Licenses.Read is not yet listed in Microsoft's Power Platform API permission reference; if the API does not offer it in your tenant, ask Microsoft rather than substituting another permission. If the app registration lists no Power Platform API permission, the connection sign-in fails with AADSTS650057. Register the portal Web redirect URI https://{portal-host}/signin-agent-costs and allow offline_access. A Portal.Administration operator then connects a Global, Power Platform or Dynamics 365 Administrator, the only roles the usage reports accept, under Administration > Copilot Studio billing connection. The token is requested for https://api.powerplatform.com/.default: .default is a token audience, not a permission to consent.",
+                    "https://learn.microsoft.com/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports");
+                b.Check("studio-capacity", "Application-only capacity access (Power Platform reader role)", "Power Platform administrator or Power Platform role-based access control administrator",
+                    "Runtime enterprise application, tenant scope",
+                    "Without a delegated connection the source only attempts the capacity route. This role assignment does not give access to the consumption reports.",
+                    "Assign the Power Platform reader role (c886ad2e-27f7-4874-8381-5849b8d8a090) at scope /tenants/{tenant-id} to the runtime enterprise application's object ID through the Power Platform authorization API (preview). New-PowerAppManagementApp is the legacy, broader alternative. Do not assign tenant administrator roles to the runtime app. Prove the capacity request succeeds, and do not expect an application-only grant to unlock consumption.",
+                    "https://learn.microsoft.com/power-platform/admin/programmability-tutorial-rbac-role-assignment");
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.AzureCostManagement), "Azure cost management", b =>
             {
@@ -411,13 +420,15 @@ namespace App.ControlPanel.Engine.Prerequisites
             if (config == null) throw new ArgumentNullException(nameof(config));
             var settings = config.SolutionConfig?.ImportTaskSettings ?? new ImportTaskSettings();
             var selected = Catalogue.Where(w => settings.IsImportEnabled(w.Property)).ToArray();
-            var builder = new Builder { Workload = Shared };
+            var builder = new Builder { Workload = Shared, Config = config };
             AddSharedRequirements(builder, config);
             foreach (var workload in selected)
             {
                 builder.Workload = workload.Name;
                 workload.AddRequirements(builder);
             }
+            if (UserScopedWorkloads.Any(property => settings.IsImportEnabled(property)))
+                AddUserScopeFilterCheck(builder);
             builder.CoverGroupReadPermissions();
             AddSelectedInfrastructure(builder, config, settings);
             AddPlatformChecks(builder, config, settings);
@@ -446,6 +457,26 @@ namespace App.ControlPanel.Engine.Prerequisites
             return report;
         }
 
+        // Imports that honour UserGroupsFilter.
+        private static readonly string[] UserScopedWorkloads =
+        {
+            nameof(ImportTaskSettings.GraphUsersMetadata), nameof(ImportTaskSettings.GraphUsageReports),
+            nameof(ImportTaskSettings.GraphCopilotUsageReports), nameof(ImportTaskSettings.GraphTeams),
+            nameof(ImportTaskSettings.Calls), nameof(ImportTaskSettings.SentEmails), nameof(ImportTaskSettings.ActivityLog),
+            nameof(ImportTaskSettings.Copilot), nameof(ImportTaskSettings.ImportPowerPlatform), nameof(ImportTaskSettings.ImportDlp),
+            nameof(ImportTaskSettings.WebTraffic), nameof(ImportTaskSettings.CopilotInteractionHistory)
+        };
+
+        private static void AddUserScopeFilterCheck(Builder b)
+        {
+            b.Workload = "All selected user-based imports";
+            b.Check("user-scope-filter", "Optional user-group import filter (UserGroupsFilter)", "Solution administrator + Entra consent administrator",
+                "Runtime setting UserGroupsFilter; members of the named Entra groups",
+                "UserGroupsFilter optionally limits the user-based imports to the members of named Entra groups. The installer does not set it. It limits what the imports process and store; it is not a security boundary and narrows no permission.",
+                "If you set it, grant the runtime app GroupMember.Read.All (Group.Read.All or Directory.Read.All also cover it) so it can read the groups' members. The scope is refreshed hourly, and the last scope that resolved is kept if a refresh fails. Until the filter has resolved once, the imports run unfiltered and log an error, except Copilot interaction history, which then reads nobody. A filter that matches no group imports nobody. A leadership group set in the portal is read the same way, with the same permission.",
+                ProjectReference);
+        }
+
         private static IReadOnlyList<OptionalAzureComponent> SelectedOptionalComponents(SolutionInstallConfig config, ImportTaskSettings settings)
         {
             var components = new List<OptionalAzureComponent>();
@@ -454,7 +485,8 @@ namespace App.ControlPanel.Engine.Prerequisites
                 {
                     Id = "language", Name = "Azure AI Language / Text Analytics", CanRemoveWithoutChangingImports = true,
                     FunctionalityLost = "Azure Language sentiment scoring, detected language and key phrases where used, including sent-email sentiment and Copilot interaction-history prompt analysis. Base import records/statistics can still be collected without those extra scores.",
-                    HowToRemove = "Turn off Language / Text Analytics provisioning on Azure AI. For an existing deployment, also remove or replace its runtime endpoint/credential configuration; do not assume the checkbox deletes or disconnects an existing service."
+                    HowToRemove = "Turn off Language / Text Analytics provisioning on Azure AI. The next deployment clears the runtime CognitiveEndpoint and CognitiveKey settings, which stops the scoring, but it does not delete the Language resource; its owner retires that separately."
+                        + (settings.SentEmails ? " Sent email then needs only Mail.ReadBasic.All, because message bodies are no longer read." : "")
                 });
             if (config.ServiceBusEnabled)
                 components.Add(new OptionalAzureComponent
@@ -482,7 +514,8 @@ namespace App.ControlPanel.Engine.Prerequisites
             b.Check("runtime-app", "Runtime Entra app registration", "Entra application administrator / consent administrator",
                 "Runtime app, separate from deployment app",
                 "The importer and portal authenticate to Microsoft 365 as this application. The installer uses its client-secret credential for runtime Azure RBAC fallback; this is not DefaultAzureCredential.",
-                "Create the app, configure the supported credential and portal HTTPS Web redirect URI, and grant only the selected API permissions with tenant admin consent. API consent does not follow from Azure Owner. An appropriately privileged consent administrator (for example Privileged Role Administrator for Graph application permissions) approves; the runtime app needs no Entra administrator directory role.", GraphReference,
+                "Create the app and its supported credential. Add the portal's HTTPS Web redirect URIs and enable ID tokens, because portal sign-in uses the code id_token response type. Grant only the selected API permissions, with tenant admin consent; Azure Owner does not imply API consent. Consent to Microsoft Graph application permissions needs a Privileged Role Administrator (or Global Administrator); a Cloud Application, Application or AI Administrator can consent to delegated permissions and to other APIs' application permissions. The runtime app itself needs no Entra administrator directory role.",
+                "https://learn.microsoft.com/entra/identity/enterprise-apps/grant-admin-consent",
                 "App-registration owner prepares the deployment/runtime applications and credentials; Entra consent administrator approves API access. The installer consumes those details; it does not create the registrations.");
             b.Check("portal-roles", "Portal.Administration / Portal.SeePII", "Portal users and groups - app roles", "Runtime enterprise application",
                 "Portal administration and access to identifiable-person analytics are independent permissions; neither implies the other.",
@@ -530,7 +563,7 @@ namespace App.ControlPanel.Engine.Prerequisites
 
             b.Add("deploy-azure", PrerequisiteCategory.DeploymentAccess, "Contributor + Role Based Access Control Administrator (or equivalent)",
                 "Deployment app - Azure control plane", "Dedicated deployment resource group",
-                "Provision/update resources and assign roles. Contributor alone excludes Microsoft.Authorization/roleAssignments/write. Owner is an alternative, not a minimum runtime requirement.",
+                "Provision/update resources and assign roles. Contributor alone excludes Microsoft.Authorization/roleAssignments/write; Role Based Access Control Administrator, User Access Administrator or Owner adds it. Owner is an alternative to the pair, not a runtime requirement.",
                 "An Azure administrator can pre-create the resource group and register the required providers, then delegate these rights at that group. Creating the group/registering providers needs separate subscription-level rights. Review role-assignment conditions/deny policies and any existing shared resources outside the group.",
                 RbacReference);
             b.Add("deploy-vault", PrerequisiteCategory.DeploymentAccess, "Key Vault Secrets Officer + Key Vault Certificate User",
@@ -556,7 +589,8 @@ namespace App.ControlPanel.Engine.Prerequisites
                     config.ServiceBusEnabled ? null : "Not currently scheduled: the operator must enable Service Bus first. The installer then creates or reuses the namespace/queue; it will not do so while this option is off.");
                 b.Access("service-bus", "Azure Service Bus Data Owner", "Runtime app - Azure RBAC", "Teams calls queue (graphcalls) only",
                     "Webhook sends, importer receives, and the portal Health page reads the queue's message counts, which needs the Manage right that only Data Owner carries.",
-                    "The installer assigns Data Owner on the graphcalls queue only, not on the namespace or resource group. Data Sender + Data Receiver alone would break the Health page's queue check.");
+                    (config.ServiceBusEnabled ? "" : "Not assigned while Service Bus provisioning is off. ")
+                    + "The installer assigns Data Owner on the graphcalls queue only, not on the namespace or resource group. Data Sender + Data Receiver alone would break the Health page's queue check.");
             }
             if (config.CognitiveServicesEnabled)
             {
@@ -585,8 +619,8 @@ namespace App.ControlPanel.Engine.Prerequisites
                         "Approve this separate identity explicitly; it is not the runtime Microsoft 365 app. The App Service identity's narrower SQL roles do not cover the maintenance tasks.", ProjectReference);
             }
             if (config.HealthMonitoring?.Enabled == true)
-                b.Resource("health", "Azure Monitor alert rules, action group and availability check", "Selected health monitoring",
-                    "Selected in Hosting & services. Up to seven billable default rules plus selected availability checks; approve notification routing out of band. Disabling alerts does not remove basic telemetry.");
+                b.Resource("health", "Azure Monitor alert rules and action group", "Selected health monitoring",
+                    "Selected in Hosting & services. Up to seven billable default alert rules plus an action group; approve notification routing out of band. Disabling alerts does not remove basic telemetry.");
             if (config.NetworkConfig?.Enabled == true)
             {
                 b.Resource("private-network", "VNet, integration subnet and private endpoints", "Selected private networking",
@@ -637,8 +671,8 @@ namespace App.ControlPanel.Engine.Prerequisites
             b.Check("sql-network", "SQL connection path and connection policy", "Network owner + database owner",
                 "Installer, App Service and selected Automation execution host -> {sql-server}.database.windows.net / TCP 1433 initially",
                 "Schema upgrades, imports and portal queries all open database connections. SQL authentication cannot work if DNS, routing or the SQL firewall blocks the connection.",
-                sqlNetwork + " Check the server's actual connection policy: public-endpoint Redirect also requires regional SQL destinations on TCP 11000-11999; Proxy uses TCP 1433. Private-endpoint Redirect has its own documented port requirements, so do not assume public ranges apply. Prove an authenticated database connection from each execution location before scheduling deployment.",
-                "https://learn.microsoft.com/azure/azure-sql/database/connectivity-architecture");
+                sqlNetwork + " Check the server's connection policy. Under the Default policy, connections from inside Azure use Redirect, which for TDS 7.4 or later clients needs TCP 1433 plus 11000-11999 to the region's Sql.{region} service tag; connections from outside Azure use Proxy on TCP 1433. Through a private endpoint the Default policy uses Proxy on TCP 1433, but an explicit Redirect policy needs TCP 1433-65535. Prove an authenticated database connection from each execution location before scheduling deployment.",
+                "https://learn.microsoft.com/azure/azure-sql/database/connectivity-connection-policy");
             b.Check("storage-network", "Blob and Table data endpoints", "Network / storage owner",
                 "App Service and importer -> {storage-account}.blob.core.windows.net and {storage-account}.table.core.windows.net / TCP 443",
                 "Blob data and Table state use separate service endpoints. A working Blob connection does not prove that delta tokens, checkpoints or delegated connections can use Table storage.",
@@ -660,7 +694,6 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "The importer/portal query Application Insights and send diagnostics. The ingestion host comes from the resource connection string and can be regional; it is not the query API host.",
                 "Permit HTTPS to api.applicationinsights.io and the exact IngestionEndpoint selected for the resource. Use the current Azure Monitor endpoint/service-tag guidance rather than a copied IP list. "
                 + (settings.WebTraffic ? "Tracked SharePoint browsers must also reach the telemetry endpoint and portal over HTTPS. " : "")
-                + (config.HealthMonitoring?.Enabled == true ? "If using availability checks, permit the approved Azure Monitor probe source to reach the configured web-app check URL. " : "")
                 + "The installer leaves Application Insights and Log Analytics public even in private-only mode. If policy requires them private, have the monitoring/network owner design and configure Azure Monitor Private Link Scope separately.",
                 "https://learn.microsoft.com/azure/azure-monitor/fundamentals/azure-monitor-network-access");
 
@@ -715,7 +748,10 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "Before deployment, check the selected resource types, allowed locations/SKUs, required tags and role-assignment conditions. "
                 + (privateOnly ? "The selected data services disable public access, but Application Insights/Log Analytics remain public unless AMPLS is configured separately. " : "Public service access is selected; confirm that the relevant publicNetworkAccess settings are permitted. ")
                 + "The Windows App Service needs Always On. Content is deployed through the SCM (Kudu) site with the deployment app's Microsoft Entra token, so the installer works when SCM basic publishing is forbidden and never turns it back on; it falls back to SCM basic publishing credentials only when Kudu refuses the token and basic publishing is still allowed. FTP publishing is disabled. "
-                + "Confirm that the chosen Key Vault RBAC/access-policy model and the required runtime role assignments are allowed. The installer supports credential-free Table/Blob access when shared keys are disabled. Resolve any incompatible policy through its owner before the run; do not request blanket policy exemptions.",
+                + "Confirm that the chosen Key Vault RBAC/access-policy model and the required runtime role assignments are allowed. Application Insights must keep local authentication enabled. "
+                + "The installer reads the storage account keys"
+                + (config.ServiceBusEnabled ? " and creates a Send/Listen shared access rule on the Service Bus namespace and reads its keys" : "")
+                + ", so policy must allow those key operations; at runtime, Table and Blob access fall back to RBAC when shared-key access is disabled. Resolve any incompatible policy through its owner before the run; do not request blanket policy exemptions.",
                 "https://learn.microsoft.com/azure/governance/policy/overview");
             var production = config.EnvironmentType == Models.EnvironmentTypeEnum.Production;
             b.Check("capacity-approval", "Requested SKUs, regional availability and spending approval", "Azure subscription / service owner",
@@ -723,7 +759,11 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "Permission to deploy is not a reservation of compute, database or AI capacity, and it does not approve ongoing charges.",
                 "For new resources this preset requests App Service " + (production ? "Basic B2" : "Basic B1")
                 + " and Azure SQL " + (production || privateNetwork ? "S2" : "Basic") + ". "
-                + (config.ServiceBusEnabled || settings.Calls ? "Service Bus requests " + (privateNetwork ? "Premium for private endpoints" : "Standard") + "; an existing namespace may need a separate approved upgrade. " : "")
+                + (config.ServiceBusEnabled || settings.Calls
+                    ? privateNetwork
+                        ? "Service Bus is requested as Premium for private endpoints; an existing non-Premium namespace is not upgraded and keeps public access, with an error logged. "
+                        : "A new Service Bus namespace is created without an explicit tier, so Azure's default applies (the installer log calls it basic); an existing namespace keeps its tier. "
+                    : "")
                 + (config.FoundryPromptEnabled ? "For OpenAI, check the selected model/version and deployment type are offered in the region and that the subscription has sufficient deployment/token-rate quota for the selected capacity. " : "")
                 + "Check available App Service workers, SQL/server quota, any selected Service Bus/AI quota and approval for recurring storage/telemetry/alert costs. Existing resources may keep their tier. At a 200,000-user tenant, review expected ingest volume and retention with the service owner; these presets are not a performance guarantee.",
                 "https://learn.microsoft.com/azure/azure-resource-manager/management/azure-subscription-service-limits");
@@ -748,6 +788,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             private readonly Dictionary<string, DeploymentRequirement> _items = new Dictionary<string, DeploymentRequirement>();
             public IEnumerable<DeploymentRequirement> Items => _items.Values;
             public string Workload { get; set; }
+            public SolutionInstallConfig Config { get; set; }
 
             public void Add(string id, PrerequisiteCategory category, string name, string identity, string scope,
                 string purpose, string action, string reference, string responsibility = null)
@@ -789,6 +830,15 @@ namespace App.ControlPanel.Engine.Prerequisites
                 PrerequisiteCategory.ApplicationPermissions, name, Graph, GraphScope, purpose,
                 "Add as an application permission on the runtime app and grant tenant admin consent. Do not add a delegated permission with the same name instead.", GraphReference);
 
+            // The action is fixed by the first workload that adds the item, so it is worded from the whole configuration.
+            public void OptionalSitesRead(string purpose) => Add("optional-sites-read", PrerequisiteCategory.OptionalEnrichment, "Sites.Read.All",
+                Graph, GraphScope, purpose,
+                "Request it only if the extra detail is wanted; the import that lists it runs without it."
+                + (Config?.SolutionConfig?.ImportTaskSettings?.Copilot == true
+                    ? " For Copilot file context, Microsoft documents Files.ReadWrite.All as the application permission for the /shares lookup of a file: do not grant tenant-wide write access just to clear enrichment warnings."
+                    : ""),
+                "https://learn.microsoft.com/graph/api/site-get");
+
             public void CoverGroupReadPermissions()
             {
                 Cover("Group.Read.All", "Directory.Read.All");
@@ -808,18 +858,25 @@ namespace App.ControlPanel.Engine.Prerequisites
             public void Reports(string purpose)
             {
                 Permission("Reports.Read.All", purpose);
-                Check("report-identities", "Identifiable usage reports", "Microsoft 365 reports administrator",
-                    "Microsoft 365 report privacy setting", "Per-person matching needs identifiable user names in report exports.",
-                    "Review the tenant-wide setting that conceals user, group and site names before allowing identifiable reports. Do not change it without privacy approval.", GraphReference);
+                Check("report-identities", "Identifiable usage reports", "Global Administrator (with privacy approval)",
+                    "Microsoft 365 report privacy setting (tenant-wide)",
+                    "Per-person matching needs identifiable user names in report exports. While names are concealed, SharePoint site rows with concealed names are skipped.",
+                    "In the Microsoft 365 admin center, go to Settings > Org Settings > Services > Reports and clear 'Conceal user, group, and site names in all reports' to allow identifiable reports. The setting applies to every report in the tenant, so change it only with privacy approval.",
+                    "https://learn.microsoft.com/microsoft-365/admin/activity-reports/activity-reports");
             }
 
             public void Audit(bool dlp, string purpose)
             {
-                Add(dlp ? "activity-dlp" : "activity-read", PrerequisiteCategory.ApplicationPermissions,
-                    dlp ? "ActivityFeed.ReadDlp" : "ActivityFeed.Read", "Office 365 Management APIs - application, admin consent",
-                    dlp ? "DLP.All feed / runtime app" : "Audit.SharePoint / Audit.General feeds / runtime app",
-                    purpose + (dlp ? " ActivityFeed.Read does not grant DLP access." : " This is not the Microsoft Graph AuditLog.Read.All permission."),
-                    "Grant the named Office 365 Management APIs application permission with admin consent. Enable unified auditing and confirm the workload's audit/licence coverage; do not assign an Entra administrator role to the runtime app.", AuditReference);
+                const string identity = "Office 365 Management APIs - application, admin consent";
+                const string action = "Grant the named Office 365 Management APIs application permission with admin consent. Enable unified auditing and confirm the workload's audit/licence coverage; do not assign an Entra administrator role to the runtime app.";
+                Add("activity-read", PrerequisiteCategory.ApplicationPermissions, "ActivityFeed.Read", identity,
+                    "Selected audit feeds / runtime app",
+                    dlp ? "Every Office 365 Management Activity API call needs this permission, including calls for the DLP.All feed; without it the API returns error AF10001."
+                        : purpose + " This is not the Microsoft Graph AuditLog.Read.All permission.",
+                    action, AuditReference);
+                if (dlp)
+                    Add("activity-dlp", PrerequisiteCategory.ApplicationPermissions, "ActivityFeed.ReadDlp", identity,
+                        "DLP.All feed / runtime app", purpose + " ActivityFeed.Read alone does not grant DLP access.", action, AuditReference);
             }
 
             public void Resource(string id, string name, string purpose, string action, string responsibility = null) =>

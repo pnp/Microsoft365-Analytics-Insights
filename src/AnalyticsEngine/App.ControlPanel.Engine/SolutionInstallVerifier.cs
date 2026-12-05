@@ -874,9 +874,9 @@ namespace App.ControlPanel.Engine
         async Task VerifyRuntimeAccountAllAPIs()
         {
             // Activity API test. Gated by ImportTaskSettings.UsesActivityApi (ActivityLog || Copilot ||
-            // ImportPowerPlatform) - the same condition the web-job runs its activity import on - so a
-            // Copilot-only or Power-Platform-only tenant is checked here instead of being told "audit-data
-            // not being targeted" (issue #329).
+            // ImportPowerPlatform || ImportDlp) - the same condition the web-job runs its activity import on - so a
+            // Copilot-only, Power-Platform-only or DLP-only tenant is checked here instead of being told "audit-data
+            // not being targeted" (issue #329). Every Activity API call, the DLP feed's included, needs ActivityFeed.Read.
             if (Config.SolutionConfig.ImportTaskSettings.UsesActivityApi)
             {
                 await VerifyActivityAPIImport(Config.RuntimeAccountOffice365.ClientId, Config.RuntimeAccountOffice365.DirectoryId, Config.RuntimeAccountOffice365.Secret);
@@ -943,9 +943,9 @@ namespace App.ControlPanel.Engine
                 "AiEnterpriseInteraction.Read.All on the runtime app token"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.WebTraffic), null,
-                "there is no runtime API permission to check - page traffic is pushed to the web app by the "
-                + "in-page AI Tracker script, so correctness depends on the SharePoint deployment rather than "
-                + "on a Graph or Management API grant."),
+                "there is no runtime API permission to check - the in-page AI Tracker script sends page views to "
+                + "Application Insights and the Application Insights importer copies them to SQL, so correctness depends "
+                + "on the SharePoint deployment rather than on a Graph or Management API grant."),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.GraphUsersMetadata),
                 "Graph token roles include User.Read.All, Directory.Read.All and Organization.Read.All"),
@@ -954,7 +954,7 @@ namespace App.ControlPanel.Engine
                 "Graph token roles include CallRecords.Read.All (permission only; subscription and queue are post-install resources)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.SentEmails),
-                "Graph token roles include Mail.Read"),
+                "Graph token roles include Mail.ReadBasic.All (or Mail.Read when sentiment scoring is on)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.CopilotStudioCredits), null,
                 "no check exercises the Power Platform licensing API. It needs a token for a different audience "
@@ -1089,8 +1089,9 @@ namespace App.ControlPanel.Engine
             }
             else _logger.LogInformation("Skipping verifying Agent 365 package catalog import as not being targeted");
 
-            // Graph user metadata. The user delta call needs User.Read.All; group membership reads also need
-            // Directory.Read.All in real tenants. subscribedSkus/prepaidUnits needs Organization.Read.All;
+            // Graph user metadata. The user delta call needs User.Read.All. Directory.Read.All is required here too;
+            // it covers reading the members of the UserGroupsFilter groups, for which GroupMember.Read.All alone would do.
+            // subscribedSkus/prepaidUnits needs Organization.Read.All;
             // without it Copilot Adoption can still see assigned licences but purchased/unassigned seats
             // are deliberately unknown rather than reported as zero.
             if (Config.SolutionConfig.ImportTaskSettings.GraphUsersMetadata)
@@ -1122,16 +1123,19 @@ namespace App.ControlPanel.Engine
             }
             else _logger.LogInformation("Skipping verifying Graph API for user metadata import as not being targeted");
 
-            // Sent email import
+            // Sent email import. Message bodies are read only for sentiment scoring.
             if (Config.SolutionConfig.ImportTaskSettings.SentEmails)
             {
+                var (acceptable, permissionName) = SentEmailMailPermissions(Config.CognitiveServicesEnabled);
                 await VerifyRequiredTokenPermission(
                     auth,
-                    new[] { "Mail.Read" },
-                    "Mail.Read",
+                    acceptable,
+                    permissionName,
                     "sent emails import",
                     "Microsoft Graph",
-                    "the /mailFolders/sentitems/messages/delta calls will fail at runtime.");
+                    Config.CognitiveServicesEnabled
+                        ? "the /mailFolders/sentitems/messages/delta calls cannot read the message bodies that sentiment scoring needs."
+                        : "the /mailFolders/sentitems/messages/delta calls will fail at runtime.");
             }
             else _logger.LogInformation("Skipping verifying Graph API for sent emails import as not being targeted");
 
@@ -1149,6 +1153,15 @@ namespace App.ControlPanel.Engine
             }
             else _logger.LogInformation("Skipping verifying Graph API for call records import as not being targeted");
         }
+
+        /// <summary>
+        /// Graph roles that satisfy the sent-email import. Without sentiment scoring the importer selects only
+        /// message headers, which Mail.ReadBasic.All covers; scoring also reads bodies, which needs Mail.Read.
+        /// </summary>
+        internal static (string[] acceptable, string permissionName) SentEmailMailPermissions(bool sentimentScoring) =>
+            sentimentScoring
+                ? (new[] { "Mail.Read", "Mail.ReadWrite" }, "Mail.Read")
+                : (new[] { "Mail.ReadBasic.All", "Mail.ReadBasic", "Mail.Read", "Mail.ReadWrite" }, "Mail.ReadBasic.All");
 
         async Task VerifyRequiredTokenPermission(
             ImportAppIndentityOAuthContext auth,

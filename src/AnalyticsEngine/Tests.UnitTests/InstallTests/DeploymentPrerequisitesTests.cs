@@ -47,16 +47,16 @@ namespace Tests.UnitTests.InstallTests
         [DataRow(nameof(ImportTaskSettings.GraphUsersMetadata), "Directory.Read.All|Organization.Read.All|User.Read.All")]
         [DataRow(nameof(ImportTaskSettings.GraphUsageReports), "Reports.Read.All")]
         [DataRow(nameof(ImportTaskSettings.GraphCopilotUsageReports), "Reports.Read.All")]
-        [DataRow(nameof(ImportTaskSettings.GraphTeams), "Group.Read.All")]
+        [DataRow(nameof(ImportTaskSettings.GraphTeams), "Group.Read.All|User.Read.All")]
         [DataRow(nameof(ImportTaskSettings.Calls), "CallRecords.Read.All|User.Read.All")]
-        [DataRow(nameof(ImportTaskSettings.SentEmails), "Mail.Read")]
+        [DataRow(nameof(ImportTaskSettings.SentEmails), "Mail.ReadBasic.All")]
         [DataRow(nameof(ImportTaskSettings.ActivityLog), "ActivityFeed.Read")]
         [DataRow(nameof(ImportTaskSettings.Copilot), "ActivityFeed.Read")]
         [DataRow(nameof(ImportTaskSettings.ImportPowerPlatform), "ActivityFeed.Read")]
-        [DataRow(nameof(ImportTaskSettings.ImportDlp), "ActivityFeed.ReadDlp")]
+        [DataRow(nameof(ImportTaskSettings.ImportDlp), "ActivityFeed.Read|ActivityFeed.ReadDlp")]
         [DataRow(nameof(ImportTaskSettings.WebTraffic), "")]
         [DataRow(nameof(ImportTaskSettings.Agent365PackageCatalog), "CopilotPackages.Read.All")]
-        [DataRow(nameof(ImportTaskSettings.CopilotInteractionHistory), "AiEnterpriseInteraction.Read.All|GroupMember.Read.All|User.Read.All")]
+        [DataRow(nameof(ImportTaskSettings.CopilotInteractionHistory), "AiEnterpriseInteraction.Read.All|User.Read.All")]
         [DataRow(nameof(ImportTaskSettings.CopilotStudioCredits), "")]
         [DataRow(nameof(ImportTaskSettings.AzureCostManagement), "")]
         [DataRow(nameof(ImportTaskSettings.CopilotCostManagement), "User.Read.All")]
@@ -87,7 +87,55 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(report.Requirements.Count, report.Requirements.Select(r => r.Id).Distinct().Count());
             Assert.IsTrue(report.Requirements.Where(r => r.Category == PrerequisiteCategory.OptionalEnrichment)
                 .Any(r => r.Name == "OnlineMeetings.Read.All"));
-            StringAssert.Contains(report.ToMarkdown(), "Optional Copilot file, meeting and history features");
+            StringAssert.Contains(report.ToMarkdown(), "## Optional extra permissions");
+            var sites = report.Requirements.Single(r => r.Name == "Sites.Read.All");
+            Assert.AreEqual(PrerequisiteCategory.OptionalEnrichment, sites.Category);
+            Assert.AreEqual(2, sites.Workloads.Count, "Usage reports and Copilot audit share one optional Sites.Read.All grant.");
+            StringAssert.Contains(sites.AdminAction, "Files.ReadWrite.All");
+
+            config.SolutionConfig.ImportTaskSettings.Copilot = false;
+            sites = DeploymentPrerequisites.Build(config).Requirements.Single(r => r.Name == "Sites.Read.All");
+            Assert.IsFalse(sites.AdminAction.Contains("Files.ReadWrite.All"),
+                "The Copilot file-lookup warning belongs only to configurations that import Copilot audit.");
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void SentEmailPermission_FollowsSentimentScoringAndMatchesTestConfiguration(bool sentiment)
+        {
+            var config = MinimalConfig();
+            config.CognitiveServicesEnabled = sentiment;
+            config.SolutionConfig.ImportTaskSettings.SentEmails = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var mail = report.Requirements.Single(r => r.Category == PrerequisiteCategory.ApplicationPermissions && r.Name.StartsWith("Mail."));
+            var (acceptable, verifiedPermission) = SolutionInstallVerifier.SentEmailMailPermissions(sentiment);
+            Assert.AreEqual(sentiment ? "Mail.Read" : "Mail.ReadBasic.All", mail.Name);
+            Assert.AreEqual(mail.Name, verifiedPermission, "The report and Test Configuration must name the same mail permission.");
+            CollectionAssert.Contains(acceptable, "Mail.Read", "A broader existing Mail.Read grant always satisfies the import.");
+            Assert.AreEqual(!sentiment, acceptable.Contains("Mail.ReadBasic.All"),
+                "Mail.ReadBasic.All cannot read the message bodies that sentiment scoring needs.");
+            if (sentiment)
+                StringAssert.Contains(report.OptionalComponents.Single(c => c.Id == "language").HowToRemove, "Mail.ReadBasic.All");
+        }
+
+        [TestMethod]
+        public void UserScopeFilterCheck_AppearsOnlyWhenAUserBasedImportIsSelected()
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.AzureCostManagement = true;
+            config.SolutionConfig.ImportTaskSettings.CopilotStudioCredits = true;
+            config.SolutionConfig.ImportTaskSettings.Agent365PackageCatalog = true;
+            Assert.IsFalse(DeploymentPrerequisites.Build(config).Requirements.Any(r => r.Id == "check-user-scope-filter"));
+
+            config.SolutionConfig.ImportTaskSettings.GraphUsageReports = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var filter = report.Requirements.Single(r => r.Id == "check-user-scope-filter");
+            StringAssert.Contains(filter.AdminAction, "GroupMember.Read.All");
+            Assert.IsFalse(report.Requirements.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions
+                && r.Name.StartsWith("Group")), "The optional filter must not turn its group read into a required grant.");
+            Assert.IsFalse(report.WorkloadPermissions.Any(p => p.Requirement == filter),
+                "The shared filter check must not stand in for a workload's own permission row.");
         }
 
         [TestMethod]
@@ -100,12 +148,13 @@ namespace Tests.UnitTests.InstallTests
             var report = DeploymentPrerequisites.Build(config);
             Assert.IsFalse(report.Requirements.Any(r => r.Name == "Group.Read.All" || r.Name == "GroupMember.Read.All"));
             var directory = report.Requirements.Single(r => r.Name == "Directory.Read.All");
-            Assert.AreEqual(3, directory.Workloads.Count);
+            CollectionAssert.AreEquivalent(new[] { "User & licence inventory", "Teams deep analytics" }, directory.Workloads.ToArray(),
+                "Interaction history needs a group read only for its optional group filter, so it adds no required directory grant.");
             StringAssert.Contains(directory.Purpose, "GroupMember.Read.All");
             config.SolutionConfig.ImportTaskSettings.GraphUsersMetadata = false;
             report = DeploymentPrerequisites.Build(config);
             Assert.IsFalse(report.Requirements.Any(r => r.Name == "GroupMember.Read.All"));
-            Assert.AreEqual(2, report.Requirements.Single(r => r.Name == "Group.Read.All").Workloads.Count);
+            Assert.AreEqual(1, report.Requirements.Single(r => r.Name == "Group.Read.All").Workloads.Count);
         }
 
         [TestMethod]
@@ -498,7 +547,7 @@ namespace Tests.UnitTests.InstallTests
         [DataRow(700, 640, 1.0f)]
         [DataRow(900, 750, 1.5f)]
         [DataRow(1200, 1000, 2.0f)]
-        public void OptionalCopilotCategory_ExplainsItsPurposeAndDisappearsWhenNotApplicable(int width, int height, float scale)
+        public void OptionalExtrasCategory_ExplainsItsPurposeAndDisappearsWhenNotApplicable(int width, int height, float scale)
         {
             RunSta(() =>
             {
@@ -514,7 +563,7 @@ namespace Tests.UnitTests.InstallTests
                     Application.DoEvents();
                     var categories = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
-                    var optional = categories.Items.Cast<object>().Single(item => item.ToString() == "Copilot extras (optional)");
+                    var optional = categories.Items.Cast<object>().Single(item => item.ToString() == "Optional extras");
                     categories.SelectedItem = optional;
                     Assert.AreEqual(3, grid.Rows.Count);
                     var help = Find<Label>(page, "prerequisiteCategoryHelp");
@@ -529,14 +578,14 @@ namespace Tests.UnitTests.InstallTests
                         using (var image = new Bitmap(host.Width, host.Height))
                         {
                             host.DrawToBitmap(image, new Rectangle(Point.Empty, host.Size));
-                            image.Save(Path.Combine(directory, $"prerequisites-copilot-extras-{scale}.png"));
+                            image.Save(Path.Combine(directory, $"prerequisites-optional-extras-{scale}.png"));
                         }
                     }
                     config.SolutionConfig.ImportTaskSettings.Copilot = false;
                     page.RefreshConfiguration(config);
-                    Assert.IsFalse(categories.Items.Cast<object>().Any(item => item.ToString() == "Copilot extras (optional)"));
+                    Assert.IsFalse(categories.Items.Cast<object>().Any(item => item.ToString() == "Optional extras"));
                     Assert.AreEqual("All requirements", categories.SelectedItem.ToString());
-                    Assert.IsFalse(page.Report.ToMarkdown().Contains("## Optional Copilot"));
+                    Assert.IsFalse(page.Report.ToMarkdown().Contains("## Optional extra permissions"));
                     foreach (var item in categories.Items.Cast<object>().ToArray())
                     {
                         categories.SelectedItem = item;
@@ -567,12 +616,12 @@ namespace Tests.UnitTests.InstallTests
                     navigation.SelectedNode = node;
                     var page = Find<DeploymentPrerequisitesControl>(wizard, "deploymentPrerequisites");
                     Assert.IsTrue(page.Visible);
-                    Assert.IsTrue(page.Report.Requirements.Any(r => r.Name == "Mail.Read"));
+                    Assert.IsTrue(page.Report.Requirements.Any(r => r.Name == "Mail.ReadBasic.All"));
                     navigation.SelectedNode = navigation.Nodes.Find("tabTargets", true).Single();
                     Find<App.ControlPanel.Controls.TargetSolutionConfigControl>(wizard, "importJobSettingsSelection").Config =
                         new TargetSolutionConfig { ImportTaskSettings = new ImportTaskSettings { WebTraffic = true } };
                     navigation.SelectedNode = navigation.Nodes.Find("tabPrerequisites", true).Single();
-                    Assert.IsFalse(page.Report.Requirements.Any(r => r.Name == "Mail.Read"));
+                    Assert.IsFalse(page.Report.Requirements.Any(r => r.Name.StartsWith("Mail.")));
                     Assert.IsTrue(page.Report.Workloads.Contains("SharePoint page traffic"));
                     Assert.IsNull(typeof(InstallSPOSitesControl).GetField("_installerEngine",
                         System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(wizard),
