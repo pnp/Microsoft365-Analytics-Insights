@@ -228,25 +228,32 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// </summary>
         private static List<string> RunLikeSqlcmd(ScratchDatabase db, string script)
         {
-            var errors = new List<string>();
             using (var connection = new SqlConnection(db.ConnectionString))
             {
                 connection.Open();
-                Execute(connection, "SET QUOTED_IDENTIFIER OFF;");
-                foreach (var batch in Regex.Split(script, @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                return RunLikeSqlcmd(connection, script);
+            }
+        }
+
+        /// <summary><see cref="RunLikeSqlcmd(ScratchDatabase, string)"/> on a connection the caller opened, in whatever
+        /// state the caller left it.</summary>
+        private static List<string> RunLikeSqlcmd(SqlConnection connection, string script)
+        {
+            var errors = new List<string>();
+            Execute(connection, "SET QUOTED_IDENTIFIER OFF;");
+            foreach (var batch in Regex.Split(script, @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(batch)) continue;
+                try
                 {
-                    if (string.IsNullOrWhiteSpace(batch)) continue;
-                    try
+                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
                     {
-                        using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
-                        {
-                            command.ExecuteNonQuery();
-                        }
+                        command.ExecuteNonQuery();
                     }
-                    catch (SqlException ex)
-                    {
-                        errors.Add(ex.Message);
-                    }
+                }
+                catch (SqlException ex)
+                {
+                    errors.Add(ex.Message);
                 }
             }
             return errors;
@@ -341,6 +348,43 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                 Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"));
                 Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"));
                 Assert.AreEqual(0, StampCount(db));
+            }
+        }
+
+        /// <summary>
+        /// The foreign-key step rolls back its own work while it waits for its lock, which would take a caller's open
+        /// transaction with it, so the script refuses to start inside one: an explicit one, or one SSMS opened because
+        /// IMPLICIT_TRANSACTIONS is on.
+        /// </summary>
+        [TestMethod]
+        public void InsideAnOpenTransactionTheScriptChangesNothingAndLeavesTheTransactionToItsOwner()
+        {
+            using (var db = NewDatabase())
+            {
+                foreach (var opening in new[] { "BEGIN TRANSACTION;", "SET IMPLICIT_TRANSACTIONS ON; SELECT COUNT(*) FROM dbo.users;" })
+                {
+                    List<string> errors;
+                    using (var connection = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString))
+                    {
+                        connection.Open();
+                        Execute(connection, opening);
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")), opening);
+
+                        errors = RunLikeSqlcmd(connection, Script());
+
+                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM sys.schemas WHERE name = N'conversation_content';")),
+                            $"{opening} Nothing may be created inside the caller's transaction.");
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")),
+                            $"{opening} The caller's transaction is still open, for the caller to end.");
+                        Execute(connection, "ROLLBACK;");
+                    }
+
+                    Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction") && errors[0].Contains("NOT stamped"),
+                        opening + Environment.NewLine + string.Join(Environment.NewLine, errors));
+                    Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), opening);
+                    Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"), opening);
+                    Assert.AreEqual(0, StampCount(db), opening);
+                }
             }
         }
 

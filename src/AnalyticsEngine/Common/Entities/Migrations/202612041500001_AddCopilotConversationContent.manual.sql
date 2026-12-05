@@ -20,6 +20,15 @@
      stops with error 51150 and "NOT stamped". Stop the Office 365 importer WebJob, run the script again
      (everything already created is kept), deploy the matching binaries, then start the importer.
 
+   RUN IT OUTSIDE A TRANSACTION
+     Each step commits on its own, and the step that links the new tables to dbo.copilot_interactions
+     rolls back its own work each time it has to wait for that lock, which would roll back an open
+     transaction of yours with it. So, started inside a transaction (including one SSMS opened for you
+     because SET IMPLICIT_TRANSACTIONS is on), the script changes nothing and stops with "NOT stamped":
+     commit or roll back first (SELECT @@TRANCOUNT shows it). The script turns IMPLICIT_TRANSACTIONS off
+     for its session, and a run that gets past its checks leaves the session's LOCK_TIMEOUT at the
+     default, -1 (wait for ever), whatever it was set to before.
+
    RUN ORDER
      Run every manual script in migration-id order. The prerequisite is
      202610230900001_AddCopilotCostPreview, which must already be stamped in __MigrationHistory. Without
@@ -84,6 +93,7 @@
    ===================================================================================================== */
 
 SET NOCOUNT ON;
+SET IMPLICIT_TRANSACTIONS OFF;
 SET QUOTED_IDENTIFIER ON;
 
 /* =====================================================================================================
@@ -100,6 +110,12 @@ SET QUOTED_IDENTIFIER ON;
    compiling two procedures whose parameter types were never created. Nothing has been changed: act on
    the FIRST error, then run the script again.
    ===================================================================================================== */
+IF @@TRANCOUNT > 0
+BEGIN
+    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+
 IF OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - dbo.__MigrationHistory does not exist, so this does not look like an Analytics database. Nothing has been changed.', 16, 1) WITH NOWAIT;
