@@ -15,8 +15,8 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.policy.summariesOff': 'Resúmenes de respuestas: no se escriben.',
   'conversationContent.policy.retention.one': 'El contenido se elimina {days} día después de crearse el mensaje.',
   'conversationContent.policy.retention.other': 'El contenido se elimina {days} días después de crearse el mensaje.',
-  'conversationContent.policy.lastImport': 'Completo para los mensajes creados antes del {date}: hasta entonces, el importador había leído a todas las personas del ámbito.',
-  'conversationContent.policy.noImport': 'Ninguna importación ha leído todavía a todas las personas del ámbito, así que ningún período se muestra como sin actividad.',
+  'conversationContent.policy.lastImport': 'La última importación que leyó a todas las personas del ámbito llegó a los mensajes creados antes del {date}. No es una garantía para cada búsqueda: cada búsqueda indica su propia cobertura para sus fechas y su persona.',
+  'conversationContent.policy.noImport': 'Ninguna importación ha leído todavía a todas las personas del ámbito, así que una búsqueda en todas las personas nunca muestra un período sin actividad. Una búsqueda de una sola persona sí puede, para las fechas en que se leyó a esa persona.',
   'conversationContent.policy.bothOff': 'La captura de contenido de conversaciones está desactivada, así que no se conservan nuevas indicaciones, respuestas ni resúmenes. El contenido capturado antes se puede seguir leyendo hasta que termine su período de retención. Un administrador puede activar la captura en el instalador.',
 
   'conversationContent.form.from': 'Desde',
@@ -43,6 +43,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.results.shown.one': 'Se muestra {count} mensaje.',
   'conversationContent.results.shown.other': 'Se muestran {count} mensajes.',
   'conversationContent.results.noActivity': 'No se encontraron conversaciones de Copilot en este período, y el contenido conservado cubre el período completo para todas las personas que lee el importador.',
+  'conversationContent.results.noActivityPerson': 'No se encontraron conversaciones de Copilot de esta persona en este período, y el contenido conservado cubre el período completo para ella.',
   'conversationContent.results.unavailable': 'No hay contenido de conversaciones disponible para este período. Eso no significa que nadie usara Copilot: consulte las notas anteriores.',
   'conversationContent.results.auditReference': 'Referencia de la auditoría de acceso: {auditId}',
   'conversationContent.results.loadMore': 'Cargar más',

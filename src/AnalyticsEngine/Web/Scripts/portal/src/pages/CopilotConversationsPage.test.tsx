@@ -146,6 +146,39 @@ describe('Copilot conversations page', () => {
     expect(screen.getByText(/older than the retention period/)).toBeTruthy();
   });
 
+  it('with no import that read everyone, says so, and a covered person search shows its own result without contradicting it', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue({
+      ...READY,
+      namesVisible: true,
+      policy: { ...READY.policy!, lastImportUtc: null },
+    });
+    vi.mocked(readConversations).mockResolvedValue(
+      page({ resultState: 'noActivity', messages: [], coverage: { text: 'covered', summaries: 'covered', reasons: [] } }),
+    );
+    const user = userEvent.setup();
+    renderWithProvider(<CopilotConversationsPage />);
+
+    expect(
+      await screen.findByText(
+        'No import has read everyone in scope yet, so a search across everyone never shows a period as having no activity. A search for one person can, for the dates that person was read.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/The latest import that read everyone in scope/)).toBeNull();
+
+    await user.type(screen.getByLabelText('Person (user principal name)'), 'megan@contoso.com');
+    await user.selectOptions(screen.getByRole('combobox'), 'userRequest');
+    await user.click(screen.getByRole('button', { name: 'Show conversations' }));
+
+    expect(
+      await screen.findByText(
+        'No Copilot conversations were found for this person in this period, and the stored content covers the whole period for them.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/for everyone the importer reads/)).toBeNull();
+    expect(screen.queryByText('How complete these results are')).toBeNull();
+    expect(vi.mocked(readConversations).mock.calls[0][0].userPrincipalName).toBe('megan@contoso.com');
+  });
+
   it('fetches the next page with the original search and its cursor', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, namesVisible: true });
     vi.mocked(readConversations)

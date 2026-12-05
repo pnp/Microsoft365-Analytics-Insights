@@ -417,7 +417,11 @@ export default function CopilotConversationsPage() {
             </div>
           )}
           {shownState === 'noActivity' && (
-            <MessageBar intent="info"><MessageBarBody>{t('conversationContent.results.noActivity')}</MessageBarBody></MessageBar>
+            <MessageBar intent="info">
+              <MessageBarBody>
+                {t(results.request.userPrincipalName ? 'conversationContent.results.noActivityPerson' : 'conversationContent.results.noActivity')}
+              </MessageBarBody>
+            </MessageBar>
           )}
           {shownState === 'unavailable' && (
             <MessageBar intent="warning"><MessageBarBody>{t('conversationContent.results.unavailable')}</MessageBarBody></MessageBar>

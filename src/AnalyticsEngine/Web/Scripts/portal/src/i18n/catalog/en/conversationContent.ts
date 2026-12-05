@@ -13,8 +13,8 @@ export const conversationContent = {
   'conversationContent.policy.summariesOff': 'Response summaries: not written.',
   'conversationContent.policy.retention.one': 'Content is deleted {days} day after the message was created.',
   'conversationContent.policy.retention.other': 'Content is deleted {days} days after the message was created.',
-  'conversationContent.policy.lastImport': 'Complete for messages created before {date}: by then, the importer had read everyone in scope.',
-  'conversationContent.policy.noImport': 'No import has read everyone in scope yet, so no period is shown as having no activity.',
+  'conversationContent.policy.lastImport': 'The latest import that read everyone in scope reached messages created before {date}. That is not a guarantee for every search: each search reports its own coverage for its dates and person.',
+  'conversationContent.policy.noImport': 'No import has read everyone in scope yet, so a search across everyone never shows a period as having no activity. A search for one person can, for the dates that person was read.',
   'conversationContent.policy.bothOff': 'Conversation content capture is off, so no new prompts, responses or summaries are kept. Content captured earlier can still be read until its retention period ends. An administrator can switch capture on in the installer.',
 
   'conversationContent.form.from': 'From',
@@ -41,6 +41,7 @@ export const conversationContent = {
   'conversationContent.results.shown.one': '{count} message shown.',
   'conversationContent.results.shown.other': '{count} messages shown.',
   'conversationContent.results.noActivity': 'No Copilot conversations were found for this period, and the stored content covers the whole period for everyone the importer reads.',
+  'conversationContent.results.noActivityPerson': 'No Copilot conversations were found for this person in this period, and the stored content covers the whole period for them.',
   'conversationContent.results.unavailable': 'No conversation content is available for this period. That does not mean nobody used Copilot: see the notes above.',
   'conversationContent.results.auditReference': 'Access audit reference: {auditId}',
   'conversationContent.results.loadMore': 'Load more',
