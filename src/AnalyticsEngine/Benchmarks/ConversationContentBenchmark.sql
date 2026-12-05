@@ -32,8 +32,9 @@
        response length is log-normal (median ~1,500, mean ~2,500, sigma 1.0, capped at 40,000). Responses
        carry light HTML. 1 word in 23 is accented, so the text is not pure ASCII.
      * 15% of sessions use one of 39 agents, with a Zipf-like popularity (agent 1 is the most used).
-     * copilot_chats has one row per prompt, thread_id = the session's session_ref, so the agent filter of
-       read_conversations has a realistic number of threads to resolve.
+     * copilot_chats has one row per prompt, thread_id = the session's session_ref, with the agent mix above.
+       No timed statement reads it, since M27 has no agent-scoped read; it is there so M2 reports the content
+       tables' size beside a realistically sized copilot_chats.
      * 1 user in 50 has no captured content (fill_content skips them), so purge with and without content
        can be compared on users of the same shape.
    ===================================================================================================== */
