@@ -754,7 +754,8 @@ other builds. Real prompts and responses compress differently, so treat them as 
   chunk, and one per failed storage batch; and more cycles a day (a shorter interval, or a run that errored and runs
   again) add their own rows. `get_content_status` reads the gaps through an index that holds every column it needs,
   so its cost grows with the gap rows from the period's start onwards. Measured: 16–20 logical reads with 0–65 gap
-  rows; for the procedure's final text over 92 days with no gap rows, 10 reads for everyone and 13 for one person;
+  rows; for the procedure's text at round 2 (before the loss bound; not re-measured), over 92 days with no gap rows,
+  10 reads for everyone and 13 for one person;
   and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. No run measured 600 rows. Past the
   defaults (a much higher user cap with long retention), see issue #970.
 * **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is 12 million stored messages and 6 million
