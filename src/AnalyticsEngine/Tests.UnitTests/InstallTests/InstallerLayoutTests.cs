@@ -1056,21 +1056,31 @@ namespace Tests.UnitTests.InstallTests
             problems.AddRange(UnreachableControls(page, where + ", back to the picker"));
 
             // Scrolled sideways to Refresh, which manual entry hides, so the page cannot keep that offset while manual entry shows.
-            // Switching there and straight back returns to it.
+            // Switching there and straight back returns to it, with Refresh and the switch itself in view as they were.
             var refresh = Find<Control>(azure, "btnRefreshSubs");
+            azure.ScrollControlIntoView(toggle);
             azure.ScrollControlIntoView(refresh);
             Application.DoEvents();
             var sideways = azure.AutoScrollPosition.X;
-            if (!ShownWhole(refresh))
-                problems.Add($"{where}: on the picker, {refresh.Name} {refresh.Bounds} cannot be scrolled into view.");
+            var down = azure.AutoScrollPosition.Y;
+            foreach (var control in new Control[] { refresh, toggle })
+            {
+                if (!ShownWhole(control))
+                    problems.Add($"{where}: on the picker, {control.Name} {control.Bounds} cannot be scrolled into view.");
+            }
             ClickLink(toggle);
             Application.DoEvents();
             ClickLink(toggle);
             Application.DoEvents();
             if (azure.AutoScrollPosition.X != sideways)
                 problems.Add($"{where}: scrolled {-sideways} px sideways on the picker, switching to manual entry and back scrolls the page to {-azure.AutoScrollPosition.X} px.");
-            if (!ShownWhole(refresh))
-                problems.Add($"{where}: switching to manual entry and back leaves {refresh.Name} {refresh.Parent.RectangleToScreen(refresh.Bounds)} cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+            if (azure.AutoScrollPosition.Y != down)
+                problems.Add($"{where}: scrolled {-down} px down on the picker, switching to manual entry and back scrolls the page to {-azure.AutoScrollPosition.Y} px.");
+            foreach (var control in new Control[] { refresh, toggle })
+            {
+                if (!ShownWhole(control))
+                    problems.Add($"{where}: switching to manual entry and back leaves {control.Name} {control.Parent.RectangleToScreen(control.Bounds)} cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+            }
             return problems;
         }
 
