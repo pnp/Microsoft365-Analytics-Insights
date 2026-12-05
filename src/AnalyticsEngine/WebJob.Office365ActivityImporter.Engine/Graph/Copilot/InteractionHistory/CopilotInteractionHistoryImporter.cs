@@ -212,12 +212,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     if (_chosenUsersDroppedOnLoad == 0 || runLog.UsersSkipped >= runLog.UsersInScope)
                         _logger.LogInformation(
                             $"Copilot interaction history: all {runLog.UsersInScope} in-scope user(s) are inside their " +
-                            "back-off window, so no Graph calls were made this cycle.");
+                            "back-off window, so no interaction history requests were made this cycle.");
                     else
                         _logger.LogInformation(
                             "Copilot interaction history: none of the user(s) chosen this cycle could still be imported " +
                             "when they were loaded (an account disabled, a Copilot seat removed or a back-off started " +
-                            "since they were chosen), so no Graph calls were made this cycle.");
+                            "since they were chosen), so no interaction history requests were made this cycle.");
                     return await FinishRunAsync(runLog, sw);
                 }
 
@@ -667,7 +667,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// True once this cycle has sent <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c> prompts to Azure AI
         /// Language. The remaining due users are then left for this import's next run with their watermarks untouched,
         /// so they sort first then: users are taken least-recently-run first. That run is the next one the cadence gate
-        /// (<c>CopilotInteractionHistoryIntervalHours</c>, 24 hours by default) lets through, not the next WebJob cycle.
+        /// lets through. The gate counts elapsed time, not WebJob loops: it is the first loop once
+        /// <c>CopilotInteractionHistoryIntervalHours</c> (24 hours by default) has passed since this import last ran, or
+        /// the next loop when the interval is 0.
         /// </summary>
         /// <remarks>
         /// Checked before each chunk of users, so a chunk can take the cycle past the budget: a soft ceiling. It stops

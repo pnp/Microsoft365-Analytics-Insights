@@ -548,7 +548,7 @@ namespace Tests.UnitTests
                     var budgetLine = information.Single(m => m.Contains("reached CopilotInteractionCognitiveMaxPromptsPerCycle"));
                     StringAssert.Contains(budgetLine, "CopilotInteractionCognitiveMaxPromptsPerCycle (3)");
                     StringAssert.Contains(budgetLine, "this import's next run, in about 24 h (CopilotInteractionHistoryIntervalHours)",
-                        "Deferred users wait for the cadence gate, not the next WebJob cycle.");
+                        "Deferred users wait for this import's next eligible run, which the cadence interval decides.");
                     var finished = information.Single(m => m.Contains("Copilot interaction history import finished"));
                     StringAssert.Contains(finished, "2 skipped as trivial");
                     StringAssert.Contains(finished, "4 estimated text record(s) submitted");
