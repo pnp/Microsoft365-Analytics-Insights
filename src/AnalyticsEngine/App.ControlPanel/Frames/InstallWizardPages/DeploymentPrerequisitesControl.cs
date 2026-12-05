@@ -126,6 +126,8 @@ namespace App.ControlPanel.Frames.InstallWizard
             _requirements.Columns.Add(Column("Workloads", "Needed for", 25));
             _requirements.Columns.Add(Column("Why", "Why needed", 35));
             _requirements.CurrentCellChanged += Requirements_CurrentCellChanged;
+            _requirements.DefaultCellStyleChanged += Requirements_CellStyleChanged;
+            _requirements.ColumnHeadersDefaultCellStyleChanged += Requirements_CellStyleChanged;
             _layout.Controls.Add(_requirements, 0, 6);
             var detailLayout = new TableLayoutPanel
             {
@@ -296,8 +298,37 @@ namespace App.ControlPanel.Frames.InstallWizard
                 }
             }
             if (_requirements.Rows.Count > 0) _requirements.CurrentCell = _requirements.Rows[0].Cells[0];
+            FitColumnsToLongestWords();
             ShowSelectedRequirement();
         }
+
+        /// <summary>
+        /// A wrapped cell cuts a word that is wider than its column, with no ellipsis, and a permission name such as
+        /// CopilotCostManagement-Assignment.Read.All or a host such as management.azure.com is one word. Keep every column,
+        /// and its heading, at least as wide as its longest word. When the words cannot all fit, which only happens with
+        /// much larger text, the grid scrolls sideways rather than cutting them.
+        /// </summary>
+        private void FitColumnsToLongestWords()
+        {
+            foreach (DataGridViewColumn column in _requirements.Columns)
+            {
+                var cellStyle = column.InheritedStyle;
+                var headingStyle = column.HeaderCell.InheritedStyle;
+                var widestCell = _requirements.Rows.Cast<DataGridViewRow>()
+                    .Select(row => WidestWord(row.Cells[column.Index].Value, cellStyle.Font ?? _requirements.Font))
+                    .DefaultIfEmpty(0).Max();
+                var widestHeading = WidestWord(column.HeaderText, headingStyle.Font ?? _requirements.Font);
+                // A cell loses its padding and 1 px border; keep 1 px to spare. A heading also loses 2 px of text margin
+                // on each side and up to 2 px of theme margin.
+                column.MinimumWidth = Math.Max(60, Math.Max(widestCell + cellStyle.Padding.Horizontal + 2,
+                    widestHeading + headingStyle.Padding.Horizontal + 8));
+            }
+        }
+
+        private static int WidestWord(object text, Font font) =>
+            Convert.ToString(text).Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(word => TextRenderer.MeasureText(word, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width)
+                .DefaultIfEmpty(0).Max();
 
         private void ConfigureColumns(bool permissions, bool optional)
         {
@@ -339,6 +370,9 @@ namespace App.ControlPanel.Frames.InstallWizard
             UpdateLayoutHeight();
         }
         private void Requirements_CurrentCellChanged(object sender, EventArgs e) => ShowSelectedRequirement();
+
+        // Not FontChanged: the grid raises that before it copies the new font into its cell styles.
+        private void Requirements_CellStyleChanged(object sender, EventArgs e) => FitColumnsToLongestWords();
 
         private void Export_Click(object sender, EventArgs e)
         {

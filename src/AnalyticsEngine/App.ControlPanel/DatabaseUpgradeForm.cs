@@ -166,7 +166,14 @@ namespace App.ControlPanel
             group.AutoSize = true;
             group.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             group.Controls.Add(content);
+            // The group's own AutoSize height came out shorter than the content docked in it, which hid the content's
+            // last few pixels and the group's bottom edge. Keep the group as tall as its content needs.
+            content.SizeChanged += (sender, args) => FitGroupToContent(group, content);
+            content.LocationChanged += (sender, args) => FitGroupToContent(group, content);
         }
+
+        private static void FitGroupToContent(GroupBox group, Control content) =>
+            group.MinimumSize = new Size(0, content.Bottom + group.Padding.Bottom);
 
         /// <summary>
         /// Configuration currently open in the installer. Optional: without one the form still works with a
@@ -433,8 +440,7 @@ namespace App.ControlPanel
 
         private void DatabaseUpgradeForm_Load(object sender, EventArgs e)
         {
-            var workingArea = Screen.FromControl(Owner ?? this).WorkingArea;
-            Size = new Size(Math.Min(Width, workingArea.Width), Math.Min(Height, workingArea.Height));
+            FormPlacement.FitToScreen(this);
 
             // The designer holds a sample connection string so the form reads sensibly at design time. It
             // must not survive to runtime: it names a fictional server, and - because it carries a SQL

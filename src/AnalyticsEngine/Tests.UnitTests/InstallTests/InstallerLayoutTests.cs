@@ -5,10 +5,13 @@ using App.ControlPanel.Frames;
 using App.ControlPanel.Frames.InstallWizard;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -545,6 +548,1060 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
+        /// <summary>The alert email has its own row, so neither health alert row ends in an ellipsis on the Overview at the main
+        /// window's default client size or its minimum window size (release audit F3).</summary>
+        [DataTestMethod]
+        [DataRow(1180, 800, true)]
+        [DataRow(1000, 680, false)]
+        public void Overview_HealthAlertRowsFitWithoutEllipsis(int width, int height, bool clientSize)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowWizardInMainWindow(new Size(width, height), clientSize))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    var facts = Find<ListView>(wizard, "configurationFacts");
+                    foreach (var alerts in HealthAlertStates())
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        ApplyHealthAlerts(config, alerts);
+                        wizard.ConfigureUI(config);
+                        ShowWizardPage(wizard, "tabTargets");
+                        ShowWizardPage(wizard, "tabOverview");
+                        AssertFactsFit(facts, $"Overview at {width}x{height}, alerts {Describe(alerts)}", "Default health alerts", "Health alert email");
+                    }
+                }
+            });
+        }
+
+        /// <summary>The review dialog shares the Overview's rows (release audit F4).</summary>
+        [TestMethod]
+        public void DeploymentReview_HealthAlertRowsFit_AtDefaultAndMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                foreach (var alerts in HealthAlertStates())
+                {
+                    var config = SolutionInstallConfig.NewConfig();
+                    ApplyHealthAlerts(config, alerts);
+                    ForReviewAtDefaultAndMinimumSize(config, (facts, where) =>
+                        AssertFactsFit(facts, $"{where}, alerts {Describe(alerts)}", "Default health alerts", "Health alert email"));
+                }
+            });
+        }
+
+        /// <summary>The App Service plan row keeps the plan name and a short note (release audit F5).</summary>
+        [TestMethod]
+        public void DeploymentReview_AppServicePlanRowFits_AtDefaultAndMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                var config = SolutionInstallConfig.NewConfig();
+                config.AppServicePlanName = "asp-contoso-analytics-insights-prod-weu1";
+                ForReviewAtDefaultAndMinimumSize(config, (facts, where) =>
+                {
+                    AssertFactsFit(facts, where, "App Service plan");
+                    StringAssert.StartsWith(facts.Items.Cast<ListViewItem>().Single(item => item.Text == "App Service plan").SubItems[1].Text,
+                        config.AppServicePlanName, where);
+                });
+            });
+        }
+
+        /// <summary>At the review dialog's minimum size, no value the installer writes itself is cut off, whichever networking and
+        /// alert options are chosen (release audit F6). Names and URLs that a user types can still be longer; the row's tooltip
+        /// shows them in full.</summary>
+        [TestMethod]
+        public void DeploymentReview_EveryRowOfANewConfigurationFits_AtMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                foreach (var network in new[] { "off", "private", "public" })
+                {
+                    foreach (var alerts in new[] { true, false })
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.NetworkConfig.Enabled = network != "off";
+                        config.NetworkConfig.AllowPublicAccess = network == "public";
+                        config.HealthMonitoring.Enabled = alerts;
+                        using (var review = ShowReviewAtItsDesignedSize(config))
+                        {
+                            review.Size = review.MinimumSize;
+                            Application.DoEvents();
+                            Assert.AreEqual(review.MinimumSize, review.Size, "The review dialog is not at its minimum size.");
+                            var facts = Find<ListView>(review, "reviewFacts");
+                            AssertFactsFit(facts, $"Review dialog at its minimum size, network {network}, alerts {(alerts ? "on" : "off")}",
+                                facts.Items.Cast<ListViewItem>().Select(item => item.Text).Distinct().ToArray());
+                        }
+                    }
+                }
+            });
+        }
+
+        /// <summary>A wrapped grid cell cuts a word wider than its column off without an ellipsis, and a permission name or a host
+        /// such as management.azure.com is one word. Every column, and its heading, stays at least as wide as its longest word
+        /// at the main window's default and minimum sizes, without pushing the grid into horizontal scrolling (release audit
+        /// F7). With much larger text, one wide column must not squeeze another into cutting words; the grid scrolls instead.</summary>
+        [DataTestMethod]
+        [DataRow(1180, 800, true, 1f)]
+        [DataRow(1000, 680, false, 1f)]
+        [DataRow(1000, 680, false, 1.5f)]
+        public void Prerequisites_NoColumnCutsAWordInHalf(int width, int height, bool clientSize, float fontScale)
+        {
+            RunOnSta(() =>
+            {
+                var config = SolutionInstallConfig.NewConfig();
+                var imports = config.SolutionConfig.ImportTaskSettings;
+                foreach (var import in imports.GetType().GetProperties()
+                    .Where(property => property.PropertyType == typeof(bool) && property.CanWrite && property.GetSetMethod() != null))
+                    import.SetValue(imports, true);
+                using (var form = ShowWizardInMainWindow(new Size(width, height), clientSize, config))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    ShowWizardPage(wizard, "tabPrerequisites");
+                    var grid = Find<DataGridView>(wizard, "prerequisiteRequirements");
+                    Assert.AreEqual("Runtime permission", grid.Columns["Requirement"].HeaderText, "The page opens on the runtime permissions by workload.");
+                    Assert.IsTrue(grid.Rows.Count > 0);
+                    if (fontScale != 1f)
+                    {
+                        grid.Font = new Font(grid.Font.FontFamily, grid.Font.Size * fontScale, grid.Font.Style);
+                        Application.DoEvents();
+                    }
+                    using (var graphics = grid.CreateGraphics())
+                    {
+                        foreach (var column in grid.Columns.Cast<DataGridViewColumn>().Where(column => column.Visible))
+                        {
+                            var heading = column.HeaderCell.InheritedStyle;
+                            // A heading loses its padding, 2 px of text margin on each side, up to 2 px of theme margin and its border.
+                            DataGridViewCell.MeasureTextHeight(graphics, column.HeaderText, heading.Font ?? grid.Font,
+                                column.Width - heading.Padding.Horizontal - 7, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix, out var headingCut);
+                            Assert.IsFalse(headingCut, $"At {width}x{height} and text x{fontScale} the {column.Width}px column cuts its heading '{column.HeaderText}' mid-word.");
+                            foreach (DataGridViewRow row in grid.Rows)
+                            {
+                                var cell = row.Cells[column.Index];
+                                var style = cell.InheritedStyle;
+                                DataGridViewCell.MeasureTextHeight(graphics, Convert.ToString(cell.Value), style.Font ?? grid.Font,
+                                    column.Width - style.Padding.Horizontal - 1, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix, out var cut);
+                                Assert.IsFalse(cut, $"At {width}x{height} and text x{fontScale} the {column.Width}px '{column.HeaderText}' column cuts '{cell.Value}' mid-word.");
+                            }
+                        }
+                    }
+                    if (fontScale == 1f)
+                        Assert.IsFalse(grid.Controls.OfType<HScrollBar>().Any(bar => bar.Visible),
+                            $"At {width}x{height} the columns' minimum widths pushed the grid into horizontal scrolling.");
+                }
+            });
+        }
+
+        /// <summary>Opening a configuration again, or another one for the same subscription, must not list that subscription
+        /// twice: each load creates a new AzureSubscription, and AzureSubscription has no value equality.</summary>
+        [TestMethod]
+        public void SubscriptionPicker_ReopeningAConfigurationListsItsSubscriptionOnce()
+        {
+            RunOnSta(() =>
+            {
+                using (var wizard = new InstallSPOSitesControl())
+                using (var host = ShowControl(wizard, new Size(1100, 750)))
+                {
+                    var id = Guid.Empty.ToString();
+                    foreach (var name in new[] { "Contoso subscription (synthetic)", "Contoso subscription (synthetic)", "Contoso subscription, renamed (synthetic)" })
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.Subscription = new AzureSubscription(id, name);
+                        wizard.ConfigureUI(config);
+                    }
+                    var picker = Find<ComboBox>(wizard, "cmbSubscriptions");
+                    Assert.AreEqual(1, picker.Items.Count, "Reopening a configuration listed its subscription again.");
+                    var saved = wizard.GetConfigurationState().Subscription;
+                    Assert.AreEqual(id, saved.SubId);
+                    Assert.AreEqual("Contoso subscription, renamed (synthetic)", saved.DisplayName, "The configuration opened last names the subscription.");
+
+                    var other = SolutionInstallConfig.NewConfig();
+                    other.Subscription = new AzureSubscription("00000000-0000-0000-0000-000000000001", "Contoso test subscription (synthetic)");
+                    wizard.ConfigureUI(other);
+                    Assert.AreEqual(2, picker.Items.Count, "A different subscription is still listed.");
+                    Assert.AreEqual(other.Subscription.SubId, wizard.GetConfigurationState().Subscription.SubId);
+                }
+            });
+        }
+
+        /// <summary>Reopening a configuration whose subscription name changed only in case shows the new name. The combo box does
+        /// not redraw an item replaced by one whose text differs only in case, so ComboBox.Text has the new name while the list
+        /// and the closed box still show the old one; the native text is checked.</summary>
+        [TestMethod]
+        public void SubscriptionPicker_ShowsANameThatChangedOnlyInCase()
+        {
+            RunOnSta(() =>
+            {
+                using (var wizard = new InstallSPOSitesControl())
+                using (var host = ShowControl(wizard, new Size(1100, 750)))
+                {
+                    ShowWizardPage(wizard, "tabPageAzureConfig");
+                    var page = Find<Control>(wizard, "azureBaseConfigControl1");
+                    var picker = Find<ComboBox>(page, "cmbSubscriptions");
+                    foreach (var name in new[] { "Contoso subscription (synthetic)", "Contoso Subscription (Synthetic)" })
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.Subscription = new AzureSubscription(Guid.Empty.ToString(), name);
+                        wizard.ConfigureUI(config);
+                        ShowWizardPage(wizard, "tabPageAzureConfig");
+                        Assert.IsTrue(picker.IsHandleCreated);
+                        Assert.AreEqual(1, picker.Items.Count, "Reopening a configuration listed its subscription again.");
+                        Assert.AreEqual(0, picker.SelectedIndex, "The subscription is not selected.");
+                        Assert.AreEqual(name, NativeListText(picker, 0), "The picker's list still shows the subscription's old name.");
+                        Assert.AreEqual(name, NativeWindowText(picker), "The closed picker still shows the subscription's old name.");
+                        Assert.AreEqual(name, SubscriptionToolTip(page).GetToolTip(picker));
+                        Assert.AreEqual(Guid.Empty.ToString(), wizard.GetConfigurationState().Subscription.SubId);
+                    }
+                }
+            });
+        }
+
+        /// <summary>A long subscription name can be read in the closed picker, in its drop-down list (with room for the list's
+        /// scrollbar) and in a tooltip, and the refresh button moved with the wider picker (release audit F8).</summary>
+        [TestMethod]
+        public void SubscriptionPicker_ShowsALongSubscriptionNameInFull()
+        {
+            RunOnSta(() =>
+            {
+                const string name = "Contoso Analytics Insights production subscription (synthetic)";
+                var config = SolutionInstallConfig.NewConfig();
+                config.Subscription = new AzureSubscription(Guid.Empty.ToString(), name);
+                using (var form = ShowWizardInMainWindow(new Size(1000, 680), false, config))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    ShowWizardPage(wizard, "tabPageAzureConfig");
+                    var page = Find<Control>(wizard, "azureBaseConfigControl1");
+                    var picker = Find<ComboBox>(page, "cmbSubscriptions");
+                    var refresh = Find<Button>(page, "btnRefreshSubs");
+                    Assert.AreEqual(name, picker.Text);
+                    var nameWidth = MeasureLine(name, picker.Font);
+                    // The closed box loses its drop-down button and borders; the open list loses its borders.
+                    var boxText = picker.Width - SystemInformation.VerticalScrollBarWidth - 8;
+                    Assert.IsTrue(nameWidth <= boxText, $"The closed picker cuts the name: it needs {nameWidth}px and has {boxText}px.");
+                    Assert.IsTrue(nameWidth <= picker.DropDownWidth - 8, $"The drop-down list cuts the name: it needs {nameWidth}px in a {picker.DropDownWidth}px list.");
+                    Assert.AreEqual(name, SubscriptionToolTip(page).GetToolTip(picker));
+                    Assert.IsTrue(page.ClientRectangle.Contains(refresh.Bounds), $"The refresh button {refresh.Bounds} is outside the {page.ClientSize} page.");
+                    Assert.IsFalse(refresh.Bounds.IntersectsWith(picker.Bounds), "The refresh button covers the picker.");
+
+                    const string longest = "Contoso Analytics Insights subscription for the EMEA data boundary pilot (synthetic)";
+                    var subscriptions = Enumerable.Range(1, picker.MaxDropDownItems + 4)
+                        .Select(i => new AzureSubscription($"00000000-0000-0000-0000-{i:D12}", i == 3 ? longest : $"Contoso subscription {i} (synthetic)"))
+                        .ToList();
+                    page.GetType().GetMethod("refreshSubbackgroundWorker_RunWorkerCompleted", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(page, new object[] { null, new System.ComponentModel.RunWorkerCompletedEventArgs(subscriptions, null, false) });
+                    Assert.AreEqual(subscriptions.Count, picker.Items.Count);
+                    var listText = picker.DropDownWidth - 8 - SystemInformation.VerticalScrollBarWidth;
+                    Assert.IsTrue(MeasureLine(longest, picker.Font) <= listText,
+                        $"A scrolling drop-down list cuts the longest name: it needs {MeasureLine(longest, picker.Font)}px and has {listText}px.");
+                    Assert.AreEqual(subscriptions[0].DisplayName, SubscriptionToolTip(page).GetToolTip(picker));
+                }
+            });
+        }
+
+        /// <summary>The manual subscription entry no longer covers the "Tags for Azure Resources" heading: what is below it moves
+        /// down while it shows, stays on the page, and moves back when the picker returns (release audit F9).</summary>
+        [DataTestMethod]
+        [DataRow(1180, 800, true)]
+        [DataRow(1000, 680, false)]
+        public void SubscriptionManualEntry_DoesNotCoverTheTagsHeading_AndSwitchingBackRestoresTheLayout(int width, int height, bool clientSize)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowWizardInMainWindow(new Size(width, height), clientSize))
+                {
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    ShowWizardPage(wizard, "tabPageAzureConfig");
+                    var page = Find<Control>(wizard, "azureBaseConfigControl1");
+                    var manual = Find<GroupBox>(page, "grpSubDetails");
+                    var toggle = Find<LinkLabel>(page, "btnSwitchSubscriptionInput");
+                    var tops = page.Controls.Cast<Control>().ToDictionary(control => control, control => control.Top);
+                    AssertChildrenOnPage(page, $"Picker at {width}x{height}");
+
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(manual.Visible);
+                    var tagsHeading = Find<Label>(page, "label8");
+                    Assert.IsTrue(tagsHeading.Top >= manual.Bottom,
+                        $"At {width}x{height} the manual entry {manual.Bounds} covers the '{tagsHeading.Text}' heading {tagsHeading.Bounds}.");
+                    // The subscription heading's AutoSize box ends 3 px into the picker's row, as it does above the picker itself,
+                    // so only what starts at or below that row is checked.
+                    foreach (var sibling in page.Controls.Cast<Control>().Where(control => control != manual && control.Visible && control.Top >= manual.Top))
+                        Assert.IsFalse(manual.Bounds.IntersectsWith(sibling.Bounds),
+                            $"At {width}x{height} the manual entry {manual.Bounds} covers {sibling.Name} {sibling.Bounds}.");
+                    AssertChildrenOnPage(page, $"Manual entry at {width}x{height}");
+
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsFalse(manual.Visible);
+                    foreach (var pair in tops)
+                        Assert.AreEqual(pair.Value, pair.Key.Top, $"{pair.Key.Name} did not move back with the picker.");
+                }
+            });
+        }
+
+        /// <summary>At the dialog's minimum size nothing is cut off at the right, including the fixed-width introduction
+        /// (release audit F10).</summary>
+        [TestMethod]
+        public void SqlDatabaseUsers_NothingIsCutOffAtMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new SqlDatabaseUsersForm(Array.Empty<Common.Entities.Installer.SqlDatabaseUser>()))
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.Show();
+                    form.Size = form.MinimumSize;
+                    Application.DoEvents();
+                    foreach (var control in form.Controls.Cast<Control>().Where(control => control.Visible))
+                        Assert.IsTrue(form.ClientRectangle.Contains(control.Bounds),
+                            $"{control.Name} {control.Bounds} is cut off by the {form.ClientSize} client area at the minimum size.");
+                }
+            });
+        }
+
+        /// <summary>Each AutoSize group on the database upgrade form is as tall as the table docked in it, including the extra
+        /// line a wrapped label needs, so neither the table's last line nor the group's frame is cut off (release audit F12).</summary>
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void DatabaseUpgrade_GroupsAreTallEnoughForTheirContent(bool minimumSize)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new DatabaseUpgradeForm())
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.ShowInTaskbar = false;
+                    form.Show();
+                    if (minimumSize) form.Size = form.MinimumSize;
+                    Application.DoEvents();
+                    var where = minimumSize ? "at the minimum size" : "at the default size";
+                    var groups = new[] { "grpConnectionString", "grpEntra" }.Select(name => Find<GroupBox>(form, name)).Where(group => group.Visible).ToArray();
+                    Assert.IsTrue(groups.Length > 0);
+                    foreach (var group in groups)
+                    {
+                        foreach (var content in group.Controls.Cast<Control>().Where(control => control.Visible))
+                            Assert.IsTrue(content.Bottom + group.Padding.Bottom <= group.Height,
+                                $"{group.Name} {where}: {content.Name} ends at {content.Bottom}px, but the group is {group.Height}px tall.");
+                    }
+                }
+            });
+        }
+
+        /// <summary>The main window opens at 1196x839, taller than a 1366x768 laptop's working area or a 1080p screen's at 150 %
+        /// scaling. It is fitted to the working area of its screen, wherever that screen is, so the wizard's buttons stay on
+        /// screen; a screen with room leaves it alone (release audit F15, F16).</summary>
+        [DataTestMethod]
+        [DataRow(0, 0, 1366, 728)]
+        [DataRow(0, 0, 1280, 672)]
+        [DataRow(1920, 0, 1366, 728)]
+        [DataRow(1920, 0, 1280, 672)]
+        [DataRow(-1280, 120, 1280, 672)]
+        public void MainWindow_FitsTheWorkingArea(int x, int y, int width, int height)
+        {
+            RunOnSta(() =>
+            {
+                var area = new Rectangle(x, y, width, height);
+                using (var form = new MainForm())
+                {
+                    var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
+                    form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
+                    form.LoadedConfig = SolutionInstallConfig.NewConfig();
+                    var state = typeof(MainForm).GetNestedType("MainVisualState", BindingFlags.NonPublic);
+                    typeof(MainForm).GetMethod("SetMenu", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(form, new[] { Enum.Parse(state, "MainMenu") });
+                    form.ShowInTaskbar = false;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -2800);
+                    form.Show();
+                    var designed = form.Size;
+                    // Where centring on the screen puts it: the top edge above the working area, the bottom edge below it.
+                    form.Location = new Point(area.X + (area.Width - form.Width) / 2, area.Y + (area.Height - form.Height) / 2);
+                    FitToWorkingArea(form, area);
+                    Application.DoEvents();
+                    Assert.IsTrue(area.Contains(form.Bounds), $"The window {form.Bounds} does not fit the working area {area}.");
+                    Assert.AreEqual(new Size(designed.Width, area.Height), form.Size);
+                    Find<CheckBox>(form, "chkDisclaimer").Checked = true;
+                    Find<Button>(form, "btnStartInstall").PerformClick();
+                    Application.DoEvents();
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    foreach (var button in new[] { Find<Button>(wizard, "btnBack"), Find<Button>(wizard, "btnNext") })
+                        Assert.IsTrue(area.Contains(button.RectangleToScreen(button.ClientRectangle)), $"{button.Name} is off the screen.");
+                    Assert.IsFalse(Find<TableLayoutPanel>(wizard, "workspaceLayout").Bounds
+                        .IntersectsWith(Find<TableLayoutPanel>(wizard, "navigationLayout").Bounds));
+
+                    form.Size = designed;
+                    var roomy = new Rectangle(area.Location, new Size(1920, 1040));
+                    FitToWorkingArea(form, roomy);
+                    Assert.AreEqual(designed, form.Size, "A working area with room must not resize the window.");
+                    Assert.IsTrue(roomy.Contains(form.Bounds));
+                }
+            });
+        }
+
+        /// <summary>Fitted to a short working area, the main window is shorter than its designed minimum, so a page can be taller
+        /// than the room it has. Every field and action on every wizard page can still be reached: it is in view, or its page
+        /// scrolls it into view. On the Azure page this holds with the subscription picker and with manual entry, which moves
+        /// what is below it down, and switching to manual entry and back with the page scrolled, down or sideways, puts
+        /// everything back where it was. The Back and Next buttons stay in view, outside the scrolling page (review of release
+        /// audit F15). 910x485 is a 1366x768 screen at 150 % with its taskbar; 800x600 is narrow enough to wrap the workload
+        /// choices further and to scroll the Azure page sideways (review round 2).</summary>
+        [DataTestMethod]
+        [DataRow(1092, 584)]
+        [DataRow(1280, 672)]
+        [DataRow(910, 485)]
+        [DataRow(800, 600)]
+        public void WizardPages_EveryFieldAndActionCanBeReached_InAWindowFittedToTheScreen(int width, int height)
+        {
+            RunOnSta(() =>
+            {
+                // Off the screen, like the other windows these tests show.
+                var area = new Rectangle(-3000, -3000, width, height);
+                var config = SolutionInstallConfig.NewConfig();
+                var imports = config.SolutionConfig.ImportTaskSettings;
+                foreach (var import in imports.GetType().GetProperties()
+                    .Where(property => property.PropertyType == typeof(bool) && property.CanWrite && property.GetSetMethod() != null))
+                    import.SetValue(imports, true);
+                using (var form = ShowWizardInMainWindow(Size.Empty, false, config, area))
+                {
+                    Assert.IsTrue(area.Contains(form.Bounds), $"The window {form.Bounds} does not fit the working area {area}.");
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    var pages = ((List<Panel>)typeof(InstallSPOSitesControl).GetField("_pages", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .GetValue(wizard)).ToArray();
+                    Assert.IsTrue(pages.Any(page => page.Name == "tabSharePoint"), "Every workload is chosen, so the SharePoint page is shown.");
+                    var problems = new List<string>();
+                    foreach (var page in pages)
+                    {
+                        ShowWizardPage(wizard, page.Name);
+                        var where = $"{page.Name} at {width}x{height}";
+                        problems.AddRange(UnreachableControls(page, where));
+                        if (page.Name == "tabPageAzureConfig") problems.AddRange(ManualSubscriptionEntryProblems(page, where));
+                        foreach (var button in new[] { Find<Button>(wizard, "btnBack"), Find<Button>(wizard, "btnNext") })
+                        {
+                            AssertInView(button, where);
+                            Assert.IsTrue(area.Contains(button.RectangleToScreen(button.ClientRectangle)), $"{where}: {button.Name} is off the screen.");
+                        }
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>The visible, enabled fields and actions on the page that are not inside the page, and every container around
+        /// it, once each scrolling container around them has scrolled to them: a control past a page's scroll range.</summary>
+        private static List<string> UnreachableControls(Control page, string where)
+        {
+            var problems = new List<string>();
+            var controls = InteractiveControls(page).ToArray();
+            if (controls.Length == 0) problems.Add($"{where}: the page has no fields or actions.");
+            foreach (var control in controls)
+            {
+                for (var parent = control.Parent; parent != null; parent = parent.Parent)
+                    if (parent is ScrollableControl scrolling && scrolling.AutoScroll) scrolling.ScrollControlIntoView(control);
+                Application.DoEvents();
+                var name = string.IsNullOrEmpty(control.Name) ? $"{control.GetType().Name} '{control.Text}'" : control.Name;
+                var bounds = control.Parent.RectangleToScreen(control.Bounds);
+                var clipping = Ancestors(control).FirstOrDefault(parent => !parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds));
+                if (clipping != null)
+                    problems.Add($"{where}: {name} {bounds} cannot be scrolled into view; {clipping.Name} shows {clipping.RectangleToScreen(clipping.ClientRectangle)}.");
+            }
+            return problems;
+        }
+
+        private static IEnumerable<Control> Ancestors(Control control)
+        {
+            for (var parent = control.Parent; parent != null; parent = parent.Parent) yield return parent;
+        }
+
+        private static IEnumerable<Control> InteractiveControls(Control parent) =>
+            parent.Controls.Cast<Control>().Where(control => control.Visible && control.Enabled).SelectMany(control =>
+                control is ButtonBase || control is LinkLabel || control is ComboBox || control is TextBoxBase || control is UpDownBase
+                    || control is ListView || control is DataGridView || control is ListBox || control is TreeView || control is TrackBar
+                    || control is DateTimePicker
+                    ? new[] { control } : InteractiveControls(control));
+
+        /// <summary>Manual subscription entry takes the picker's place, beside its label, and moves what is below it down. Switch to
+        /// it and back with the page scrolled as far down as it goes: everything can still be reached, and switching back puts
+        /// everything where it was.</summary>
+        private static List<string> ManualSubscriptionEntryProblems(Control page, string where)
+        {
+            var problems = new List<string>();
+            var azure = Find<UserControl>(page, "azureBaseConfigControl1");
+            var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+            var manual = Find<GroupBox>(azure, "grpSubDetails");
+            var label = Find<Label>(azure, "lblGUIAzureConfigSubsAvailable");
+            ScrollToTheEnd(azure);
+            var scrolled = -azure.AutoScrollPosition.Y;
+            var picker = azure.Controls.Cast<Control>().Where(control => control.Visible)
+                .ToDictionary(control => control, control => control.Location - (Size)azure.AutoScrollPosition);
+
+            ClickLink(toggle);
+            Application.DoEvents();
+            Assert.IsTrue(manual.Visible, $"{where}: manual subscription entry did not open.");
+            if (manual.Top != label.Top)
+                problems.Add($"{where}: switched with the page scrolled by {scrolled} px, the manual entry {manual.Bounds} is not beside its label {label.Bounds}.");
+            problems.AddRange(UnreachableControls(page, where + ", subscription entered manually"));
+
+            ScrollToTheEnd(azure);
+            ClickLink(toggle);
+            Application.DoEvents();
+            Assert.IsFalse(manual.Visible, $"{where}: manual subscription entry did not close.");
+            foreach (var pair in picker)
+            {
+                var now = pair.Key.Location - (Size)azure.AutoScrollPosition;
+                if (now != pair.Value) problems.Add($"{where}: back on the picker, {pair.Key.Name} is at {now}, not {pair.Value}.");
+            }
+            problems.AddRange(UnreachableControls(page, where + ", back to the picker"));
+
+            // Scrolled sideways to Refresh, which manual entry hides, so the page cannot keep that offset while manual entry shows.
+            // Switching there and straight back returns to it, with Refresh and the switch itself in view as they were.
+            var refresh = Find<Control>(azure, "btnRefreshSubs");
+            azure.ScrollControlIntoView(toggle);
+            azure.ScrollControlIntoView(refresh);
+            Application.DoEvents();
+            var sideways = azure.AutoScrollPosition.X;
+            var down = azure.AutoScrollPosition.Y;
+            foreach (var control in new Control[] { refresh, toggle })
+            {
+                if (!ShownWhole(control))
+                    problems.Add($"{where}: on the picker, {control.Name} {control.Bounds} cannot be scrolled into view.");
+            }
+            ClickLink(toggle);
+            Application.DoEvents();
+            ClickLink(toggle);
+            Application.DoEvents();
+            if (azure.AutoScrollPosition.X != sideways)
+                problems.Add($"{where}: scrolled {-sideways} px sideways on the picker, switching to manual entry and back scrolls the page to {-azure.AutoScrollPosition.X} px.");
+            if (azure.AutoScrollPosition.Y != down)
+                problems.Add($"{where}: scrolled {-down} px down on the picker, switching to manual entry and back scrolls the page to {-azure.AutoScrollPosition.Y} px.");
+            foreach (var control in new Control[] { refresh, toggle })
+            {
+                if (!ShownWhole(control))
+                    problems.Add($"{where}: switching to manual entry and back leaves {control.Name} {control.Parent.RectangleToScreen(control.Bounds)} cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+            }
+            return problems;
+        }
+
+        /// <summary>Inside the client area of every container around it, as it is now: nothing is scrolled.</summary>
+        private static bool ShownWhole(Control control)
+        {
+            var bounds = control.Parent.RectangleToScreen(control.Bounds);
+            return Ancestors(control).All(parent => parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds));
+        }
+
+        /// <summary>Scrolls as far down as a user can: a page without a scroll bar does not scroll.</summary>
+        private static void ScrollToTheEnd(ScrollableControl page)
+        {
+            if (page.VerticalScroll.Visible) page.AutoScrollPosition = new Point(-page.AutoScrollPosition.X, page.DisplayRectangle.Height);
+            Application.DoEvents();
+        }
+
+        /// <summary>Manual subscription entry is narrower than the picker and its Refresh button: in a window 750 px wide the
+        /// picker scrolls sideways and manual entry 3 px, and at 770 px manual entry fits. So widening the window while manual
+        /// entry shows takes the page back to its left edge without anyone scrolling it. That is not the operator scrolling:
+        /// switching back returns to the picker's sideways offset, clamped to the picker's range, with Enter manually and
+        /// Refresh in view (review round 3).</summary>
+        [TestMethod]
+        public void SubscriptionManualEntry_WideningTheWindowIsNotScrollingSideways()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(750))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    var refresh = Find<Control>(azure, "btnRefreshSubs");
+                    var saved = -azure.AutoScrollPosition.X;
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(azure.HorizontalScroll.Visible, "At 750 px wide, manual entry scrolls sideways.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var where = "Widened from 750 to 770 px in manual entry";
+                    var problems = SidewaysOffsetProblems(azure, saved, where);
+                    foreach (var control in new Control[] { toggle, refresh })
+                    {
+                        if (!ShownWhole(control))
+                            problems.Add($"{where}: back on the picker, {control.Name} {control.Parent.RectangleToScreen(control.Bounds)} is cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>As above, with the window narrowed again, to where manual entry scrolls sideways, before switching back: a
+        /// second move the page's layout makes is not the operator scrolling either. The window is as wide as before the switch,
+        /// so the page is back where it was, with Enter manually whole. At this width the page can't show Refresh whole too
+        /// (review round 3).</summary>
+        [TestMethod]
+        public void SubscriptionManualEntry_WideningAndNarrowingTheWindowIsNotScrollingSideways()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(750))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    var refresh = Find<Control>(azure, "btnRefreshSubs");
+                    var saved = -azure.AutoScrollPosition.X;
+                    var shown = new Control[] { toggle, refresh }.ToDictionary(control => control, control => control.Parent.RectangleToScreen(control.Bounds));
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(azure.HorizontalScroll.Visible, "At 750 px wide, manual entry scrolls sideways.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    ResizeInManualEntry(form, azure, 750, true);
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var where = "Widened from 750 to 770 px and narrowed to 750 px again in manual entry";
+                    var problems = SidewaysOffsetProblems(azure, saved, where);
+                    if (!ShownWhole(toggle))
+                        problems.Add($"{where}: back on the picker, {toggle.Name} {toggle.Parent.RectangleToScreen(toggle.Bounds)} is cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+                    foreach (var pair in shown)
+                    {
+                        var now = pair.Key.Parent.RectangleToScreen(pair.Key.Bounds);
+                        if (now != pair.Value) problems.Add($"{where}: back on the picker, {pair.Key.Name} is at {now}, not where it was before the switch, {pair.Value}.");
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>What decides, on switching back, is where the page is, not how it got there. In manual entry the operator
+        /// scrolls sideways, away from where manual entry left the page, and a resize then pushes the page back onto that
+        /// position: nothing of the operator's position is left, so switching back restores the picker's position. At 770 px that
+        /// is the one that shows Enter manually and Refresh whole; staying at the left edge would leave Refresh off the page
+        /// (review round 4).</summary>
+        [TestMethod]
+        public void SubscriptionManualEntry_AScrollThatAResizePushesBackToWhereManualEntryLeftIt_RestoresThePickersPosition()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(750))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    var refresh = Find<Control>(azure, "btnRefreshSubs");
+                    var saved = -azure.AutoScrollPosition.X;
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(azure.HorizontalScroll.Visible, "At 750 px wide, manual entry scrolls sideways.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    ResizeInManualEntry(form, azure, 750, true);
+                    var range = azure.DisplayRectangle.Width - azure.ClientSize.Width;
+                    Assert.AreEqual(0, -azure.AutoScrollPosition.X, "Widened to 770 px and narrowed to 750 px again, manual entry is not at its left edge.");
+                    Assert.IsTrue(range > 0, "Narrowed to 750 px again, manual entry has no sideways range to scroll.");
+                    azure.AutoScrollPosition = new Point(range, -azure.AutoScrollPosition.Y);
+                    Application.DoEvents();
+                    var scrolledTo = -azure.AutoScrollPosition.X;
+                    Assert.IsTrue(scrolledTo > 0, "The operator's sideways scroll in manual entry did not happen.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    Assert.AreEqual(0, -azure.AutoScrollPosition.X, "Widened to 770 px again, manual entry is not back at its left edge.");
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var where = $"Scrolled {scrolledTo} px sideways in manual entry at 750 px, then pushed back to the left edge, where manual entry left the page, by a resize to 770 px";
+                    var problems = SidewaysOffsetProblems(azure, saved, where);
+                    foreach (var control in new Control[] { toggle, refresh })
+                    {
+                        if (!ShownWhole(control))
+                            problems.Add($"{where}: back on the picker, {control.Name} {control.Parent.RectangleToScreen(control.Bounds)} is cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>If the operator scrolls sideways in manual entry, switching back keeps their position, clamped to the picker's
+        /// range, and still does when a resize then clamps it: in a window 740 px wide manual entry scrolls 13 px sideways, and
+        /// at 750 px, 3 px (review round 3).</summary>
+        [DataTestMethod]
+        [DataRow(5, 0)]
+        [DataRow(10, 750)]
+        public void SubscriptionManualEntry_KeepsTheOperatorsSidewaysScroll(int scrollTo, int resizeTo)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(740))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var opened = -azure.AutoScrollPosition.X;
+                    Assert.IsTrue(opened > scrollTo, $"At 740 px wide, manual entry opens scrolled {opened} px sideways, not more than {scrollTo} px.");
+                    azure.AutoScrollPosition = new Point(scrollTo, -azure.AutoScrollPosition.Y);
+                    Application.DoEvents();
+                    Assert.AreEqual(scrollTo, -azure.AutoScrollPosition.X, "The operator's sideways scroll in manual entry did not happen.");
+                    var where = $"Scrolled from {opened} to {scrollTo} px sideways in manual entry";
+                    if (resizeTo != 0)
+                    {
+                        ResizeInManualEntry(form, azure, resizeTo, true);
+                        Assert.IsTrue(-azure.AutoScrollPosition.X < scrollTo, $"At {resizeTo} px wide, manual entry can still scroll {scrollTo} px sideways.");
+                        where += $", then clamped to {-azure.AutoScrollPosition.X} px by a resize to {resizeTo} px";
+                    }
+                    var kept = -azure.AutoScrollPosition.X;
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var problems = SidewaysOffsetProblems(azure, kept, where);
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>The Azure page in a main window fitted to a 600 px high working area of the given width, on the subscription
+        /// picker, scrolled right to Refresh and then back just far enough to show Enter manually whole.</summary>
+        private static MainForm ShowSubscriptionPickerScrolledRight(int width)
+        {
+            var form = ShowWizardInMainWindow(Size.Empty, false, null, new Rectangle(-3000, -3000, width, 600));
+            try
+            {
+                ShowWizardPage(Find<InstallSPOSitesControl>(form, "installSPOSitesControl"), "tabPageAzureConfig");
+                var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                azure.ScrollControlIntoView(Find<Control>(azure, "btnRefreshSubs"));
+                azure.ScrollControlIntoView(Find<Control>(azure, "btnSwitchSubscriptionInput"));
+                Application.DoEvents();
+                Assert.IsTrue(azure.AutoScrollPosition.X < 0, $"At {width} px wide, the subscription picker does not scroll sideways.");
+                return form;
+            }
+            catch
+            {
+                form.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>Resizes the window, with no scrolling: only the page's own layout moves it. Checks that manual entry then
+        /// scrolls sideways, or doesn't, as the test needs.</summary>
+        private static void ResizeInManualEntry(Form form, ScrollableControl azure, int width, bool scrollsSideways)
+        {
+            form.Width = width;
+            Application.DoEvents();
+            Assert.AreEqual(width, form.Width, $"The window was not resized to {width} px.");
+            Assert.AreEqual(scrollsSideways, azure.HorizontalScroll.Visible, $"At {width} px wide, manual entry {(scrollsSideways ? "does not scroll" : "still scrolls")} sideways.");
+        }
+
+        /// <summary>Back on the picker, the page is scrolled sideways by the given offset, clamped to the picker's range.</summary>
+        private static List<string> SidewaysOffsetProblems(ScrollableControl azure, int offset, string where)
+        {
+            var problems = new List<string>();
+            var expected = Math.Min(offset, Math.Max(0, azure.DisplayRectangle.Width - azure.ClientSize.Width));
+            if (-azure.AutoScrollPosition.X != expected)
+                problems.Add($"{where}: switching back to the picker scrolls the page {-azure.AutoScrollPosition.X} px sideways, not {expected} px.");
+            return problems;
+        }
+
+        /// <summary>The deployment review dialog (836x739) is taller than a 1366x768 laptop's working area, and it and the database
+        /// upgrade dialog (656x679) are taller than a 1080p screen's at 150 % scaling. Centring a dialog keeps only its top edge on
+        /// the screen, and neither can be maximised, so the acknowledgement and the Deploy now and Upgrade buttons were below the
+        /// screen. Each dialog is fitted to the working area of its screen when it loads, wherever that screen is, and its actions
+        /// stay in view (release audit F16).</summary>
+        [DataTestMethod]
+        [DataRow(nameof(DeploymentReviewForm))]
+        [DataRow(nameof(DatabaseUpgradeForm))]
+        [DataRow(nameof(OpenAIModelBrowserForm))]
+        public void Dialogs_FitTheWorkingArea_AndKeepTheirActionsInView(string dialog)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = CreateDialog(dialog))
+                {
+                    var screen = Screen.PrimaryScreen.WorkingArea;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(screen.Right - 60, screen.Bottom - 60);
+                    form.ShowInTaskbar = false;
+                    form.Show();
+                    Application.DoEvents();
+                    var loaded = Screen.FromControl(form).WorkingArea;
+                    Assert.IsTrue(loaded.Contains(form.Bounds), $"{dialog} opened at {form.Bounds} is not moved onto the working area {loaded} when it loads.");
+                }
+                foreach (var area in new[]
+                {
+                    new Rectangle(0, 0, 1366, 728), new Rectangle(0, 0, 1280, 672), new Rectangle(1920, 0, 1366, 728),
+                    new Rectangle(1920, 0, 1280, 672), new Rectangle(-1280, 120, 1280, 672)
+                })
+                {
+                    using (var form = CreateDialog(dialog))
+                    {
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = new Point(-3000, -3000);
+                        form.ShowInTaskbar = false;
+                        form.Show();
+                        // Lower on the screen than centring on a main window at its top would put it: the bottom edge well below the screen.
+                        form.Location = new Point(area.X + (area.Width - form.Width) / 2, area.Bottom - form.Height / 2);
+                        FitToWorkingArea(form, area);
+                        form.PerformLayout();
+                        Application.DoEvents();
+                        var where = $"{dialog} in the working area {area}";
+                        Assert.IsTrue(area.Contains(form.Bounds), $"{where}: the dialog {form.Bounds} does not fit.");
+                        foreach (var action in DialogActions(form))
+                            AssertInView(action, where);
+                    }
+                }
+            });
+        }
+
+        /// <summary>A dialog is fitted to the screen it is centred on, its owner window's. Form centres a modal dialog on its native
+        /// owner window. ShowDialog(form) also sets Form.Owner while the dialog is open, but ShowDialog() without an owner (the
+        /// active window becomes the owner) and an owner that is not a Control set the owner window only, so the screen is chosen
+        /// from the window, not from Form.Owner. A window with no owner, such as the main window, keeps its own screen (review of
+        /// release audit F16). Both owners are read while the dialog is open: WinForms puts Form.Owner back when it closes.</summary>
+        [TestMethod]
+        public void Dialogs_AreFittedToTheScreenOfTheirOwnerWindow()
+        {
+            RunOnSta(() =>
+            {
+                var choose = typeof(MainForm).Assembly.GetType("App.ControlPanel.FormPlacement")?
+                    .GetMethod("PlacementWindow", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                Assert.IsNotNull(choose, "A dialog is not fitted to the screen of the window that opened it.");
+                using (var owner = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) })
+                {
+                    owner.Show();
+                    Assert.AreEqual(owner.Handle, (IntPtr)choose.Invoke(null, new object[] { owner }), "A window with no owner keeps its own screen.");
+                    // Activation is not deterministic on a build agent, so the window-only owner is a handle, not the active window.
+                    foreach (var opener in new IWin32Window[] { owner, new NativeOwner(owner.Handle) })
+                    {
+                        var how = opener is Form ? "ShowDialog(form)" : "ShowDialog(an owner that is not a Control)";
+                        using (var dialog = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -2800), ShowInTaskbar = false })
+                        {
+                            Form managed = null;
+                            var chosen = IntPtr.Zero;
+                            dialog.Shown += (sender, args) =>
+                            {
+                                managed = dialog.Owner;
+                                chosen = (IntPtr)choose.Invoke(null, new object[] { dialog });
+                                dialog.Close();
+                            };
+                            dialog.ShowDialog(opener);
+                            Assert.AreSame(opener as Form, managed, $"{how}: Form.Owner while the dialog is open.");
+                            Assert.AreEqual(owner.Handle, chosen, $"{how}: the dialog is not fitted to the screen of the window that opened it.");
+                        }
+                    }
+                }
+            });
+        }
+
+        /// <summary>An owner known only by its window handle: ShowDialog sets the owner window without setting Form.Owner.</summary>
+        private sealed class NativeOwner : IWin32Window
+        {
+            public NativeOwner(IntPtr handle) { Handle = handle; }
+
+            public IntPtr Handle { get; }
+        }
+
+        /// <summary>The database upgrade dialog is opened with the main window as its owner, so it is centred on, and fitted to, the
+        /// main window's screen even when another window is active (review of release audit F16).</summary>
+        [TestMethod]
+        public void DatabaseUpgrade_IsOwnedByTheMainWindow()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new MainForm())
+                using (var other = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -2600), ShowInTaskbar = false })
+                using (var watch = new System.Windows.Forms.Timer { Interval = 50 })
+                {
+                    var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
+                    form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
+                    form.ShowInTaskbar = false;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.Show();
+                    other.Show();
+                    SetActiveWindow(other.Handle);
+                    Assert.AreEqual(other.Handle, GetActiveWindow(), "Another window is active.");
+                    var owner = (IntPtr)(-1);
+                    watch.Tick += (sender, args) =>
+                    {
+                        var upgrade = Application.OpenForms.OfType<DatabaseUpgradeForm>().FirstOrDefault();
+                        if (upgrade == null || !upgrade.Visible) return;
+                        watch.Stop();
+                        owner = GetWindow(upgrade.Handle, 4 /* GW_OWNER */);
+                        upgrade.Close();
+                    };
+                    watch.Start();
+                    typeof(MainForm).GetMethod("upgradeDatabaseSchemaToolStripMenuItem_Click", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(form, new object[] { form, EventArgs.Empty });
+                    Assert.AreEqual(form.Handle, owner, "The database upgrade dialog is not owned by the main window.");
+                }
+            });
+        }
+
+        private static void FitToWorkingArea(Form form, Rectangle area)
+        {
+            var fit = typeof(MainForm).Assembly.GetType("App.ControlPanel.FormPlacement")?
+                .GetMethod("FitToWorkingArea", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            Assert.IsNotNull(fit, "The installer's windows are not fitted to the screen they open on.");
+            fit.Invoke(null, new object[] { form, area });
+        }
+
+        private static Form CreateDialog(string dialog)
+        {
+            switch (dialog)
+            {
+                case nameof(DeploymentReviewForm): return new DeploymentReviewForm(SolutionInstallConfig.NewConfig(), new[] { "Usage reports" });
+                case nameof(DatabaseUpgradeForm): return new DatabaseUpgradeForm();
+                case nameof(OpenAIModelBrowserForm): return new OpenAIModelBrowserForm();
+                default: throw new ArgumentOutOfRangeException(nameof(dialog), dialog, null);
+            }
+        }
+
+        /// <summary>The controls that finish or leave a dialog, including the box that must be ticked before it can finish.</summary>
+        private static Control[] DialogActions(Form form)
+        {
+            var names = form is DeploymentReviewForm ? new[] { "acknowledgeDeployment", "confirmDeployment", "cancelReview" }
+                : form is DatabaseUpgradeForm ? new[] { "chkConfirm", "btnUpgrade", "btnCancel" }
+                : new[] { "applyModel" };
+            var actions = names.Select(name => Find<Control>(form, name)).ToList();
+            if (form.CancelButton is Control cancel && !actions.Contains(cancel)) actions.Add(cancel);
+            return actions.ToArray();
+        }
+
+        /// <summary>Shown, and not cut off by the dialog or by any container between the two.</summary>
+        private static void AssertInView(Control control, string where)
+        {
+            var name = string.IsNullOrEmpty(control.Name) ? control.Text : control.Name;
+            Assert.IsTrue(control.Visible, $"{where}: {name} is hidden.");
+            var bounds = control.RectangleToScreen(control.ClientRectangle);
+            for (var parent = control.Parent; parent != null; parent = parent.Parent)
+            {
+                var visible = parent.RectangleToScreen(parent.ClientRectangle);
+                Assert.IsTrue(visible.Contains(bounds), $"{where}: {name} {bounds} is cut off by {parent.Name} {visible}.");
+            }
+        }
+
+        /// <summary>The main window with the wizard open, sized like a user's window, or fitted to a working area. Its Load handler,
+        /// which reads the machine's saved preferences and proxy configuration, is not run.</summary>
+        private static MainForm ShowWizardInMainWindow(Size size, bool clientSize, SolutionInstallConfig config = null, Rectangle? workingArea = null)
+        {
+            var form = new MainForm();
+            var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
+            form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
+            form.LoadedConfig = config ?? SolutionInstallConfig.NewConfig();
+            var state = typeof(MainForm).GetNestedType("MainVisualState", BindingFlags.NonPublic);
+            typeof(MainForm).GetMethod("SetMenu", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(form, new[] { Enum.Parse(state, "MainMenu") });
+            form.ShowInTaskbar = false;
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-3000, -3000);
+            form.Show();
+            if (workingArea.HasValue) FitToWorkingArea(form, workingArea.Value);
+            else if (clientSize) form.ClientSize = size;
+            else form.Size = size;
+            Find<CheckBox>(form, "chkDisclaimer").Checked = true;
+            Find<Button>(form, "btnStartInstall").PerformClick();
+            Application.DoEvents();
+            return form;
+        }
+
+        private static void ShowWizardPage(Control wizard, string page)
+        {
+            var navigator = Find<TreeView>(wizard, "navigator");
+            navigator.SelectedNode = navigator.Nodes.Find(page, true).Single();
+            Application.DoEvents();
+        }
+
+        private static void ForReviewAtDefaultAndMinimumSize(SolutionInstallConfig config, Action<ListView, string> check)
+        {
+            using (var review = ShowReviewAtItsDesignedSize(config))
+            {
+                var facts = Find<ListView>(review, "reviewFacts");
+                check(facts, "Review dialog at its default size");
+                review.Size = review.MinimumSize;
+                Application.DoEvents();
+                Assert.AreEqual(review.MinimumSize, review.Size, "The review dialog is not at its minimum size.");
+                check(facts, "Review dialog at its minimum size");
+            }
+        }
+
+        /// <summary>The review dialog at its designed size. Its Load handler fits it to the screen the test runs on, and a small
+        /// screen would shrink it and its minimum size, so both are put back, and checked, before anything is measured. The size
+        /// is checked with Windows: ClientSize echoes the size just asked for, even when the runner's screen or window limits
+        /// gave the dialog a smaller one (review round 3).</summary>
+        private static DeploymentReviewForm ShowReviewAtItsDesignedSize(SolutionInstallConfig config)
+        {
+            var review = new DeploymentReviewForm(config, new[] { "Usage reports" });
+            try
+            {
+                var designed = review.ClientSize;
+                var minimum = review.MinimumSize;
+                review.StartPosition = FormStartPosition.Manual;
+                review.Location = new Point(-3000, -3000);
+                review.ShowInTaskbar = false;
+                review.Show();
+                review.MinimumSize = minimum;
+                review.ClientSize = designed;
+                Application.DoEvents();
+                Assert.AreEqual(designed, review.ClientSize, "The review dialog is not measured at its designed size.");
+                Assert.IsTrue(GetClientRect(review.Handle, out var client), "Windows did not report the review dialog's client area.");
+                var given = new Size(client.Right - client.Left, client.Bottom - client.Top);
+                Assert.AreEqual(designed, given, $"The runner's screen or window limits stopped the review dialog opening at its designed size: Windows gave it a {given.Width}x{given.Height} client area, not {designed.Width}x{designed.Height}, so its widths can't be measured.");
+                Assert.AreEqual(minimum, review.MinimumSize, "The review dialog is not measured with its designed minimum size.");
+                return review;
+            }
+            catch
+            {
+                // The caller's using does not own the dialog yet: a failed check must not leave it open for the next test.
+                review.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>Enabled with the longest threshold and a long address; enabled with no address yet; disabled.</summary>
+        private static Tuple<bool, string, int>[] HealthAlertStates() => new[]
+        {
+            Tuple.Create(true, "health-alerts.operations-team@contoso.example", 1440),
+            Tuple.Create(true, string.Empty, 15),
+            Tuple.Create(false, string.Empty, 15)
+        };
+
+        private static void ApplyHealthAlerts(SolutionInstallConfig config, Tuple<bool, string, int> alerts)
+        {
+            config.HealthMonitoring.Enabled = alerts.Item1;
+            config.HealthMonitoring.NotificationEmail = alerts.Item2;
+            config.HealthMonitoring.MissingHeartbeatMinutes = alerts.Item3;
+        }
+
+        private static string Describe(Tuple<bool, string, int> alerts) =>
+            !alerts.Item1 ? "off" : alerts.Item2.Length == 0 ? "on without an address" : "on with a long address";
+
+        /// <summary>A Details-view cell wider than its column ends in an ellipsis; 12 px is the cell's own text margin.</summary>
+        private static void AssertFactsFit(ListView facts, string where, params string[] settings)
+        {
+            Assert.IsTrue(facts.Columns[0].Width + facts.Columns[1].Width <= facts.ClientSize.Width, where + ": the value column runs past the list.");
+            foreach (var setting in settings)
+            {
+                var rows = facts.Items.Cast<ListViewItem>().Where(item => item.Text == setting).ToArray();
+                Assert.IsTrue(rows.Length > 0, $"{where}: there is no '{setting}' row.");
+                foreach (var row in rows)
+                {
+                    var text = row.SubItems[1].Text;
+                    var needed = MeasureLine(text, facts.Font) + 12;
+                    Assert.IsTrue(needed <= facts.Columns[1].Width,
+                        $"{where}: '{setting}' needs {needed}px but its column is {facts.Columns[1].Width}px, so '{text}' ends in an ellipsis.");
+                }
+            }
+        }
+
+        private static int MeasureLine(string text, Font font) =>
+            TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+
+        /// <summary>Nothing runs off the right or the bottom of the page. (The page's description label is placed at X=-3 by its
+        /// designer, so the left edge is not checked.)</summary>
+        private static void AssertChildrenOnPage(Control page, string where)
+        {
+            foreach (var control in page.Controls.Cast<Control>().Where(control => control.Visible))
+                Assert.IsTrue(control.Right <= page.ClientSize.Width && control.Bottom <= page.ClientSize.Height,
+                    $"{where}: {control.Name} {control.Bounds} runs off the {page.ClientSize} page.");
+        }
+
+        private static ToolTip SubscriptionToolTip(Control page)
+        {
+            var field = page.GetType().GetField("_subscriptionToolTip", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, "The subscription picker has no tooltip for a name it cannot show in full.");
+            return (ToolTip)field.GetValue(page);
+        }
+
         private static Form ShowControl(Control control, Size size)
         {
             var host = new Form
@@ -581,6 +1638,55 @@ namespace Tests.UnitTests.InstallTests
 
         private static TreeNode[] Nodes(TreeView navigator) => navigator.Nodes.Cast<TreeNode>()
             .SelectMany(group => group.Nodes.Cast<TreeNode>()).ToArray();
+
+        /// <summary>The text the combo box's own list holds for an item, which is what it draws.</summary>
+        private static string NativeListText(ComboBox comboBox, int index)
+        {
+            var length = (int)SendMessage(comboBox.Handle, 0x0149 /* CB_GETLBTEXTLEN */, (IntPtr)index, IntPtr.Zero);
+            Assert.IsTrue(length >= 0, $"The combo box has no item {index}.");
+            var text = new StringBuilder(length + 1);
+            SendMessage(comboBox.Handle, 0x0148 /* CB_GETLBTEXT */, (IntPtr)index, text);
+            return text.ToString();
+        }
+
+        /// <summary>The text a closed drop-down list shows, read from the window rather than from ComboBox.Text.</summary>
+        private static string NativeWindowText(Control control)
+        {
+            var text = new StringBuilder(GetWindowTextLength(control.Handle) + 1);
+            GetWindowText(control.Handle, text, text.Capacity);
+            return text.ToString();
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, StringBuilder lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowTextLength(IntPtr window);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder text, int maxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr window, int relationship);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetActiveWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetActiveWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetClientRect(IntPtr window, out NativeRect rect);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect
+        {
+            public int Left, Top, Right, Bottom;
+        }
 
         private static void RunOnSta(Action action)
         {
