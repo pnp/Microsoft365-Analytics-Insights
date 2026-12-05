@@ -360,6 +360,7 @@ namespace Tests.UnitTests
                 _ => new PromptCategoriesAPIController(store)))
             {
                 Assert.AreEqual(HttpStatusCode.Forbidden, (await host.Client.GetAsync("api/PromptCategories")).StatusCode);
+                Assert.AreEqual(HttpStatusCode.Forbidden, (await host.Client.GetAsync("api/PromptCategories/schedule")).StatusCode);
                 Assert.AreEqual(HttpStatusCode.BadRequest,
                     (await host.Client.GetAsync("api/PromptCategories/report?version=invalid")).StatusCode,
                     "The aggregate action stays open to every signed-in reader.");
@@ -392,6 +393,64 @@ namespace Tests.UnitTests
                 Assert.AreEqual(false, (bool)Newtonsoft.Json.Linq.JObject.Parse(await reset.Content.ReadAsStringAsync())["enabled"]);
             }
         }
+
+        [TestMethod]
+        public async Task Schedule_UsesSuccessfulCompletionAndConfiguredInterval_NotCounterStart()
+        {
+            var state = new InMemoryKeyValueStore();
+            await state.SetStringAsync(ImportScheduleKeys.CopilotInteractionHistory, "2000-01-03T16:30:00+02:00");
+            var runs = new PromptCategoryRunStore(new InMemoryKeyValueStore());
+            await runs.AppendAsync(new DateTime(2000, 1, 3, 12, 0, 0, DateTimeKind.Utc), new PromptCategoryRun());
+            using (var host = new PortalTestHost(new[] { typeof(PromptCategoriesAPIController) },
+                PortalTestHost.SignedIn(PortalRoles.Administration), PortalAccessPolicy.Enforcing,
+                _ => new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(null), runs,
+                    settings: ScheduleSettings(6), scheduleStore: state)))
+            {
+                var response = await host.Client.GetAsync("api/PromptCategories/schedule");
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                Assert.IsTrue(response.Headers.CacheControl.NoStore);
+                var body = await response.Content.ReadAsStringAsync();
+                StringAssert.Contains(body, "\"lastCompletedUtc\":\"2000-01-03T14:30:00Z\"");
+                StringAssert.Contains(body, "\"nextEligibleUtc\":\"2000-01-03T20:30:00Z\"");
+                var result = Newtonsoft.Json.Linq.JObject.Parse(body);
+                Assert.AreEqual(6, (int)result["intervalHours"]);
+                Assert.AreEqual(true, (bool)result["importEnabled"]);
+                Assert.AreEqual(false, (bool)result["cadenceBypassed"]);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(true, false, 24, false)]
+        [DataRow(false, false, 24, false)]
+        [DataRow(true, true, 24, true)]
+        [DataRow(true, false, 0, true)]
+        public async Task Schedule_DistinguishesFirstRun_DisabledImport_AndBypassedCadence(
+            bool enabled, bool force, int intervalHours, bool bypassed)
+        {
+            var state = new InMemoryKeyValueStore();
+            if (!enabled || bypassed)
+                await state.SetStringAsync(ImportScheduleKeys.CopilotInteractionHistory, "2000-01-03T12:00:00Z");
+            using (var host = new PortalTestHost(new[] { typeof(PromptCategoriesAPIController) },
+                PortalTestHost.SignedIn(PortalRoles.Administration), PortalAccessPolicy.Enforcing,
+                _ => new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(null),
+                    settings: ScheduleSettings(intervalHours, enabled, force), scheduleStore: state)))
+            {
+                var response = await host.Client.GetAsync("api/PromptCategories/schedule");
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                var result = Newtonsoft.Json.Linq.JObject.Parse(await response.Content.ReadAsStringAsync());
+                Assert.AreEqual(enabled, (bool)result["importEnabled"]);
+                Assert.AreEqual(bypassed, (bool)result["cadenceBypassed"]);
+                Assert.AreEqual(Newtonsoft.Json.Linq.JTokenType.Null, result["nextEligibleUtc"].Type);
+                Assert.AreEqual(Newtonsoft.Json.Linq.JTokenType.Null, result["lastCompletedUtc"].Type);
+            }
+        }
+
+        private static AppConfig ScheduleSettings(int intervalHours = 24, bool enabled = true, bool force = false) => new AppConfig
+        {
+            ImportJobSettings = new ImportTaskSettings(null) { CopilotInteractionHistory = enabled },
+            CopilotInteractionHistoryIntervalHours = intervalHours,
+            ForceGraphMetadataImport = force
+        };
 
         /// <summary>
         /// The page loaded the settings with categorisation on; another administrator has since turned it off and capped
@@ -491,11 +550,18 @@ namespace Tests.UnitTests
                 Assert.AreEqual((HttpStatusCode.ServiceUnavailable, "storageTimeout"), (timedOut.Status, timedOut.Code));
                 var runsTimedOut = await Call(new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(stalled), new PromptCategoryRunStore(stalled)), "GET", "api/PromptCategories/runs");
                 Assert.AreEqual("storageTimeout", runsTimedOut.Code);
+                var scheduleTimedOut = await Call(new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(null),
+                    settings: ScheduleSettings(), scheduleStore: stalled), "GET", "api/PromptCategories/schedule");
+                Assert.AreEqual((HttpStatusCode.ServiceUnavailable, "storageTimeout"), (scheduleTimedOut.Status, scheduleTimedOut.Code));
 
                 var failing = new StalledOrFailingStore(false);
                 var unavailable = await Call(new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(failing)), "GET", "api/PromptCategories");
                 Assert.AreEqual((HttpStatusCode.ServiceUnavailable, "storageUnavailable"), (unavailable.Status, unavailable.Code));
                 Assert.IsFalse(unavailable.Body.Contains("contoso"), "Exception text must never reach the browser.");
+                var scheduleUnavailable = await Call(new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(null),
+                    settings: ScheduleSettings(), scheduleStore: failing), "GET", "api/PromptCategories/schedule");
+                Assert.AreEqual((HttpStatusCode.ServiceUnavailable, "storageUnavailable"), (scheduleUnavailable.Status, scheduleUnavailable.Code));
+                Assert.IsFalse(scheduleUnavailable.Body.Contains("contoso"));
                 var failedSave = await Call(new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(failing)), "POST", "api/PromptCategories");
                 Assert.AreEqual("storageUnavailable", failedSave.Code);
 
@@ -512,6 +578,14 @@ namespace Tests.UnitTests
                 Assert.AreEqual("storageNotConfigured", (await Call(memoryOnly(), "POST", "api/PromptCategories/reset")).Code);
                 var memoryRuns = await Call(memoryOnly(), "GET", "api/PromptCategories/runs");
                 Assert.AreEqual((HttpStatusCode.ServiceUnavailable, "storageNotConfigured"), (memoryRuns.Status, memoryRuns.Code));
+                var missingSchedule = await Call(new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(null),
+                    settings: ScheduleSettings()), "GET", "api/PromptCategories/schedule");
+                Assert.AreEqual((HttpStatusCode.ServiceUnavailable, "storageNotConfigured"), (missingSchedule.Status, missingSchedule.Code));
+                await corrupt.SetStringAsync(ImportScheduleKeys.CopilotInteractionHistory, "synthetic unreadable checkpoint");
+                var invalidSchedule = await Call(new PromptCategoriesAPIController(new PromptCategoryConfigurationStore(null),
+                    settings: ScheduleSettings(), scheduleStore: corrupt), "GET", "api/PromptCategories/schedule");
+                Assert.AreEqual((HttpStatusCode.ServiceUnavailable, "scheduleUnavailable"), (invalidSchedule.Status, invalidSchedule.Code));
+                Assert.IsFalse(invalidSchedule.Body.Contains("synthetic unreadable checkpoint"));
             }
             finally { PromptCategoriesAPIController.StorageTimeout = original; }
         }

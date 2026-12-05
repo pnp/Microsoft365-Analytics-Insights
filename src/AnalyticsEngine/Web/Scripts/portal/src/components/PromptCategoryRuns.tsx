@@ -4,7 +4,7 @@ import {
   TableHeader, TableHeaderCell, TableRow, Text, makeStyles, mergeClasses, tokens,
 } from '@fluentui/react-components';
 import { ArrowClockwise16Regular } from '@fluentui/react-icons';
-import { fetchPromptCategoryRuns, type PromptCategoryRun } from '../api/promptCategoriesApi';
+import { fetchPromptCategoryRuns, fetchPromptCategorySchedule, type PromptCategoryRun, type PromptCategorySchedule } from '../api/promptCategoriesApi';
 import { activeLocale, formatDateParts, formatNumber, parseApiDate, useT, type TranslationKey } from '../i18n';
 import Spinner from './Spinner';
 import { promptCategoryErrorText } from './promptCategoryErrors';
@@ -37,6 +37,10 @@ const useStyles = makeStyles({
   th: { whiteSpace: 'normal', paddingInlineStart: '12px', verticalAlign: 'bottom' },
   table: { tableLayout: 'auto', minWidth: '960px' },
   empty: { padding: '24px', textAlign: 'center', color: tokens.colorNeutralForeground3 },
+  schedule: {
+    display: 'flex', flexDirection: 'column', gap: '4px', padding: '12px',
+    backgroundColor: tokens.colorNeutralBackground2, borderRadius: tokens.borderRadiusMedium,
+  },
 });
 
 /** "3 hours ago" in the active language; the exact time sits beneath it. */
@@ -54,18 +58,45 @@ export default function PromptCategoryRuns({ active, storageAvailable }: { activ
   const [runs, setRuns] = useState<PromptCategoryRun[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(active);
+  const [schedule, setSchedule] = useState<PromptCategorySchedule | null>(null);
+  const [scheduleLoading, setScheduleLoading] = useState(active);
+  const [now, setNow] = useState(Date.now);
   const fetchable = active && storageAvailable !== false;
 
   const load = useCallback(() => {
     let live = true;
     setLoading(true);
     setError(null);
+    setScheduleLoading(true);
+    setSchedule(null);
     fetchPromptCategoryRuns().then(value => { if (live) setRuns(value); })
       .catch(e => { if (live) setError(e); })
       .finally(() => { if (live) setLoading(false); });
+    fetchPromptCategorySchedule().then(value => { if (live) setSchedule(value); })
+      .catch(() => { if (live) setSchedule(null); })
+      .finally(() => { if (live) setScheduleLoading(false); });
     return () => { live = false; };
   }, []);
   useEffect(() => (fetchable ? load() : undefined), [fetchable, load]);
+  useEffect(() => {
+    if (!fetchable) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 60000);
+    return () => window.clearInterval(timer);
+  }, [fetchable]);
+
+  const nextEligible = schedule?.nextEligibleUtc ? parseApiDate(schedule.nextEligibleUtc) : null;
+  const scheduleTime = (date: Date) => formatDateParts(date, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+  });
+  let scheduleText = t('promptCategories.schedule.unavailable');
+  if (scheduleLoading) scheduleText = t('promptCategories.schedule.loading');
+  else if (schedule) {
+    if (!schedule.importEnabled) scheduleText = t('promptCategories.schedule.disabled');
+    else if (schedule.cadenceBypassed) scheduleText = t('promptCategories.schedule.everyCycle');
+    else if (!nextEligible) scheduleText = t('promptCategories.schedule.first');
+    else if (nextEligible.getTime() <= now) scheduleText = t('promptCategories.schedule.due');
+    else scheduleText = t('promptCategories.schedule.waiting', { time: scheduleTime(nextEligible), relative: relativeTime(nextEligible, now) });
+  }
 
   const headers: TranslationKey[] = ['promptCategories.started', 'promptCategories.reason', 'promptCategories.sent',
     'promptCategories.classified', 'promptCategories.other', 'promptCategories.notClassified', 'promptCategories.capped',
@@ -77,13 +108,21 @@ export default function PromptCategoryRuns({ active, storageAvailable }: { activ
         <Subtitle2>{t('promptCategories.runs')}</Subtitle2>
         <div><Text size={200} className={styles.muted}>{t('promptCategories.runsHint')}</Text></div>
       </div>
-      {fetchable && <Button size="small" icon={<ArrowClockwise16Regular />} disabled={loading} onClick={() => void load()}>{t('promptCategories.retry')}</Button>}
+      {fetchable && <Button size="small" icon={<ArrowClockwise16Regular />} disabled={loading || scheduleLoading} onClick={() => void load()}>{t('promptCategories.retry')}</Button>}
     </div>
+    {fetchable && <div className={styles.schedule} role="status" aria-label={t('promptCategories.schedule.title')} aria-live="polite">
+      <Text weight="semibold">{t('promptCategories.schedule.title')}</Text>
+      <Text>{scheduleText}</Text>
+      {!scheduleLoading && schedule?.importEnabled && <Text size={200} className={styles.muted}>{t('promptCategories.schedule.hint')}</Text>}
+      {schedule?.lastCompletedUtc && <Text size={200} className={styles.muted}>
+        {t('promptCategories.schedule.completed', { time: scheduleTime(parseApiDate(schedule.lastCompletedUtc)) })}
+      </Text>}
+    </div>}
     {storageAvailable === false && <Text className={styles.muted}>{t('promptCategories.runsStorageMissing')}</Text>}
     {loading && fetchable && <Spinner size={24} label={t('promptCategories.runsLoading')} />}
     {error !== null && !loading && <MessageBar intent="error" layout="multiline">
       <MessageBarBody>{promptCategoryErrorText(error, t)}</MessageBarBody>
-      <MessageBarActions><Button size="small" onClick={() => void load()}>{t('promptCategories.retry')}</Button></MessageBarActions>
+      <MessageBarActions><Button size="small" disabled={loading || scheduleLoading} onClick={() => void load()}>{t('promptCategories.retry')}</Button></MessageBarActions>
     </MessageBar>}
     {fetchable && !loading && error === null && runs.length === 0 &&
       <div className={styles.empty}><Text>{t('promptCategories.runsEmpty')}</Text></div>}
@@ -99,7 +138,7 @@ export default function PromptCategoryRuns({ active, storageAvailable }: { activ
             const c = run.counters;
             return <TableRow key={`${run.startedUtc}-${index}`}>
               <TableCell><div className={styles.when}>
-                <Text weight="semibold">{relativeTime(started)}</Text>
+                <Text weight="semibold">{relativeTime(started, now)}</Text>
                 <Text size={200} className={styles.muted}>{formatDateParts(started, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })}</Text>
               </div></TableCell>
               <TableCell className={styles.status}><Badge className={styles.badge} appearance="tint" color={reason.tone} shape="rounded">{t(reason.key)}</Badge></TableCell>
