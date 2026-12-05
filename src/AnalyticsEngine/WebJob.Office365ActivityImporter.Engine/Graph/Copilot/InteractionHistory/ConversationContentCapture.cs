@@ -71,6 +71,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
     public sealed class ConversationContentCapture : IDisposable
     {
         /// <summary>Most compressed content held for one chunk before the chunk is ended early and saved.</summary>
+        /// <remarks>
+        /// A soft cap, with a bounded overshoot. It is checked before each user starts loading
+        /// (<c>CopilotInteractionHistoryImporter.LoadChunkInParallelAsync</c>), and a user who has started is collected in
+        /// full. At most the import's Graph load parallelism (4) users are past the check at once, and each is limited to
+        /// <c>GraphAiInteractionSourceLoader.MaxPagesPerUser</c> × <c>GraphPageSize</c> (50 × 100 = 5,000) messages a cycle.
+        /// So a chunk holds at most this cap plus the compressed text of 4 × 5,000 messages. That is less than the
+        /// uncompressed Graph payloads the loader already holds for the same users while it reads them.
+        /// </remarks>
         public const long DefaultChunkBudgetBytes = 64L * 1024 * 1024;
 
         internal const int SummaryParallelism = 4;

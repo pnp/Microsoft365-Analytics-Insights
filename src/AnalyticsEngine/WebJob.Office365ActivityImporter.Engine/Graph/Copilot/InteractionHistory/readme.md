@@ -597,6 +597,12 @@ them before release.
 * **Rows stay in-row.** Almost all bodies (99.5%) are small enough to stay in the row, rather than in separate
   large-object pages.
 * **Aggregate queries over `copilot_interactions` are unchanged**, because the content is in other tables.
+* **Memory is capped per chunk.** The importer holds the compressed text it captures for one chunk of people, and
+  ends the chunk early once that reaches 64 MB. The cap is checked before each person starts loading, and a person
+  who has started is captured in full, so a chunk can end above it, by a bounded amount. At most 4 people load at
+  once, and the import reads at most 5,000 messages (50 pages of 100) per person per cycle. So a chunk holds at most
+  64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
+  already holds for the same people while it reads them.
 * **Capture gaps stay small.** Once the cycle's summary cap is spent, each remaining chunk of people (25 a chunk)
   writes one "not attempted" row to `capture_gaps`, and rows expire with the content. So there are at most
   (chunks a cycle after the cap) × (cycles within the retention period) of them. At the defaults (up to 500 people a
