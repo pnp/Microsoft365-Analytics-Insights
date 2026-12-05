@@ -378,7 +378,7 @@ assign it only to the people approved to read conversations.
 * It is **refused to everyone without it, even when `EnforcePortalRoles` is off**, the setting that otherwise lets
   every signed-in user see everything.
 * **Names need See PII as well.** Without an actual `Portal.SeePII` assignment, people are shown as pseudonymous
-  labels (8 hex characters, which change when the web app restarts), and the page browses by date range only, with
+  labels (16 hex characters, which change when the web app restarts), and the page browses by date range only, with
   no person search.
 * **Every read asks for a reason:** investigation, legal hold or eDiscovery, compliance review, request from the
   person, or other. It can also take a case reference of at most 100 characters.

@@ -227,8 +227,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         {
             using (var hmac = new HMACSHA256(key))
             {
+                // 64 bits: with 32, two of 200,000 people would almost certainly share a label somewhere in the tenant.
                 var hash = hmac.ComputeHash(BitConverter.GetBytes(userId));
-                return BitConverter.ToString(hash, 0, 4).Replace("-", string.Empty).ToLowerInvariant();
+                return BitConverter.ToString(hash, 0, 8).Replace("-", string.Empty).ToLowerInvariant();
             }
         }
 

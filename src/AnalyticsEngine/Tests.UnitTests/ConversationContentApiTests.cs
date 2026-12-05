@@ -121,7 +121,7 @@ namespace Tests.UnitTests
                 var messages = (JArray)json["messages"];
                 Assert.AreEqual(3, messages.Count);
                 Assert.IsTrue(messages.All(m => m["userPrincipalName"] == null), body);
-                Assert.IsTrue(messages.All(m => System.Text.RegularExpressions.Regex.IsMatch((string)m["personKey"], "^[0-9a-f]{8}$")), body);
+                Assert.IsTrue(messages.All(m => System.Text.RegularExpressions.Regex.IsMatch((string)m["personKey"], "^[0-9a-f]{16}$")), body);
                 Assert.AreEqual((string)messages[0]["personKey"], (string)messages[1]["personKey"], "One person keeps one label.");
                 Assert.AreNotEqual((string)messages[0]["personKey"], (string)messages[2]["personKey"]);
                 Assert.IsFalse(body.Contains("person1@") || body.Contains("person2@"), body);
@@ -447,6 +447,22 @@ namespace Tests.UnitTests
             Assert.AreNotEqual(ConversationPseudonyms.For(7, keyA), ConversationPseudonyms.For(8, keyA));
             Assert.AreNotEqual(ConversationPseudonyms.For(7, keyA), ConversationPseudonyms.For(7, keyB));
             Assert.AreEqual(ConversationPseudonyms.For(7), ConversationPseudonyms.For(7));
+        }
+
+        /// <summary>
+        /// Labels keep 64 bits of the hash. Under an all-zero key these two ids share their first 32 bits, so with the
+        /// old 8-character label two different people were shown as the same person.
+        /// </summary>
+        [TestMethod]
+        public void Pseudonyms_KeepEnoughOfTheHashThatTwoPeopleDoNotShareALabel()
+        {
+            var zeroKey = new byte[32];
+
+            var first = ConversationPseudonyms.For(45386, zeroKey);
+            var second = ConversationPseudonyms.For(55630, zeroKey);
+
+            Assert.AreNotEqual(first, second);
+            Assert.IsTrue(System.Text.RegularExpressions.Regex.IsMatch(first, "^[0-9a-f]{16}$"), first);
         }
 
         #endregion
