@@ -588,6 +588,14 @@ them before release.
 * **Rows stay in-row.** Almost all bodies (99.5%) are small enough to stay in the row, rather than in separate
   large-object pages.
 * **Aggregate queries over `copilot_interactions` are unchanged**, because the content is in other tables.
+* **Capture gaps stay small.** Once the cycle's summary cap is spent, each remaining chunk of people (25 a chunk)
+  writes one "not attempted" row to `capture_gaps`, and rows expire with the content. So there are at most
+  (chunks a cycle after the cap) × (cycles within the retention period) of them. At the defaults (up to 500 people a
+  cycle, one cycle a day, 30 days) that is 20 × 30 = 600 rows. A chunk that stops early at the memory cap adds a
+  chunk, up to one per person (500 a cycle) in the worst case. Model and storage failures add at most one row per
+  chunk, and one per failed storage batch. `get_content_status` reads the gaps through an index that holds every
+  column it needs, so its cost is bounded by the size of that index. The performance gate measured 16–20 logical
+  reads at realistic gap counts, and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps.
 * **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is about 12 million stored messages:
   roughly 11 GB, plus 3.6 GB of summaries. Size the database for your volume.
 * **Id range.** `copilot_interactions.id` is an `int`, and the content tables key on it. Starting from empty, it

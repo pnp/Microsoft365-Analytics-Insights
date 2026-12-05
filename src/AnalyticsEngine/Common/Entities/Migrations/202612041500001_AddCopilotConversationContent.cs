@@ -166,7 +166,17 @@ IF OBJECT_ID(N'conversation_content.capture_gaps', N'U') IS NULL
   CONSTRAINT CK_conversation_content_capture_gaps_range CHECK (oldest_created_utc <= newest_created_utc));
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'conversation_content.capture_gaps')
                AND name = N'IX_conversation_content_capture_gaps_newest_created_utc')
- CREATE INDEX IX_conversation_content_capture_gaps_newest_created_utc ON conversation_content.capture_gaps (newest_created_utc);
+ CREATE INDEX IX_conversation_content_capture_gaps_newest_created_utc ON conversation_content.capture_gaps (newest_created_utc)
+  INCLUDE (content_kind, oldest_created_utc, items);
+ELSE IF (SELECT COUNT(*) FROM sys.index_columns ic
+         JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+         JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+         WHERE i.object_id = OBJECT_ID(N'conversation_content.capture_gaps')
+           AND i.name = N'IX_conversation_content_capture_gaps_newest_created_utc' AND ic.is_included_column = 1
+           AND c.name IN (N'content_kind', N'oldest_created_utc', N'items')) < 3
+ -- An index of the earlier shape, without the columns get_content_status reads, is rebuilt with them.
+ CREATE INDEX IX_conversation_content_capture_gaps_newest_created_utc ON conversation_content.capture_gaps (newest_created_utc)
+  INCLUDE (content_kind, oldest_created_utc, items) WITH (DROP_EXISTING = ON);
 IF OBJECT_ID(N'conversation_content.read_audit', N'U') IS NULL
  CREATE TABLE conversation_content.read_audit (
   id bigint IDENTITY(1, 1) NOT NULL,

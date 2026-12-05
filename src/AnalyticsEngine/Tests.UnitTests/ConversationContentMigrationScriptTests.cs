@@ -885,6 +885,39 @@ SELECT @d;";
         }
 
         /// <summary>
+        /// get_content_status reads content_kind, oldest_created_utc and items from every gap in the period. When the index
+        /// held newest_created_utc alone, a plan compiled for a one-day window looked up each gap in the table: about
+        /// 325,000 reads for 92 days at 210,000 synthetic gaps. Those columns have to be in the index, and a re-run has to
+        /// rebuild an index created without them.
+        /// </summary>
+        [TestMethod]
+        public void TheGapIndexHoldsEverythingTheStatusReadsFromIt()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+                Assert.AreEqual(3, GapIndexIncludedColumns(db));
+
+                db.Execute("CREATE INDEX IX_conversation_content_capture_gaps_newest_created_utc ON conversation_content.capture_gaps " +
+                    "(newest_created_utc) WITH (DROP_EXISTING = ON);");
+                Assert.AreEqual(0, GapIndexIncludedColumns(db));
+
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+
+                Assert.AreEqual(3, GapIndexIncludedColumns(db), "A re-run must rebuild the index with the columns the status reads.");
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        private static int GapIndexIncludedColumns(ScratchDatabase db) => Count(db,
+            "SELECT COUNT(*) FROM sys.index_columns ic " +
+            "JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id " +
+            "JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id " +
+            "WHERE i.object_id = OBJECT_ID(N'conversation_content.capture_gaps') " +
+            "AND i.name = N'IX_conversation_content_capture_gaps_newest_created_utc' AND ic.is_included_column = 1 " +
+            "AND c.name IN (N'content_kind', N'oldest_created_utc', N'items')");
+
+        /// <summary>
         /// Opens a transaction that has read dbo.copilot_interactions under REPEATABLE READ, so it keeps the locks that a
         /// running import or a long report query holds, and that the foreign keys' schema lock has to wait for.
         /// </summary>
