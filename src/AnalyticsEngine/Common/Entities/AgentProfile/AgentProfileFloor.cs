@@ -41,24 +41,31 @@ namespace Common.Entities.AgentProfile
         /// behind several dates, so the dates' people are never added up). People per date are shown only with See PII:
         /// alongside the period's people they would give the number of people absent on a date (critique round 3, #1). So a
         /// date shown carries its turns, and its people are null.</item>
-        /// <item>Departments split the people between them, and add up to the period's people and turns. A department of
-        /// fewer than the minimum is left out, and with it the smallest department still listed, as is the smallest when the
-        /// list goes on past <see cref="AgentProfileSql.TopDepartments"/> rows: what the totals less the rows listed give back
-        /// then always includes a department of at least the minimum (<see cref="WebActivitySmallGroups.WithoutSmallRows{T}"/>).</item>
+        /// <item>Departments split the people between them, before the list is cut or floored. A department of fewer than the
+        /// minimum is left out, and with it the smallest department still listed, as is the smallest when the list goes on
+        /// past <see cref="AgentProfileSql.TopDepartments"/> rows: what the period's people less the rows listed give back
+        /// then always includes a department of at least the minimum (<see cref="WebActivitySmallGroups.WithoutSmallRows{T}"/>).
+        /// Turns per department are shown only with See PII. Turns add up over dates and over departments alike, so beside
+        /// the dates' turns a department's turns would give differences the floor never checks: a department's turns less
+        /// those of a date only its people used the agent on can be one person's turns on a withheld date (final critique
+        /// round 0, F1). So a department listed carries its people, and its turns are null.</item>
         /// </list>
         /// A turn no person can be found for counts in the turns and its date, never in a department, and it was made by an
         /// unknown number of people that could be one. So turns count as at least one person (<see cref="PeopleBehind"/>): an
-        /// agent or a date whose only turns are such turns is withheld, and when the period has any, the smallest department
-        /// listed is left out even when none is small, so the period's turns less the departments shown are never those
-        /// turns alone.
+        /// agent or a date whose only turns are such turns is withheld. While the period has any, the smallest department
+        /// listed is left out too, even when none is small: a rule from when this reader was shown department turns, when the
+        /// period's turns less the departments' would have been those turns alone. It is kept so that withholding department
+        /// turns only takes figures away, and shows no department that was withheld before.
         /// <para>
         /// The guarantee: every figure shown, and every difference between figures shown in one response, nested people
-        /// counts included, is of at least <paramref name="minimumPeople"/> people a person was found for. People per date
-        /// are not shown to this reader, so the only people counts shown are the period's and its departments', which split
-        /// the period's people between them. It does not cover inference from per-person lower
-        /// bounds: everyone makes at least one turn, so when the people left out made one turn each, the turns left out can
-        /// give the exact number of turns no person was found for. Complement suppression allows the same reasoning wherever
-        /// it is used (a known gap, #955 review).
+        /// counts included, is of at least <paramref name="minimumPeople"/> people a person was found for. Besides the
+        /// period's totals, turns are shown only per date and people only per department, so no figure of one axis is ever
+        /// set against a figure of the other: the dates split the period's turns between them, the departments split its
+        /// people, and the floor checks what the period less the rows of each gives back. It does not cover inference from
+        /// per-person lower bounds: everyone makes at least one turn, so the period's turns less its people are at least the
+        /// turns no person was found for, and exactly those turns when everyone else made one turn each. The #955 review
+        /// found the same reasoning through the turns of the departments left out, which this reader is no longer shown;
+        /// complement suppression allows it wherever a row carries both people and turns (a known gap, #955 review).
         /// </para>
         /// The copy never carries <see cref="AgentProfileSummary.UnattributedTurns"/>; the floor reads it from
         /// <paramref name="built"/>.
@@ -123,12 +130,12 @@ namespace Common.Entities.AgentProfile
 
         /// <summary>
         /// The departments a reader without See PII is shown, from a list ranked by people and read up to
-        /// <see cref="AgentProfileSql.TopDepartments"/> + 1 rows long (see <see cref="WithoutSmallGroups"/>). A new list.
+        /// <see cref="AgentProfileSql.TopDepartments"/> + 1 rows long (see <see cref="WithoutSmallGroups"/>). A new list of
+        /// new rows, each with its people and no turns: the built rows are cached and shared, so they are never edited.
         /// </summary>
         /// <param name="unattributedTurns">
-        /// The period's turns no person was found for. They count in the period's turns but in no department, so while any
-        /// exist and no department is left out, the period's turns less the departments shown would be exactly those turns:
-        /// the smallest department listed is left out too.
+        /// The period's turns no person was found for. While any exist and no department is left out, the smallest
+        /// department listed is left out too (see <see cref="WithoutSmallGroups"/>).
         /// </param>
         /// <param name="leftOut">How many of the first <see cref="AgentProfileSql.TopDepartments"/> rows were left out.</param>
         internal static List<AgentProfileDepartment> WithoutSmallDepartments(
@@ -143,7 +150,9 @@ namespace Common.Entities.AgentProfile
                 leftOut++;
             }
 
-            return shown;
+            return shown
+                .Select(d => new AgentProfileDepartment { Name = d.Name, Users = d.Users, Turns = null })
+                .ToList();
         }
 
         /// <summary>

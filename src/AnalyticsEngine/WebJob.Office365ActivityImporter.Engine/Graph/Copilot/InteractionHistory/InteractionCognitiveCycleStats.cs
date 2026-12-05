@@ -29,7 +29,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <summary>True once the per-cycle prompt budget stopped the import calling further users.</summary>
         public bool BudgetReached { get; set; }
 
-        /// <summary>Due users left for the next cycle because the budget was reached.</summary>
+        /// <summary>Due users left for this import's next run because the budget was reached.</summary>
         public int UsersDeferred { get; set; }
 
         public string Describe()

@@ -63,7 +63,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.trend.bar': '{day}: turnos contabilizados: {turns}; personas: {users}',
   'agentProfile.trend.barTurnsOnly': '{day}: turnos contabilizados: {turns}',
   'agentProfile.trend.barWithheld': '{day}: oculto',
-  'agentProfile.trend.barNone': '{day}: sin uso',
+  'agentProfile.trend.barNone': '{day}: no se importó ningún turno contabilizado',
   'agentProfile.trend.caption.one': 'Del {from} al {to}. El día de más uso tuvo {peak} turno contabilizado.',
   'agentProfile.trend.caption.other': 'Del {from} al {to}. El día de más uso tuvo {peak} turnos contabilizados.',
   'agentProfile.trend.captionShown.one': 'Del {from} al {to}. El día de más uso de los mostrados tuvo {peak} turno contabilizado.',
@@ -79,6 +79,8 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.departments.col.people': 'Personas',
   'agentProfile.departments.col.turns': 'Turnos contabilizados',
   'agentProfile.departments.more': 'Solo se muestran los {count} departamentos con más personas.',
+  'agentProfile.departments.turnsWithheld':
+    'Los turnos contabilizados por departamento solo se muestran a quienes tienen el permiso See PII: junto a los turnos por día, permitirían deducir los turnos de un día oculto por tener muy pocas personas.',
   'agentProfile.departments.floor':
     'Se omiten los departamentos de menos de {count} personas y también el departamento más pequeño de los mostrados, para que ningún departamento omitido pueda deducirse de los totales. El más pequeño también se omite cuando algunos turnos no se han podido asociar a ninguna persona, para que esos turnos tampoco puedan deducirse.',
   'agentProfile.departments.empty': 'Ningún departamento tiene suficientes personas para mostrarlo sin identificar a alguien.',
@@ -108,7 +110,7 @@ const agentProfile: Record<keyof typeof en, string> = {
 
   'agentProfile.costs.studio.title': 'Créditos de Copilot Studio',
   'agentProfile.costs.studio.matched':
-    'De las líneas de facturación de Copilot Studio importadas cuyo identificador de agente es exactamente el de este agente. Se asocian por identificador, nunca por nombre.',
+    'De las líneas de facturación de Copilot Studio importadas cuyo identificador de agente es el de este agente. Se asocian por identificador, nunca por nombre.',
   'agentProfile.costs.studio.noMatchingLines':
     'Ninguna línea de facturación de Copilot Studio de este periodo lleva el identificador de este agente. Eso no significa que no costara nada: el uso cubierto por las licencias de Microsoft 365 Copilot no se factura por agente, y las líneas de facturación de un agente pueden llevar un identificador distinto del de sus registros de interacción.',
   'agentProfile.costs.studio.notImported':
@@ -121,9 +123,9 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.costs.kpi.billed.hint': 'Uso facturable, pagado con créditos prepago o con pago por uso',
   'agentProfile.costs.kpi.billed.what': 'Los Copilot Credits que Microsoft facturó por este agente en el periodo.',
   'agentProfile.costs.kpi.billed.howFloored':
-    'La suma de los créditos facturados de las líneas de facturación que se le muestran: las líneas de Copilot Studio importadas, de las fechas del periodo, cuyo identificador de agente es exactamente el de este agente, menos las líneas ocultas porque podrían identificar a menos de {count} personas.',
+    'La suma de los créditos facturados de las líneas de facturación que se le muestran: las líneas de Copilot Studio importadas, de las fechas del periodo, cuyo identificador de agente es el de este agente, menos las líneas ocultas porque podrían identificar a menos de {count} personas.',
   'agentProfile.costs.kpi.billed.how':
-    'La suma de los créditos facturados de todas las líneas de facturación de Copilot Studio importadas, de las fechas del periodo, cuyo identificador de agente es exactamente el de este agente.',
+    'La suma de los créditos facturados de todas las líneas de facturación de Copilot Studio importadas, de las fechas del periodo, cuyo identificador de agente es el de este agente.',
   'agentProfile.costs.kpi.days': 'Días facturados',
   'agentProfile.costs.kpi.days.what': 'Las fechas del periodo en las que se facturaron más de 0 Copilot Credits por este agente.',
   'agentProfile.costs.kpi.days.whatFloored':

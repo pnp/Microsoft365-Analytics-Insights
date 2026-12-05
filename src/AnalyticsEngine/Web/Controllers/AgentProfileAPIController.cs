@@ -156,7 +156,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>
         /// What the agent cost in the period, where a source attributes the cost to it explicitly: billed Copilot Studio
-        /// credits from the ledger lines whose agent id is exactly the key, and why no Azure spend can be. Never per person.
+        /// credits from the ledger lines whose agent id is the key (equal under the database's collation and of equal length;
+        /// never by name), and why no Azure spend can be. Never per person.
         /// Billing names no person, so the administrator's global filter cannot narrow it: it is the agent's whole bill. For a
         /// reader without See PII, held to the ledger's privacy floor (<see cref="AgentProfileFloor.Credits"/>).
         /// </summary>

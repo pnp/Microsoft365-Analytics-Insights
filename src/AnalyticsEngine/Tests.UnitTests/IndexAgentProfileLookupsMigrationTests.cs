@@ -192,14 +192,132 @@ CREATE TABLE dbo.__MigrationHistory (
             }
         }
 
+        /// <summary>
+        /// Earlier migrations always create the tables the two required builds need, so a missing one is drift. The Up
+        /// must stop with an error naming it, before it changes anything, rather than skip the build and let the
+        /// installer record the migration without its index.
+        /// </summary>
         [TestMethod]
-        public void UpSql_SkipsMissingTables()
+        public void UpSql_FailsOnAMissingTable_NamingIt_AndChangesNothing()
         {
             using (var db = ScratchDatabase.Create("AgentProfileIxBare"))
             {
-                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                var bare = Assert.ThrowsException<SqlException>(() => db.Execute(IndexAgentProfileLookups.Up_Sql));
+
+                StringAssert.Contains(bare.Message, "FAILED - [IX_agent_id] needs table dbo.copilot_chats, which does not exist");
+                StringAssert.Contains(bare.Message, "drifted from the migration chain");
                 Assert.IsNull(db.Scalar("SELECT OBJECT_ID(N'dbo.copilot_chats');"));
             }
+
+            using (var db = CreatePriorSchema("AgentProfileIxNoLedger"))
+            {
+                db.Execute("DROP TABLE dbo.copilot_studio_credit_daily;");
+
+                var noLedger = Assert.ThrowsException<SqlException>(() => db.Execute(IndexAgentProfileLookups.Up_Sql));
+
+                StringAssert.Contains(noLedger.Message, "[" + LedgerAgentIndex + "] needs table dbo.copilot_studio_credit_daily, which does not exist");
+                StringAssert.Contains(noLedger.Message, "Nothing has been changed and this migration is not recorded");
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex),
+                    "IX_agent_id is built first: the check must run before any build, or a failed upgrade leaves it half done.");
+            }
+        }
+
+        /// <summary>
+        /// The same for a missing column: the error names the index and the column, and nothing is changed - not even
+        /// <c>IX_agent_id</c>, which is built before the ledger's index.
+        /// </summary>
+        [TestMethod]
+        public void UpSql_FailsOnAMissingRequiredColumn_BeforeChangingAnything()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxNoColumn"))
+            {
+                db.Execute("ALTER TABLE dbo.copilot_studio_credit_daily DROP COLUMN environment_name;");
+
+                var error = Assert.ThrowsException<SqlException>(() => db.Execute(IndexAgentProfileLookups.Up_Sql));
+
+                StringAssert.Contains(error.Message, "FAILED - [" + LedgerAgentIndex + "] needs column(s) [environment_name] of dbo.copilot_studio_credit_daily");
+                StringAssert.Contains(error.Message, "drifted from the migration chain");
+                Assert.AreEqual(16, error.Class, "Severity 16, so the installer's ExecuteNonQuery throws and EF records nothing.");
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), "Nothing may be changed before the check passes.");
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex));
+                Assert.AreEqual(2, db.IndexColumnCount(Ledger, LedgerUniqueIndex));
+            }
+        }
+
+        /// <summary>
+        /// The EF model's unique ledger index is never recreated, so a column only it uses being missing is still only
+        /// skipped with a message, and the two required builds carry on.
+        /// </summary>
+        [TestMethod]
+        public void UpSql_StillOnlySkipsTheUniqueLedgerIndex_WhenAColumnOnlyItUsesIsMissing()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxNoHash"))
+            {
+                db.Execute("DROP INDEX [IX_usage_date_dimension_hash] ON dbo.copilot_studio_credit_daily;");
+                db.Execute("ALTER TABLE dbo.copilot_studio_credit_daily DROP COLUMN dimension_hash;");
+
+                var messages = RunCapturingMessages(db, IndexAgentProfileLookups.Up_Sql);
+
+                StringAssert.Contains(messages, "WARNING - [IX_usage_date_dimension_hash] on copilot_studio_credit_daily is missing");
+                StringAssert.Contains(messages, "is missing a column [IX_usage_date_dimension_hash] needs; skipping it.");
+                Assert.IsFalse(messages.Contains("FAILED"), messages);
+                AssertWidenedAgentIndex(db);
+                AssertLedgerAgentIndex(db);
+            }
+        }
+
+        /// <summary>
+        /// Through Entity Framework, as the installer runs it: a drifted database fails the upgrade and the migration is
+        /// not recorded, so it runs again once the missing column is restored.
+        /// </summary>
+        [TestMethod]
+        public void Migrator_DoesNotRecordTheMigration_OnADriftedDatabase_AndAppliesItOnceTheColumnIsBack()
+        {
+            using (var db = ScratchDatabase.Create("AgentProfileIxDrift"))
+            {
+                var migrator = new System.Data.Entity.Migrations.DbMigrator(new Configuration
+                {
+                    TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient")
+                });
+                migrator.Update(PredecessorId);
+                var chatIndexes = db.NonClusteredIndexCount(Chats);
+                db.Execute("ALTER TABLE dbo.copilot_studio_credit_daily DROP COLUMN environment_name;");
+
+                var failure = Assert.ThrowsException<SqlException>(() =>
+                {
+                    try
+                    {
+                        migrator.Update(MigrationId);
+                    }
+                    catch (Exception e) when (!(e is SqlException) && InnerSqlException(e) != null)
+                    {
+                        throw InnerSqlException(e);
+                    }
+                });
+
+                StringAssert.Contains(failure.Message, "[environment_name] of dbo.copilot_studio_credit_daily");
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"),
+                    "EF must not record a migration whose Up failed, or it never runs it again.");
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex));
+
+                db.Execute("ALTER TABLE dbo.copilot_studio_credit_daily ADD environment_name nvarchar(255) NULL;");
+                migrator.Update(MigrationId);
+
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"));
+                Assert.IsTrue(db.IndexHasColumn(Chats, AgentIndex, "time_stamp", 2, false));
+                Assert.AreEqual(4, db.IndexColumnCount(Chats, AgentIndex), "IX_agent_id should be exactly (agent_id, time_stamp) INCLUDE (user_id, app_host).");
+                Assert.AreEqual(chatIndexes, db.NonClusteredIndexCount(Chats), "Widened in place, not joined by another index.");
+                AssertLedgerAgentIndex(db);
+            }
+        }
+
+        private static SqlException InnerSqlException(Exception e)
+        {
+            for (var current = e; current != null; current = current.InnerException)
+            {
+                if (current is SqlException sql) return sql;
+            }
+            return null;
         }
 
         [TestMethod]
@@ -291,6 +409,30 @@ CREATE TABLE dbo.__MigrationHistory (
                 Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex));
                 Assert.AreEqual(2, db.IndexColumnCount(Ledger, LedgerUniqueIndex));
                 Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"), "Only the hand-made row.");
+            }
+        }
+
+        /// <summary>
+        /// On a drifted database the script must say why it failed and not stamp, as the installer's path does not, and
+        /// run as sqlcmd runs it, it must still leave the session usable.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_OnADriftedDatabase_FailsNamingTheColumn_DoesNotStamp_AndLeavesTheSessionUsable()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxManualDrift"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+                db.Execute("ALTER TABLE dbo.copilot_studio_credit_daily DROP COLUMN environment_name;");
+
+                var run = RunLikeSqlcmd(db, ManualScript());
+
+                StringAssert.Contains(run.Errors, "needs column(s) [environment_name] of dbo.copilot_studio_credit_daily");
+                StringAssert.Contains(run.Errors, "drifted from the migration chain");
+                StringAssert.Contains(run.Errors, "NOT stamped");
+                Assert.IsTrue(run.LaterStatementRan, "The script's last SET NOEXEC OFF must restore the session, so a later statement runs.");
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"));
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), "Nothing may be changed on a drifted database.");
             }
         }
 

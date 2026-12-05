@@ -67,6 +67,9 @@ namespace Tests.UnitTests
         /// <summary>The first 199 characters of a billing id the ledger stores 200 characters wide, ending in a space.</summary>
         private static readonly string CutSpacedLedgerKey = ("CopilotStudio.Contoso.Spaced." + new string('1', 200)).Substring(0, 199);
 
+        /// <summary>An agent its own test seeds, whose key the ledger also stores with a trailing space, as another id.</summary>
+        private const string PairedAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000c2";
+
         /// <summary>The clock every test runs at. The default period is the 28 dates ending on its date.</summary>
         private static readonly DateTime Now = new DateTime(2026, 9, 30, 12, 0, 0, DateTimeKind.Utc);
         private static readonly DateTime Today = Now.Date;
@@ -351,6 +354,54 @@ namespace Tests.UnitTests
 
             var asStored = await controller.BuildCostsAsync(SpacedLedgerKey + " ", DefaultWindow(), seePii: true, CancellationToken.None);
             Assert.AreEqual(2m, asStored.StudioCredits.BilledCredits, "The id as stored, its trailing space included, is matched.");
+        }
+
+        /// <summary>
+        /// A profile opened by a key that ends in a space, as Agent costs opens one by a ledger id, is that key's alone: its
+        /// usage and its credits compare the key the same way, so the credits of <c>Contoso.Agent </c> are never shown beside
+        /// the usage of <c>Contoso.Agent</c> (final critique round 0, F2).
+        /// </summary>
+        [TestMethod]
+        public async Task AKeyEndingInASpace_IsNotTheAgentWithoutIt_ForItsUsageAsForItsCredits()
+        {
+            // Its own agent, person and ledger lines, so the shared seed is untouched.
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var operation = db.event_operations.Single(o => o.Name == "CopilotInteraction");
+                var person = new User { UserPrincipalName = "nia@contoso.com" };
+                db.users.Add(person);
+                var agent = new CopilotAgent { AgentID = PairedAgentKey, Name = "Contoso Paired Agent" };
+                db.CopilotAgents.Add(agent);
+                db.SaveChanges();
+
+                Turn(db, operation, person, agent, Today.AddDays(-3).AddHours(9));
+                db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-3), "env-d", "Contoso Pairs", PairedAgentKey, 5m, 9));
+                db.CopilotStudioCreditDaily.Add(Ledger(Today.AddDays(-3), "env-d", "Contoso Pairs", PairedAgentKey + " ", 7m, 9));
+                db.SaveChanges();
+            }
+
+            using (var connection = new SqlConnection(_connectionString))
+            using (var command = new SqlCommand("SELECT COUNT(*) FROM dbo.copilot_agents WHERE agent_id = @spaced;", connection))
+            {
+                command.Parameters.AddWithValue("@spaced", PairedAgentKey + " ");
+                connection.Open();
+                Assert.AreEqual(1, Convert.ToInt32(command.ExecuteScalar()), "= alone ignores trailing spaces, so it finds the agent stored without one.");
+            }
+
+            var controller = NewController();
+            var usage = await controller.BuildSummaryAsync(PairedAgentKey, DefaultWindow(), null, CancellationToken.None);
+            Assert.AreEqual(1L, usage.Turns);
+            var credits = await controller.BuildCostsAsync(PairedAgentKey, DefaultWindow(), seePii: true, CancellationToken.None);
+            Assert.AreEqual(5m, credits.StudioCredits.BilledCredits, "Only the line stored without the space.");
+
+            Assert.IsNull(await controller.BuildSummaryAsync(PairedAgentKey + " ", DefaultWindow(), null, CancellationToken.None),
+                "No interaction record carried the key with its space, so it has no usage: the agent without the space is another key.");
+            Assert.IsNull(await controller.BuildPeopleAsync(PairedAgentKey + " ", DefaultWindow(), null, CancellationToken.None));
+            var spacedCredits = await controller.BuildCostsAsync(PairedAgentKey + " ", DefaultWindow(), seePii: true, CancellationToken.None);
+            Assert.AreEqual(7m, spacedCredits.StudioCredits.BilledCredits, "Only the line stored with the space.");
+
+            var notFound = await Execute(await NewController(seePii: true).Summary(CancellationToken.None, PairedAgentKey + " "));
+            Assert.AreEqual(HttpStatusCode.NotFound, notFound.Status, "The page says no record names the agent, beside the spaced key's own credits.");
         }
 
         #endregion

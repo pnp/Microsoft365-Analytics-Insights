@@ -41,10 +41,10 @@ export const overview = {
   'overview.dataCount.dlpMatches.hint': 'Purview DLP rules triggered',
   'overview.dataCount.licenceTypes.name': 'Licence SKUs',
   'overview.dataCount.licenceTypes.hint': 'Licence types assigned in the tenant',
-  'overview.dataCount.copilotStudioCreditDays.name': 'Copilot Studio credit days',
-  'overview.dataCount.copilotStudioCreditDays.hint': 'Billed agent credits, per agent per day',
-  'overview.dataCount.azureCostDays.name': 'Azure cost days',
-  'overview.dataCount.azureCostDays.hint': 'Daily Azure spend from Cost Management',
+  'overview.dataCount.copilotStudioCreditDays.name': 'Copilot Studio credit lines',
+  'overview.dataCount.copilotStudioCreditDays.hint': 'Billed agent credits: one line per agent, environment, billing feature and day',
+  'overview.dataCount.azureCostDays.name': 'Azure cost lines',
+  'overview.dataCount.azureCostDays.hint': 'Daily Azure spend from Cost Management: one line per resource, meter and day (the default grouping)',
 
   // What each figure counts, and how old the data behind it is. api/SystemStatus sends facts only - a
   // stable 'kind' (DataFigureKinds in SystemStatusApiModel.cs), a window length and UTC dates - and

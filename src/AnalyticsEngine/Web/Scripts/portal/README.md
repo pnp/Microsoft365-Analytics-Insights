@@ -348,12 +348,15 @@ the agent breakdown on **Agent costs** link to it.
   counted, but name no one.
 - **The privacy floor (#844).** For a reader without See PII, every usage figure is withheld (never shown as zero)
   when one to four people used the agent; a trend date or department of one to four people is withheld, together
-  with the smallest one still shown beside it, so a total less the rows shown never gives a small group back. The
+  with the smallest one still shown beside it, so a total less the rows shown never gives a small group back. A
+  date shown to such a reader carries its turns and no people, and a department its people and no turns (the
+  table then drops its turns column and says why), so no figure of one can be set against the other. The
   most active people (`/people`: up to 50, with department, job title, counted turns, active days and last active date) name
   people, so the server refuses them without See PII and the page never asks for them, showing the shared
   `PiiHiddenNote` instead.
 - **Costs** (`/costs`) load separately from usage, so a failure in one costs only that card:
-  - **Copilot Studio credits billed** are the ledger lines whose `ResourceID` is exactly the agent key. Nothing is
+  - **Copilot Studio credits billed** are the ledger lines whose `ResourceID` is the agent key: equal under the
+    database's collation and of equal length, the same comparison the usage lookup makes. Nothing is
     matched by name. The card says when the period has ledger lines but none carries this key, and when no line was
     imported for the period at all. Lines are held to the same floor as on Agent costs.
   - **Azure spend** is always shown as not attributable: Azure bills resources, and no imported Azure cost row names

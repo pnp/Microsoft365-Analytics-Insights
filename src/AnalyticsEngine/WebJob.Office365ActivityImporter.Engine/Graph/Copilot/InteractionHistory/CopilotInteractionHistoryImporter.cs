@@ -350,7 +350,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// Selection is two-phase, so a large group never loads every member's full rows to keep the cap's worth.
         /// Phase one reads a narrow row - id, last run, back-off - per member, 1,000 members a query; the in-scope and
         /// backed-off counts and the order come from those. Phase two loads the full user and watermark rows of the
-        /// capped users only.
+        /// capped users only, re-checking the licence scope, the enabled account and the back-off as it does.
         /// </para>
         /// </remarks>
         private async Task<List<UserImportState>> SelectDueUsersInGroupsAsync(
@@ -433,12 +433,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     .Select(d => d.UserId)
                     .ToList();
 
-                // Phase two: the full rows, for the capped users only, returned in phase one's order.
+                // Phase two: the full rows, for the capped users only, returned in phase one's order. Read through
+                // the same licence scope and enabled-account test as phase one, and dropped if the watermark now
+                // says back off, so a change between the two reads can only remove a selected user, never load one
+                // that has since been disabled, lost its seat or started backing off.
                 var loaded = new Dictionary<int, UserImportState>(selectedIds.Count);
                 foreach (var idChunk in ChunkIds(selectedIds))
                 {
-                    var rows = await db.users
-                        .Where(u => idChunk.Contains(u.ID))
+                    var rows = await scopedUsers
+                        .Where(u => idChunk.Contains(u.ID)
+                                    && (u.AccountEnabled == null || u.AccountEnabled == true))
                         .GroupJoin(
                             db.CopilotInteractionUserWatermarks,
                             u => u.ID,
@@ -447,7 +451,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         .ToListAsync();
 
                     foreach (var row in rows)
+                    {
+                        if (row.Watermark?.SkipUntilUtc != null && row.Watermark.SkipUntilUtc.Value > now)
+                        {
+                            runLog.UsersSkipped++;
+                            continue;
+                        }
                         loaded[row.User.ID] = new UserImportState { User = row.User, Watermark = row.Watermark };
+                    }
                 }
 
                 return selectedIds
@@ -642,13 +653,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// True once this cycle has sent <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c> prompts to Azure AI
-        /// Language. The remaining due users are then left for the next cycle with their watermarks untouched, so they
-        /// sort first next time: users are taken least-recently-run first.
+        /// Language. The remaining due users are then left for this import's next run with their watermarks untouched,
+        /// so they sort first then: users are taken least-recently-run first. That run is the next one the cadence gate
+        /// (<c>CopilotInteractionHistoryIntervalHours</c>, 24 hours by default) lets through, not the next WebJob cycle.
         /// </summary>
         /// <remarks>
         /// Checked before each chunk of users, so a chunk can take the cycle past the budget: a soft ceiling. It stops
         /// the Graph calls as well as the scoring, because statistics imported without their scores would never be
-        /// scored: the next cycle starts after the watermark.
+        /// scored: the next run starts after the watermark.
         /// </remarks>
         private bool CognitiveBudgetSpent(CopilotInteractionImportLog runLog, int remainingUsers)
         {
@@ -658,10 +670,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
             _cognitiveCycle.BudgetReached = true;
             _cognitiveCycle.UsersDeferred = remainingUsers;
+            var intervalHours = _settings.CopilotInteractionHistoryIntervalHours;
+            var nextRun = intervalHours > 0
+                ? $"this import's next run, in about {intervalHours} h (CopilotInteractionHistoryIntervalHours)"
+                : "this import's next run, the next cycle (CopilotInteractionHistoryIntervalHours is 0)";
             _logger.LogInformation(
                 $"Copilot interaction history: {runLog.CognitiveDocsScored} prompt(s) sent to Azure AI Language reached " +
                 $"CopilotInteractionCognitiveMaxPromptsPerCycle ({budget}), so the remaining {remainingUsers} due user(s) " +
-                "are deferred to the next cycle, where they go first.");
+                $"are deferred to {nextRun}, where they go first.");
             return true;
         }
 
@@ -1475,7 +1491,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 $"Copilot interaction history import finished in {sw.Elapsed.TotalSeconds:N0}s: " +
                 $"{runLog.UsersInScope} in scope, {runLog.UsersScanned} called, {runLog.UsersSkipped} backed off, " +
                 $"{runLog.UsersFailed} failed; {runLog.InteractionsRead} interaction(s) read, " +
-                $"{runLog.InteractionsSaved} saved, {runLog.CognitiveDocsScored} prompt(s) scored." +
+                $"{runLog.InteractionsSaved} saved, {runLog.CognitiveDocsScored} prompt(s) submitted for analysis." +
                 DescribeCognitiveCycleForLog());
 
             return runLog;
