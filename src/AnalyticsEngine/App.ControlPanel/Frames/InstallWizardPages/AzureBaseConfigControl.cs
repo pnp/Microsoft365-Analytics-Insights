@@ -43,6 +43,9 @@ namespace App.ControlPanel.Frames.InstallWizardPages
         // How far the controls below the subscription picker are moved down, to make room for the taller manual-entry group.
         private int _belowSubscriptionShift;
 
+        // How far the page was scrolled sideways on the picker, and then in manual entry, when manual entry was opened.
+        private int _pickerScrollX, _manualScrollX;
+
         private static void ConfigureTierDetails(Panel panel, Label planCaption, LinkLabel planLink,
             Label sqlCaption, LinkLabel sqlLink)
         {
@@ -346,6 +349,7 @@ namespace App.ControlPanel.Frames.InstallWizardPages
         {
             // Lay the page out unscrolled: a control that has never been shown has no window, so scrolling does not move it,
             // and the manual-entry group would open below its label, by as far as the page was scrolled.
+            var previous = _subscriptionFormInputMethod;
             var scrolled = AutoScrollPosition;
             AutoScrollPosition = System.Drawing.Point.Empty;
 
@@ -368,7 +372,20 @@ namespace App.ControlPanel.Frames.InstallWizardPages
 
             _subscriptionFormInputMethod = method;
             MakeRoomForManualSubscription(method == SubscriptionInputMethod.Manual);
-            AutoScrollPosition = new System.Drawing.Point(-scrolled.X, -scrolled.Y);
+
+            // Manual entry is narrower than the picker and its Refresh button, so it can't scroll as far sideways. Going back
+            // to the picker returns to the picker's own sideways position, unless the page was scrolled sideways in between.
+            var x = -scrolled.X;
+            if (method == SubscriptionInputMethod.Picker && previous == SubscriptionInputMethod.Manual && x == _manualScrollX)
+            {
+                x = _pickerScrollX;
+            }
+            AutoScrollPosition = new System.Drawing.Point(x, -scrolled.Y);
+            if (method == SubscriptionInputMethod.Manual)
+            {
+                _pickerScrollX = -scrolled.X;
+                _manualScrollX = -AutoScrollPosition.X;
+            }
         }
 
         /// <summary>

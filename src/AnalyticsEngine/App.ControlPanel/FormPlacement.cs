@@ -23,9 +23,10 @@ namespace App.ControlPanel
 
         /// <summary>
         /// The window whose screen the form opens on. Form centres a modal dialog on its native owner window and keeps it on
-        /// that window's screen, but a centred dialog can overlap another screen more, so the owner decides. ShowDialog(owner)
-        /// sets the native owner without setting Form.Owner, so the owner is read from the window. A window with no owner,
-        /// such as the main window, opens on its own screen.
+        /// that window's screen, but a centred dialog can overlap another screen more, so the owner decides. ShowDialog()
+        /// without an owner (the active window becomes the owner), and an owner that is not a Control, set that window without
+        /// setting Form.Owner, so the owner is read from the window, not from Form.Owner. A window with no owner, such as the
+        /// main window, opens on its own screen.
         /// </summary>
         internal static IntPtr PlacementWindow(Form form)
         {

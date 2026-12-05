@@ -944,11 +944,15 @@ namespace Tests.UnitTests.InstallTests
         /// <summary>Fitted to a short working area, the main window is shorter than its designed minimum, so a page can be taller
         /// than the room it has. Every field and action on every wizard page can still be reached: it is in view, or its page
         /// scrolls it into view. On the Azure page this holds with the subscription picker and with manual entry, which moves
-        /// what is below it down, and switching to manual entry and back with the page scrolled puts everything back where it
-        /// was. The Back and Next buttons stay in view, outside the scrolling page (review of release audit F15).</summary>
+        /// what is below it down, and switching to manual entry and back with the page scrolled, down or sideways, puts
+        /// everything back where it was. The Back and Next buttons stay in view, outside the scrolling page (review of release
+        /// audit F15). 910x485 is a 1366x768 screen at 150 % with its taskbar; 800x600 is narrow enough to wrap the workload
+        /// choices further and to scroll the Azure page sideways (review round 2).</summary>
         [DataTestMethod]
         [DataRow(1092, 584)]
         [DataRow(1280, 672)]
+        [DataRow(910, 485)]
+        [DataRow(800, 600)]
         public void WizardPages_EveryFieldAndActionCanBeReached_InAWindowFittedToTheScreen(int width, int height)
         {
             RunOnSta(() =>
@@ -1050,7 +1054,31 @@ namespace Tests.UnitTests.InstallTests
                 if (now != pair.Value) problems.Add($"{where}: back on the picker, {pair.Key.Name} is at {now}, not {pair.Value}.");
             }
             problems.AddRange(UnreachableControls(page, where + ", back to the picker"));
+
+            // Scrolled sideways to Refresh, which manual entry hides, so the page cannot keep that offset while manual entry shows.
+            // Switching there and straight back returns to it.
+            var refresh = Find<Control>(azure, "btnRefreshSubs");
+            azure.ScrollControlIntoView(refresh);
+            Application.DoEvents();
+            var sideways = azure.AutoScrollPosition.X;
+            if (!ShownWhole(refresh))
+                problems.Add($"{where}: on the picker, {refresh.Name} {refresh.Bounds} cannot be scrolled into view.");
+            ClickLink(toggle);
+            Application.DoEvents();
+            ClickLink(toggle);
+            Application.DoEvents();
+            if (azure.AutoScrollPosition.X != sideways)
+                problems.Add($"{where}: scrolled {-sideways} px sideways on the picker, switching to manual entry and back scrolls the page to {-azure.AutoScrollPosition.X} px.");
+            if (!ShownWhole(refresh))
+                problems.Add($"{where}: switching to manual entry and back leaves {refresh.Name} {refresh.Parent.RectangleToScreen(refresh.Bounds)} cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
             return problems;
+        }
+
+        /// <summary>Inside the client area of every container around it, as it is now: nothing is scrolled.</summary>
+        private static bool ShownWhole(Control control)
+        {
+            var bounds = control.Parent.RectangleToScreen(control.Bounds);
+            return Ancestors(control).All(parent => parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds));
         }
 
         /// <summary>Scrolls as far down as a user can: a page without a scroll bar does not scroll.</summary>
@@ -1110,9 +1138,11 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
-        /// <summary>A dialog is fitted to the screen it is centred on. Form centres a modal dialog on its native owner window, which
-        /// ShowDialog(owner) sets without setting Form.Owner, so the screen is chosen from that window; a window with no owner, such
-        /// as the main window, keeps its own screen (review of release audit F16).</summary>
+        /// <summary>A dialog is fitted to the screen it is centred on, its owner window's. Form centres a modal dialog on its native
+        /// owner window. ShowDialog(form) also sets Form.Owner while the dialog is open, but ShowDialog() without an owner (the
+        /// active window becomes the owner) and an owner that is not a Control set the owner window only, so the screen is chosen
+        /// from the window, not from Form.Owner. A window with no owner, such as the main window, keeps its own screen (review of
+        /// release audit F16). Both owners are read while the dialog is open: WinForms puts Form.Owner back when it closes.</summary>
         [TestMethod]
         public void Dialogs_AreFittedToTheScreenOfTheirOwnerWindow()
         {
@@ -1122,21 +1152,38 @@ namespace Tests.UnitTests.InstallTests
                     .GetMethod("PlacementWindow", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                 Assert.IsNotNull(choose, "A dialog is not fitted to the screen of the window that opened it.");
                 using (var owner = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) })
-                using (var dialog = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -2800), ShowInTaskbar = false })
                 {
                     owner.Show();
                     Assert.AreEqual(owner.Handle, (IntPtr)choose.Invoke(null, new object[] { owner }), "A window with no owner keeps its own screen.");
-                    var chosen = IntPtr.Zero;
-                    dialog.Shown += (sender, args) =>
+                    // Activation is not deterministic on a build agent, so the window-only owner is a handle, not the active window.
+                    foreach (var opener in new IWin32Window[] { owner, new NativeOwner(owner.Handle) })
                     {
-                        chosen = (IntPtr)choose.Invoke(null, new object[] { dialog });
-                        dialog.Close();
-                    };
-                    dialog.ShowDialog(owner);
-                    Assert.IsNull(dialog.Owner, "ShowDialog(owner) sets the native owner only.");
-                    Assert.AreEqual(owner.Handle, chosen, "A dialog is not fitted to the screen of the window that opened it.");
+                        var how = opener is Form ? "ShowDialog(form)" : "ShowDialog(an owner that is not a Control)";
+                        using (var dialog = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -2800), ShowInTaskbar = false })
+                        {
+                            Form managed = null;
+                            var chosen = IntPtr.Zero;
+                            dialog.Shown += (sender, args) =>
+                            {
+                                managed = dialog.Owner;
+                                chosen = (IntPtr)choose.Invoke(null, new object[] { dialog });
+                                dialog.Close();
+                            };
+                            dialog.ShowDialog(opener);
+                            Assert.AreSame(opener as Form, managed, $"{how}: Form.Owner while the dialog is open.");
+                            Assert.AreEqual(owner.Handle, chosen, $"{how}: the dialog is not fitted to the screen of the window that opened it.");
+                        }
+                    }
                 }
             });
+        }
+
+        /// <summary>An owner known only by its window handle: ShowDialog sets the owner window without setting Form.Owner.</summary>
+        private sealed class NativeOwner : IWin32Window
+        {
+            public NativeOwner(IntPtr handle) { Handle = handle; }
+
+            public IntPtr Handle { get; }
         }
 
         /// <summary>The database upgrade dialog is opened with the main window as its owner, so it is centred on, and fitted to, the
@@ -1268,18 +1315,27 @@ namespace Tests.UnitTests.InstallTests
         private static DeploymentReviewForm ShowReviewAtItsDesignedSize(SolutionInstallConfig config)
         {
             var review = new DeploymentReviewForm(config, new[] { "Usage reports" });
-            var designed = review.ClientSize;
-            var minimum = review.MinimumSize;
-            review.StartPosition = FormStartPosition.Manual;
-            review.Location = new Point(-3000, -3000);
-            review.ShowInTaskbar = false;
-            review.Show();
-            review.MinimumSize = minimum;
-            review.ClientSize = designed;
-            Application.DoEvents();
-            Assert.AreEqual(designed, review.ClientSize, "The review dialog is not measured at its designed size.");
-            Assert.AreEqual(minimum, review.MinimumSize, "The review dialog is not measured with its designed minimum size.");
-            return review;
+            try
+            {
+                var designed = review.ClientSize;
+                var minimum = review.MinimumSize;
+                review.StartPosition = FormStartPosition.Manual;
+                review.Location = new Point(-3000, -3000);
+                review.ShowInTaskbar = false;
+                review.Show();
+                review.MinimumSize = minimum;
+                review.ClientSize = designed;
+                Application.DoEvents();
+                Assert.AreEqual(designed, review.ClientSize, "The review dialog is not measured at its designed size.");
+                Assert.AreEqual(minimum, review.MinimumSize, "The review dialog is not measured with its designed minimum size.");
+                return review;
+            }
+            catch
+            {
+                // The caller's using does not own the dialog yet: a failed check must not leave it open for the next test.
+                review.Dispose();
+                throw;
+            }
         }
 
         /// <summary>Enabled with the longest threshold and a long address; enabled with no address yet; disabled.</summary>
