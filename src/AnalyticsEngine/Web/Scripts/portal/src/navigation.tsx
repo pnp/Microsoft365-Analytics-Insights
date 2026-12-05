@@ -439,7 +439,7 @@ export function visibleRoutesForArea(
 /** The routes an area's nav lists for the current user: those they may see, less the ones opened only from a list. */
 export function navRoutesForArea(
   area: AreaId,
-  access: Pick<PortalAccessValue, 'administration' | 'seePii'>,
+  access: PortalPermissionFlags,
 ): PortalRoute[] {
   return visibleRoutesForArea(area, access).filter((route) => !route.hiddenFromNav);
 }
