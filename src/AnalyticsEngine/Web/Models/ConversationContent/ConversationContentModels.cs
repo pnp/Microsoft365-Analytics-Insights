@@ -44,18 +44,25 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         public async Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken)
         {
+            // users.user_name is varchar(250). A longer name can't be stored, and sending it would be cut to 250 and match a
+            // different person.
+            if (userPrincipalName == null || userPrincipalName.Length > UserNameMaxLength) return null;
+
             using (var connection = AzureSqlTokenAuth.CreateConnection(_connectionString, cancellationToken))
             {
                 await connection.OpenAsync(cancellationToken);
                 using (var command = connection.CreateCommand())
                 {
                     command.CommandText = "SELECT TOP (1) id FROM dbo.users WHERE user_name = @upn ORDER BY id;";
-                    command.Parameters.Add("@upn", SqlDbType.NVarChar, 450).Value = userPrincipalName;
+                    // The column's own type, so the lookup seeks IX_users rather than converting every row to nvarchar.
+                    command.Parameters.Add("@upn", SqlDbType.VarChar, UserNameMaxLength).Value = userPrincipalName;
                     var id = await command.ExecuteScalarAsync(cancellationToken);
                     return id is int value ? value : (int?)null;
                 }
             }
         }
+
+        internal const int UserNameMaxLength = 250;
 
         public async Task<IReadOnlyDictionary<int, string>> UserPrincipalNamesAsync(IReadOnlyCollection<int> userIds, CancellationToken cancellationToken)
         {

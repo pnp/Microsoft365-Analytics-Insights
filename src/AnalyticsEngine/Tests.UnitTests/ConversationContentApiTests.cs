@@ -465,6 +465,48 @@ namespace Tests.UnitTests
             Assert.IsTrue(System.Text.RegularExpressions.Regex.IsMatch(first, "^[0-9a-f]{16}$"), first);
         }
 
+        /// <summary>
+        /// The person search finds a user through the unique index on <c>users.user_name</c>, a <c>varchar(250)</c>. An
+        /// <c>nvarchar</c> parameter makes SQL Server convert the column, and under a SQL collation (the Azure SQL Database
+        /// default) that scans the index instead of seeking it. A name longer than the column can't be anyone's, and must
+        /// not be cut down to a name that is.
+        /// </summary>
+        [TestMethod]
+        public async Task PersonSearch_SeeksTheUserNameIndex_AndNeverMatchesACutDownName()
+        {
+            using (var db = ScratchDatabase.Create("personsearch", "SQL_Latin1_General_CP1_CI_AS"))
+            {
+                var longName = new string('a', 237) + "@contoso.com";
+                Assert.AreEqual(SqlConversationContentSource.UserNameMaxLength, longName.Length);
+                db.Execute(@"
+CREATE TABLE dbo.users (id int IDENTITY PRIMARY KEY, user_name varchar(250) NOT NULL);
+CREATE UNIQUE NONCLUSTERED INDEX IX_users ON dbo.users (user_name);
+WITH n AS (SELECT TOP (2000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_columns a CROSS JOIN sys.all_columns b)
+INSERT dbo.users (user_name) SELECT 'person' + RIGHT('0000' + CAST(i AS varchar(4)), 4) + '@contoso.com' FROM n ORDER BY i;
+INSERT dbo.users (user_name) VALUES ('" + longName + "');");
+                var source = new SqlConversationContentSource(db.ConnectionString);
+
+                Assert.AreEqual(1500, await source.FindUserIdAsync("person1500@contoso.com", CancellationToken.None));
+                Assert.AreEqual(1500, await source.FindUserIdAsync("PERSON1500@CONTOSO.COM", CancellationToken.None));
+                Assert.IsNull(await source.FindUserIdAsync("nobody@contoso.com", CancellationToken.None));
+                Assert.AreEqual(2001, await source.FindUserIdAsync(longName, CancellationToken.None));
+                Assert.IsNull(await source.FindUserIdAsync(longName + "b", CancellationToken.None),
+                    "A name one character longer than users.user_name allows is nobody's, not the user it starts with.");
+
+                var cached = (string)db.Scalar(@"
+SELECT TOP (1) LEFT(t.text, 30) + N'|' + CAST(p.query_plan AS nvarchar(max))
+FROM sys.dm_exec_query_stats AS s
+CROSS APPLY sys.dm_exec_sql_text(s.sql_handle) AS t
+CROSS APPLY sys.dm_exec_query_plan(s.plan_handle) AS p
+WHERE t.dbid = DB_ID() AND t.text LIKE N'%FROM dbo.users WHERE user_name = @upn%' AND t.text NOT LIKE N'%dm[_]exec%';");
+                Assert.IsNotNull(cached, "The lookup's plan should be in the plan cache.");
+                StringAssert.Contains(cached, "PhysicalOp=\"Index Seek\"", cached);
+                StringAssert.Contains(cached, "Index=\"[IX_users]\"", cached);
+                Assert.IsFalse(cached.Contains("Index Scan\""), "The lookup must seek IX_users, not scan it: " + cached);
+                StringAssert.StartsWith(cached, "(@upn varchar(250))", "The name must be sent in the column's own type.");
+            }
+        }
+
         #endregion
 
         #region Harness
