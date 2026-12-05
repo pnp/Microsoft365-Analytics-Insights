@@ -575,6 +575,11 @@ person's interactions deletes their conversation content too: the user-scope pur
 `Clean Old Data Data.sql`. This works for the service identity even though it is denied the tables, because
 cascading deletes aren't permission-checked on the referencing table. Access-audit rows are kept, as above.
 
+The record of how far a person has been read (`user_reads`) references their watermark
+(`dbo.copilot_interaction_user_watermarks`) with `ON DELETE CASCADE`, and the watermark references `dbo.users` the
+same way. The user-scope purge and `CleanDataByUser` both delete the watermark, so the record goes with it. A record
+can't outlive the person's watermark, so it never vouches for content a purge has deleted.
+
 ### What stays outside the governed tables
 
 The role governs the **full text**. The derived analytics described above stay in the ordinary reporting tables,
@@ -584,42 +589,90 @@ phrases like that.
 
 ### Telling "not captured" from "no activity"
 
-Before the portal says a period had no activity, it checks the period was fully covered. That means capture was
-on, the period is inside retention, no gaps were recorded, and an import has read everyone in scope for the whole
-period.
-* `capture_state` records the switches and when they changed, and how far content is known to be complete
-  (`last_cycle_utc`).
+Before the portal says a period had no activity, it checks that the period was fully covered: capture was on, the
+period is inside retention, no gaps were recorded, and everyone the answer is about was read, with capture on and
+without a break, across the whole period.
+* `capture_state` records the switches and when they changed, and the period over which content is known to be
+  complete for everyone in scope (`covered_from_utc` to `last_cycle_utc`).
+* `user_reads` records, for each person, the period over which the importer has read their conversations while
+  capture was on (`read_from_utc` to `read_to_utc`): one row per person, with no text and no message times.
 * `capture_gaps` records, by time range and without any text, the messages that couldn't be stored, and the
   summaries that weren't attempted or failed.
-* `get_content_status` reports both, with how far behind expiry is.
+* `get_content_status` reports all three, with how far behind expiry is. Given `@user_id`, it also returns that
+  person's period.
 
-**How far content is complete.** Only the interaction import moves `last_cycle_utc`, by calling
-`record_capture_pass`, and only after a pass that read everyone in scope. That means nobody was past the per-cycle
-cap (`CopilotInteractionHistoryMaxUsersPerCycle`), backed off, deferred by the prompt-scoring budget, failed or cut
-short by the page cap, and every message the pass couldn't keep was recorded as a gap. The value recorded is the
-pass's start, less the 5-minute overlap the import keeps for messages Graph shows late. Nothing else moves it:
+**How each person's record grows.** Once a chunk of people (25) has been read and their watermarks saved, the
+import records how far each of them has now been read:
+* From the start of the window it asked Graph for, to the end of that window less the 5-minute overlap the import
+  keeps for messages Graph shows late. A read cut short by the page cap counts only up to the second before the
+  newest message it got, because the next cycle reads on from there.
+* If the window starts inside the person's recorded period, the period is extended. If it starts after it, something
+  in between was read without capture, or not read at all, so the period starts again from that window.
+* Nothing is recorded for a person whose read failed, who has no Copilot licence or wasn't found, or who wasn't read
+  this cycle (past the per-cycle cap, backed off or deferred). Their record stays as it was.
+* Nothing is recorded for a whole chunk if anything in it went unaccounted for (a message neither stored nor recorded
+  as a gap), and nothing for any chunk once a switch has been turned off during the cycle. Those people's records
+  start again at their next read. A chunk that falls short doesn't hold back the chunks after it.
+* Nothing is recorded until the watermark that ends the read has been saved. If it can't be saved, the window is
+  read again next cycle.
+* Reads are recorded while either switch is on, so an organisation that keeps summaries without full text gets the
+  same answers.
+* The cycle's content line counts them (`read records: ... people recorded, ... withheld`). If the database can't
+  or won't record them, the import logs `how far ... people have been read could not be recorded` or `the database
+  did not record how far some people have been read`, and no pass is recorded for everyone that cycle (below).
+
+**A search for one person** rests on that person's record alone:
+* With no record, the answer is "not read" (`personNotRead`), never no activity: the person is outside the import's
+  scope, has no Copilot licence, hasn't been reached yet, or has been purged.
+* The part of the period before their record starts is "earlier than the importer has read" (`beforeRead`), and the
+  part after it ends is "not imported yet" (`pendingImport`).
+* It doesn't wait for a pass that reads everyone, which a large tenant may rarely get (below).
+
+**A search across everyone** rests on the latest pass that read everyone in scope. Only the interaction import
+records one, by calling `record_capture_pass`, and only after a pass where nobody was past the per-cycle cap
+(`CopilotInteractionHistoryMaxUsersPerCycle`), backed off, deferred by the prompt-scoring budget, failed or cut
+short by the page cap, every message the pass couldn't keep was recorded as a gap, and every read was recorded. It
+sets:
+* `last_cycle_utc` to the pass's start, less the 5-minute overlap. It only moves forward.
+* `covered_from_utc` to the latest start among the records of the people the pass read, so everyone it read was read
+  without a break from `covered_from_utc` to `last_cycle_utc`. Each pass replaces it.
+
+Nothing else moves them:
 * The maintenance stage records the switches at the start of every cycle, before the import has read anything, so
-  it never moves it.
+  it never moves them.
 * A pass that ran with other switches than the database records changes nothing. For example, summaries switched on
   in settings with no summary model configured.
-* It only moves forward.
 
-Anything after `last_cycle_utc` is reported as "not imported for everyone in scope yet", never as no activity, and
-so is every period until the first such pass.
+A period before `covered_from_utc` is "earlier than the importer has read" (`beforeRead`). Anything after
+`last_cycle_utc` is reported as "not imported for everyone in scope yet" (`pendingImport`), never as no activity,
+and so is every period until the first such pass.
 
 In a large tenant that can be most of the time. With more people in scope than
 `CopilotInteractionHistoryMaxUsersPerCycle` (500 by default), or with people the import backs off because they
 haven't used Copilot lately, no single pass reads everyone, so recent periods stay "not imported for everyone in
 scope yet". Content that was kept is still shown. Only the "no activity" answer is held back, because it would be a
-claim about people nobody has read yet.
+claim about people nobody has read yet. A search for one person isn't held back this way.
+
+**"Everyone" means everyone the import reads.** A person outside its scope (`UserGroupsFilter`,
+`CopilotInteractionHistoryGroupsFilter`, `CopilotInteractionHistoryCopilotLicensedOnly`) is never read, so "no
+activity" across everyone says nothing about them. A search for that person answers "not read".
+
+**Deleting interactions outside expiry.**
+* A user purge and `CleanDataByUser` delete the person's watermark, and their record goes with it (see
+  [User purge](#user-purge)), so a search for them answers "not read".
+* `Clean Old Data Data.sql` deletes interactions, and their content with them, but leaves watermarks and records
+  alone. If its horizon is shorter than `ConversationContentRetentionDays`, a period it emptied can read as no
+  activity. Keep its horizon at least as long as the retention. Its default, one calendar month, can be as short
+  as 28 days, so with the default 30-day retention set `@archiveDateMax` to `dateadd(day, -30, GETDATE())` or
+  earlier.
 
 Two gaps aren't recorded:
 * If the importer stops between saving interactions and storing their bodies, those messages are imported without
   content, and they aren't retried.
 * If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
   identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
-  says so (`nothing is captured this cycle`), but no gap row is written, so a later complete pass covers that
-  period too.
+  says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either, so the records
+  of the people read that cycle start again at their next read, and no later pass covers that period.
 
 ### Scale and sizing
 
