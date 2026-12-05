@@ -186,7 +186,10 @@ namespace Web.AnalyticsWeb.Controllers
                 var names = namesVisible && result.Rows.Count > 0
                     ? await source.UserPrincipalNamesAsync(result.Rows.Select(r => r.UserId).Distinct().ToList(), cancellationToken)
                     : null;
-                var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue);
+                // Coverage records come from the status read before the audited read, which a later status could overstate;
+                // the content floor is the later of the two, because expiry can delete content between them.
+                var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
+                    readRetainedFromUtc: result.RetainedFromUtc);
                 var last = result.Rows.LastOrDefault();
                 return Reply(HttpStatusCode.OK, new ConversationReadModel
                 {

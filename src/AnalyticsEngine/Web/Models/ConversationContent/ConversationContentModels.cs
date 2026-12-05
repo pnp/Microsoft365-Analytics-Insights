@@ -144,11 +144,14 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <see cref="ConversationContentStatus.CoveredFromUtc"/> to <see cref="ConversationContentStatus.LastCycleUtc"/>.
     /// For one person, it is their own record, from <see cref="ConversationContentStatus.UserReadFromUtc"/> to
     /// <see cref="ConversationContentStatus.UserReadToUtc"/>, which a pass that fell short for someone else does not hold back.
+    /// <para>Content expiry can delete rows between the status read and the audited read, so a read is classified
+    /// against the later of the status's floor and the floor the read reports
+    /// (<see cref="ConversationReadResult.RetainedFromUtc"/>), never the status's alone.</para>
     /// </remarks>
     internal static class ConversationContentCoverage
     {
         internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc,
-            bool forPerson = false)
+            bool forPerson = false, DateTime? readRetainedFromUtc = null)
         {
             if (status == null || !status.Installed) return NotCoveredAtAll(ConversationCoverageReasons.NotInstalled);
             if (!status.CallerIsService) return NotCoveredAtAll(ConversationCoverageReasons.ServiceRoleMissing);
@@ -157,6 +160,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             var end = toUtc > nowUtc ? nowUtc : toUtc;
             var retainedFrom = status.RetainedFromUtc
                 ?? (status.RetentionDays.HasValue ? nowUtc.AddDays(-status.RetentionDays.Value) : nowUtc);
+            if (readRetainedFromUtc.HasValue && readRetainedFromUtc.Value > retainedFrom) retainedFrom = readRetainedFromUtc.Value;
             var read = forPerson
                 ? new ReadRecord(status.UserReadFromUtc, status.UserReadToUtc, ConversationCoverageReasons.PersonNotRead)
                 : new ReadRecord(status.CoveredFromUtc, status.LastCycleUtc, ConversationCoverageReasons.PendingImport);

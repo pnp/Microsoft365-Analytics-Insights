@@ -552,6 +552,32 @@ namespace Tests.UnitTests
             CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PendingImport }, unknown.Reasons);
         }
 
+        /// <summary>
+        /// Expiry can delete content between the status read and the audited read, so a read is judged against the later of
+        /// the status's floor and the one the read reports, never the status's alone, and an earlier read floor changes
+        /// nothing (R4-1).
+        /// </summary>
+        [TestMethod]
+        public void Coverage_StandsOnTheLaterOfTheStatusFloorAndTheReadFloor()
+        {
+            var status = Ready();
+            var raised = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now, readRetainedFromUtc: Day(5));
+            Assert.AreEqual(ConversationCoverageStates.Partial, raised.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.Expired }, raised.Reasons);
+            Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, raised));
+
+            status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            status.UserReadToUtc = Now.AddHours(-1);
+            var person = ConversationContentCoverage.Evaluate(status, Day(2), Day(4), Now, forPerson: true, readRetainedFromUtc: Now.AddMinutes(-1));
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, person.Text, "All content deleted after the status was read.");
+            CollectionAssert.Contains(person.Reasons, ConversationCoverageReasons.Expired);
+            Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, person));
+
+            var earlier = ConversationContentCoverage.Evaluate(Ready(), Day(2), Day(9), Now, readRetainedFromUtc: Now.AddDays(-40));
+            Assert.AreEqual(ConversationCoverageStates.Covered, earlier.Text, "The status's own floor still applies.");
+            Assert.AreEqual(ConversationResultStates.NoActivity, ConversationContentCoverage.ResultState(0, earlier));
+        }
+
         private static DateTime Day(int february) => new DateTime(2026, 2, february, 0, 0, 0, DateTimeKind.Utc);
 
         [TestMethod]
@@ -648,7 +674,7 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
 
         #region Harness
 
-        private static IPrincipal Viewer(params string[] roles)
+        internal static IPrincipal Viewer(params string[] roles)
         {
             var identity = new ClaimsIdentity("synthetic-test");
             identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, "synthetic-portal-user"));

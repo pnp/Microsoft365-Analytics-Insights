@@ -276,6 +276,13 @@ namespace Common.Entities.ConversationContent
     {
         public long? AuditId { get; set; }
         public bool MoreAvailable { get; set; }
+
+        /// <summary>
+        /// The content floor in force once the rows were read: the later of the retention cutoff and the point below which
+        /// expiry has deleted content. Classify the page against it, never against a status read before the read alone:
+        /// expiry can delete content between the two.
+        /// </summary>
+        public DateTime? RetainedFromUtc { get; set; }
         public List<ConversationContentRow> Rows { get; set; } = new List<ConversationContentRow>();
     }
 
@@ -726,6 +733,8 @@ namespace Common.Entities.ConversationContent
                 Add(command, "@portal_user_object_id", SqlDbType.UniqueIdentifier, request.PortalUserObjectId);
                 var auditId = Output(command, "@audit_id", SqlDbType.BigInt);
                 var more = Output(command, "@more_available", SqlDbType.Bit);
+                var retainedFrom = Output(command, "@retained_from_utc", SqlDbType.DateTime2);
+                retainedFrom.Scale = 7;
                 var result = new ConversationReadResult();
                 using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 {
@@ -750,6 +759,7 @@ namespace Common.Entities.ConversationContent
                 }
                 result.AuditId = auditId.Value is long id ? id : (long?)null;
                 result.MoreAvailable = more.Value is bool m && m;
+                result.RetainedFromUtc = retainedFrom.Value is DateTime floor ? DateTime.SpecifyKind(floor, DateTimeKind.Utc) : (DateTime?)null;
                 return result;
             }
         }

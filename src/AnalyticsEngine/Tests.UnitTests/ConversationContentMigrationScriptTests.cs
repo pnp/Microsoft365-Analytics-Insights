@@ -1,12 +1,15 @@
 extern alias AnalyticsWeb;
 
+using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
+using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities.Config;
 using Common.Entities.ConversationContent;
 using Common.Entities.Migrations;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -14,6 +17,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1505,6 +1511,169 @@ WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = {0}, 
                 Assert.AreEqual(cleared, (DateTime)db.Scalar("SELECT content_lost_before_utc FROM conversation_content.capture_state"),
                     "The bound never moves back.");
             }
+        }
+
+        private const string ClearAll = @"DECLARE @more bit = 1;
+WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 0, @more_remaining = @more OUTPUT;";
+
+        /// <summary>
+        /// The portal reads the status, then the content. Expiry can delete content between the two: all of it, or what a
+        /// retention period cut from 30 days to 3 no longer keeps. The status said the period was covered, and the read
+        /// then found nothing because expiry had deleted it, so the search must say the content is unavailable, never that
+        /// nothing happened, for one person and for everyone (R4-1).
+        /// </summary>
+        [TestMethod]
+        public async Task ASearchThatExpiryOvertakesIsUnavailable_NeverNoActivity()
+        {
+            const string shrink = "EXEC conversation_content.record_capture_state @full_capture_enabled = 1, @summaries_enabled = 1, " +
+                "@retention_days = 3, @summary_model_deployment = N'contoso-summary', @audit_retention_days = 365;\r\n" + @"DECLARE @more bit = 1;
+WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 3, @more_remaining = @more OUTPUT;";
+            foreach (var (expiry, sql) in new[] { ("all content deleted", ClearAll), ("retention cut to three days", shrink) })
+            foreach (var person in new[] { "alex@contoso.com", null })
+            using (var db = DatabaseWithATenDayOldPromptReadForEveryone())
+            {
+                var scope = expiry + (person == null ? ", everyone" : ", one person");
+                var body = new
+                {
+                    reason = "investigation",
+                    from = DateTime.UtcNow.AddDays(-11).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    to = DateTime.UtcNow.AddDays(-9).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    userPrincipalName = person,
+                };
+
+                var undisturbed = await Search(db, body, beforeRead: null);
+                Assert.AreEqual(ConversationResultStates.Content, (string)undisturbed["resultState"], scope + ": precondition, the ten-day-old prompt is found.");
+                Assert.AreEqual(ConversationCoverageStates.Covered, (string)undisturbed["coverage"]["text"], scope + ": precondition, the period was read with capture on.");
+
+                var overtaken = await Search(db, body, beforeRead: () => AsUser(db, "u_service", connection => Execute(connection, sql)));
+                Assert.AreEqual(0, ((JArray)overtaken["messages"]).Count, scope + ": precondition, expiry deleted it before the read.");
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)overtaken["resultState"], scope);
+                Assert.AreNotEqual(ConversationCoverageStates.Covered, (string)overtaken["coverage"]["text"], scope);
+                CollectionAssert.Contains(overtaken["coverage"]["reasons"].Select(r => (string)r).ToList(), ConversationCoverageReasons.Expired, scope);
+            }
+        }
+
+        /// <summary>
+        /// The read reports the content floor in force once its rows were read: the retention cutoff while nothing was
+        /// deleted early, and the point below which expiry has deleted everything once it has (R4-1).
+        /// </summary>
+        [TestMethod]
+        public void AReadReportsTheContentFloorInForceOnceItsRowsWereRead()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                var (before, floor, after) = ReadFloor(db);
+                Assert.IsTrue(floor >= before.AddDays(-30), $"{floor:O} is earlier than the 30-day cutoff when the read started, {before.AddDays(-30):O}.");
+                Assert.IsTrue(floor <= after.AddDays(-30).AddMilliseconds(3),
+                    $"{floor:O} is later than the 30-day cutoff when the read ended, {after.AddDays(-30):O}, by more than rounding up to a datetime.");
+
+                AsUser(db, "u_service", connection => Execute(connection, ClearAll));
+                var lost = (DateTime)db.Scalar("SELECT content_lost_before_utc FROM conversation_content.capture_state");
+                Assert.IsTrue(lost > before, "Precondition: deleting all content moved the bound to the present.");
+                Assert.AreEqual(lost, ReadFloor(db).Floor, "Nothing earlier than what expiry deleted is reported as retained.");
+            }
+        }
+
+        /// <summary>Reads everyone's last day as a reader; returns the floor it reports and the server's clock either side.</summary>
+        private static (DateTime Before, DateTime Floor, DateTime After) ReadFloor(ScratchDatabase db) => AsUser(db, "u_reader", connection =>
+        {
+            using (var command = new SqlCommand(Window + @"DECLARE @before datetime2(7) = SYSUTCDATETIME(), @floor datetime2(7);
+EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to, @retained_from_utc = @floor OUTPUT;
+SELECT @before AS before_utc, @floor AS floor_utc, SYSUTCDATETIME() AS after_utc;", connection))
+            using (var reader = command.ExecuteReader())
+            {
+                do
+                {
+                    if (reader.FieldCount == 3 && reader.GetName(1) == "floor_utc")
+                    {
+                        Assert.IsTrue(reader.Read());
+                        Assert.IsFalse(reader.IsDBNull(1), "The read always reports its floor.");
+                        return (reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2));
+                    }
+                } while (reader.NextResult());
+            }
+            Assert.Fail("The batch ends with the floor the read reported.");
+            return default((DateTime, DateTime, DateTime));
+        });
+
+        /// <summary>
+        /// <see cref="UpgradedDatabaseWithContent"/>, read for twenty days with both switches on, by a complete pass for
+        /// everyone and by the person's own read record, with a prompt of theirs from ten days ago stored (interaction 4).
+        /// </summary>
+        private static ScratchDatabase DatabaseWithATenDayOldPromptReadForEveryone()
+        {
+            var db = UpgradedDatabaseWithContent();
+            try
+            {
+                db.Execute(@"UPDATE conversation_content.capture_state SET full_capture_since_utc = DATEADD(DAY, -20, SYSUTCDATETIME()),
+    summaries_since_utc = DATEADD(DAY, -20, SYSUTCDATETIME()), covered_from_utc = DATEADD(DAY, -20, SYSUTCDATETIME()),
+    last_cycle_utc = DATEADD(MINUTE, -1, SYSUTCDATETIME());
+INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
+VALUES (N'g4', 1, 1, N'r4', 1, DATEADD(DAY, -10, GETUTCDATE()));");
+                var tenDaysAgo = (DateTime)db.Scalar("SELECT created_utc FROM dbo.copilot_interactions WHERE id = 4");
+                AsUser(db, "u_service", connection => Execute(connection, $@"
+DECLARE @bodies conversation_content.interaction_body_list;
+INSERT @bodies (interaction_id, graph_created_utc, content_format, char_count, body)
+VALUES (4, {Literal(tenDaysAgo)}, 1, 22, COMPRESS(N'Contoso ten-day prompt'));
+DECLARE @captured int;
+EXEC conversation_content.capture_interaction_bodies @bodies = @bodies, @captured = @captured OUTPUT;
+IF @captured <> 1 THROW 50000, N'expected the ten-day-old prompt to be captured', 1;"));
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, DateTime.UtcNow.AddDays(-20), DateTime.UtcNow.AddMinutes(-1))));
+                return db;
+            }
+            catch
+            {
+                db.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>One search through the portal's API, as a viewer who may choose a person, over the real store.</summary>
+        private static async Task<JObject> Search(ScratchDatabase db, object body, Action beforeRead)
+        {
+            var source = new RacingSource(new SqlConversationContentSource(db.ConnectionString), beforeRead);
+            using (var host = new PortalTestHost(new[] { typeof(ConversationContentAPIController) },
+                ConversationContentApiTests.Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii), PortalAccessPolicy.Enforcing,
+                _ => new ConversationContentAPIController(() => source, () => DateTime.UtcNow)))
+            {
+                var response = await host.Client.PostAsync("api/ConversationContent/read",
+                    new StringContent(JObject.FromObject(body).ToString(), Encoding.UTF8, "application/json"));
+                var text = await response.Content.ReadAsStringAsync();
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, text);
+                Assert.AreEqual(1, source.Reads, "One audited read per search.");
+                return JObject.Parse(text);
+            }
+        }
+
+        /// <summary>The real store, with something run just before the audited read: after the controller read the status.</summary>
+        private sealed class RacingSource : IConversationContentSource
+        {
+            private readonly IConversationContentSource _store;
+            private readonly Action _beforeRead;
+
+            internal RacingSource(IConversationContentSource store, Action beforeRead)
+            {
+                _store = store;
+                _beforeRead = beforeRead;
+            }
+
+            internal int Reads { get; private set; }
+
+            public Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, int? userId, CancellationToken cancellationToken) =>
+                _store.GetStatusAsync(fromUtc, toUtc, userId, cancellationToken);
+
+            public Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                _beforeRead?.Invoke();
+                return _store.ReadAsync(request, cancellationToken);
+            }
+
+            public Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken) =>
+                _store.FindUserIdAsync(userPrincipalName, cancellationToken);
+
+            public Task<IReadOnlyDictionary<int, string>> UserPrincipalNamesAsync(IReadOnlyCollection<int> userIds, CancellationToken cancellationToken) =>
+                _store.UserPrincipalNamesAsync(userIds, cancellationToken);
         }
 
         /// <summary>Calls find_uncaptured as <paramref name="user"/> for every interaction, each with its own creation time

@@ -420,7 +420,7 @@ ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
 They read through the one procedure that audits, from SSMS or sqlcmd:
 
 ```sql
-DECLARE @audit_id bigint, @more bit;
+DECLARE @audit_id bigint, @more bit, @retained_from datetime2(7);
 EXEC conversation_content.read_conversations
     @reason_code = 1,                  -- 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other
     @case_reference = N'CASE-0000',    -- optional, at most 100 characters; never message text
@@ -428,12 +428,18 @@ EXEC conversation_content.read_conversations
     @user_id = 42,                     -- optional: dbo.users.id
     @kinds = 7,                        -- add up: 1 prompts, 2 responses, 4 summaries
     @max_rows = 200,                   -- 1-1000
-    @audit_id = @audit_id OUTPUT, @more_available = @more OUTPUT;
+    @audit_id = @audit_id OUTPUT, @more_available = @more OUTPUT,
+    @retained_from_utc = @retained_from OUTPUT;
 ```
 
 * **Paging.** Rows come oldest first, one per message. For the next page, pass the last row's `created_utc` and
   `interaction_id` as `@after_created_utc` and `@after_interaction_id`. A page can end between a prompt and its
   response, and stops early at about 16 MB of text.
+* **An empty page before `@retained_from_utc` proves nothing.** That output is the content floor in force once the
+  rows were read: the later of the retention cutoff and the point before which expiry has deleted everything (for
+  example after retention was shortened, or set to 0 to clear all content). Expiry can run between any status check
+  and the read, so the portal classifies each search against the later of the status's floor and this one, and never
+  calls a period with no rows "no activity" when part of it falls before the floor.
 * **By person and date range.** Conversation content can be read by person and date range. Reading by agent isn't
   in this release: content can only be tied to an agent through its conversation thread, which can mix several
   agents' turns, and that read's cost grew with the agent's activity rather than with the page. See

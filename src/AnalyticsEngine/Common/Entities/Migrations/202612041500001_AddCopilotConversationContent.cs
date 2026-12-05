@@ -594,9 +594,10 @@ AS
 BEGIN
  -- Of interactions the importer read again and dropped as already saved, returns those whose content of a kind that
  -- is switched on should be held but is not: neither stored nor recorded as a capture gap of that kind. A message is
- -- eligible as the capture procedures decide it: created (graph_created_utc) since its kind was switched on, inside
- -- the retention period and not before content_lost_before_utc, which expiry has deleted below. Returns ids and two
- -- flags, never content. The importer re-offers what it returns through the normal capture paths before it records
+ -- eligible as the capture procedures decide it, created (graph_created_utc) since its kind was switched on and inside
+ -- the retention period, and also not before content_lost_before_utc. Capture itself does not apply that floor, but
+ -- content below it is not expected: get_content_status never reports it as retained. Returns ids and two flags, never
+ -- content. The importer re-offers what it returns through the normal capture paths before it records
  -- that it read the person, so a message saved by a run that stopped before storing its content is not lost.
  -- Held content is the steady state, so its cost must not grow with the gap history: the messages that lack content
  -- are found first, by primary key, and capture_gaps is read only for those. When every message's content is held, no
@@ -696,7 +697,8 @@ CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @portal_user_upn nvarchar(256) = NULL,
  @portal_user_object_id uniqueidentifier = NULL,
  @audit_id bigint = NULL OUTPUT,
- @more_available bit = NULL OUTPUT
+ @more_available bit = NULL OUTPUT,
+ @retained_from_utc datetime2(7) = NULL OUTPUT
 AS
 BEGIN
  -- The only way to read conversation content. Pages over messages that hold content of a requested kind, in
@@ -709,9 +711,12 @@ BEGIN
  -- @reason_code: 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other.
  -- @user_id: one person's messages; leave it NULL for everyone's in the date range. There is no agent filter in this
  -- release: thread-level attribution was imprecise and its cost was not bounded by the page (see issue #966).
+ -- @retained_from_utc returns the content floor in force once the rows were read, the later of the retention cutoff
+ -- and content_lost_before_utc: classify an empty or short page against it, never against an earlier status read.
  SET NOCOUNT ON;
  SET @audit_id = NULL;
  SET @more_available = 0;
+ SET @retained_from_utc = NULL;
  IF @@TRANCOUNT > 0
  BEGIN
   -- RAISERROR rather than THROW, before XACT_ABORT: the caller is refused but its transaction is left as it was.
@@ -846,6 +851,22 @@ BEGIN
      cursor_out_created_utc = (SELECT TOP (1) created_utc FROM @result ORDER BY created_utc DESC, interaction_id DESC),
      cursor_out_interaction_id = (SELECT TOP (1) interaction_id FROM @result ORDER BY created_utc DESC, interaction_id DESC)
  WHERE id = @audit_id;
+
+ -- The content floor in force once the rows were read. This procedure runs outside any transaction (51110), and
+ -- expire_content commits its raise of content_lost_before_utc before it deletes anything, so the floor read here,
+ -- after the rows were materialized, has seen every deletion that could have removed one of them, under locking
+ -- READ COMMITTED and RCSI alike. It is the later of the floor this read applied, the retention cutoff now and
+ -- content_lost_before_utc, in datetime2(7). The floor applied is a datetime, which converts to datetime2 up to a
+ -- third of a millisecond early below compatibility level 130, so it is rounded up by that much: the floor reported
+ -- is never earlier than the real one.
+ DECLARE @retention_after int, @lost_before datetime2(7);
+ SELECT @retention_after = retention_days, @lost_before = content_lost_before_utc
+ FROM conversation_content.capture_state WHERE singleton = 1;
+ SET @retained_from_utc = DATEADD(MICROSECOND, 334, CAST(@retained_from AS datetime2(7)));
+ DECLARE @cutoff_after datetime2(7) = CASE WHEN @retention_after IS NULL THEN SYSUTCDATETIME()
+                                           ELSE DATEADD(DAY, -@retention_after, SYSUTCDATETIME()) END;
+ IF @cutoff_after > @retained_from_utc SET @retained_from_utc = @cutoff_after;
+ IF @lost_before > @retained_from_utc SET @retained_from_utc = @lost_before;
 
  SELECT interaction_id, created_utc, user_id, session_id, session_ref, request_id, interaction_kind,
   body_format, body_char_count, body_text, summary_outcome, summary_text
