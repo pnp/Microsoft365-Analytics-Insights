@@ -67,6 +67,7 @@ namespace App.ControlPanel
 
         private void StartForm_Load(object sender, EventArgs e)
         {
+            FormPlacement.FitToScreen(this);
             SetMenu(MainVisualState.MainMenu);
             SetFormLoadingState(AppWaitState.Ready);
 
@@ -192,7 +193,7 @@ namespace App.ControlPanel
                 // Give the current config so the form can autodetect the target database and default the
                 // Microsoft Entra ID credential to the installer's own app registration.
                 f.SolutionInstallConfig = this.SelectedUI?.GetConfigurationState();
-                f.ShowDialog();
+                f.ShowDialog(this);
             }
         }
 

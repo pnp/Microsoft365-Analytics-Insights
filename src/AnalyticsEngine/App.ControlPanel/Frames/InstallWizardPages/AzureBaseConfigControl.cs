@@ -30,7 +30,18 @@ namespace App.ControlPanel.Frames.InstallWizardPages
             flowLayoutPanel1.WrapContents = false;
             cmbEnvType.Items.Clear();
             cmbEnvType.Items.AddRange(new string[] { PERF_TIER_TESTING, PERF_TIER_PROD });
+            if (components == null) components = new System.ComponentModel.Container();
+            _subscriptionToolTip = new ToolTip(components);
+            cmbSubscriptions.FontChanged += cmbSubscriptions_FontOrSizeChanged;
+            cmbSubscriptions.SizeChanged += cmbSubscriptions_FontOrSizeChanged;
+            // A main window fitted to a short screen is shorter than this page's design, so the page scrolls.
+            AutoScroll = true;
         }
+
+        private readonly ToolTip _subscriptionToolTip;
+
+        // How far the controls below the subscription picker are moved down, to make room for the taller manual-entry group.
+        private int _belowSubscriptionShift;
 
         private static void ConfigureTierDetails(Panel panel, Label planCaption, LinkLabel planLink,
             Label sqlCaption, LinkLabel sqlLink)
@@ -111,11 +122,27 @@ namespace App.ControlPanel.Frames.InstallWizardPages
             {
                 if (value != null && value.IsValidSubscription)
                 {
-                    if (!cmbSubscriptions.Items.Contains(value))
+                    // Each configuration load creates a new instance, so look for the same subscription id rather than the same
+                    // object; otherwise reopening a configuration lists its subscription again.
+                    var index = IndexOfSubscription(value);
+                    if (index < 0)
                     {
                         cmbSubscriptions.Items.Add(value);
                     }
+                    else if (string.Equals(cmbSubscriptions.GetItemText(cmbSubscriptions.Items[index]), cmbSubscriptions.GetItemText(value), StringComparison.Ordinal))
+                    {
+                        cmbSubscriptions.Items[index] = value;
+                    }
+                    else
+                    {
+                        // Replacing an item whose text differs only in case keeps the old text on screen: the combo box
+                        // compares the two ignoring case and leaves its own list alone.
+                        cmbSubscriptions.Items.RemoveAt(index);
+                        cmbSubscriptions.Items.Insert(index, value);
+                    }
                     cmbSubscriptions.SelectedItem = value;
+                    FitSubscriptionPicker();
+                    ShowSubscriptionNameAsToolTip();
                 }
                 else
                 {
@@ -240,6 +267,8 @@ namespace App.ControlPanel.Frames.InstallWizardPages
                     {
                         MessageBox.Show("No subscriptions found. Does the installer account have permissions to read the subscription details?", "Refresh Subscriptions", MessageBoxButtons.OK, MessageBoxIcon.Exclamation);
                     }
+                    FitSubscriptionPicker();
+                    ShowSubscriptionNameAsToolTip();
                 }
                 else
                 {
@@ -251,6 +280,46 @@ namespace App.ControlPanel.Frames.InstallWizardPages
         private void cmbSubscriptions_SelectedValueChanged(object sender, EventArgs e)
         {
             txtSubscriptionName.Text = cmbSubscriptions.SelectedText;
+            ShowSubscriptionNameAsToolTip();
+        }
+
+        private void cmbSubscriptions_FontOrSizeChanged(object sender, EventArgs e) => FitSubscriptionPicker();
+
+        private int IndexOfSubscription(AzureSubscription subscription)
+        {
+            for (var i = 0; i < cmbSubscriptions.Items.Count; i++)
+            {
+                if (ReferenceEquals(cmbSubscriptions.Items[i], subscription)
+                    || (!string.IsNullOrEmpty(subscription.SubId) && cmbSubscriptions.Items[i] is AzureSubscription listed
+                        && string.Equals(listed.SubId, subscription.SubId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// A subscription name can be longer than the box. Make the drop-down list as wide as the longest name.
+        /// </summary>
+        private void FitSubscriptionPicker()
+        {
+            var widest = cmbSubscriptions.Items.Cast<object>()
+                .Select(item => TextRenderer.MeasureText(cmbSubscriptions.GetItemText(item), cmbSubscriptions.Font,
+                    System.Drawing.Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width)
+                .DefaultIfEmpty(0).Max();
+            var scrollBar = cmbSubscriptions.Items.Count > cmbSubscriptions.MaxDropDownItems ? SystemInformation.VerticalScrollBarWidth : 0;
+            // 10 px for the list's borders and the item's text padding.
+            cmbSubscriptions.DropDownWidth = Math.Max(cmbSubscriptions.Width, widest + scrollBar + 10);
+        }
+
+        /// <summary>
+        /// Show the selected name as a tooltip, in case the closed box cuts it off. Call this only when the selection changes:
+        /// while the box's window is being created it reports no selection, and resizes, before it restores the selection.
+        /// </summary>
+        private void ShowSubscriptionNameAsToolTip()
+        {
+            _subscriptionToolTip?.SetToolTip(cmbSubscriptions, cmbSubscriptions.SelectedItem?.ToString());
         }
 
         private void btnSwitchSubscriptionInput_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
@@ -275,6 +344,11 @@ namespace App.ControlPanel.Frames.InstallWizardPages
 
         void SetSubscriptionInputMethod(SubscriptionInputMethod method)
         {
+            // Lay the page out unscrolled: a control that has never been shown has no window, so scrolling does not move it,
+            // and the manual-entry group would open below its label, by as far as the page was scrolled.
+            var scrolled = AutoScrollPosition;
+            AutoScrollPosition = System.Drawing.Point.Empty;
+
             cmbSubscriptions.Visible = (method == SubscriptionInputMethod.Picker);
             btnRefreshSubs.Visible = (method == SubscriptionInputMethod.Picker);
 
@@ -293,6 +367,33 @@ namespace App.ControlPanel.Frames.InstallWizardPages
             }
 
             _subscriptionFormInputMethod = method;
+            MakeRoomForManualSubscription(method == SubscriptionInputMethod.Manual);
+            AutoScrollPosition = new System.Drawing.Point(-scrolled.X, -scrolled.Y);
+        }
+
+        /// <summary>
+        /// The manual-entry group takes the picker's place but is taller, so it covered the "Tags for Azure Resources" heading.
+        /// While the group shows, move everything below the picker down to clear it; move it back when the group hides.
+        /// </summary>
+        private void MakeRoomForManualSubscription(bool manual)
+        {
+            var firstBelow = label8.Top - _belowSubscriptionShift;
+            var shift = manual ? Math.Max(0, grpSubDetails.Bottom + 6 - firstBelow) : 0;
+            if (shift == _belowSubscriptionShift)
+            {
+                return;
+            }
+            var threshold = label8.Top;
+            SuspendLayout();
+            foreach (Control control in Controls)
+            {
+                if (control != grpSubDetails && control.Top >= threshold)
+                {
+                    control.Top += shift - _belowSubscriptionShift;
+                }
+            }
+            ResumeLayout();
+            _belowSubscriptionShift = shift;
         }
 
         enum SubscriptionInputMethod

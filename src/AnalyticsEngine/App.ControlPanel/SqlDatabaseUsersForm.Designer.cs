@@ -133,7 +133,7 @@ namespace App.ControlPanel
             this.Controls.Add(this.lblIntro);
             this.MinimizeBox = false;
             this.MaximizeBox = false;
-            this.MinimumSize = new System.Drawing.Size(600, 430);
+            this.MinimumSize = new System.Drawing.Size(700, 430);
             this.Name = "SqlDatabaseUsersForm";
             this.ShowInTaskbar = false;
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
