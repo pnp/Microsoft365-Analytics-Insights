@@ -170,6 +170,69 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// Content and the access audit expire separately: content that can't be expired this cycle (a time-out, a blocker)
+        /// must not keep the audit past its retention period too, and the line says which part failed.
+        /// </summary>
+        [TestMethod]
+        public async Task Expiry_AuditStillExpiresWhenContentExpiryFails()
+        {
+            var auditBatches = 0;
+            var outcome = await ConversationContentMaintenance.ExpireAsync(
+                _ => throw new TimeoutException(),
+                _ =>
+                {
+                    auditBatches++;
+                    return Task.FromResult(new ConversationAuditExpiryBatch { Deleted = 7, MoreRemaining = auditBatches < 2 });
+                },
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.FromMinutes(2), CancellationToken.None);
+
+            Assert.AreEqual("timeout", outcome.ContentFailure);
+            Assert.IsNull(outcome.AuditFailure);
+            Assert.AreEqual(2, auditBatches);
+            Assert.AreEqual(14, outcome.Audit);
+            Assert.AreEqual("content expiry failed (timeout)", outcome.FailureText);
+
+            var contentBatches = 0;
+            outcome = await ConversationContentMaintenance.ExpireAsync(
+                _ =>
+                {
+                    contentBatches++;
+                    return Task.FromResult(new ConversationContentExpiryBatch { BodiesDeleted = 3, SummariesDeleted = 2, GapsDeleted = 1 });
+                },
+                _ => throw new InvalidOperationException("Contoso synthetic"),
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.FromMinutes(2), CancellationToken.None);
+
+            Assert.AreEqual(1, contentBatches);
+            Assert.AreEqual(3, outcome.Bodies);
+            Assert.IsNull(outcome.ContentFailure);
+            Assert.AreEqual("access audit expiry failed (unexpected)", outcome.FailureText, "A classification, never the message.");
+        }
+
+        /// <summary>The audit gets one batch a cycle even when content used the whole budget; content stops at the deadline.</summary>
+        [TestMethod]
+        public async Task Expiry_StopsAtTheDeadline_ButAlwaysGivesTheAuditOneBatch()
+        {
+            int contentBatches = 0, auditBatches = 0;
+            var outcome = await ConversationContentMaintenance.ExpireAsync(
+                _ =>
+                {
+                    contentBatches++;
+                    return Task.FromResult(new ConversationContentExpiryBatch { BodiesDeleted = 1, MoreRemaining = true });
+                },
+                _ =>
+                {
+                    auditBatches++;
+                    return Task.FromResult(new ConversationAuditExpiryBatch { Deleted = 1, MoreRemaining = true });
+                },
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.Zero, CancellationToken.None);
+
+            Assert.AreEqual(1, contentBatches);
+            Assert.AreEqual(1, auditBatches);
+            Assert.IsTrue(outcome.ContentRemaining && outcome.AuditRemaining);
+            Assert.IsFalse(outcome.Failed);
+        }
+
+        /// <summary>
         /// The installer writes what the importer reads; a config with summaries off clears the model so it cannot
         /// be reused by accident; the model's key is never written, so one an administrator set survives; and an
         /// older config file loads with both switches off.

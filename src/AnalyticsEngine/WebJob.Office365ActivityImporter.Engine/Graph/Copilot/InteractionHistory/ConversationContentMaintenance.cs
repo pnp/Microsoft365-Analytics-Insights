@@ -81,37 +81,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var sincePrevious = Interlocked.Exchange(ref _sincePreviousExpiry, clock)?.Elapsed;
             var deadline = ConversationContentSettings.ExpiryBudget(settings.ExpiryBudgetSeconds, sincePrevious);
             var budgetKind = settings.ExpiryBudgetSeconds.HasValue ? "fixed" : "automatic";
-            long bodies = 0, summaries = 0, gaps = 0, audit = 0;
-            bool contentRemaining = false, auditRemaining = false;
-            string expiryFailure = null;
-            try
-            {
-                do
-                {
-                    var batch = await ConversationContentStore.ExpireContentBatchAsync(connectionString, settings.RetentionDays,
-                        cancellationToken: cancellationToken);
-                    bodies += batch.BodiesDeleted;
-                    summaries += batch.SummariesDeleted;
-                    gaps += batch.GapsDeleted;
-                    contentRemaining = batch.MoreRemaining;
-                } while (contentRemaining && clock.Elapsed < deadline && !cancellationToken.IsCancellationRequested);
-
-                if (settings.AuditRetentionDays > 0)
-                {
-                    // At least one audit batch a cycle, even when content expiry used the whole budget.
-                    do
-                    {
-                        var batch = await ConversationContentStore.ExpireAccessAuditBatchAsync(connectionString, settings.AuditRetentionDays,
-                            cancellationToken: cancellationToken);
-                        audit += batch.Deleted;
-                        auditRemaining = batch.MoreRemaining;
-                    } while (auditRemaining && clock.Elapsed < deadline && !cancellationToken.IsCancellationRequested);
-                }
-            }
-            catch (Exception ex)
-            {
-                expiryFailure = ConversationContentStore.Classify(ex);
-            }
+            var expiry = await ExpireAsync(
+                token => ConversationContentStore.ExpireContentBatchAsync(connectionString, settings.RetentionDays, cancellationToken: token),
+                settings.AuditRetentionDays > 0
+                    ? token => ConversationContentStore.ExpireAccessAuditBatchAsync(connectionString, settings.AuditRetentionDays, cancellationToken: token)
+                    : (Func<CancellationToken, Task<ConversationAuditExpiryBatch>>)null,
+                clock, deadline, cancellationToken);
             var expiryElapsed = clock.Elapsed;
 
             ConversationContentStatus status = null;
@@ -133,10 +108,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 $", summaries {(settings.SummariesEnabled && settings.SummaryModelConfigured ? "on" : "off")}" +
                 (status?.SummariesSinceUtc != null ? $" since {status.SummariesSinceUtc:u}" : "") +
                 $", retention {settings.RetentionDays} day(s), access audit kept {(settings.AuditRetentionDays == 0 ? "for ever" : settings.AuditRetentionDays + " day(s)")}; " +
-                $"expiry deleted {bodies} bodies, {summaries} summaries, {gaps} gap record(s) and {audit} audit row(s) in {expiryElapsed.TotalSeconds:N1}s " +
-                $"of a {deadline.TotalSeconds:N0}s {budgetKind} budget" +
-                (contentRemaining || auditRemaining ? " and stopped at its time budget with more to delete" : "") +
-                (expiryFailure != null ? $", then failed ({expiryFailure})" : "") + ".";
+                $"expiry deleted {expiry.Bodies} bodies, {expiry.Summaries} summaries, {expiry.Gaps} gap record(s) and {expiry.Audit} audit row(s) " +
+                $"in {expiryElapsed.TotalSeconds:N1}s of a {deadline.TotalSeconds:N0}s {budgetKind} budget" +
+                (expiry.ContentRemaining || expiry.AuditRemaining ? " and stopped at its time budget with more to delete" : "") +
+                (expiry.Failed ? ", then " + expiry.FailureText : "") + ".";
             if (status != null)
             {
                 line += $" Content overdue by {status.ContentOverdueHours} h, access audit by {status.AuditOverdueHours} h; " +
@@ -144,10 +119,75 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     (status.LastCaptureFailureUtc != null ? $" (last failure {status.LastCaptureFailureUtc:u})" : "") + ".";
             }
 
-            var behind = expiryFailure != null || (status != null &&
+            var behind = expiry.Failed || (status != null &&
                 (status.ContentOverdueHours >= OverdueWarningHours || status.AuditOverdueHours >= OverdueWarningHours));
             if (behind) logger.LogWarning(line);
             else logger.LogInformation(line);
+        }
+
+        /// <summary>
+        /// Deletes expired content, then expired access-audit rows, oldest first, in batches until <paramref name="deadline"/>.
+        /// Each has its own failure handling, so content that can't be expired never stops the audit from expiring, nor the
+        /// other way round. <paramref name="expireAudit"/> is null when the audit is kept for ever.
+        /// </summary>
+        /// <remarks>
+        /// The deadline is checked after each batch, and the audit always gets one batch, even when content used the whole
+        /// budget. So a run can overrun its budget by at most one content batch and one audit batch, each bounded by its
+        /// command timeout (300 s).
+        /// </remarks>
+        internal static async Task<ExpiryOutcome> ExpireAsync(Func<CancellationToken, Task<ConversationContentExpiryBatch>> expireContent,
+            Func<CancellationToken, Task<ConversationAuditExpiryBatch>> expireAudit, Stopwatch clock, TimeSpan deadline,
+            CancellationToken cancellationToken)
+        {
+            var outcome = new ExpiryOutcome();
+            try
+            {
+                do
+                {
+                    var batch = await expireContent(cancellationToken);
+                    outcome.Bodies += batch.BodiesDeleted;
+                    outcome.Summaries += batch.SummariesDeleted;
+                    outcome.Gaps += batch.GapsDeleted;
+                    outcome.ContentRemaining = batch.MoreRemaining;
+                } while (outcome.ContentRemaining && clock.Elapsed < deadline && !cancellationToken.IsCancellationRequested);
+            }
+            catch (Exception ex)
+            {
+                outcome.ContentFailure = ConversationContentStore.Classify(ex);
+            }
+
+            if (expireAudit == null) return outcome;
+            try
+            {
+                do
+                {
+                    var batch = await expireAudit(cancellationToken);
+                    outcome.Audit += batch.Deleted;
+                    outcome.AuditRemaining = batch.MoreRemaining;
+                } while (outcome.AuditRemaining && clock.Elapsed < deadline && !cancellationToken.IsCancellationRequested);
+            }
+            catch (Exception ex)
+            {
+                outcome.AuditFailure = ConversationContentStore.Classify(ex);
+            }
+            return outcome;
+        }
+
+        /// <summary>What one cycle's expiry deleted, and how each part failed, as a fixed classification.</summary>
+        internal sealed class ExpiryOutcome
+        {
+            public long Bodies, Summaries, Gaps, Audit;
+            public bool ContentRemaining, AuditRemaining;
+            public string ContentFailure, AuditFailure;
+
+            public bool Failed => ContentFailure != null || AuditFailure != null;
+
+            public string FailureText =>
+                ContentFailure != null && AuditFailure != null
+                    ? $"content expiry failed ({ContentFailure}) and access audit expiry failed ({AuditFailure})"
+                    : ContentFailure != null ? $"content expiry failed ({ContentFailure})"
+                    : AuditFailure != null ? $"access audit expiry failed ({AuditFailure})"
+                    : null;
         }
     }
 }

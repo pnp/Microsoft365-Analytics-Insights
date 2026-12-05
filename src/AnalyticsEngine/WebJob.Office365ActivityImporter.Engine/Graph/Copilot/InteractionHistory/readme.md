@@ -499,7 +499,10 @@ anything is read, then completed with what the call materialised. It never holds
      short transaction, within the expiry budget (automatic unless `ConversationContentExpiryBudgetSeconds` is set);
   3. deletes access-audit rows past their own retention the same way.
 
-  What's left over is picked up next cycle.
+  What's left over is picked up next cycle. The two deletions fail separately: content that can't be expired this
+  cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. The access audit
+  always gets one batch a cycle, even when content used the whole budget, so a cycle can overrun the budget by at most
+  one content batch and one audit batch, each limited to 5 minutes.
 * **Reads apply retention too.** A read never returns content older than the retention period, even before expiry
   has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
 * **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
