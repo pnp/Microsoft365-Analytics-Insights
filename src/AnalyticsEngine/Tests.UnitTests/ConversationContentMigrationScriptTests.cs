@@ -1598,6 +1598,100 @@ SELECT CASE id WHEN 8 THEN 1 ELSE 2 END, 1, 1, created_utc, created_utc FROM dbo
             }
         }
 
+        /// <summary>Calls find_uncaptured as the service for the interactions that match <paramref name="where"/>, each with
+        /// its own creation time as Graph's. Returns "id:missing_body:missing_summary" for each row it returns, and the
+        /// logical reads it made on capture_gaps, from STATISTICS IO.</summary>
+        private static (List<string> Rows, int GapReads) UncapturedWithGapReads(ScratchDatabase db, string where)
+        {
+            var values = new List<string>();
+            using (var connection = new SqlConnection(db.ConnectionString))
+            using (var command = new SqlCommand($"SELECT id, created_utc FROM dbo.copilot_interactions WHERE {where} ORDER BY id;", connection))
+            {
+                connection.Open();
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read()) values.Add($"({reader.GetInt32(0)}, {Literal(reader.GetDateTime(1))})");
+                }
+            }
+            return AsUser(db, "u_service", connection =>
+            {
+                var messages = new List<string>();
+                connection.InfoMessage += (sender, e) => messages.Add(e.Message);
+                var found = new List<string>();
+                using (var command = new SqlCommand("DECLARE @ids conversation_content.interaction_id_list; " +
+                    "INSERT @ids (interaction_id, graph_created_utc) VALUES " + string.Join(", ", values) + "; " +
+                    "SET STATISTICS IO ON; EXEC conversation_content.find_uncaptured @ids = @ids; SET STATISTICS IO OFF;", connection))
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        found.Add($"{reader.GetInt32(0)}:{(reader.GetBoolean(1) ? 1 : 0)}:{(reader.GetBoolean(2) ? 1 : 0)}");
+                    }
+                    // The messages that follow the result set are raised only while the reader moves on; closing it drops them.
+                    while (reader.NextResult()) { }
+                }
+                Assert.IsTrue(messages.Any(m => m.Contains("Table 'copilot_interactions'")),
+                    "STATISTICS IO reported no reads at all, so the reads of capture_gaps cannot be counted: " + string.Join(" | ", messages));
+                var gapReads = messages
+                    .SelectMany(m => Regex.Matches(m, @"Table 'capture_gaps'\. Scan count \d+, logical reads (\d+)").Cast<Match>())
+                    .Sum(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
+                return (found, gapReads);
+            });
+        }
+
+        /// <summary>
+        /// Held content is the steady state, so checking it must not cost more as the gap history grows: a probe of
+        /// messages whose content is all held reads no page of capture_gaps, however many gaps there are. Messages that
+        /// lack content are matched to the gaps in one pass per kind, never with one scan per message. A message is covered
+        /// by any gap of its kind that starts at or before it and ends at or after it, including a gap that starts before a
+        /// shorter, later one.
+        /// </summary>
+        [TestMethod]
+        public void FindUncapturedReadsNoGapsWhenContentIsHeldAndNeverScansThemPerMessage()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute(@"INSERT conversation_content.capture_gaps (content_kind, reason, items, oldest_created_utc, newest_created_utc)
+SELECT CAST(1 + n % 2 AS tinyint), 1, 1, DATEADD(SECOND, -n * 500, GETUTCDATE()), DATEADD(SECOND, -n * 500 + 2, GETUTCDATE())
+FROM (SELECT TOP (5000) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS int) + 10 AS n
+      FROM sys.all_columns a CROSS JOIN sys.all_columns b) x;");
+                Assert.AreEqual(5000, Count(db, "SELECT COUNT(*) FROM conversation_content.capture_gaps"));
+
+                var held = UncapturedWithGapReads(db, "id IN (1, 2, 3)");
+                CollectionAssert.AreEqual(new string[0], held.Rows, "1 was created before the epoch; 2 and 3 are held.");
+                Assert.AreEqual(0, held.GapReads, "With the content of every message held, no gap is read.");
+
+                db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
+SELECT CONCAT(N'm', n), 1, 1, CONCAT(N'q', n), 1, DATEADD(MILLISECOND, -n * 200, GETUTCDATE())
+FROM (SELECT TOP (200) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS int) AS n FROM sys.all_columns) x;");
+                var missing = UncapturedWithGapReads(db, "graph_interaction_id LIKE N'm%'");
+                Assert.AreEqual(200, missing.Rows.Count, "None of the 200 prompts has a body or a gap.");
+                Assert.IsTrue(missing.Rows.All(r => r.EndsWith(":1:0", StringComparison.Ordinal)), string.Join(", ", missing.Rows));
+                Assert.IsTrue(missing.GapReads < 100,
+                    $"At most one pass per kind, never one scan per message: {missing.GapReads} reads for 200 messages.");
+
+                db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc) VALUES
+    (N'c1', 1, 1, N'c1', 1, DATEADD(SECOND, -50, GETUTCDATE())), (N'c2', 1, 1, N'c2', 1, DATEADD(SECOND, -40, GETUTCDATE())),
+    (N'c3', 1, 1, N'c3', 1, DATEADD(SECOND, -30, GETUTCDATE())), (N'c4', 1, 1, N'c4', 1, DATEADD(SECOND, -20, GETUTCDATE())),
+    (N'c5', 1, 1, N'c5', 1, DATEADD(SECOND, -10, GETUTCDATE()));
+DECLARE @c1 datetime = (SELECT created_utc FROM dbo.copilot_interactions WHERE graph_interaction_id = N'c1'),
+    @c2 datetime = (SELECT created_utc FROM dbo.copilot_interactions WHERE graph_interaction_id = N'c2'),
+    @c3 datetime = (SELECT created_utc FROM dbo.copilot_interactions WHERE graph_interaction_id = N'c3'),
+    @c4 datetime = (SELECT created_utc FROM dbo.copilot_interactions WHERE graph_interaction_id = N'c4'),
+    @c5 datetime = (SELECT created_utc FROM dbo.copilot_interactions WHERE graph_interaction_id = N'c5');
+INSERT conversation_content.capture_gaps (content_kind, reason, items, oldest_created_utc, newest_created_utc) VALUES
+    (1, 1, 2, DATEADD(SECOND, -5, @c1), DATEADD(SECOND, 5, @c2)),
+    (1, 1, 1, DATEADD(SECOND, 5, @c1), DATEADD(SECOND, 6, @c1)),
+    (1, 1, 1, DATEADD(SECOND, -3, @c3), @c3),
+    (1, 1, 1, @c4, DATEADD(SECOND, 1, @c4)),
+    (2, 1, 1, DATEADD(SECOND, -5, @c5), DATEADD(SECOND, 5, @c5));");
+                var c5 = Count(db, "SELECT id FROM dbo.copilot_interactions WHERE graph_interaction_id = N'c5'");
+                CollectionAssert.AreEqual(new[] { $"{c5}:1:0" }, UncapturedWithGapReads(db, "graph_interaction_id LIKE N'c%'").Rows,
+                    "c1 and c2 are inside the first gap, although the second starts later and ends before c2; c3 is the end of " +
+                    "a gap and c4 the start of one; c5 has a gap only of the other kind.");
+            }
+        }
+
         [TestMethod]
         public void ATableOfTheWrongShapeFailsValidationAndIsNotStamped()
         {

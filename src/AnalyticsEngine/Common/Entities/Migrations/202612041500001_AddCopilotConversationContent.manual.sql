@@ -692,12 +692,22 @@ BEGIN
  -- the retention period and not before content_lost_before_utc, which expiry has deleted below. Returns ids and two
  -- flags, never content. The importer re-offers what it returns through the normal capture paths before it records
  -- that it read the person, so a message saved by a run that stopped before storing its content is not lost.
+ -- Held content is the steady state, so its cost must not grow with the gap history: the messages that lack content
+ -- are found first, by primary key, and capture_gaps is read only for those. When every message's content is held, no
+ -- gap row is read. Otherwise, for each kind, the gaps that could cover one of them are read once, in one range seek
+ -- of IX_conversation_content_capture_gaps_newest_created_utc, and matched to all of them in one ordered pass: a
+ -- message is covered when the latest end of the gaps that start at or before it is at or after it.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51105, N'find_uncaptured: only the analytics service identity (conversation_content_service) can check which conversation content is missing.', 1;
  DECLARE @full bit, @summaries bit, @full_since datetime2(7), @summaries_since datetime2(7), @retention_days int,
-  @lost_before datetime2(7);
+  @lost_before datetime2(7), @oldest datetime, @newest datetime;
+ DECLARE @missing TABLE (
+  interaction_id int NOT NULL PRIMARY KEY,
+  created_utc datetime NOT NULL,
+  missing_body bit NOT NULL,
+  missing_summary bit NOT NULL);
  BEGIN TRANSACTION;
  SELECT @full = full_capture_enabled, @summaries = summaries_enabled, @full_since = full_capture_since_utc,
   @summaries_since = summaries_since_utc, @retention_days = retention_days, @lost_before = content_lost_before_utc
@@ -709,24 +719,59 @@ BEGIN
   THEN CASE WHEN @full_since > @retained THEN @full_since ELSE @retained END END;
  DECLARE @summaries_from datetime2(7) = CASE WHEN @summaries = 1 AND @summaries_since IS NOT NULL
   THEN CASE WHEN @summaries_since > @retained THEN @summaries_since ELSE @retained END END;
- SELECT x.interaction_id, x.missing_body, x.missing_summary
+ INSERT @missing (interaction_id, created_utc, missing_body, missing_summary)
+ SELECT x.interaction_id, x.created_utc, x.missing_body, x.missing_summary
  FROM (
-  SELECT u.interaction_id,
+  SELECT u.interaction_id, i.created_utc,
    CAST(CASE WHEN u.graph_created_utc >= @bodies_from AND t.name IN (N'userPrompt', N'aiResponse')
               AND NOT EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = u.interaction_id)
-              AND NOT EXISTS (SELECT 1 FROM conversation_content.capture_gaps g WHERE g.content_kind = 1
-                              AND g.newest_created_utc >= i.created_utc AND g.oldest_created_utc <= i.created_utc)
              THEN 1 ELSE 0 END AS bit) AS missing_body,
    CAST(CASE WHEN u.graph_created_utc >= @summaries_from AND t.name = N'aiResponse'
               AND NOT EXISTS (SELECT 1 FROM conversation_content.response_summaries s WHERE s.interaction_id = u.interaction_id)
-              AND NOT EXISTS (SELECT 1 FROM conversation_content.capture_gaps g WHERE g.content_kind = 2
-                              AND g.newest_created_utc >= i.created_utc AND g.oldest_created_utc <= i.created_utc)
              THEN 1 ELSE 0 END AS bit) AS missing_summary
   FROM @ids u
   JOIN dbo.copilot_interactions i ON i.id = u.interaction_id
   JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id) AS x
- WHERE x.missing_body = 1 OR x.missing_summary = 1
- ORDER BY x.interaction_id;
+ WHERE x.missing_body = 1 OR x.missing_summary = 1;
+ IF @@ROWCOUNT > 0
+ BEGIN
+  SELECT @oldest = MIN(created_utc), @newest = MAX(created_utc) FROM @missing WHERE missing_body = 1;
+  IF @oldest IS NOT NULL
+   UPDATE m SET missing_body = 0
+   FROM @missing m
+   JOIN (SELECT p.interaction_id, p.at_utc,
+          MAX(p.reach_utc) OVER (ORDER BY p.at_utc, p.is_message ROWS UNBOUNDED PRECEDING) AS covered_to_utc
+         FROM (SELECT g.oldest_created_utc AS at_utc, 0 AS is_message, g.newest_created_utc AS reach_utc,
+                CAST(NULL AS int) AS interaction_id
+               FROM conversation_content.capture_gaps g
+               WHERE g.newest_created_utc >= @oldest AND g.content_kind = 1 AND g.oldest_created_utc <= @newest
+               UNION ALL
+               SELECT c.created_utc, 1, CAST(NULL AS datetime), c.interaction_id
+               FROM @missing c WHERE c.missing_body = 1) AS p) AS r
+    ON r.interaction_id = m.interaction_id
+   WHERE r.covered_to_utc >= r.at_utc
+   OPTION (RECOMPILE);
+  SELECT @oldest = MIN(created_utc), @newest = MAX(created_utc) FROM @missing WHERE missing_summary = 1;
+  IF @oldest IS NOT NULL
+   UPDATE m SET missing_summary = 0
+   FROM @missing m
+   JOIN (SELECT p.interaction_id, p.at_utc,
+          MAX(p.reach_utc) OVER (ORDER BY p.at_utc, p.is_message ROWS UNBOUNDED PRECEDING) AS covered_to_utc
+         FROM (SELECT g.oldest_created_utc AS at_utc, 0 AS is_message, g.newest_created_utc AS reach_utc,
+                CAST(NULL AS int) AS interaction_id
+               FROM conversation_content.capture_gaps g
+               WHERE g.newest_created_utc >= @oldest AND g.content_kind = 2 AND g.oldest_created_utc <= @newest
+               UNION ALL
+               SELECT c.created_utc, 1, CAST(NULL AS datetime), c.interaction_id
+               FROM @missing c WHERE c.missing_summary = 1) AS p) AS r
+    ON r.interaction_id = m.interaction_id
+   WHERE r.covered_to_utc >= r.at_utc
+   OPTION (RECOMPILE);
+ END;
+ SELECT interaction_id, missing_body, missing_summary
+ FROM @missing
+ WHERE missing_body = 1 OR missing_summary = 1
+ ORDER BY interaction_id;
  COMMIT;
 END;
 GO
