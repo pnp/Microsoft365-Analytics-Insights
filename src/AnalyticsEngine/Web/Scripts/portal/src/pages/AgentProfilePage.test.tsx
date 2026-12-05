@@ -126,7 +126,10 @@ describe('AgentProfilePage', () => {
     // The departments card comes before the people card.
     const departmentsTable = screen.getAllByText('Contoso Finance', { selector: 'td' })[0].closest('table') as HTMLTableElement;
     expect(within(departmentsTable).getByText('(No department)')).toBeInTheDocument();
+    expect(within(departmentsTable).getByRole('columnheader', { name: 'Counted turns' })).toBeInTheDocument();
+    expect(within(departmentsTable).getByText('2,500')).toBeInTheDocument();
     expect(screen.queryByText(/Departments of fewer than/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Counted turns per department are shown only/)).not.toBeInTheDocument();
 
     expect(await screen.findByText('person.one@contoso.com')).toBeInTheDocument();
     expect(screen.getByText('Only the 2 people with the most counted turns are listed.')).toBeInTheDocument();
@@ -149,7 +152,7 @@ describe('AgentProfilePage', () => {
       summary({
         minPeople: 5,
         moreDepartments: true,
-        departments: [{ name: 'Contoso Finance', users: 9, turns: 2500 }],
+        departments: [{ name: 'Contoso Finance', users: 9, turns: null }],
         trend: [
           { date: '2026-11-20T00:00:00', turns: 2000, users: null, withheld: false },
           { date: '2026-11-27T00:00:00', turns: null, users: null, withheld: true },
@@ -167,6 +170,11 @@ describe('AgentProfilePage', () => {
     expect(screen.getByText(/Grey days are withheld: fewer than 5 people/)).toBeInTheDocument();
     expect(screen.getByText(/Departments of fewer than 5 people are left out/)).toBeInTheDocument();
     expect(screen.getByText('Only the 1 departments with the most people are listed.')).toBeInTheDocument();
+
+    // Department rows carry people only for this reader, so the table has no turns column and says why.
+    const departmentsTable = screen.getByText('Contoso Finance', { selector: 'td' }).closest('table') as HTMLTableElement;
+    expect(within(departmentsTable).getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Department', 'People']);
+    expect(screen.getByText(/^Counted turns per department are shown only to people with the See PII permission/)).toBeInTheDocument();
   });
 
   it('calls the busiest day the busiest day shown when a date is withheld, since a withheld date can be busier', async () => {

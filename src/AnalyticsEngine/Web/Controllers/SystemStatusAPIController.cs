@@ -411,12 +411,12 @@ namespace Web.AnalyticsWeb.Controllers
                 .Inventory()
                 .RefreshedBy(ImportScheduleKeys.GraphUsersMetadata, s => s.GraphUsersMetadata),
 
-            new DataCountDefinition("copilotStudioCreditDays", "Copilot Studio credit days", "Billed agent credits, per agent per day",
+            new DataCountDefinition("copilotStudioCreditDays", "Copilot Studio credit lines", "Copilot Studio agent credits, billed and non-billed: one line per agent, environment, billing feature and day",
                 TableOf(nameof(AnalyticsEntitiesContext.CopilotStudioCreditDaily)),
                 s => s.CopilotStudioCredits)
                 .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.CopilotStudioCreditDaily), nameof(CopilotStudioCreditDaily.UsageDate))),
 
-            new DataCountDefinition("azureCostDays", "Azure cost days", "Daily Azure spend from Cost Management",
+            new DataCountDefinition("azureCostDays", "Azure cost lines", "Daily Azure spend lines from Cost Management, kept per billing scope and split by the configured grouping (resource and meter by default)",
                 TableOf(nameof(AnalyticsEntitiesContext.AzureCostDaily)),
                 s => s.AzureCostManagement)
                 .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.AzureCostDaily), nameof(AzureCostDaily.UsageDate))),

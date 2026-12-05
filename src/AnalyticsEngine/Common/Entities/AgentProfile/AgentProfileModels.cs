@@ -100,7 +100,10 @@ namespace Common.Entities.AgentProfile
         [JsonProperty("trend")]
         public List<AgentProfileDay> Trend { get; set; } = new List<AgentProfileDay>();
 
-        /// <summary>The departments of the people who used the agent, most people first.</summary>
+        /// <summary>
+        /// The departments of the people who used the agent, most people first. For a reader without See PII each carries
+        /// its people and no turns (<see cref="AgentProfileDepartment.Turns"/>).
+        /// </summary>
         [JsonProperty("departments")]
         public List<AgentProfileDepartment> Departments { get; set; } = new List<AgentProfileDepartment>();
 
@@ -157,8 +160,13 @@ namespace Common.Entities.AgentProfile
         [JsonProperty("users")]
         public int Users { get; set; }
 
+        /// <summary>
+        /// Null for a reader without See PII, on every department: beside the dates' turns, a department's turns would give
+        /// differences no floor checks, such as the turns of one department's people on the dates of another (final critique
+        /// round 0, F1). As a date shown carries its turns and no people, a department carries its people and no turns.
+        /// </summary>
         [JsonProperty("turns")]
-        public long Turns { get; set; }
+        public long? Turns { get; set; }
     }
 
     /// <summary>
@@ -238,7 +246,7 @@ namespace Common.Entities.AgentProfile
     /// <summary>The stable keys of <see cref="AgentProfileStudioCredits.State"/>. A contract with the portal: never rename one.</summary>
     public static class AgentProfileCreditStates
     {
-        /// <summary>Ledger lines in the period carry exactly this agent's key.</summary>
+        /// <summary>Ledger lines in the period carry this agent's key: equal under the database's collation and of equal length; never by name.</summary>
         public const string Matched = "matched";
 
         /// <summary>The period has ledger lines, but none carries this agent's key.</summary>
@@ -250,7 +258,8 @@ namespace Common.Entities.AgentProfile
 
     /// <summary>
     /// The agent's billed Copilot Credits from the Copilot Studio ledger (<c>dbo.copilot_studio_credit_daily</c>). A line
-    /// is the agent's only when its <c>agent_id</c> - the report's <c>ResourceID</c> - is exactly the agent's key. The two
+    /// is the agent's only when its <c>agent_id</c> - the report's <c>ResourceID</c> - is the agent's key: equal under the
+    /// database's collation and of equal length; never by name. The two
     /// identifiers are not proven to be the same for every agent, so nothing is matched by name and nothing is guessed.
     /// </summary>
     public sealed class AgentProfileStudioCredits

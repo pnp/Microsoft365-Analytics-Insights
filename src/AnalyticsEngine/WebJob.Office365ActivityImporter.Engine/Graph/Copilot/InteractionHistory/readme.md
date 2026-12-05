@@ -108,12 +108,19 @@ A 1,800-character prompt sent to all three costs 2 + 2 + 2 = 6 records. These se
 | Brake | Setting | Default | What it does |
 |---|---|---|---|
 | Analysis switches | `CopilotInteractionSentimentEnabled`, `CopilotInteractionKeyPhrasesEnabled`, `CopilotInteractionLanguageDetectionEnabled` | all on | Each operation can be switched off on its own; an operation that is off is never called. With all three off nothing is sent, no cognitive configuration is needed, and interaction statistics still import. Independent of every other Copilot setting. |
-| Language | `CopilotInteractionCognitiveDefaultLanguage` | `en` | Sentiment and key phrases are analysed in the language detection found for each prompt (`TextDocumentInput.Language`), not in English for everything. The default is used when detection is off, failed, or found no language. A prompt in a language the service does not support for an operation is left unscored, counted, and **not retried** (a retry is billed and gets the same answer). |
-| Cut | `CopilotInteractionCognitiveMaxChars` | `1000` | Runs of spaces are collapsed (to one space, or one line break) and the ends trimmed, then a prompt is cut to this many characters before it is sent: one text record. The cut ends on a whole word and never splits a character. Held at 5,000 at most, inside the service's 5,120-character document limit. |
+| Language | `CopilotInteractionCognitiveDefaultLanguage` | `en` | Sentiment and key phrases are analysed in the language detection found for each prompt (`TextDocumentInput.Language`), not in English for everything. The default is used when detection is off, failed, or found no language. A prompt in a language the service does not support for an operation gets no result from that operation only (a key-phrase rejection can sit beside a valid sentiment score), is counted, and is **not retried**: the rejection does not make the importer resend the text to that operation or send it again in the default language (a retry is billed and gets the same answer). Like any result, the rejection is remembered with the cycle's other results (see Duplicates), so a repeat of the same text in the same language isn't sent while the cycle still remembers it. |
+| Cut | `CopilotInteractionCognitiveMaxChars` | `1000` | Runs of spaces are collapsed (to one space, or one line break) and the ends trimmed, then a prompt is cut to this many characters before it is sent: at the default, one text record per operation. The cut ends on a whole word when there is a space in the back half of the allowance; otherwise (a pasted URL, a language written without spaces) it is a hard cut at the limit, or one UTF-16 code unit earlier so that a surrogate pair (an emoji, for example) is not split. Held at 5,000 at most, inside the service's 5,120-character document limit. |
 | Scoring window | `CopilotInteractionCognitiveMaxDaysBack` | `7` | Only prompts from the last N days are analysed. Older ones (a new user's 30-day backfill, a user who was deferred or backed off) still import their statistics, unscored. 0 analyses everything. |
 | Trivial prompts | `CopilotInteractionCognitiveMinWords` | `3` | Prompts of fewer than N words ("thanks", "ok", "yes please", a thumbs-up) are not sent. In Chinese, Japanese, Thai and other scripts written without spaces, each letter or digit counts as a word, so a short real question is still analysed while a run of punctuation (`・・・`, `。。。`) is not. 0 sends every prompt. |
-| Duplicates | (always on) | | A text already analysed this cycle (compared after trimming, collapsing whitespace, Unicode normalisation and ignoring case, in the same language) is not sent again: its results are copied to every prompt with that text. Texts are remembered by hash, never by text, and forgotten at the end of the cycle. |
-| Budget | `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` (unlimited) | Once a cycle has sent this many prompts, the remaining due users are left for the next cycle with their watermarks untouched, so they go first next time. It is checked before each chunk of 25 users, so a cycle can overshoot it by one chunk's prompts. It counts prompts actually sent, after the filters above, and applies only while at least one analysis is on. The users are deferred rather than imported unscored because the next cycle starts after the watermark: prompts imported now would never be scored. |
+| Duplicates | (always on) | | A text already analysed this cycle (compared after trimming, collapsing whitespace, Unicode normalisation and ignoring case, in the same language) is not sent again: its results are copied to every prompt with that text. Texts are remembered by hash, never by text, up to 20,000 a cycle (past that, a repeat is found only within the same chunk of users), and forgotten at the end of the cycle. A text whose call failed can be sent again when it comes up later in the cycle. |
+| Budget | `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` (unlimited) | Once a run has submitted this many prompts, the remaining due users are left for this import's next eligible run with their watermarks untouched, so they go first then. The cadence gate counts elapsed time from this import's last successful run, not WebJob loops, so that run is normally the first WebJob loop once `CopilotInteractionHistoryIntervalHours` (24 hours by default) has passed since that success. It is the next loop instead when the interval is 0, when `ForceGraphMetadataImport=true`, or when the budget-stopped run itself ended with an error (an unsuccessful run writes no stamp, and this import has no failure back-off). The budget is a soft cap on prompts submitted, checked before each chunk of 25 users, so a run can overshoot it by one chunk's prompts. It counts prompts actually sent, after the filters above, and applies only while at least one analysis is on. The users are deferred rather than imported unscored because the next run starts after the watermark: prompts imported now would never be scored. |
+
+**Deferral can lose a new user's oldest history.** A user never imported before gets their first window, the
+`CopilotInteractionHistoryMaxDaysBackOnFirstRun` days (30 by default) before the run that first loads them, only
+when a run reaches them. A user deferred run after run therefore loses the oldest days of that window, and nothing
+goes back for them; their recent prompts can also age out of the scoring window and import unscored. While people
+are being onboarded, raise `CopilotInteractionCognitiveMaxPromptsPerCycle` or
+`CopilotInteractionHistoryMaxDaysBackOnFirstRun`, or narrow the group and add people in batches.
 
 **A worked example, with synthetic numbers.** 2,000 people in scope send 20 prompts a day each: 40,000
 prompts. Their average prompt is about 1,500 characters (pasted text is common), so it bills 2 records per
@@ -129,16 +136,21 @@ operation.
 
 The scoring window matters most when people are added: a new user's first run reads 30 days of history, about
 600 prompts in this example, of which only the last 7 days' 140 are analysed. Adding all 2,000 at once would
-otherwise send 1.2 million prompts on the first night. The budget then caps any one cycle: with
-`CopilotInteractionCognitiveMaxPromptsPerCycle` at 10,000 and all three operations on, a cycle bills at most
-about 30,000 records, plus one chunk's overshoot. Multiply the records by your tier's price on the pricing page.
+otherwise send 1.2 million prompts on the first night. The budget then limits what any one run submits, not what it bills:
+with `CopilotInteractionCognitiveMaxPromptsPerCycle` at 10,000, a run calls no further users once it has
+submitted 10,000 prompts, and the chunk that crossed it can take it past. What those prompts cost depends on
+their length and the operations on: read the estimate on the finish line below, and multiply the records by
+your tier's price on the pricing page.
 
 Every run's finish line reports what was spent and saved (no new columns are stored):
-`Copilot interaction history import finished in 312s: ... 1850 saved, 640 prompt(s) scored. Azure AI Language:
+`Copilot interaction history import finished in 312s: ... 1850 saved, 640 prompt(s) submitted for analysis. Azure AI Language:
 410 skipped as trivial, 95 deduplicated, 120 outside the scoring window, 3 unsupported language, 1920 estimated
-text record(s) submitted; budget reached; 75 due user(s) deferred.` Here 640 prompts of at most 1,000
-characters each went to all three operations: 640 x 1 x 3 = 1,920 records. "Scored" counts the prompts sent to
-the service, so a deduplicated prompt is not counted again. The records are counted as each call is made, so
+text record(s) submitted; budget reached; 75 due user(s) deferred.` This run had a much lower budget than the
+example above, `CopilotInteractionCognitiveMaxPromptsPerCycle` at 600: the chunk that crossed it took the run
+to 640, and the 75 due users left were deferred. The 640 prompts of at most 1,000 characters each went to all
+three operations: 640 x 1 x 3 = 1,920 records. "Submitted for analysis" counts the prompts sent to the
+service, including any whose call then failed, so it is not the number of sentiment scores saved, and a
+deduplicated prompt is not counted again. The records are counted as each call is made, so
 the figure is an estimate of what was submitted, not the bill: it counts characters as .NET does (UTF-16 units)
 where the service counts text elements, it includes calls that then failed (which are not usually billed), and
 it counts each call once, so a retry the Azure SDK makes after a lost response can add charges it doesn't show.
@@ -160,7 +172,9 @@ membership is small by definition.
 
 On top of that the import is **incremental**: each user has a watermark, so a steady-state cycle only asks for
 interactions created since the last successful run. The whole section is additionally cadence-gated by
-`CopilotInteractionHistoryIntervalHours` (default 24), so it runs at most daily. A single user is also capped
+`CopilotInteractionHistoryIntervalHours` (default 24; 0 runs it every WebJob loop), counted from its last
+successful run, so by default it normally runs once a day. A run that ends with an error writes no stamp, so
+the next loop runs it again, and `ForceGraphMetadataImport=true` skips the gate. A single user is also capped
 at 50 pages per cycle, so one very heavy user cannot consume the whole run.
 
 ### How the watermark moves, and why it matters
@@ -242,10 +256,10 @@ Data is only returned for users licensed with the **`M365_COPILOT_BUSINESS_CHAT`
 | `CopilotInteractionKeyPhrasesEnabled` | `true` | Key phrase extraction from prompts. Off: never called. |
 | `CopilotInteractionLanguageDetectionEnabled` | `true` | Language detection of prompts. Off: prompts are analysed in the default language and no language is stored. |
 | `CopilotInteractionCognitiveDefaultLanguage` | `en` | Language used when detection is off, failed or found none |
-| `CopilotInteractionCognitiveMaxChars` | `1000` | Characters sent per prompt (one text record); capped at 5,000 |
+| `CopilotInteractionCognitiveMaxChars` | `1000` | Characters sent per prompt (one text record per operation at the default); capped at 5,000 |
 | `CopilotInteractionCognitiveMinWords` | `3` | Prompts with fewer words are not analysed; 0 analyses all |
 | `CopilotInteractionCognitiveMaxDaysBack` | `7` | Only prompts this recent are analysed; 0 = no limit. Statistics import either way. |
-| `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` | Prompts analysed per cycle before the remaining users are deferred (soft); 0 = unlimited |
+| `CopilotInteractionCognitiveMaxPromptsPerCycle` | `0` | Prompts submitted for analysis per import run before the remaining users are deferred (soft); 0 = unlimited |
 | `CopilotInteractionHistoryGroupsFilter` | none | Entra ID groups that narrow this import only; intersected with `UserGroupsFilter`. Blank = unset. A value that names no group or matches every group (`; ;`, `*`, `Pilot;*`) imports nobody, with a warning. |
 | `CopilotInteractionHistoryCopilotLicensedOnly` | `false` | Only users whose last-imported licence assignment includes a Microsoft 365 Copilot SKU (the chat service plan inside it is not checked) |
 
@@ -260,7 +274,7 @@ These are App Service application settings (or `appSettings` keys); the installe
 | `copilot_interaction_app_classes` / `_conversation_types` / `_types` / `_locales` / `_devices` | Lookups |
 | `copilot_interaction_keywords` | Key phrases per prompt, linked to the shared `keywords` table |
 | `copilot_interaction_user_watermarks` | Per-user incremental state and back-off list |
-| `copilot_interaction_import_log` | Per-run diagnostics: users in scope / called / skipped / failed, rows read and saved, prompts scored |
+| `copilot_interaction_import_log` | Per-run diagnostics: users in scope / called / skipped / failed, rows read and saved, prompts submitted for analysis |
 
 Two index choices are deliberate:
 

@@ -41,11 +41,20 @@ namespace Common.Entities.AgentProfile
         /// The rows <c>copilot_agents</c> stores the key on. <c>copilot_agents</c> holds one row per agent, so this reads the
         /// whole of a small table. Tenant-wide by design: it describes the agent, never a person.
         /// </summary>
+        /// <remarks>
+        /// The same comparison as <see cref="CreditLinesSql"/>, so the usage and the credits of one profile are always the
+        /// same key's: equal under the database's collation and of equal length; never by name. <c>=</c> ignores trailing
+        /// spaces, so the lengths in bytes, trailing spaces included, must match too: <c>Contoso.Agent </c> is not the key
+        /// <c>Contoso.Agent</c>. The column is nvarchar(max), so the cast never cuts a key. The comparison stays
+        /// case-insensitive under the usual collations: the same id can differ only in case between the audit feed and the
+        /// billing report.
+        /// </remarks>
         public const string ResolveAgentSql =
             "SELECT ag.id AS Id, ag.name AS Name, ag.is_custom_agent AS IsCustomAgent,\r\n" +
             "       ag.name_seen_utc AS NameSeenUtc, ag.name_is_fallback AS NameIsFallback\r\n" +
             "FROM dbo.copilot_agents AS ag\r\n" +
             "WHERE ag.agent_id = @agentKey\r\n" +
+            "  AND DATALENGTH(ag.agent_id) = DATALENGTH(CAST(@agentKey AS nvarchar(max)))\r\n" +
             "/*scope:none*/";
 
         /// <summary>
@@ -164,12 +173,14 @@ namespace Common.Entities.AgentProfile
         }
 
         /// <summary>
-        /// The ledger lines of <c>[@ledgerFrom, @toExclusive)</c> whose <c>agent_id</c> is exactly <c>@agentKey</c>, each
-        /// with whether the privacy floor for <c>@minPeople</c> shows it (<see cref="CopilotStudioLedgerFloor.LinesCte"/>).
-        /// Exact, never by name: a name is not an identity, and two agents can share one. <c>=</c> ignores trailing spaces,
-        /// so the lengths in bytes, trailing spaces included, must match too: a stored id that ends in a space is not the key
-        /// without it. The column is nvarchar(200), and the caller sends no key of 200 characters or more, so the cast never
-        /// cuts one. The equality stays the index seek; the length is a residual predicate on the rows it finds.
+        /// The ledger lines of <c>[@ledgerFrom, @toExclusive)</c> whose <c>agent_id</c> is <c>@agentKey</c>, each with whether
+        /// the privacy floor for <c>@minPeople</c> shows it (<see cref="CopilotStudioLedgerFloor.LinesCte"/>). Equal under the
+        /// database's collation and of equal length; never by name: a name is not an identity, and two agents can share one.
+        /// <c>=</c> ignores trailing spaces, so the lengths in bytes, trailing spaces included, must match too: a stored id
+        /// that ends in a space is not the key without it. <see cref="ResolveAgentSql"/> compares the same way, so a profile's
+        /// usage and credits are one key's. The column is nvarchar(200), and the caller sends no key of 200 characters or
+        /// more, so the cast never cuts one. The equality stays the index seek; the length is a residual predicate on the
+        /// rows it finds.
         /// </summary>
         public const string CreditLinesSql =
             "WITH " + CopilotStudioLedgerFloor.LinesCte +

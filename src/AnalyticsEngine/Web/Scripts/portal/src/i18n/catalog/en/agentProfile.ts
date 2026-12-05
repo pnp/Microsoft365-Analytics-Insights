@@ -61,7 +61,7 @@ export const agentProfile = {
   'agentProfile.trend.bar': '{day} - counted turns: {turns}; people: {users}',
   'agentProfile.trend.barTurnsOnly': '{day} - counted turns: {turns}',
   'agentProfile.trend.barWithheld': '{day} - withheld',
-  'agentProfile.trend.barNone': '{day} - not used',
+  'agentProfile.trend.barNone': '{day} - no counted turns imported',
   'agentProfile.trend.caption.one': 'From {from} to {to}. The busiest day had {peak} counted turn.',
   'agentProfile.trend.caption.other': 'From {from} to {to}. The busiest day had {peak} counted turns.',
   'agentProfile.trend.captionShown.one': 'From {from} to {to}. The busiest day shown had {peak} counted turn.',
@@ -77,8 +77,10 @@ export const agentProfile = {
   'agentProfile.departments.col.people': 'People',
   'agentProfile.departments.col.turns': 'Counted turns',
   'agentProfile.departments.more': 'Only the {count} departments with the most people are listed.',
+  'agentProfile.departments.turnsWithheld':
+    'Counted turns per department are shown only to people with the See PII permission: next to the turns per day, they could give back the turns of a day withheld for having too few people.',
   'agentProfile.departments.floor':
-    'Departments of fewer than {count} people are left out, and so is the smallest department listed with them, so that no department left out can be worked out from the totals. The smallest is also left out when some turns couldn’t be matched to a person, so that those turns can’t be worked out either.',
+    'Departments of fewer than {count} people are left out, and so is the smallest department listed with them, so that no department left out can be worked out from the totals. The smallest department is also left out while some turns couldn’t be matched to a person.',
   'agentProfile.departments.empty': 'No department has enough people to list without singling someone out.',
 
   // People
@@ -105,7 +107,7 @@ export const agentProfile = {
 
   'agentProfile.costs.studio.title': 'Copilot Studio credits',
   'agentProfile.costs.studio.matched':
-    'From the imported Copilot Studio billing lines whose agent id is exactly this agent’s id. Matched by id, never by name.',
+    'From the imported Copilot Studio billing lines whose agent id is this agent’s id. Matched by id, never by name.',
   'agentProfile.costs.studio.noMatchingLines':
     'No Copilot Studio billing line in this period carries this agent’s id. That doesn’t mean it cost nothing: use covered by Microsoft 365 Copilot licences isn’t billed per agent, and an agent’s billing lines can carry a different id from its interaction records.',
   'agentProfile.costs.studio.notImported':
@@ -118,9 +120,9 @@ export const agentProfile = {
   'agentProfile.costs.kpi.billed.hint': 'Chargeable usage, paid from prepaid credits or pay-as-you-go',
   'agentProfile.costs.kpi.billed.what': 'The Copilot Credits Microsoft billed for this agent in the period.',
   'agentProfile.costs.kpi.billed.howFloored':
-    'The sum of the billed credits on the billing lines shown to you: the imported Copilot Studio lines, for the dates in the period, whose agent id is exactly this agent’s id, less the lines withheld because they could single out fewer than {count} people.',
+    'The sum of the billed credits on the billing lines shown to you: the imported Copilot Studio lines, for the dates in the period, whose agent id is this agent’s id, less the lines withheld because they could single out fewer than {count} people.',
   'agentProfile.costs.kpi.billed.how':
-    'The sum of the billed credits on every imported Copilot Studio billing line, for the dates in the period, whose agent id is exactly this agent’s id.',
+    'The sum of the billed credits on every imported Copilot Studio billing line, for the dates in the period, whose agent id is this agent’s id.',
   'agentProfile.costs.kpi.days': 'Days billed',
   'agentProfile.costs.kpi.days.what': 'The dates in the period on which this agent was billed more than 0 Copilot Credits.',
   'agentProfile.costs.kpi.days.whatFloored':
