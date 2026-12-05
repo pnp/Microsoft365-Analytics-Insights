@@ -290,6 +290,111 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
+        /// <summary>The Overview at the main window's default client size and its minimum window size: what is kept and who
+        /// can read it are separate rows, so neither ends in an ellipsis, and every row shows its full text on hover.</summary>
+        [DataTestMethod]
+        [DataRow(1180, 800, true)]
+        [DataRow(1000, 680, false)]
+        public void Overview_ConversationContentRowsFitWithoutEllipsis_AndEveryRowHasItsTooltip(int width, int height, bool clientSize)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new MainForm())
+                {
+                    var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
+                    form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
+                    form.LoadedConfig = SolutionInstallConfig.NewConfig();
+                    var state = typeof(MainForm).GetNestedType("MainVisualState", BindingFlags.NonPublic);
+                    typeof(MainForm).GetMethod("SetMenu", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(form, new[] { Enum.Parse(state, "MainMenu") });
+                    form.ShowInTaskbar = false;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.Show();
+                    if (clientSize) form.ClientSize = new Size(width, height);
+                    else form.Size = new Size(width, height);
+                    Find<CheckBox>(form, "chkDisclaimer").Checked = true;
+                    Find<Button>(form, "btnStartInstall").PerformClick();
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    var navigator = Find<TreeView>(wizard, "navigator");
+                    var facts = Find<ListView>(wizard, "configurationFacts");
+                    foreach (var content in ConversationContentStates())
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.ConversationContent = content;
+                        wizard.ConfigureUI(config);
+                        navigator.SelectedNode = navigator.Nodes.Find("tabTargets", true).Single();
+                        navigator.SelectedNode = navigator.Nodes.Find("tabOverview", true).Single();
+                        Application.DoEvents();
+                        AssertConversationRowsFit(facts, content, $"Overview at {width}x{height}");
+                    }
+                }
+            });
+        }
+
+        [TestMethod]
+        public void DeploymentReview_ConversationContentRowsFitWithoutEllipsis_AtDefaultAndMinimumSize()
+        {
+            RunOnSta(() =>
+            {
+                foreach (var content in ConversationContentStates())
+                {
+                    var config = SolutionInstallConfig.NewConfig();
+                    config.ConversationContent = content;
+                    using (var review = new DeploymentReviewForm(config, new[] { "Web traffic" }))
+                    {
+                        review.StartPosition = FormStartPosition.Manual;
+                        review.Location = new Point(-3000, -3000);
+                        review.Show();
+                        Application.DoEvents();
+                        var facts = Find<ListView>(review, "reviewFacts");
+                        AssertConversationRowsFit(facts, content, "Review dialog at its default size");
+                        review.Size = review.MinimumSize;
+                        Application.DoEvents();
+                        AssertConversationRowsFit(facts, content, "Review dialog at its minimum size");
+                    }
+                }
+            });
+        }
+
+        /// <summary>Off, summaries, full capture, and both; kept content uses the longest retention period allowed.</summary>
+        private static Common.Entities.Installer.ConversationContentInstallConfig[] ConversationContentStates()
+        {
+            const int longest = Common.Entities.ConversationContent.ConversationContentSettings.MaxRetentionDays;
+            return new[]
+            {
+                new Common.Entities.Installer.ConversationContentInstallConfig(),
+                new Common.Entities.Installer.ConversationContentInstallConfig { SummariesEnabled = true, RetentionDays = longest },
+                new Common.Entities.Installer.ConversationContentInstallConfig { FullCaptureEnabled = true, RetentionDays = longest },
+                new Common.Entities.Installer.ConversationContentInstallConfig { FullCaptureEnabled = true, SummariesEnabled = true, RetentionDays = longest }
+            };
+        }
+
+        /// <summary>A Details-view cell wider than its column is drawn with an ellipsis. 12 px is the cell's own text margin.</summary>
+        private static void AssertConversationRowsFit(ListView facts, Common.Entities.Installer.ConversationContentInstallConfig content, string where)
+        {
+            where += content.FullCaptureEnabled ? content.SummariesEnabled ? " (both)" : " (full)" : content.SummariesEnabled ? " (summaries)" : " (off)";
+            Assert.IsTrue(facts.ShowItemToolTips, where + ": rows must show their full text on hover.");
+            foreach (ListViewItem item in facts.Items)
+                Assert.AreEqual(item.Text + ": " + item.SubItems[1].Text, item.ToolTipText, where + ": every row needs its tooltip.");
+            var rows = facts.Items.Cast<ListViewItem>().Where(item => item.Text.StartsWith("Conversation ")).ToArray();
+            CollectionAssert.AreEqual(new[] { "Conversation content", "Conversation access" }, rows.Select(row => row.Text).ToArray(), where);
+            Assert.IsTrue(facts.Columns[0].Width + facts.Columns[1].Width <= facts.ClientSize.Width, where + ": the value column runs past the list.");
+            foreach (var row in rows)
+            {
+                var text = row.SubItems[1].Text;
+                var needed = TextRenderer.MeasureText(text, facts.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + 12;
+                Assert.IsTrue(needed <= facts.Columns[1].Width,
+                    $"{where}: '{text}' needs {needed}px but its column is {facts.Columns[1].Width}px, so it ends in an ellipsis.");
+            }
+            if (content.FullCaptureEnabled || content.SummariesEnabled)
+            {
+                StringAssert.EndsWith(rows[0].SubItems[1].Text, $"; kept {content.RetentionDays} days", where);
+                StringAssert.Contains(rows[1].SubItems[1].Text, "Portal.ConversationContent", where);
+                StringAssert.Contains(rows[1].SubItems[1].Text, "conversation_content_reader", where);
+            }
+        }
+
         [TestMethod]
         public void HealthMonitoring_RoundTripsThroughWizard_AndOptOutDisablesFields()
         {
