@@ -69,7 +69,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.coverage.beforeFullCapture': 'Parte de este período es anterior a la última activación de las indicaciones y respuestas completas, así que puede faltar texto de entonces.',
   'conversationContent.coverage.summariesOff': 'No se están escribiendo resúmenes de respuestas.',
   'conversationContent.coverage.beforeSummaries': 'Parte de este período es anterior a la última activación de los resúmenes de respuestas, así que pueden faltar resúmenes de entonces.',
-  'conversationContent.coverage.expired': 'Parte de este período supera el período de retención, y su contenido se ha eliminado.',
+  'conversationContent.coverage.expired': 'El contenido de parte de este período ya no está disponible, por el período de retención o por una eliminación anterior.',
   'conversationContent.coverage.captureFailures': 'Algunos mensajes de este período no se pudieron almacenar, así que el texto está incompleto. El registro del importador tiene los detalles.',
   'conversationContent.coverage.summaryGaps': 'Algunas respuestas de este período no tienen resumen, porque el resumen falló o alcanzó su límite para la ejecución.',
   'conversationContent.coverage.pendingImport': 'Parte de este período todavía no se ha importado para todas las personas del ámbito.',

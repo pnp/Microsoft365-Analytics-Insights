@@ -143,7 +143,29 @@ describe('Copilot conversations page', () => {
 
     expect(await screen.findByText(/That does not mean nobody used Copilot/)).toBeTruthy();
     expect(screen.queryByText(/No Copilot conversations were found/)).toBeNull();
-    expect(screen.getByText(/older than the retention period/)).toBeTruthy();
+    expect(
+      screen.getByText('Content from part of this period is no longer available, because of the retention period or an earlier deletion.'),
+    ).toBeTruthy();
+  });
+
+  // The reason has more than one cause (the retention period, or an earlier deletion), so neither language names one.
+  it('words an expired period without naming a single cause, in Spanish too', async () => {
+    await loadCatalog('es');
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(readConversations).mockResolvedValue(
+      page({ resultState: 'unavailable', messages: [], coverage: { text: 'notCovered', summaries: 'notCovered', reasons: ['expired'] } }),
+    );
+    const user = userEvent.setup();
+    renderWithProvider(<CopilotConversationsPage />, { language: 'es' });
+
+    await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
+    await user.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
+
+    expect(
+      await screen.findByText(
+        'El contenido de parte de este período ya no está disponible, por el período de retención o por una eliminación anterior.',
+      ),
+    ).toBeTruthy();
   });
 
   it('with no import that read everyone, says so, and a covered person search shows its own result without contradicting it', async () => {
