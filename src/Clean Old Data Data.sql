@@ -137,8 +137,27 @@ if OBJECT_ID('dbo.copilot_prompt_classifications', 'U') is not null
 		inner join dbo.copilot_interactions i on i.id = c.interaction_id
 		where i.created_utc < @archiveDateMax
 
+-- Deleting an interaction also deletes its conversation content (conversation_content schema) through ON DELETE
+-- CASCADE. Content normally expires much sooner: the importer deletes it after its own retention period (30 days by
+-- default). To delete all of it now, run conversation_content.expire_content @retention_days = 0 until
+-- @more_remaining comes back 0 (see the interaction-history readme).
+-- In batches, like hits above: one unbatched DELETE escalates to a table lock that blocks the importer's content
+-- capture for as long as it runs, and writes the whole purge to the log as one transaction. Not @copilotBatch: each
+-- interaction also deletes its stored body and summary, so 10,000 interactions is well past SQL Server's 5,000-lock
+-- escalation threshold. The index on created_utc serves the range. Same rules as the other loops: the batch size is
+-- the same variable in the DELETE and in the loop condition, and batching only bounds the transaction when the
+-- script is NOT wrapped in the "begin transaction archive" at the top.
+declare @interactionBatch int = 2000
+declare @interactionsDeleted int
 if OBJECT_ID('dbo.copilot_interactions', 'U') is not null
-	delete from copilot_interactions where created_utc < @archiveDateMax
+begin
+	set @interactionsDeleted = @interactionBatch
+	while @interactionsDeleted = @interactionBatch
+	begin
+		delete top (@interactionBatch) from copilot_interactions where created_utc < @archiveDateMax
+		set @interactionsDeleted = @@ROWCOUNT
+	end
+end
 
 -- Sessions are only removed once every interaction in them has aged out, so a long-running
 -- conversation that is still partly inside the retention window keeps its thread.

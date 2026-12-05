@@ -1,0 +1,1615 @@
+extern alias AnalyticsWeb;
+
+using Common.Entities;
+using Common.Entities.Config;
+using Common.Entities.ConversationContent;
+using Common.Entities.Entities.Copilot;
+using DataUtils;
+using Microsoft.Data.SqlClient;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Data.Entity;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
+using Coverage = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationContentCoverage;
+using CoverageReasons = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationCoverageReasons;
+using ResultStates = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationResultStates;
+
+namespace Tests.UnitTests
+{
+    /// <summary>
+    /// Conversation content capture (milestone 27): how a Graph message becomes the stored original and the text a reader
+    /// or the summary model sees, the forward-only policy, summaries, failures as capture gaps, the per-chunk memory cap,
+    /// and an end-to-end import through the governed procedures. Every message here is synthetic.
+    /// </summary>
+    [TestClass]
+    public class ConversationContentCaptureTests
+    {
+        private const string ZeroGuid = "00000000-0000-0000-0000-000000000000";
+        private static readonly DateTime Epoch = new DateTime(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc);
+
+        #region The stored original and its plain text
+
+        /// <summary>
+        /// The shape of the Microsoft 365 Copilot Chat response in the Graph v1.0 getAllEnterpriseInteractions example: a
+        /// body that is only an attachment marker, and the answer in an inline Adaptive Card. Storing the body alone would
+        /// store the marker and lose the answer.
+        /// </summary>
+        [TestMethod]
+        public void Rendering_ChatResponse_KeepsTheInlineCard_AndReadsTheAnswerFromIt()
+        {
+            var interaction = ChatResponseShape("Contoso synthetic answer about the Q3 plan.");
+
+            var original = ConversationContentRendering.BuildOriginal(interaction.Body.ContentType, interaction.Body.Content, interaction.Attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            var envelope = JObject.Parse(original.Text);
+            Assert.AreEqual(1, (int)envelope["v"]);
+            Assert.AreEqual(ZeroGuid, (string)envelope["attachments"][0]["attachmentId"]);
+            Assert.IsNull(envelope["attachments"][0]["contentUrl"], "Only inline content is stored.");
+            var text = ConversationContentRendering.ToPlainText(original.Format, original.Text);
+            Assert.AreEqual("Contoso synthetic answer about the Q3 plan.", text,
+                "The MessageTextField TextBlock is the answer; the card's other TextBlocks are not.");
+        }
+
+        [TestMethod]
+        public void Rendering_CardWithoutMessageTextField_JoinsItsTextBlocks()
+        {
+            var card = new JObject
+            {
+                ["type"] = "AdaptiveCard",
+                ["body"] = new JArray
+                {
+                    new JObject { ["type"] = "TextBlock", ["text"] = "Contoso first" },
+                    new JObject { ["type"] = "Container", ["items"] = new JArray { new JObject { ["type"] = "TextBlock", ["text"] = "Contoso second" } } }
+                }
+            };
+            Assert.AreEqual("Contoso first\n\nContoso second",
+                ConversationContentRendering.AttachmentText(ConversationContentRendering.AdaptiveCardContentType, card.ToString()));
+        }
+
+        /// <summary>The Teams example's shape: a text answer with a reference attachment, which is never fetched or stored.</summary>
+        [TestMethod]
+        public void Rendering_ReferenceAttachment_IsNeverStored()
+        {
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = ZeroGuid, contentType = "reference", contentUrl = "https://contoso.sharepoint.com/sites/synthetic/plan.docx", name = "plan.docx", content = (string)null })
+            };
+
+            var original = ConversationContentRendering.BuildOriginal("text", "Contoso synthetic reply.", attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Text, original.Format);
+            Assert.AreEqual("Contoso synthetic reply.", original.Text);
+        }
+
+        [TestMethod]
+        public void Rendering_Html_BecomesText_AndIsNeverRendered()
+        {
+            var text = ConversationContentRendering.ToPlainText(ConversationContentFormat.Html,
+                "<p>Contoso <b>plan</b> &amp; budget</p><script>alert('x')</script><ul><li>One</li><li>Two</li></ul>");
+
+            Assert.AreEqual("Contoso plan & budget\n- One\n- Two", text);
+        }
+
+        /// <summary>Code pasted into a prompt keeps its spacing and indentation; only line endings and blank ends change.</summary>
+        [TestMethod]
+        public void Rendering_Text_KeepsSpacingAndIndentation()
+        {
+            var text = ConversationContentRendering.ToPlainText(ConversationContentFormat.Text,
+                "\r\n  \r\n    if (contoso)\r\n    {\r\n        total  =  1;\t// synthetic\r\n    }\r\n\r\n\r\n\r\nEnd  \r\n");
+
+            Assert.AreEqual("    if (contoso)\n    {\n        total  =  1;\t// synthetic\n    }\n\n\n\nEnd", text);
+        }
+
+        /// <summary>A body can name one attachment more than once; its text is shown once, at the first marker.</summary>
+        [TestMethod]
+        public void Rendering_RepeatedMarker_ShowsTheAttachmentOnce()
+        {
+            var marker = $"<attachment id=\"{ZeroGuid}\"></attachment>";
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = ZeroGuid, contentType = "text", content = "Contoso synthetic attachment" })
+            };
+            var original = ConversationContentRendering.BuildOriginal("text", $"Before {marker} between {marker} after", attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            Assert.AreEqual("Before Contoso synthetic attachment between after",
+                ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
+        /// <summary>
+        /// A person can type attachment syntax into a prompt. No attachment of the message has that id, so it is text and is
+        /// kept, with the prompt's spacing, as in a Text original.
+        /// </summary>
+        [TestMethod]
+        public void Rendering_TypedMarkerInAPlainPrompt_IsKept()
+        {
+            const string prompt = "  Explain this Contoso template line:\n    <attachment id=\"example\"/>  and <attachment id=\"other\"></attachment>";
+
+            var original = ConversationContentRendering.BuildOriginal("text", prompt, null);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format,
+                "A body with marker syntax is stored with the evidence of which ids are attachments.");
+            Assert.AreEqual(prompt, ConversationContentRendering.ToPlainText(original.Format, original.Text));
+            Assert.AreEqual("a <attachment id=\"example\"/> b",
+                ConversationContentRendering.ToPlainText(ConversationContentFormat.Text, "a <attachment id=\"example\"/> b"),
+                "A Text original has no markers by construction, so it is rendered as it is.");
+        }
+
+        /// <summary>A reference attachment (a file, never fetched) is stored as its id only, and its marker is dropped.</summary>
+        [TestMethod]
+        public void Rendering_ReferenceAttachmentMarker_IsDropped_AndOnlyItsIdIsStored()
+        {
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = ZeroGuid, contentType = "reference", contentUrl = "https://contoso.sharepoint.com/sites/synthetic/plan.docx", name = "plan.docx", content = (string)null })
+            };
+
+            var original = ConversationContentRendering.BuildOriginal("text", $"Summarise <attachment id=\"{ZeroGuid}\"></attachment> for the Contoso board.", attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            var envelope = JObject.Parse(original.Text);
+            CollectionAssert.AreEqual(new[] { ZeroGuid }, envelope["references"].Select(t => (string)t).ToArray());
+            Assert.AreEqual(0, ((JArray)envelope["attachments"]).Count);
+            Assert.IsFalse(original.Text.Contains("plan.docx") || original.Text.Contains("sharepoint"), "Never a name or a URL.");
+            Assert.AreEqual("Summarise for the Contoso board.", ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
+        /// <summary>One body with all three kinds: an inline attachment's marker (twice), a reference's, and typed syntax.</summary>
+        [TestMethod]
+        public void Rendering_InlineReferenceAndTypedMarkers_EachKeepTheirMeaning()
+        {
+            const string inlineId = "00000000-0000-0000-0000-000000000001";
+            const string referenceId = "00000000-0000-0000-0000-000000000002";
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = inlineId, contentType = "text", content = "Contoso inline" }),
+                JObject.FromObject(new { attachmentId = referenceId, contentType = "reference", contentUrl = "https://contoso.example/synthetic", content = (string)null })
+            };
+            var body = $"A <attachment id=\"{inlineId}\"></attachment> B <attachment id=\"{referenceId}\"></attachment> C " +
+                       $"<attachment id=\"{inlineId}\"/> D <attachment id=\"typed\"/>";
+
+            var original = ConversationContentRendering.BuildOriginal("text", body, attachments);
+
+            Assert.AreEqual("A Contoso inline B C D <attachment id=\"typed\"/>",
+                ConversationContentRendering.ToPlainText(original.Format, original.Text),
+                "The inline text appears once, the reference's marker goes, and the typed syntax stays.");
+        }
+
+        /// <summary>In an HTML body, typed marker syntax arrives escaped. With no attachment of that id, it is decoded and kept.</summary>
+        [TestMethod]
+        public void Rendering_HtmlEscapedTypedMarker_IsDecodedAndKept()
+        {
+            var original = ConversationContentRendering.BuildOriginal("html",
+                "<p>Type &lt;attachment id=&quot;example&quot;/&gt; in the Contoso template.</p>", null);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            Assert.AreEqual("Type <attachment id=\"example\"/> in the Contoso template.",
+                ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
+        [TestMethod]
+        public void Codec_IsGzipOfUtf16_SoSqlDecompressCanReadIt()
+        {
+            const string text = "Contoso synthetic Καλημέρα 😀";
+            var compressed = ConversationContentCodec.Compress(text);
+
+            Assert.AreEqual(0x1f, compressed[0]);
+            Assert.AreEqual(0x8b, compressed[1], "DECOMPRESS reads GZIP.");
+            Assert.AreEqual(text, ConversationContentCodec.Decompress(compressed));
+        }
+
+        #endregion
+
+        #region Settings, batching and the summary model
+
+        [TestMethod]
+        public void Settings_AreOffByDefault_AndInvalidValuesFallBackToTheirDefaults()
+        {
+            var defaults = ConversationContentSettings.Read(_ => null);
+            Assert.IsFalse(defaults.FullCaptureEnabled);
+            Assert.IsFalse(defaults.SummariesEnabled);
+            Assert.AreEqual(30, defaults.RetentionDays);
+            Assert.AreEqual(365, defaults.AuditRetentionDays);
+            Assert.AreEqual(1000, defaults.SummariesMaxPerCycle);
+            Assert.IsNull(defaults.ExpiryBudgetSeconds, "Not set, the expiry budget is automatic.");
+            Assert.AreEqual(600, defaults.SummariesBudgetSeconds);
+            Assert.IsFalse(defaults.SummaryModelConfigured);
+            Assert.AreEqual(0, defaults.InvalidSettings.Count);
+
+            var values = new Dictionary<string, string>
+            {
+                [ConversationContentSettings.RetentionDaysName] = "0",
+                [ConversationContentSettings.AuditRetentionDaysName] = "10",
+                [ConversationContentSettings.SummariesBudgetSecondsName] = "5",
+                [ConversationContentSettings.ExpiryBudgetSecondsName] = "5",
+                [ConversationContentSettings.SummaryEndpointName] = "http://contoso.openai.azure.com/",
+                [ConversationContentSettings.SummaryDeploymentName] = "contoso-summary",
+            };
+            var invalid = ConversationContentSettings.Read(name => values.TryGetValue(name, out var v) ? v : null);
+            Assert.AreEqual(30, invalid.RetentionDays);
+            Assert.AreEqual(365, invalid.AuditRetentionDays);
+            Assert.AreEqual(600, invalid.SummariesBudgetSeconds);
+            Assert.IsNull(invalid.ExpiryBudgetSeconds, "An invalid expiry budget falls back to the automatic one.");
+            Assert.IsFalse(invalid.SummaryModelConfigured, "Only an https endpoint is used.");
+            CollectionAssert.IsSubsetOf(new[] { ConversationContentSettings.RetentionDaysName, ConversationContentSettings.AuditRetentionDaysName,
+                ConversationContentSettings.SummariesBudgetSecondsName, ConversationContentSettings.ExpiryBudgetSecondsName }, invalid.InvalidSettings.ToList());
+
+            values[ConversationContentSettings.AuditRetentionDaysName] = "0";
+            values[ConversationContentSettings.SummaryEndpointName] = "https://contoso.openai.azure.com/";
+            values[ConversationContentSettings.ExpiryBudgetSecondsName] = "300";
+            var forever = ConversationContentSettings.Read(name => values.TryGetValue(name, out var v) ? v : null);
+            Assert.AreEqual(0, forever.AuditRetentionDays, "0 keeps the access audit for ever.");
+            Assert.IsTrue(forever.SummaryModelConfigured);
+            Assert.AreEqual(300, forever.ExpiryBudgetSeconds);
+        }
+
+        /// <summary>
+        /// A fixed two minutes a cycle deletes about 400,000 rows, less than a large tenant writes in a day once cycles are
+        /// hours apart, so content would be kept past its retention period (performance gate, #968). Unset, the budget is a
+        /// tenth of the time since the previous run, between two minutes and an hour. Set, it is a fixed cap.
+        /// </summary>
+        [TestMethod]
+        public void ExpiryBudget_IsATenthOfTheTimeSinceThePreviousRun_UnlessSetExplicitly()
+        {
+            Assert.AreEqual(120, ConversationContentSettings.ExpiryBudget(null, null).TotalSeconds, "First run after a start.");
+            Assert.AreEqual(1440, ConversationContentSettings.ExpiryBudget(null, TimeSpan.FromHours(4)).TotalSeconds);
+            Assert.AreEqual(3600, ConversationContentSettings.ExpiryBudget(null, TimeSpan.FromHours(48)).TotalSeconds, "Capped at an hour.");
+            Assert.AreEqual(120, ConversationContentSettings.ExpiryBudget(null, TimeSpan.FromMinutes(10)).TotalSeconds, "Never below two minutes.");
+
+            Assert.AreEqual(300, ConversationContentSettings.ExpiryBudget(300, null).TotalSeconds);
+            Assert.AreEqual(300, ConversationContentSettings.ExpiryBudget(300, TimeSpan.FromMinutes(10)).TotalSeconds);
+            Assert.AreEqual(300, ConversationContentSettings.ExpiryBudget(300, TimeSpan.FromHours(48)).TotalSeconds, "A set budget is a fixed cap.");
+        }
+
+        /// <summary>
+        /// Content and the access audit expire separately: content that can't be expired this cycle (a time-out, a blocker)
+        /// must not keep the audit past its retention period too, and the line says which part failed.
+        /// </summary>
+        [TestMethod]
+        public async Task Expiry_AuditStillExpiresWhenContentExpiryFails()
+        {
+            var auditBatches = 0;
+            var outcome = await ConversationContentMaintenance.ExpireAsync(
+                _ => throw new TimeoutException(),
+                _ =>
+                {
+                    auditBatches++;
+                    return Task.FromResult(new ConversationAuditExpiryBatch { Deleted = 7, MoreRemaining = auditBatches < 2 });
+                },
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.FromMinutes(2), CancellationToken.None);
+
+            Assert.AreEqual("timeout", outcome.ContentFailure);
+            Assert.IsNull(outcome.AuditFailure);
+            Assert.AreEqual(2, auditBatches);
+            Assert.AreEqual(14, outcome.Audit);
+            Assert.AreEqual("content expiry failed (timeout)", outcome.FailureText);
+
+            var contentBatches = 0;
+            outcome = await ConversationContentMaintenance.ExpireAsync(
+                _ =>
+                {
+                    contentBatches++;
+                    return Task.FromResult(new ConversationContentExpiryBatch { BodiesDeleted = 3, SummariesDeleted = 2, GapsDeleted = 1 });
+                },
+                _ => throw new InvalidOperationException("Contoso synthetic"),
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.FromMinutes(2), CancellationToken.None);
+
+            Assert.AreEqual(1, contentBatches);
+            Assert.AreEqual(3, outcome.Bodies);
+            Assert.IsNull(outcome.ContentFailure);
+            Assert.AreEqual("access audit expiry failed (unexpected)", outcome.FailureText, "A classification, never the message.");
+        }
+
+        /// <summary>The audit gets one batch a cycle even when content used the whole budget; content stops at the deadline.</summary>
+        [TestMethod]
+        public async Task Expiry_StopsAtTheDeadline_ButAlwaysGivesTheAuditOneBatch()
+        {
+            int contentBatches = 0, auditBatches = 0;
+            var outcome = await ConversationContentMaintenance.ExpireAsync(
+                _ =>
+                {
+                    contentBatches++;
+                    return Task.FromResult(new ConversationContentExpiryBatch { BodiesDeleted = 1, MoreRemaining = true });
+                },
+                _ =>
+                {
+                    auditBatches++;
+                    return Task.FromResult(new ConversationAuditExpiryBatch { Deleted = 1, MoreRemaining = true });
+                },
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.Zero, CancellationToken.None);
+
+            Assert.AreEqual(1, contentBatches);
+            Assert.AreEqual(1, auditBatches);
+            Assert.IsTrue(outcome.ContentRemaining && outcome.AuditRemaining);
+            Assert.IsFalse(outcome.Failed);
+        }
+
+        /// <summary>
+        /// The installer writes what the importer reads; a config with summaries off clears the model so it cannot
+        /// be reused by accident; the model's key is never written, so one an administrator set survives; and an
+        /// older config file loads with both switches off.
+        /// </summary>
+        [TestMethod]
+        public void InstallerConfig_WritesTheSettingsTheImporterReads_AndOlderConfigsLoadWithContentOff()
+        {
+            var config = new Common.Entities.Installer.ConversationContentInstallConfig
+            {
+                FullCaptureEnabled = true,
+                SummariesEnabled = true,
+                RetentionDays = 14,
+                AuditRetentionDays = 0,
+                SummariesMaxPerCycle = 250,
+                SummaryEndpoint = "https://contoso.openai.azure.com/",
+                SummaryDeployment = "contoso-summary"
+            };
+            var written = config.ToAppSettings();
+            Assert.IsFalse(written.ContainsKey(ConversationContentSettings.SummaryKeyName), "The model's key is never installer-managed.");
+            var read = ConversationContentSettings.Read(name => written.TryGetValue(name, out var v) ? v : null);
+            Assert.IsTrue(read.FullCaptureEnabled && read.SummariesEnabled && read.SummaryModelConfigured);
+            Assert.AreEqual(14, read.RetentionDays);
+            Assert.AreEqual(0, read.AuditRetentionDays);
+            Assert.AreEqual(250, read.SummariesMaxPerCycle);
+            Assert.AreEqual(0, read.InvalidSettings.Count);
+
+            config.SummariesEnabled = false;
+            written = config.ToAppSettings();
+            Assert.AreEqual("", written[ConversationContentSettings.SummaryEndpointName]);
+            Assert.AreEqual("", written[ConversationContentSettings.SummaryDeploymentName]);
+            Assert.AreEqual("false", written[ConversationContentSettings.SummariesEnabledName]);
+
+            config.SummariesEnabled = true;
+            config.SummaryEndpoint = "https://contoso.example/";
+            config.RetentionDays = 0;
+            var errors = config.GetErrors();
+            Assert.IsTrue(errors.Any(e => e.Contains("SummaryEndpoint")));
+            Assert.IsTrue(errors.Any(e => e.Contains("RetentionDays")));
+            Assert.ThrowsException<InvalidOperationException>(() => config.ToAppSettings());
+
+            var older = JsonConvert.DeserializeObject<Common.Entities.Installer.BaseSolutionInstallConfig>("{}");
+            Assert.IsFalse(older.ConversationContent.FullCaptureEnabled || older.ConversationContent.SummariesEnabled);
+            Assert.AreEqual("false", older.ConversationContent.ToAppSettings()[ConversationContentSettings.FullCaptureEnabledName]);
+            var saved = new Common.Entities.Installer.BaseSolutionInstallConfig();
+            saved.ConversationContent.FullCaptureEnabled = true;
+            Assert.IsTrue(JsonConvert.DeserializeObject<Common.Entities.Installer.BaseSolutionInstallConfig>(JsonConvert.SerializeObject(saved))
+                .ConversationContent.FullCaptureEnabled);
+        }
+
+        [TestMethod]
+        public void BodyBatches_AreCappedByRowsAndBytes_AndAnOversizedBodyGoesAlone()
+        {
+            var rows = Enumerable.Range(1, 2500).Select(i => Body(i, 10)).ToList();
+            rows.Add(Body(42, 10));
+            rows.Add(Body(9000, ConversationContentStore.BodyBatchBytes + 1));
+
+            var batches = ConversationContentStore.BodyBatches(rows).ToList();
+
+            Assert.IsTrue(batches.All(b => b.Count <= ConversationContentStore.BodyBatchRows));
+            Assert.IsTrue(batches.Where(b => b.Count > 1).All(b => b.Sum(r => (long)r.Body.Length) <= ConversationContentStore.BodyBatchBytes));
+            Assert.AreEqual(2501, batches.Sum(b => b.Count), "A repeated id is sent once.");
+            Assert.AreEqual(1, batches.Single(b => b.Any(r => r.InteractionId == 9000)).Count, "An unusually large message is sent on its own, not truncated.");
+            CollectionAssert.AreEqual(new[] { 500, 500, 500, 500, 500, 1 }, batches.Select(b => b.Count).ToArray(),
+                "Small bodies go in 500-row calls: the call is superlinear in rows, so 1,000-row calls cost more than twice as much.");
+        }
+
+        [TestMethod]
+        public void BodyBatches_CloseAtTwoMegabytes_SoOneCallNeverHoldsTensOfMegabytes()
+        {
+            var rows = Enumerable.Range(1, 10).Select(i => Body(i, 600 * 1024)).ToList();
+
+            var batches = ConversationContentStore.BodyBatches(rows).ToList();
+
+            CollectionAssert.AreEqual(new[] { 3, 3, 3, 1 }, batches.Select(b => b.Count).ToArray(),
+                "Three 600 KB bodies fit in 2 MB and a fourth does not; an 8 MB cap would have sent all ten in one call.");
+        }
+
+        [TestMethod]
+        public async Task SummaryModel_SendsAPlainBoundedChatCompletion_AndTreatsAContentFilter400AsRefused()
+        {
+            var handler = new StubHandler();
+            var settings = new AppConfig
+            {
+                ConversationContent = ConversationContentSettings.Read(name =>
+                    name == ConversationContentSettings.SummaryEndpointName ? "https://contoso.openai.azure.com/" :
+                    name == ConversationContentSettings.SummaryDeploymentName ? "contoso-summary" :
+                    name == ConversationContentSettings.SummaryKeyName ? "synthetic-key" : null)
+            };
+            using (var backend = new AzureFoundryResponseSummaryBackend(settings, new HttpClient(handler)))
+            {
+                handler.Reply = () => new HttpResponseMessage(HttpStatusCode.BadRequest)
+                { Content = new StringContent("{\"error\":{\"code\":\"content_filter\",\"message\":\"synthetic\"}}") };
+                Assert.AreEqual("refused", (await backend.SummariseAsync("Contoso synthetic response", CancellationToken.None)).Failure);
+
+                handler.Reply = () => new HttpResponseMessage(HttpStatusCode.BadRequest)
+                { Content = new StringContent("{\"error\":{\"code\":\"invalid_request\"}}") };
+                Assert.AreEqual("service-failure", (await backend.SummariseAsync("Contoso synthetic response", CancellationToken.None)).Failure);
+
+                handler.Reply = () => new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"Contoso   synthetic summary.\"}}]}") };
+                var ok = await backend.SummariseAsync(new string('x', AzureFoundryResponseSummaryBackend.MaxInputChars + 500), CancellationToken.None);
+                Assert.AreEqual("Contoso synthetic summary.", ok.Summary);
+            }
+
+            Assert.AreEqual("https://contoso.openai.azure.com/openai/deployments/contoso-summary/chat/completions?api-version=2024-10-21",
+                handler.LastUri.ToString(), "Its own deployment, never the prompt-categorisation one.");
+            var request = JObject.Parse(handler.LastBody);
+            Assert.IsNull(request["tools"], "A plain chat completion: no tools.");
+            Assert.AreEqual(200, (int)request["max_tokens"]);
+            Assert.AreEqual(AzureFoundryResponseSummaryBackend.MaxInputChars, ((string)request["messages"][1]["content"]).Length);
+        }
+
+        #endregion
+
+        #region Capture
+
+        [TestMethod]
+        public async Task Capture_KeepsOnlyMessagesFromTheEpoch_AndStoresThemByTheSavedIds()
+        {
+            var sink = new FakeSink();
+            var capture = NewCapture(sink, bodiesFrom: Epoch);
+            var before = Prompt("before", Epoch.AddMinutes(-1), "Contoso synthetic prompt before opt-in");
+            var prompt = Prompt("prompt", Epoch.AddMinutes(1), "Contoso synthetic prompt");
+            var response = ChatResponseShape("Contoso synthetic answer", "response", Epoch.AddMinutes(2));
+            var other = new AiInteraction { Id = "unknown", SessionId = "synthetic-thread", InteractionType = "unknownFutureValue", CreatedDateTime = Epoch.AddMinutes(3), Body = new AiInteractionBody { ContentType = "text", Content = "Contoso synthetic" } };
+            var payloads = new[] { before, prompt, response, other };
+            var stats = InteractionStatsExtractor.Extract(payloads);
+
+            capture.Collect(payloads, stats);
+            var entities = Save(capture, stats, firstId: 100);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(2, sink.Bodies.Count, "Only a prompt or response created at or after the epoch is kept.");
+            var byId = sink.Bodies.ToDictionary(b => b.InteractionId);
+            var promptRow = byId[entities[stats.Single(s => s.GraphInteractionId == "prompt")].ID];
+            Assert.AreEqual(ConversationContentFormat.Text, promptRow.Format);
+            Assert.AreEqual("Contoso synthetic prompt", ConversationContentCodec.Decompress(promptRow.Body));
+            var responseRow = byId[entities[stats.Single(s => s.GraphInteractionId == "response")].ID];
+            Assert.AreEqual(ConversationContentFormat.Envelope, responseRow.Format);
+            Assert.AreEqual("Contoso synthetic answer", ConversationContentRendering.ToPlainText(responseRow.Format, ConversationContentCodec.Decompress(responseRow.Body)));
+            Assert.AreEqual(2, capture.Counters.BodiesCaptured);
+            Assert.AreEqual(0, sink.Gaps.Count);
+        }
+
+        /// <summary>A long session id and interaction id are matched on their full values, never on a truncated column.</summary>
+        [TestMethod]
+        public async Task Capture_MatchesPayloadsOnTheirFullIds()
+        {
+            var sink = new FakeSink();
+            var capture = NewCapture(sink, bodiesFrom: Epoch);
+            var shared = new string('a', 600);
+            var first = Prompt(shared + "-1", Epoch.AddMinutes(1), "Contoso first");
+            var second = Prompt(shared + "-2", Epoch.AddMinutes(2), "Contoso second");
+            first.SessionId = second.SessionId = new string('s', 600);
+            var stats = InteractionStatsExtractor.Extract(new[] { first, second });
+
+            capture.Collect(new[] { first, second }, stats);
+            var entities = Save(capture, stats, firstId: 200);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual("Contoso first", ConversationContentCodec.Decompress(sink.Bodies.Single(b => b.InteractionId == entities[stats[0]].ID).Body));
+            Assert.AreEqual("Contoso second", ConversationContentCodec.Decompress(sink.Bodies.Single(b => b.InteractionId == entities[stats[1]].ID).Body));
+        }
+
+        [TestMethod]
+        public async Task Capture_SummariesOnly_KeepsNoText_AndCountsSummariesRefusalsFailuresAndTheCapSeparately()
+        {
+            var sink = new FakeSink();
+            var model = new FakeSummariser();
+            var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, summaryCap: 4);
+            var payloads = new[]
+            {
+                Prompt("prompt", Epoch.AddMinutes(1), "Contoso synthetic prompt"),
+                Response("r1", Epoch.AddMinutes(2), "Contoso summarise me"),
+                Response("r2", Epoch.AddMinutes(3), "Contoso refuse me"),
+                Response("r3", Epoch.AddMinutes(4), "Contoso fail me"),
+                Response("r4", Epoch.AddMinutes(5), "   "),
+                Response("r5", Epoch.AddMinutes(6), "Contoso over the cap"),
+                Response("old", Epoch.AddMinutes(-6), "Contoso before opt-in"),
+            };
+            var stats = InteractionStatsExtractor.Extract(payloads);
+
+            capture.Collect(payloads, stats);
+            Save(capture, stats, firstId: 300);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(0, sink.Bodies.Count, "Summaries do not need full capture, and keep no text.");
+            Assert.IsFalse(model.Inputs.Any(i => i.Contains("prompt") || i.Contains("before opt-in")), "Only responses from the epoch are summarised.");
+            Assert.IsFalse(model.Inputs.Contains("   "), "An empty response is never sent to the model.");
+            Assert.AreEqual(1, sink.Summaries.Count(s => s.Outcome == ResponseSummaryOutcome.Summary && s.Summary == "Contoso synthetic summary."));
+            Assert.AreEqual(1, sink.Summaries.Count(s => s.Outcome == ResponseSummaryOutcome.Refused && s.Summary == null));
+            Assert.AreEqual(1, sink.Summaries.Count(s => s.Outcome == ResponseSummaryOutcome.NothingToSummarise));
+            Assert.IsTrue(sink.Summaries.All(s => s.ModelDeployment == "contoso-summary"));
+            Assert.AreEqual(1, capture.Counters.Summarised);
+            Assert.AreEqual(1, capture.Counters.Refused);
+            Assert.AreEqual(1, capture.Counters.SummariesFailed);
+            Assert.AreEqual(1, capture.Counters.SummariesCapped);
+            Assert.AreEqual(1, sink.Gaps.Count(g => g.Kind == CaptureGapKind.Summaries && g.Reason == CaptureGapReason.ModelFailed && g.Items == 1));
+            Assert.AreEqual(1, sink.Gaps.Count(g => g.Kind == CaptureGapKind.Summaries && g.Reason == CaptureGapReason.NotAttempted && g.Items == 1));
+            Assert.AreEqual("summary-service-failure", capture.Counters.LastFailure);
+        }
+
+        [TestMethod]
+        public async Task Capture_AStorageFailureIsRecordedAsAGap_AndNeverThrows()
+        {
+            var sink = new FakeSink { BodyFailure = () => new InvalidOperationException("Contoso synthetic text must not be logged") };
+            var log = new RecordingLogger();
+            var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log);
+            var payloads = new[] { Prompt("p1", Epoch.AddMinutes(1), "Contoso synthetic one"), Prompt("p2", Epoch.AddMinutes(9), "Contoso synthetic two") };
+            var stats = InteractionStatsExtractor.Extract(payloads);
+
+            capture.Collect(payloads, stats);
+            Save(capture, stats, firstId: 400);
+            await capture.FlushChunkAsync();
+            capture.LogCycle();
+
+            var gap = sink.Gaps.Single();
+            Assert.AreEqual(CaptureGapKind.Bodies, gap.Kind);
+            Assert.AreEqual(CaptureGapReason.StorageFailed, gap.Reason);
+            Assert.AreEqual(2, gap.Items);
+            Assert.AreEqual(Epoch.AddMinutes(1), gap.Oldest);
+            Assert.AreEqual(Epoch.AddMinutes(9), gap.Newest);
+            Assert.AreEqual(2, capture.Counters.BodiesFailed);
+            Assert.IsFalse(log.Lines.Any(l => l.Contains("Contoso")), "Neither content nor an exception message is logged.");
+            StringAssert.Contains(log.Lines.Last(), "0 bodies captured of 2 offered");
+            Assert.IsFalse(capture.PassIncomplete, "A failure recorded as a gap still lets the pass vouch for the period: the gap marks it incomplete.");
+        }
+
+        /// <summary>
+        /// A pass tells the store the switches it captured with, so the store can refuse it when they have changed. Content
+        /// let go without a gap means the pass can't vouch for what it read: it records nothing and says nothing more.
+        /// </summary>
+        [TestMethod]
+        public async Task RecordPass_SendsTheSwitchesItCapturedWith_AndNothingOnceContentWasLetGoWithoutAGap()
+        {
+            var sink = new FakeSink();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch))
+            {
+                Assert.IsTrue(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual((Epoch.AddDays(1), true, false), sink.Passes.Single());
+            }
+
+            sink = new FakeSink
+            {
+                BodyFailure = () => new InvalidOperationException("Contoso synthetic store failure"),
+                GapFailure = () => new InvalidOperationException("Contoso synthetic gap failure")
+            };
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+            {
+                var payloads = new[] { Prompt("p1", Epoch.AddMinutes(1), "Contoso synthetic one") };
+                var stats = InteractionStatsExtractor.Extract(payloads);
+                capture.Collect(payloads, stats);
+                Save(capture, stats, firstId: 450);
+                await capture.FlushChunkAsync();
+
+                Assert.IsTrue(capture.PassIncomplete);
+                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual(0, sink.Passes.Count, "The store is not asked.");
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("complete for messages created before")));
+            }
+        }
+
+        /// <summary>
+        /// Read records are decided per chunk: a chunk that let content go without a gap leaves its people's records alone,
+        /// and the next chunk's people are still recorded. The pass as a whole can't vouch for the cycle.
+        /// </summary>
+        [TestMethod]
+        public async Task RecordReads_WithholdsAChunkThatLetContentGo_ButStillRecordsTheNextChunk()
+        {
+            var sink = new FakeSink
+            {
+                BodyFailure = () => new InvalidOperationException("Contoso synthetic store failure"),
+                GapFailure = () => new InvalidOperationException("Contoso synthetic gap failure")
+            };
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+            {
+                var first = new[] { Prompt("p1", Epoch.AddMinutes(1), "Contoso synthetic one") };
+                var stats = InteractionStatsExtractor.Extract(first);
+                capture.Collect(first, stats);
+                Save(capture, stats, firstId: 700);
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(1) });
+                Assert.AreEqual(0, sink.ReadCalls.Count, "The chunk lost content without a gap, so its person's record is left alone.");
+
+                sink.BodyFailure = null;
+                sink.GapFailure = null;
+                var second = new[] { Prompt("p2", Epoch.AddMinutes(2), "Contoso synthetic two") };
+                stats = InteractionStatsExtractor.Extract(second);
+                capture.Collect(second, stats);
+                Save(capture, stats, firstId: 710);
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(2) });
+
+                var call = sink.ReadCalls.Single();
+                CollectionAssert.AreEqual(new[] { 2 }, call.Reads.Select(r => r.UserId).ToList());
+                Assert.AreEqual((true, false), (call.FullCapture, call.Summaries), "With the switches it captured with.");
+                Assert.IsTrue(capture.PassIncomplete, "The first chunk's loss still keeps the cycle from recording a pass.");
+                Assert.AreEqual(1, capture.Counters.ReadsRecorded);
+                Assert.AreEqual(1, capture.Counters.ReadsWithheld);
+                capture.LogCycle();
+                StringAssert.Contains(log.Lines.Last(), "read records: 1 people recorded, 1 withheld;");
+            }
+        }
+
+        /// <summary>A read record the database refuses or does not take never fails the import, but no pass is recorded.</summary>
+        [TestMethod]
+        public async Task RecordReads_AFailureOrARecordNotTaken_NeverThrows_AndKeepsTheCycleFromRecordingAPass()
+        {
+            var sinks = new[]
+            {
+                new FakeSink { ReadsFailure = () => new TimeoutException() },
+                new FakeSink { ReadsTaken = _ => 1 },
+            };
+            foreach (var sink in sinks)
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch))
+            {
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(1), ReadOf(2) });
+
+                Assert.IsTrue(capture.PassIncomplete);
+                Assert.AreEqual(sink.ReadsFailure != null ? 2 : 1, capture.Counters.ReadsWithheld);
+                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual(0, sink.Passes.Count);
+            }
+        }
+
+        [TestMethod]
+        public async Task Capture_StopsWhenTheDatabaseSaysFullCaptureWasSwitchedOff()
+        {
+            var switchedOff = await SqlErrorAsync(ConversationContentStore.FullCaptureOff);
+            var sink = new FakeSink { BodyFailure = () => switchedOff };
+            var capture = NewCapture(sink, bodiesFrom: Epoch);
+            var first = new[] { Prompt("p1", Epoch.AddMinutes(1), "Contoso synthetic one") };
+            var stats = InteractionStatsExtractor.Extract(first);
+            capture.Collect(first, stats);
+            Save(capture, stats, firstId: 500);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(0, sink.Gaps.Count, "Switched off is policy, not a failure.");
+            Assert.AreEqual(0, capture.Counters.BodiesFailed);
+            Assert.IsTrue(capture.PassIncomplete, "Text stopped being kept part-way through the pass, so it can't vouch for the period.");
+
+            sink.BodyFailure = null;
+            var second = new[] { Prompt("p2", Epoch.AddMinutes(2), "Contoso synthetic two") };
+            stats = InteractionStatsExtractor.Extract(second);
+            capture.Collect(second, stats);
+            Save(capture, stats, firstId: 600);
+            await capture.FlushChunkAsync();
+            Assert.AreEqual(0, sink.Bodies.Count, "Nothing more is kept this cycle.");
+        }
+
+        /// <summary>
+        /// Summaries switched off in the database between two chunks: the second chunk calls no model. The capture asks
+        /// before each chunk's model calls, not only when a summary is stored, and a pass that stopped part-way can't vouch
+        /// for the period.
+        /// </summary>
+        [TestMethod]
+        public async Task Capture_AsksBeforeEachChunksModelCalls_AndCallsNoModelOnceSummariesAreSwitchedOff()
+        {
+            var sink = new FakeSink();
+            var model = new FakeSummariser();
+            var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model);
+            var first = new[] { Response("r1", Epoch.AddMinutes(1), "Contoso synthetic answer one") };
+            var stats = InteractionStatsExtractor.Extract(first);
+            capture.Collect(first, stats);
+            Save(capture, stats, firstId: 650);
+            await capture.FlushChunkAsync();
+            Assert.AreEqual(1, model.Inputs.Count);
+            Assert.AreEqual(1, sink.Summaries.Count);
+
+            sink.SummariesOn = false;
+            var second = new[] { Response("r2", Epoch.AddMinutes(2), "Contoso synthetic answer two") };
+            stats = InteractionStatsExtractor.Extract(second);
+            capture.Collect(second, stats);
+            Save(capture, stats, firstId: 660);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(2, sink.PolicyChecks, "Asked once per chunk.");
+            Assert.AreEqual(1, model.Inputs.Count, "No model call once the database says summaries are off.");
+            Assert.AreEqual(1, sink.Summaries.Count);
+            Assert.AreEqual(0, sink.Gaps.Count, "Switched off is policy, not a gap.");
+            Assert.IsTrue(capture.PassIncomplete);
+        }
+
+        /// <summary>
+        /// Summaries switched off and on again after a chunk was collected: the epoch the database confirms before the model
+        /// calls has moved past a response collected under the cycle's old one. That response never reaches the model, and
+        /// is neither stored nor a gap, because it is outside the period summaries cover. A later response still is.
+        /// </summary>
+        [TestMethod]
+        public async Task Capture_SendsNoResponseCreatedBeforeTheEpochTheDatabaseConfirms_WhenSummariesWereSwitchedOffAndOnAgain()
+        {
+            var sink = new FakeSink { SummariesSince = Epoch };
+            var model = new FakeSummariser();
+            var log = new RecordingLogger();
+            var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, logger: log);
+            var chunk = new[]
+            {
+                Response("r1", Epoch.AddMinutes(1), "Contoso synthetic answer created while summaries were off"),
+                Response("r2", Epoch.AddMinutes(10), "Contoso synthetic answer created after they were switched on again")
+            };
+            var stats = InteractionStatsExtractor.Extract(chunk);
+            capture.Collect(chunk, stats);
+            var saved = Save(capture, stats, firstId: 700);
+
+            sink.SummariesSince = Epoch.AddMinutes(5);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(1, model.Inputs.Count, "Only the response created after the new epoch is sent.");
+            Assert.IsTrue(model.Inputs.Single().Contains("after they were switched on again"));
+            Assert.AreEqual(saved.Single(s => s.Key.GraphInteractionId == "r2").Value.ID, sink.Summaries.Single().InteractionId);
+            Assert.AreEqual(0, sink.Gaps.Count, "Outside the coverage window by definition, so not a gap.");
+            Assert.AreEqual(1, capture.Counters.SummariesBeforeSwitchOn);
+            Assert.IsFalse(capture.PassIncomplete);
+            capture.LogCycle();
+            Assert.IsTrue(log.Lines.Any(l => l.Contains("1 created before summaries were last switched on")));
+        }
+
+        /// <summary>Fail closed: when the database can't be asked, no model is called, the chunk's responses are recorded
+        /// as a gap, and the next chunk asks again.</summary>
+        [TestMethod]
+        public async Task Capture_CallsNoModelWhenItCannotConfirmSummariesAreOn_AndRecordsThoseResponsesAsAGap()
+        {
+            var sink = new FakeSink { PolicyFailure = () => new InvalidOperationException("Contoso synthetic text must not be logged") };
+            var model = new FakeSummariser();
+            var log = new RecordingLogger();
+            var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, logger: log);
+            var first = new[] { Response("r1", Epoch.AddMinutes(1), "Contoso synthetic one"), Response("r2", Epoch.AddMinutes(4), "Contoso synthetic two") };
+            var stats = InteractionStatsExtractor.Extract(first);
+            capture.Collect(first, stats);
+            Save(capture, stats, firstId: 670);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(0, model.Inputs.Count, "No model call without the database's confirmation.");
+            var gap = sink.Gaps.Single();
+            Assert.AreEqual(CaptureGapKind.Summaries, gap.Kind);
+            Assert.AreEqual(CaptureGapReason.NotAttempted, gap.Reason);
+            Assert.AreEqual(2, gap.Items);
+            Assert.AreEqual(Epoch.AddMinutes(1), gap.Oldest);
+            Assert.AreEqual(Epoch.AddMinutes(4), gap.Newest);
+            Assert.AreEqual(2, capture.Counters.SummariesCapped);
+            Assert.AreEqual("summary-policy-unexpected", capture.Counters.LastFailure);
+            Assert.IsFalse(capture.PassIncomplete, "The gap marks the period incomplete.");
+            Assert.IsFalse(log.Lines.Any(l => l.Contains("Contoso")), "Neither content nor an exception message is logged.");
+
+            sink.PolicyFailure = null;
+            var second = new[] { Response("r3", Epoch.AddMinutes(5), "Contoso synthetic three") };
+            stats = InteractionStatsExtractor.Extract(second);
+            capture.Collect(second, stats);
+            Save(capture, stats, firstId: 690);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(1, model.Inputs.Count, "The next chunk asks again, and is summarised.");
+            Assert.AreEqual(1, sink.Summaries.Count);
+        }
+
+        [TestMethod]
+        public async Task Capture_ChunkMemoryCap_IsReachedByCompressedBytes_AndResetByTheFlush()
+        {
+            var capture = NewCapture(new FakeSink(), bodiesFrom: Epoch, chunkBudgetBytes: 64);
+            var payloads = new[] { Prompt("p1", Epoch.AddMinutes(1), Guid.NewGuid().ToString() + Guid.NewGuid() + Guid.NewGuid()) };
+            var stats = InteractionStatsExtractor.Extract(payloads);
+            Assert.IsFalse(capture.ChunkBudgetExhausted);
+
+            capture.Collect(payloads, stats);
+            Assert.IsTrue(capture.ChunkBudgetExhausted);
+
+            Save(capture, stats, firstId: 700);
+            await capture.FlushChunkAsync();
+            Assert.IsFalse(capture.ChunkBudgetExhausted);
+            Assert.AreEqual(1, capture.Counters.ChunksEndedEarly);
+        }
+
+        [TestMethod]
+        public async Task Start_BothSwitchesOff_MakesNoDatabaseCall()
+        {
+            var sink = new FakeSink { StatusFailure = () => new AssertFailedException("The database must not be called.") };
+            var capture = await ConversationContentCapture.StartAsync(new AppConfig(), new RecordingLogger(), new FixedClock(Epoch), sink);
+            Assert.IsNull(capture);
+            Assert.AreEqual(0, sink.StatusCalls);
+        }
+
+        [TestMethod]
+        public async Task Start_UsesTheDatabaseEpochAndRetention_AndRefusesWithoutTheServiceRole()
+        {
+            var settings = new AppConfig { ConversationContent = ConversationContentSettings.Read(name => name == ConversationContentSettings.FullCaptureEnabledName ? "true" : null) };
+            var now = Epoch.AddDays(40);
+            var sink = new FakeSink
+            {
+                Status = new ConversationContentStatus { Installed = true, CallerIsService = true, FullCaptureEnabled = true, FullCaptureSinceUtc = Epoch, RetentionDays = 30 }
+            };
+            using (var capture = await ConversationContentCapture.StartAsync(settings, new RecordingLogger(), new FixedClock(now), sink))
+            {
+                Assert.AreEqual(now.AddDays(-30), capture.BodiesFromUtc, "Nothing older than the retention period is captured.");
+                Assert.IsNull(capture.SummariesFromUtc);
+            }
+
+            sink.Status.FullCaptureSinceUtc = now.AddDays(-1);
+            using (var capture = await ConversationContentCapture.StartAsync(settings, new RecordingLogger(), new FixedClock(now), sink))
+                Assert.AreEqual(now.AddDays(-1), capture.BodiesFromUtc, "Forward-only from the database's epoch.");
+
+            sink.Status.FullCaptureEnabled = false;
+            Assert.IsNull(await ConversationContentCapture.StartAsync(settings, new RecordingLogger(), new FixedClock(now), sink),
+                "Settings alone never start capture: the database records the switch first.");
+
+            sink.Status.FullCaptureEnabled = true;
+            sink.Status.CallerIsService = false;
+            var log = new RecordingLogger();
+            Assert.IsNull(await ConversationContentCapture.StartAsync(settings, log, new FixedClock(now), sink));
+            StringAssert.Contains(string.Join("\n", log.Lines), "ALTER ROLE conversation_content_service ADD MEMBER");
+        }
+
+        #endregion
+
+        #region End to end through the governed procedures
+
+        /// <summary>
+        /// The importer with full capture and summaries on, against the real procedures: a message created before the
+        /// switch was recorded is not kept, a chat response is kept with its card and read back as the card's text, the
+        /// summary model is given text (never markup) and its summary is stored, and the read is audited without text.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_WithCaptureOn_StoresForwardOnly_AndReadsBackThroughTheAuditedProcedure()
+        {
+            var connection = LocalDbConnectionStringOrInconclusive();
+            var upn = "content-fixture-" + Guid.NewGuid().ToString("N") + "@contoso.com";
+            var userId = 0;
+            int? runId = null;
+            long? auditId = null;
+            using (var migrate = new AnalyticsEntitiesContext(connection, true, true))
+                migrate.Database.Initialize(true);
+            var before = await ConversationContentStore.GetStatusAsync(connection);
+            if (!before.Installed) Assert.Inconclusive("The test database has no conversation_content schema.");
+            try
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    var user = new User { UserPrincipalName = upn, AccountEnabled = true };
+                    db.users.Add(user);
+                    await db.SaveChangesAsync();
+                    userId = user.ID;
+                }
+
+                var values = new Dictionary<string, string>
+                {
+                    [ConversationContentSettings.FullCaptureEnabledName] = "true",
+                    [ConversationContentSettings.SummariesEnabledName] = "true",
+                    [ConversationContentSettings.SummaryEndpointName] = "https://contoso.openai.azure.com/",
+                    [ConversationContentSettings.SummaryDeploymentName] = "contoso-summary",
+                };
+                var settings = new AppConfig
+                {
+                    CopilotInteractionHistoryMaxUsersPerCycle = 1,
+                    ConnectionStrings = new AppConnectionStrings(),
+                    ConversationContent = ConversationContentSettings.Read(name => values.TryGetValue(name, out var v) ? v : null)
+                };
+                await ConversationContentMaintenance.RunAsync(settings, AnalyticsLogger.ConsoleOnlyTracer());
+                var status = await ConversationContentStore.GetStatusAsync(connection);
+                Assert.IsTrue(status.FullCaptureEnabled && status.SummariesEnabled, "The maintenance stage records the switches.");
+                var epoch = status.FullCaptureSinceUtc.Value;
+                await Task.Delay(1100);
+                var now = DateTime.UtcNow > epoch.AddSeconds(1) ? DateTime.UtcNow : epoch.AddSeconds(1);
+
+                var model = new FakeSummariser();
+                var source = new FixedSource(new[]
+                {
+                    Prompt("old", epoch.AddMinutes(-10), "Contoso synthetic prompt from before opt-in"),
+                    Prompt("prompt", now, "Contoso synthetic prompt Καλημέρα"),
+                    ChatResponseShape("Contoso summarise me", "response", now.AddSeconds(1))
+                });
+                var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, source,
+                    new DisabledCognitiveEnricher(), new Pilot(upn), new UserGroupsFilterModel("Contoso synthetic pilot"))
+                {
+                    ResponseSummaryBackend = model
+                };
+                var run = await importer.ImportAsync();
+                runId = run.ID;
+                Assert.IsNull(run.Error);
+                Assert.AreEqual(3, run.InteractionsSaved);
+                Assert.AreEqual("Contoso summarise me", model.Inputs.Single(), "The model is given the card's text, never the envelope or markup.");
+                Assert.AreEqual(run.RunStartedUtc.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
+                    (await ConversationContentStore.GetStatusAsync(connection)).LastCycleUtc.Value,
+                    "A cycle that read everyone in scope records how far content is complete: its start, less the overlap kept for late arrivals.");
+                var person = await ConversationContentStore.GetStatusAsync(connection, userId: userId);
+                Assert.IsTrue(person.UserReadFromUtc < run.RunStartedUtc,
+                    "A first-time person's read is recorded, once the watermark that ends it is saved, from where their window started.");
+                Assert.IsTrue(person.UserReadToUtc >= run.RunStartedUtc.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
+                    $"Read to the window's end less the overlap: {person.UserReadToUtc:o}.");
+
+                var read = await ConversationContentStore.ReadAsync(connection, new ConversationReadRequest
+                {
+                    ReasonCode = ConversationReadReason.Investigation,
+                    CaseReference = "CONTOSO-0000",
+                    FromUtc = epoch.AddDays(-1),
+                    ToUtc = now.AddDays(1),
+                    UserId = userId,
+                    MaxRows = 50
+                });
+                auditId = read.AuditId;
+                Assert.IsNotNull(auditId);
+                Assert.AreEqual(2, read.Rows.Count, "The prompt from before the switch was recorded is not kept.");
+                var prompt = read.Rows.Single(r => r.Kind == ConversationInteractionKind.Prompt);
+                Assert.AreEqual("Contoso synthetic prompt Καλημέρα", ConversationContentRendering.ToPlainText(prompt.BodyFormat.Value, prompt.BodyText));
+                var response = read.Rows.Single(r => r.Kind == ConversationInteractionKind.Response);
+                Assert.AreEqual(ConversationContentFormat.Envelope, response.BodyFormat);
+                Assert.AreEqual("Contoso summarise me", ConversationContentRendering.ToPlainText(response.BodyFormat.Value, response.BodyText));
+                Assert.AreEqual(ResponseSummaryOutcome.Summary, response.SummaryOutcome);
+                Assert.AreEqual("Contoso synthetic summary.", response.SummaryText);
+
+                using (var sql = new SqlConnection(connection))
+                using (var command = new SqlCommand("SELECT * FROM conversation_content.read_audit WHERE id = @id", sql))
+                {
+                    command.Parameters.AddWithValue("@id", auditId.Value);
+                    await sql.OpenAsync();
+                    using (var reader = await command.ExecuteReaderAsync())
+                    {
+                        Assert.IsTrue(await reader.ReadAsync());
+                        for (var i = 0; i < reader.FieldCount; i++)
+                            Assert.IsFalse((reader[i]?.ToString() ?? "").Contains("Contoso synthetic"), $"The access audit never holds text ({reader.GetName(i)}).");
+                    }
+                }
+            }
+            finally
+            {
+                if (userId > 0)
+                    using (var db = new AnalyticsEntitiesContext())
+                    {
+                        await db.Database.ExecuteSqlCommandAsync(
+                            @"DELETE dbo.copilot_interactions WHERE user_id=@id;
+                              DELETE dbo.copilot_interaction_sessions WHERE user_id=@id;
+                              DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@id;
+                              DELETE dbo.users WHERE id=@id;", new SqlParameter("@id", userId));
+                        if (runId != null)
+                            await db.Database.ExecuteSqlCommandAsync("DELETE dbo.copilot_interaction_import_log WHERE id=@id", new SqlParameter("@id", runId.Value));
+                        if (auditId != null)
+                            await db.Database.ExecuteSqlCommandAsync("DELETE conversation_content.read_audit WHERE id=@id", new SqlParameter("@id", auditId.Value));
+                    }
+                await ConversationContentStore.RecordCaptureStateAsync(connection, before.StateRecorded && before.FullCaptureEnabled,
+                    before.StateRecorded && before.SummariesEnabled, before.RetentionDays ?? 30, before.SummaryModelDeployment,
+                    before.AuditRetentionDays ?? 365);
+            }
+        }
+
+        /// <summary>
+        /// The importer tells the store how far content is complete only after a cycle that read everyone in scope, and as
+        /// of the cycle's start less the overlap kept for late arrivals. A cycle that left someone for a later cycle, failed
+        /// someone, stopped at the page cap or let content go without a gap records nothing, so the portal never reads a
+        /// period it hasn't finished as one with no activity.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_RecordsACompletePass_OnlyAfterReadingEveryoneInScope()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+
+            var clean = await ImportTwoUsersAsync(now, cap: 2);
+            Assert.IsNull(clean.Error);
+            Assert.AreEqual(2, clean.Sink.Bodies.Count);
+            Assert.AreEqual((now.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), true, false), clean.Sink.Passes.Single(),
+                "One pass, as of the cycle's start less the overlap, with the switches it captured with.");
+
+            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 1)).Sink.Passes.Count, "Someone in scope was left for a later cycle.");
+            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 2, shapeSecond: r => r.Error = "synthetic-503")).Sink.Passes.Count,
+                "Someone's read failed.");
+            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 2, shapeSecond: r => r.Truncated = true)).Sink.Passes.Count,
+                "Someone's read stopped at the page cap.");
+            var lost = await ImportTwoUsersAsync(now, cap: 2, sink: new FakeSink
+            {
+                BodyFailure = () => new TimeoutException(),
+                GapFailure = () => new TimeoutException()
+            });
+            Assert.AreEqual(0, lost.Sink.Passes.Count, "Content was let go without a gap.");
+        }
+
+        /// <summary>
+        /// Graph's "nothing for this user" answer means the user has nothing only when it comes on the first page. On a later
+        /// page the pages before it were read, so the window is read only in part: a failed read, retried next cycle.
+        /// </summary>
+        [TestMethod]
+        public async Task Loader_ATerminalStatusAfterTheFirstPage_IsAFailedRead_NotAnUnavailableUser()
+        {
+            var graph = new InteractionPages(Epoch);
+            graph.LaterPageGone.Add("later@contoso.com");
+            graph.Unavailable.Add("unlicensed@contoso.com");
+            var loader = graph.Loader();
+
+            var later = await loader.LoadInteractionsForUserAsync(new User { UserPrincipalName = "later@contoso.com" }, Epoch.AddDays(-1), Epoch.AddHours(1));
+            Assert.IsTrue(later.Failed, "Page 1 was read, so a 404 on page 2 is a failed read.");
+            Assert.IsFalse(later.UserNotAvailable);
+            Assert.AreEqual(0, later.Interactions.Count, "Nothing of a failed read is used.");
+            StringAssert.Contains(later.Error, "page 2");
+
+            var first = await loader.LoadInteractionsForUserAsync(new User { UserPrincipalName = "unlicensed@contoso.com" }, Epoch.AddDays(-1), Epoch.AddHours(1));
+            Assert.IsTrue(first.UserNotAvailable, "On the first page it still means the user has nothing to give, and is backed off.");
+            Assert.IsFalse(first.Failed);
+        }
+
+        /// <summary>
+        /// A user whose second page answers "nothing for this user" is counted as failed, so the cycle records no pass, and a
+        /// period that ended before this cycle's start, after the previous pass, is never reported as one with no activity.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_ATerminalStatusOnALaterPage_FailsTheUser_AndRecordsNoPass()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var previousPass = now.AddHours(-1);
+            var graph = new InteractionPages(now.AddMinutes(-40));
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, source: upns =>
+            {
+                graph.LaterPageGone.Add(upns[1]);
+                return graph.Loader();
+            });
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(1, result.Run.UsersFailed, "The user whose later page failed is a failed read, not a user with nothing.");
+            Assert.AreEqual(0, result.Sink.Passes.Count, "A cycle that failed someone records no pass.");
+            var after = new ConversationContentStatus
+            {
+                Installed = true, CallerIsService = true, StateRecorded = true, FullCaptureEnabled = true,
+                FullCaptureSinceUtc = now.AddDays(-1), RetentionDays = 30,
+                LastCycleUtc = result.Sink.Passes.Count > 0 ? result.Sink.Passes.Last().CoveredTo : previousPass,
+                CoveredFromUtc = now.AddDays(-1)
+            };
+            var coverage = Coverage.Evaluate(after, now.AddMinutes(-50), now.AddMinutes(-10), now);
+            Assert.AreNotEqual(ResultStates.NoActivity, Coverage.ResultState(0, coverage),
+                "The second user's interactions in this period were never read.");
+            CollectionAssert.Contains(coverage.Reasons, CoverageReasons.PendingImport);
+        }
+
+        /// <summary>
+        /// Each person whose window was read is recorded from the start of the window their load asked for: a complete read
+        /// to the window's end less the overlap, and a read cut short by the page cap to just before its newest message's
+        /// second, which is where their next window starts (amendment B).
+        /// </summary>
+        [TestMethod]
+        public async Task Import_RecordsEachReadPersonFromTheirWindowsStart_ToWhereTheirNextWindowStarts()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var newest = now.AddMinutes(-10);
+            RecordingSource loads = null;
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, source: upns => loads = new RecordingSource(upns,
+                new PerUserSource(newest, (upn, r) => { if (upn == upns[1]) r.Truncated = true; })));
+
+            Assert.IsNull(result.Error);
+            var call = result.Sink.ReadCalls.Single();
+            Assert.AreEqual((true, false), (call.FullCapture, call.Summaries));
+            var reads = call.Reads.ToDictionary(r => r.UserId);
+            Assert.AreEqual(2, reads.Count);
+            var complete = reads[result.UserIds[0]];
+            Assert.AreEqual(loads.WindowStartOf(0), complete.WindowFromUtc, "From the start of the window the load asked for.");
+            Assert.AreEqual(now.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), complete.ReadToUtc,
+                "A complete read: to the window's end less the overlap, where the next window starts.");
+            var capped = reads[result.UserIds[1]];
+            Assert.AreEqual(loads.WindowStartOf(1), capped.WindowFromUtc);
+            Assert.AreEqual(newest.AddSeconds(-1), capped.ReadToUtc,
+                "Pages arrive oldest first and Graph filters at whole seconds: everything before the newest message's second was read.");
+            Assert.AreEqual(0, result.Sink.Passes.Count, "A read cut short still keeps the cycle from recording a pass.");
+        }
+
+        /// <summary>A read that failed, a person Graph has nothing for, and a capped read that returned nothing vouch for
+        /// nothing, so none of them is recorded.</summary>
+        [TestMethod]
+        public async Task Import_RecordsNoReadForAFailedRead_AnUnavailablePerson_OrACappedReadWithNothingRead()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var shapes = new (string Name, Action<AiInteractionLoadResult> Shape)[]
+            {
+                ("failed", r => r.Error = "synthetic-503"),
+                ("unavailable", r => r.UserNotAvailable = true),
+                ("capped with nothing read", r => { r.Truncated = true; r.Interactions = Array.Empty<AiInteraction>(); }),
+            };
+
+            foreach (var shape in shapes)
+            {
+                var result = await ImportTwoUsersAsync(now, cap: 2, shapeSecond: shape.Shape);
+
+                Assert.IsNull(result.Error, shape.Name);
+                CollectionAssert.AreEqual(new[] { result.UserIds[0] }, result.Sink.Reads.Select(r => r.UserId).ToList(), shape.Name);
+            }
+        }
+
+        /// <summary>
+        /// A chunk that let content go without a gap leaves its people's read records alone; the next chunk's people are
+        /// still recorded, and the cycle records no pass (amendment C).
+        /// </summary>
+        [TestMethod]
+        public async Task Import_DecidesReadRecordsPerChunk_SoOneChunksLossDoesNotStopTheNext()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var sink = new FakeSink();
+            sink.BodyFailure = () => { sink.BodyFailure = null; return new TimeoutException(); };
+            sink.GapFailure = () => { sink.GapFailure = null; return new TimeoutException(); };
+            RecordingSource loads = null;
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, userChunkSize: 1,
+                source: upns => loads = new RecordingSource(upns, new PerUserSource(now.AddMinutes(-10), null)));
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(2, loads.Loads.Count);
+            var secondChunk = result.UserIds[loads.IndexOf(loads.Loads[1].Upn)];
+            CollectionAssert.AreEqual(new[] { secondChunk }, result.Sink.Reads.Select(r => r.UserId).ToList(),
+                "Only the person in the chunk that kept or accounted for all its content is recorded.");
+            Assert.AreEqual(1, result.Sink.Bodies.Count, "The second chunk's text was kept.");
+            Assert.AreEqual(0, result.Sink.Passes.Count, "The first chunk's loss keeps the cycle from recording a pass.");
+        }
+
+        /// <summary>A read is recorded only once the watermark that ends it is saved: when that save fails, nothing is.</summary>
+        [TestMethod]
+        public async Task Import_RecordsNoReadWhenTheWatermarksCouldNotBeSaved()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, dbContextFactory: new WatermarkSaveFailsFactory());
+
+            Assert.IsNotNull(result.Error, "The failed save fails the run.");
+            Assert.AreEqual(2, result.Sink.Bodies.Count, "The chunk's content was flushed before the watermark save.");
+            Assert.AreEqual(0, result.Sink.ReadCalls.Count, "No read is recorded without the watermark that ends it.");
+            Assert.AreEqual(0, result.Sink.Passes.Count);
+        }
+
+        /// <summary>A <c>datetime</c> column rounds to the nearest 1/300 s, possibly upwards, so the latest value it can
+        /// hold for a time is the first one at or after it: a read record that runs to it reaches the importer's own resume
+        /// point, and never more than 1/300 s past it.</summary>
+        [TestMethod]
+        public void LatestStoredDatetime_IsTheFirstValueADatetimeColumnHoldsAtOrAfterTheTime()
+        {
+            var second = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            Assert.AreEqual(second, CopilotInteractionHistoryImporter.LatestStoredDatetime(second));
+            foreach (var milliseconds in new[] { 1, 2 })
+            {
+                var value = second.AddMilliseconds(milliseconds);
+                var latest = CopilotInteractionHistoryImporter.LatestStoredDatetime(value);
+                Assert.IsTrue(latest >= value && latest - value < TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 300), $"{milliseconds} ms: {latest:o}");
+                Assert.AreEqual(latest, new System.Data.SqlTypes.SqlDateTime(latest).Value, "A value the column holds as it is.");
+                Assert.IsTrue(new System.Data.SqlTypes.SqlDateTime(value).Value <= latest, "Whichever way the column rounds the time.");
+            }
+        }
+
+        #endregion
+
+        #region Helpers
+
+        /// <summary>Two synthetic users in a pilot group, imported once through the real importer and SQL, with content going
+        /// to <paramref name="sink"/>. <paramref name="source"/>, given the two user principal names, replaces the default
+        /// of one prompt each. The users, their rows and the run are removed afterwards; <c>UserIds</c> are the users' ids,
+        /// in the order of their names.</summary>
+        private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run, int[] UserIds)> ImportTwoUsersAsync(DateTime now, int cap,
+            Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null,
+            int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null)
+        {
+            sink = sink ?? new FakeSink();
+            sink.Status = new ConversationContentStatus
+            {
+                Installed = true, CallerIsService = true, FullCaptureEnabled = true, FullCaptureSinceUtc = now.AddDays(-1), RetentionDays = 30
+            };
+            var upns = new[] { "pass-a-", "pass-b-" }.Select(p => p + Guid.NewGuid().ToString("N") + "@contoso.com").ToArray();
+            var userIds = new List<int>();
+            int? runId = null;
+            try
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    foreach (var upn in upns)
+                    {
+                        var user = new User { UserPrincipalName = upn, AccountEnabled = true };
+                        db.users.Add(user);
+                        await db.SaveChangesAsync();
+                        userIds.Add(user.ID);
+                    }
+                }
+
+                var settings = new AppConfig
+                {
+                    CopilotInteractionHistoryMaxUsersPerCycle = cap,
+                    ConversationContent = ConversationContentSettings.Read(name => name == ConversationContentSettings.FullCaptureEnabledName ? "true" : null)
+                };
+                var loader = source?.Invoke(upns)
+                    ?? new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
+                var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
+                    new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                    dbContextFactory: dbContextFactory, userChunkSize: userChunkSize,
+                    clock: new FixedClock(now), promptClassifier: new PromptCategoryClassifier(null, null),
+                    promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
+                {
+                    ConversationContentSink = sink
+                };
+                var run = await importer.ImportAsync();
+                runId = run.ID;
+                return (run.Error, sink, run, userIds.ToArray());
+            }
+            finally
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    foreach (var id in userIds)
+                        await db.Database.ExecuteSqlCommandAsync(
+                            @"DELETE dbo.copilot_interactions WHERE user_id=@id;
+                              DELETE dbo.copilot_interaction_sessions WHERE user_id=@id;
+                              DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@id;
+                              DELETE dbo.users WHERE id=@id;", new SqlParameter("@id", id));
+                    if (runId != null)
+                        await db.Database.ExecuteSqlCommandAsync("DELETE dbo.copilot_interaction_import_log WHERE id=@id", new SqlParameter("@id", runId.Value));
+                }
+            }
+        }
+        private static ConversationContentCapture NewCapture(FakeSink sink, DateTime? bodiesFrom = null, DateTime? summariesFrom = null,
+            IResponseSummaryBackend summariser = null, int summaryCap = 1000, long chunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes,
+            Microsoft.Extensions.Logging.ILogger logger = null) =>
+            new ConversationContentCapture(logger ?? new RecordingLogger(), sink, bodiesFrom, summariesFrom, summariser, false, "contoso-summary",
+                summaryCap, TimeSpan.FromMinutes(5), chunkBudgetBytes);
+
+        /// <summary>What the importer does between Collect and the flush: one entity per stats row, tracked before the save
+        /// and given its id by it.</summary>
+        private static Dictionary<InteractionStats, CopilotInteraction> Save(ConversationContentCapture capture, IList<InteractionStats> stats, int firstId)
+        {
+            var entities = new Dictionary<InteractionStats, CopilotInteraction>();
+            foreach (var s in stats)
+            {
+                var entity = new CopilotInteraction();
+                capture.Track(entity, s);
+                entities[s] = entity;
+            }
+            var id = firstId;
+            foreach (var entity in entities.Values) entity.ID = id++;
+            return entities;
+        }
+
+        private static InteractionBodyRow Body(int id, int bytes) => new InteractionBodyRow
+        {
+            InteractionId = id,
+            Format = ConversationContentFormat.Text,
+            CharCount = 1,
+            Body = new byte[bytes],
+            CreatedUtc = Epoch
+        };
+
+        private static UserReadRow ReadOf(int userId) => new UserReadRow { UserId = userId, WindowFromUtc = Epoch, ReadToUtc = Epoch.AddHours(1) };
+
+        private static AiInteraction Prompt(string id, DateTime created, string text) => new AiInteraction
+        {
+            Id = id, SessionId = "synthetic-thread", RequestId = "synthetic-request-" + id, InteractionType = InteractionTypes.UserPrompt,
+            CreatedDateTime = created, Body = new AiInteractionBody { ContentType = "text", Content = text }
+        };
+
+        private static AiInteraction Response(string id, DateTime created, string text) => new AiInteraction
+        {
+            Id = id, SessionId = "synthetic-thread", RequestId = "synthetic-request-" + id, InteractionType = InteractionTypes.AiResponse,
+            CreatedDateTime = created, Body = new AiInteractionBody { ContentType = "text", Content = text }
+        };
+
+        /// <summary>A synthetic copy of the shape of the Microsoft 365 Copilot Chat response in the Graph v1.0
+        /// getAllEnterpriseInteractions example, deserialised the way the importer deserialises Graph's JSON.</summary>
+        private static AiInteraction ChatResponseShape(string answer, string id = "response", DateTime? created = null)
+        {
+            var card = new JObject
+            {
+                ["type"] = "AdaptiveCard",
+                ["$schema"] = "http://adaptivecards.io/schemas/adaptive-card.json",
+                ["version"] = "1.5",
+                ["body"] = new JArray
+                {
+                    new JObject { ["type"] = "TextBlock", ["id"] = "MessageTextField", ["text"] = answer, ["wrap"] = true },
+                    new JObject { ["type"] = "TextBlock", ["id"] = "SourcesField", ["text"] = "Contoso synthetic sources [1](https://contoso.example/)" }
+                }
+            };
+            var json = new JObject
+            {
+                ["id"] = id,
+                ["sessionId"] = "synthetic-thread",
+                ["requestId"] = "synthetic-request",
+                ["appClass"] = "IPM.SkypeTeams.Message.Copilot.BizChat",
+                ["interactionType"] = "aiResponse",
+                ["conversationType"] = "bizchat",
+                ["createdDateTime"] = (created ?? Epoch).ToString("o"),
+                ["locale"] = "en-us",
+                ["body"] = new JObject { ["contentType"] = "html", ["content"] = $"<attachment id=\"{ZeroGuid}\"></attachment>" },
+                ["attachments"] = new JArray
+                {
+                    new JObject
+                    {
+                        ["attachmentId"] = ZeroGuid,
+                        ["contentType"] = ConversationContentRendering.AdaptiveCardContentType,
+                        ["contentUrl"] = null,
+                        ["content"] = card.ToString(Formatting.None),
+                        ["name"] = null
+                    }
+                }
+            };
+            return JsonConvert.DeserializeObject<AiInteraction>(json.ToString());
+        }
+
+        private static string LocalDbConnectionStringOrInconclusive()
+        {
+            var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
+            if (connection == null || new SqlConnectionStringBuilder(connection).DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
+                Assert.Inconclusive("An isolated synthetic LocalDB test database is required.");
+            return connection;
+        }
+
+        /// <summary>A real SqlException with <paramref name="number"/>: it has no public constructor.</summary>
+        private static async Task<SqlException> SqlErrorAsync(int number)
+        {
+            var connection = LocalDbConnectionStringOrInconclusive();
+            try
+            {
+                using (var sql = new SqlConnection(connection))
+                using (var command = new SqlCommand($"THROW {number}, N'synthetic', 1;", sql))
+                {
+                    await sql.OpenAsync();
+                    await command.ExecuteNonQueryAsync();
+                }
+            }
+            catch (SqlException ex)
+            {
+                return ex;
+            }
+            throw new AssertFailedException("THROW did not throw.");
+        }
+
+        private sealed class FakeSink : IConversationContentSink
+        {
+            public readonly List<InteractionBodyRow> Bodies = new List<InteractionBodyRow>();
+            public readonly List<ResponseSummaryRow> Summaries = new List<ResponseSummaryRow>();
+            public readonly List<(CaptureGapKind Kind, CaptureGapReason Reason, int Items, DateTime Oldest, DateTime Newest)> Gaps =
+                new List<(CaptureGapKind, CaptureGapReason, int, DateTime, DateTime)>();
+            public Func<Exception> BodyFailure;
+            public Func<Exception> StatusFailure;
+            public ConversationContentStatus Status = new ConversationContentStatus { Installed = true, CallerIsService = true };
+            public int StatusCalls;
+
+            public Task<ConversationContentStatus> GetStatusAsync(CancellationToken cancellationToken)
+            {
+                StatusCalls++;
+                if (StatusFailure != null) throw StatusFailure();
+                return Task.FromResult(Status);
+            }
+
+            public Task<int> CaptureBodiesAsync(IReadOnlyList<InteractionBodyRow> batch, CancellationToken cancellationToken)
+            {
+                if (BodyFailure != null) throw BodyFailure();
+                Bodies.AddRange(batch);
+                return Task.FromResult(batch.Count);
+            }
+
+            public Task<int> CaptureSummariesAsync(IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken)
+            {
+                Summaries.AddRange(batch);
+                return Task.FromResult(batch.Count);
+            }
+
+            public bool SummariesOn = true;
+            public DateTime SummariesSince = DateTime.MinValue;
+            public Func<Exception> PolicyFailure;
+            public int PolicyChecks;
+
+            public Task<DateTime?> SummariesSwitchedOnSinceAsync(CancellationToken cancellationToken)
+            {
+                PolicyChecks++;
+                if (PolicyFailure != null) throw PolicyFailure();
+                return Task.FromResult(SummariesOn ? SummariesSince : (DateTime?)null);
+            }
+
+            public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
+                DateTime newestCreatedUtc, CancellationToken cancellationToken)
+            {
+                if (GapFailure != null) throw GapFailure();
+                lock (Gaps) Gaps.Add((kind, reason, items, oldestCreatedUtc, newestCreatedUtc));
+                return Task.CompletedTask;
+            }
+
+            public readonly List<(DateTime CoveredTo, bool FullCapture, bool Summaries)> Passes = new List<(DateTime, bool, bool)>();
+            public Func<Exception> GapFailure;
+
+            public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
+                CancellationToken cancellationToken)
+            {
+                Passes.Add((coveredToUtc, fullCaptureEnabled, summariesEnabled));
+                return Task.FromResult(true);
+            }
+
+            public readonly List<(List<UserReadRow> Reads, bool FullCapture, bool Summaries)> ReadCalls = new List<(List<UserReadRow>, bool, bool)>();
+            public Func<Exception> ReadsFailure;
+            /// <summary>How many people the database records, given those sent; by default all of them.</summary>
+            public Func<IReadOnlyList<UserReadRow>, int> ReadsTaken;
+
+            public IEnumerable<UserReadRow> Reads => ReadCalls.SelectMany(c => c.Reads);
+
+            public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
+                CancellationToken cancellationToken)
+            {
+                if (ReadsFailure != null) throw ReadsFailure();
+                lock (ReadCalls) ReadCalls.Add((reads.ToList(), fullCaptureEnabled, summariesEnabled));
+                return Task.FromResult(ReadsTaken?.Invoke(reads) ?? reads.Select(r => r.UserId).Distinct().Count());
+            }
+        }
+
+        private sealed class FakeSummariser : IResponseSummaryBackend
+        {
+            public readonly ConcurrentBag<string> Inputs = new ConcurrentBag<string>();
+
+            public Task<ResponseSummaryResult> SummariseAsync(string response, CancellationToken cancellationToken)
+            {
+                Inputs.Add(response);
+                if (response.Contains("refuse")) return Task.FromResult(new ResponseSummaryResult { Failure = "refused" });
+                if (response.Contains("fail")) return Task.FromResult(new ResponseSummaryResult { Failure = "service-failure" });
+                return Task.FromResult(new ResponseSummaryResult { Summary = "Contoso synthetic summary." });
+            }
+        }
+
+        private sealed class StubHandler : HttpMessageHandler
+        {
+            public Func<HttpResponseMessage> Reply;
+            public Uri LastUri;
+            public string LastBody;
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                LastUri = request.RequestUri;
+                LastBody = await request.Content.ReadAsStringAsync();
+                return Reply();
+            }
+        }
+
+        private sealed class RecordingLogger : Microsoft.Extensions.Logging.ILogger
+        {
+            public readonly List<string> Lines = new List<string>();
+            public IDisposable BeginScope<TState>(TState state) => null;
+            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+            public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+                Exception exception, Func<TState, Exception, string> formatter)
+            {
+                lock (Lines) Lines.Add(formatter(state, exception) + (exception != null ? " " + exception.Message : ""));
+            }
+        }
+
+        private sealed class FixedClock : IClock
+        {
+            public FixedClock(DateTime now) { UtcNow = now; }
+            public DateTime UtcNow { get; }
+        }
+
+        private sealed class DisabledCognitiveEnricher : IInteractionCognitiveEnricher
+        {
+            public bool IsEnabled => false;
+            public Task<int> EnrichAsync(IReadOnlyList<InteractionStats> stats, IReadOnlyList<string> bodies) => Task.FromResult(0);
+        }
+
+        private sealed class Pilot : IPilotGroupMemberResolver
+        {
+            private readonly string[] _upns;
+            public Pilot(params string[] upns) { _upns = upns; }
+            public Task<PilotGroupResolution> GetMemberUpnsAsync(UserGroupsFilterModel filter) =>
+                Task.FromResult(new PilotGroupResolution(new HashSet<string>(_upns, StringComparer.OrdinalIgnoreCase)));
+        }
+
+        /// <summary>One synthetic prompt for each user, shaped per user by the test.</summary>
+        private sealed class PerUserSource : IAiInteractionSourceLoader
+        {
+            private readonly DateTime _created;
+            private readonly Action<string, AiInteractionLoadResult> _shape;
+            public PerUserSource(DateTime created, Action<string, AiInteractionLoadResult> shape) { _created = created; _shape = shape; }
+            public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
+            public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc)
+            {
+                var result = new AiInteractionLoadResult
+                {
+                    Interactions = new[] { Prompt("p-" + Guid.NewGuid().ToString("N"), _created, "Contoso synthetic prompt") }
+                };
+                _shape?.Invoke(user.UserPrincipalName, result);
+                return Task.FromResult(result);
+            }
+        }
+
+        private sealed class FixedSource : IAiInteractionSourceLoader
+        {
+            private readonly AiInteraction[] _items;
+            public FixedSource(AiInteraction[] items) { _items = items; }
+            public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
+            public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc) =>
+                Task.FromResult(new AiInteractionLoadResult { Interactions = _items });
+        }
+
+        /// <summary>Passes each load on, recording whose it was and where its window started, in the order they came.</summary>
+        private sealed class RecordingSource : IAiInteractionSourceLoader
+        {
+            private readonly string[] _upns;
+            private readonly IAiInteractionSourceLoader _inner;
+            public readonly List<(string Upn, DateTime FromUtc)> Loads = new List<(string, DateTime)>();
+            public RecordingSource(string[] upns, IAiInteractionSourceLoader inner) { _upns = upns; _inner = inner; }
+            public int IndexOf(string upn) => Array.IndexOf(_upns, upn);
+            public DateTime WindowStartOf(int index) { lock (Loads) return Loads.Single(l => l.Upn == _upns[index]).FromUtc; }
+            public Task<bool> HasInteractionReadAccessAsync() => _inner.HasInteractionReadAccessAsync();
+            public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc)
+            {
+                lock (Loads) Loads.Add((user.UserPrincipalName, fromUtc));
+                return _inner.LoadInteractionsForUserAsync(user, fromUtc, toUtc);
+            }
+        }
+
+        /// <summary>Contexts whose save fails while it holds a new or changed interaction watermark.</summary>
+        private sealed class WatermarkSaveFailsFactory : IAnalyticsDbContextFactory
+        {
+            public AnalyticsEntitiesContext Create() => new WatermarkSaveFailsContext();
+        }
+
+        private sealed class WatermarkSaveFailsContext : AnalyticsEntitiesContext
+        {
+            public WatermarkSaveFailsContext()
+            {
+                Database.SetInitializer<WatermarkSaveFailsContext>(null);
+            }
+
+            public override Task<int> SaveChangesAsync(CancellationToken cancellationToken)
+            {
+                if (ChangeTracker.Entries<CopilotInteractionUserWatermark>().Any(e => e.State == EntityState.Added || e.State == EntityState.Modified))
+                    throw new TimeoutException("Synthetic watermark save failure.");
+                return base.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Graph's interaction history, for the real loader: one synthetic prompt per user on one page. A user in
+        /// <see cref="LaterPageGone"/> has a second page, which answers 404 <c>ResourceNotFound</c>; a user in
+        /// <see cref="Unavailable"/> gets that answer on the first page.
+        /// </summary>
+        private sealed class InteractionPages : HttpMessageHandler
+        {
+            private const string NextPagePath = "/v1.0/synthetic-next-page/";
+            private readonly DateTime _created;
+            public readonly HashSet<string> LaterPageGone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> Unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            public InteractionPages(DateTime created) { _created = created; }
+
+            public GraphAiInteractionSourceLoader Loader() => new GraphAiInteractionSourceLoader(
+                new WebJob.Office365ActivityImporter.Engine.Graph.ManualGraphCallClient(this, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance),
+                null, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var path = request.RequestUri.AbsolutePath;
+                if (path.StartsWith(NextPagePath, StringComparison.Ordinal)) return Task.FromResult(NotFound());
+
+                // /v1.0/copilot/users/{user}/interactionHistory/getAllEnterpriseInteractions
+                var user = Uri.UnescapeDataString(path.Split('/')[4]);
+                if (Unavailable.Contains(user)) return Task.FromResult(NotFound());
+
+                var page = new JObject
+                {
+                    ["value"] = new JArray(JObject.Parse(JsonConvert.SerializeObject(
+                        Prompt("p-" + Guid.NewGuid().ToString("N"), _created, "Contoso synthetic prompt"),
+                        new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore })))
+                };
+                if (LaterPageGone.Contains(user)) page["@odata.nextLink"] = "https://graph.microsoft.com" + NextPagePath + Uri.EscapeDataString(user);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(page.ToString(Formatting.None), System.Text.Encoding.UTF8, "application/json")
+                });
+            }
+
+            private static HttpResponseMessage NotFound() => new HttpResponseMessage(HttpStatusCode.NotFound)
+            {
+                Content = new StringContent("{\"error\":{\"code\":\"ResourceNotFound\",\"message\":\"Synthetic.\"}}", System.Text.Encoding.UTF8, "application/json")
+            };
+        }
+
+        #endregion
+    }
+}

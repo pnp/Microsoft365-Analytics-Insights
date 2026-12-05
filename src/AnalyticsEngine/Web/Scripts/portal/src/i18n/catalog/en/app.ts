@@ -57,6 +57,7 @@ export const app = {
   'app.route.agentProfile': 'Agent profile',
   'app.route.copilotInvestment': 'Copilot investment',
   'app.route.copilotSpend': 'Copilot spend',
+  'app.route.copilotConversations': 'Copilot conversations',
   'app.route.copilotInvestmentAssumptions': 'Copilot investment assumptions',
   'app.route.dlp': 'DLP impact',
   'app.route.health': 'Service health',

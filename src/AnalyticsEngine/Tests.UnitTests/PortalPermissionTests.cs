@@ -53,6 +53,7 @@ namespace Tests.UnitTests
         private const string Admin = "Administration";
         private const string Pii = "See PII";
         private const string AdminAndPii = "Administration + See PII";
+        internal const string ConversationContent = "Conversation content";
 
         /// <summary>
         /// Who may call every Web API action the portal ships. Adding an endpoint without deciding fails
@@ -67,6 +68,9 @@ namespace Tests.UnitTests
             ["ActivityAnalysisAPIController.Availability"] = Any,
             ["ActivityAnalysisAPIController.Report"] = Any,            // everyone in the period, small groups folded; any user filter, licence or range needs See PII
             ["ActivityAnalysisAPIController.People"] = Pii,
+
+            ["ConversationContentAPIController.Status"] = Any,         // { entitled: false } and nothing else without the Conversation content role
+            ["ConversationContentAPIController.Read"] = ConversationContent, // names, and choosing a person, also need the See PII role itself
 
             ["AgentCostsAPIController.Availability"] = Any,
             ["AgentCostsAPIController.Summary"] = Any,
@@ -326,12 +330,11 @@ namespace Tests.UnitTests
                 .Distinct()
                 .ToList();
 
-            var admin = required.Contains(PortalPermission.Administration);
-            var pii = required.Contains(PortalPermission.SeePii);
-            if (admin && pii) return AdminAndPii;
-            if (admin) return Admin;
-            if (pii) return Pii;
-            return Any;
+            var parts = new List<string>();
+            if (required.Contains(PortalPermission.Administration)) parts.Add(Admin);
+            if (required.Contains(PortalPermission.SeePii)) parts.Add(Pii);
+            if (required.Contains(PortalPermission.ConversationContent)) parts.Add(ConversationContent);
+            return parts.Count == 0 ? Any : string.Join(" + ", parts);
         }
 
         /// <summary>
@@ -447,6 +450,27 @@ namespace Tests.UnitTests
 
             var anonymous = PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.Anonymous());
             Assert.IsFalse(anonymous.Administration || anonymous.SeePii);
+        }
+
+        [TestMethod]
+        public void ConversationContent_NeedsItsOwnRole_EvenWithRoleChecksOff()
+        {
+            // Switching role checks off is for a small deployment that trusts everyone with the reports; it must
+            // never open the text of other people's Copilot conversations, so this permission fails closed.
+            Assert.IsFalse(PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.SignedIn()).ConversationContent);
+            Assert.IsFalse(PortalAccessPolicy.Enforcing.Evaluate(PortalTestHost.SignedIn(PortalRoles.SeePii, PortalRoles.Administration)).ConversationContent,
+                "Administration and See PII must not imply reading conversation text.");
+            Assert.IsFalse(PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.Anonymous()).ConversationContent);
+
+            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
+            {
+                var reader = policy.Evaluate(PortalTestHost.SignedIn(PortalRoles.ConversationContent));
+                Assert.IsTrue(reader.ConversationContent);
+                Assert.IsTrue(reader.Has(PortalPermission.ConversationContent));
+            }
+
+            var enforcedReader = PortalAccessPolicy.Enforcing.Evaluate(PortalTestHost.SignedIn(PortalRoles.ConversationContent));
+            Assert.IsFalse(enforcedReader.SeePii || enforcedReader.Administration, "The Conversation content role must not imply the others.");
         }
 
         #endregion
@@ -809,6 +833,7 @@ namespace Tests.UnitTests
             (HttpMethod.Get, "api/TeamsExplorer/export/people", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/dormant", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/PEOPLE", "seePii"),
+            (HttpMethod.Post, "api/ConversationContent/read", "conversationContent"),
         };
 
         [TestMethod]
@@ -966,8 +991,10 @@ namespace Tests.UnitTests
                 Assert.AreEqual(true, (bool)json["enforced"]);
                 Assert.AreEqual(false, (bool)json["permissions"]["administration"]);
                 Assert.AreEqual(false, (bool)json["permissions"]["seePii"]);
+                Assert.AreEqual(false, (bool)json["permissions"]["conversationContent"]);
                 Assert.AreEqual(PortalRoles.Administration, (string)json["roles"]["administration"]);
                 Assert.AreEqual(PortalRoles.SeePii, (string)json["roles"]["seePii"]);
+                Assert.AreEqual(PortalRoles.ConversationContent, (string)json["roles"]["conversationContent"]);
 
                 host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
                 json = JObject.Parse(await host.Client.GetStringAsync("api/PortalAccess"));
@@ -984,6 +1011,11 @@ namespace Tests.UnitTests
                 Assert.AreEqual(false, (bool)json["enforced"]);
                 Assert.AreEqual(true, (bool)json["permissions"]["administration"]);
                 Assert.AreEqual(true, (bool)json["permissions"]["seePii"]);
+                Assert.AreEqual(false, (bool)json["permissions"]["conversationContent"], "Role checks off must never open conversation text.");
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.ConversationContent);
+                json = JObject.Parse(await host.Client.GetStringAsync("api/PortalAccess"));
+                Assert.AreEqual(true, (bool)json["permissions"]["conversationContent"]);
             }
         }
 

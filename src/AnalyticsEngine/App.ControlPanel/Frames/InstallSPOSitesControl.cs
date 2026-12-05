@@ -27,6 +27,7 @@ namespace App.ControlPanel.Frames
         private bool _isWorking;
         // Advanced config-file setting: retain it when the wizard reconstructs a saved configuration.
         private int _teamsMaxChannelsPerTeamPerCycle;
+        private ConversationContentInstallConfig _conversationContent = new ConversationContentInstallConfig();
         private readonly List<Panel> _pages = new List<Panel>();
         private Panel _selectedPage;
         private readonly Panel tabOverview = new Panel { Name = "tabOverview", Text = "Overview" };
@@ -225,6 +226,7 @@ namespace App.ControlPanel.Frames
                 ServiceBusEnabled = azureStorageConfigControl1.ServiceBusEnabled,
                 AllowTelemetry = installSolutionControl1.AllowTelemetry,
                 TeamsMaxChannelsPerTeamPerCycle = _teamsMaxChannelsPerTeamPerCycle,
+                ConversationContent = _conversationContent,
                 SolutionConfig = importJobSettingsSelection.Config,
                 TasksConfig = installSolutionControl1.TasksConfig,
                 AppServiceWebAppName = azurePaaSConfigControl1.AppServiceWebAppName,
@@ -306,6 +308,7 @@ namespace App.ControlPanel.Frames
         {
             _configurationState = config;
             _teamsMaxChannelsPerTeamPerCycle = config.TeamsMaxChannelsPerTeamPerCycle;
+            _conversationContent = config.ConversationContent ?? new ConversationContentInstallConfig();
             // Set GUI
             importJobSettingsSelection.Config = config.SolutionConfig;
 

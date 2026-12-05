@@ -113,6 +113,7 @@ namespace Common.Entities.Config
                 FoundryPromptCategorisationDeployment = ReadRuntimeSetting("FoundryPromptDeployment");
                 FoundryPromptCategorisationKey = ReadRuntimeSetting("FoundryPromptKey");
             }
+            ConversationContent = global::Common.Entities.ConversationContent.ConversationContentSettings.Read(ReadRuntimeSetting);
 
 
             var importJobSettingsString = ConfigurationManager.AppSettings.Get("ImportJobSettings");
@@ -797,6 +798,11 @@ namespace Common.Entities.Config
         public string FoundryPromptCategorisationEndpoint { get; set; }
         public string FoundryPromptCategorisationDeployment { get; set; }
         public string FoundryPromptCategorisationKey { get; set; }
+
+        /// <summary>Full prompts and responses, and response summaries, in the governed <c>conversation_content</c> schema.
+        /// Off unless switched on; see the interaction-history readme.</summary>
+        public global::Common.Entities.ConversationContent.ConversationContentSettings ConversationContent { get; set; } =
+            new global::Common.Entities.ConversationContent.ConversationContentSettings();
 
         /// <summary>Default cadence for the interaction-history import: once a day.</summary>
         public const int DefaultCopilotInteractionHistoryIntervalHours = 24;

@@ -29,6 +29,7 @@ import access from './access';
 import promptCategories from './promptCategories';
 import userDiagnostics from './userDiagnostics';
 import callDeadLetters from './callDeadLetters';
+import conversationContent from './conversationContent';
 
 /**
  * Every Spanish module, as one object - and, because this is the only file `loadCatalog`
@@ -76,6 +77,7 @@ export const ES_MODULES = {
   promptCategories,
   userDiagnostics,
   callDeadLetters,
+  conversationContent,
 } as const;
 
 export default ES_MODULES as unknown as Record<string, Catalog>;

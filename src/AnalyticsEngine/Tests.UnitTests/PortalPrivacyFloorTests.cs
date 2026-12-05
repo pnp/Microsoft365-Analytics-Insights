@@ -210,6 +210,17 @@ namespace Tests.UnitTests
             ["CallRecordWebhookController.Post"] = NoGroupedFigures(
                 "Microsoft Graph's call-record change notifications: echoes the validation token or accepts a notification."),
 
+            ["ConversationContentAPIController.Status"] = NoGroupedFigures(
+                    "Whether conversation content is kept and since when, and how far it covers a period. Without the "
+                    + "Conversation content role, only that the caller is not entitled: no dates, no counts.")
+                .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Status_WithoutTheRole_SaysOnlyThatTheCallerIsNotEntitled))),
+            ["ConversationContentAPIController.Read"] = NoGroupedFigures(
+                    "The text of Copilot conversations for the Conversation content role, every page audited. No figures; without "
+                    + "the See PII role itself people are labelled pseudonymously, never named.")
+                .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_WithoutSeePii_LabelsPeoplePseudonymously_AndNeverNamesThem)))
+                .Refusing("userPrincipalName",
+                    Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_ChoosingAPerson_NeedsTheSeePiiRoleItself))),
+
             ["CopilotAdoptionAPIController.Availability"] = NoGroupedFigures(
                 "Which of the imports the tool needs are switched on, and what is missing."),
             ["CopilotAdoptionAPIController.Summary"] = Floored(
@@ -1031,7 +1042,8 @@ namespace Tests.UnitTests
         }
 
         private static bool ReaderWithoutSeePiiCanCall(string whoMayCall) =>
-            whoMayCall == PortalPermissionTests.Any || whoMayCall == PortalPermissionTests.Public;
+            whoMayCall == PortalPermissionTests.Any || whoMayCall == PortalPermissionTests.Public
+            || whoMayCall == PortalPermissionTests.ConversationContent;
 
         private static bool HasMember(Type type, string name) =>
             type.GetMember(name, MemberTypes.Method | MemberTypes.Field | MemberTypes.Property,

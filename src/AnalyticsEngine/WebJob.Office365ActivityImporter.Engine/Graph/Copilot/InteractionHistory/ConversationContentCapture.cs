@@ -1,0 +1,724 @@
+using Common.Entities.Config;
+using Common.Entities.ConversationContent;
+using Common.Entities.Entities.Copilot;
+using DataUtils;
+using Microsoft.Extensions.Logging;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory
+{
+    /// <summary>Where captured content goes. Production is <see cref="SqlConversationContentSink"/>; tests use a fake.</summary>
+    public interface IConversationContentSink
+    {
+        Task<ConversationContentStatus> GetStatusAsync(CancellationToken cancellationToken);
+        Task<int> CaptureBodiesAsync(IReadOnlyList<InteractionBodyRow> batch, CancellationToken cancellationToken);
+        Task<int> CaptureSummariesAsync(IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken);
+        /// <summary>When the database records response summaries as switched on since, or null when it records them as off.</summary>
+        Task<DateTime?> SummariesSwitchedOnSinceAsync(CancellationToken cancellationToken);
+        Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
+            DateTime newestCreatedUtc, CancellationToken cancellationToken);
+        Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken);
+        Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken);
+    }
+
+    public sealed class SqlConversationContentSink : IConversationContentSink
+    {
+        private readonly string _connectionString;
+
+        public SqlConversationContentSink(string connectionString) => _connectionString = connectionString;
+
+        public Task<ConversationContentStatus> GetStatusAsync(CancellationToken cancellationToken) =>
+            ConversationContentStore.GetStatusAsync(_connectionString, null, null, null, cancellationToken);
+
+        public Task<int> CaptureBodiesAsync(IReadOnlyList<InteractionBodyRow> batch, CancellationToken cancellationToken) =>
+            ConversationContentStore.CaptureBodiesAsync(_connectionString, batch, cancellationToken);
+
+        public Task<int> CaptureSummariesAsync(IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken) =>
+            ConversationContentStore.CaptureSummariesAsync(_connectionString, batch, cancellationToken);
+
+        public Task<DateTime?> SummariesSwitchedOnSinceAsync(CancellationToken cancellationToken) =>
+            ConversationContentStore.SummariesSwitchedOnSinceAsync(_connectionString, cancellationToken);
+
+        public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
+            DateTime newestCreatedUtc, CancellationToken cancellationToken) =>
+            ConversationContentStore.RecordCaptureGapAsync(_connectionString, kind, reason, items, oldestCreatedUtc, newestCreatedUtc, cancellationToken);
+
+        public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken) =>
+            ConversationContentStore.RecordCapturePassAsync(_connectionString, coveredToUtc, fullCaptureEnabled, summariesEnabled, cancellationToken);
+
+        public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken) =>
+            ConversationContentStore.RecordUserReadsAsync(_connectionString, reads, fullCaptureEnabled, summariesEnabled, cancellationToken);
+    }
+
+    /// <summary>
+    /// Captures the full text of Copilot prompts and responses, and model-written summaries of responses, for the
+    /// governed <c>conversation_content</c> store. Created for one import cycle by <see cref="StartAsync"/>, which returns
+    /// null (and so costs nothing) unless a switch is on and the database agrees.
+    /// </summary>
+    /// <remarks>
+    /// <para>The flow follows the importer's chunks. <see cref="Collect"/> runs as each user's interactions load, and
+    /// keeps a compressed copy of every message the policy covers, tied to the stats object the importer saves it from.
+    /// <see cref="Track"/> ties that copy to the entity saved for it, and <see cref="FlushChunkAsync"/>, after the save,
+    /// stores bodies by the saved ids and summarises responses. Nothing is kept from one chunk to the next.</para>
+    /// <para>Forward-only: only messages created at or after the database's epoch for each switch, and inside the
+    /// retention period, are taken. The capture procedures apply the same rule, and they decide.</para>
+    /// <para>Never fatal: a failure is counted, recorded as a capture gap (dates and a count) and logged as a fixed
+    /// classification. No text from a message, a model or an exception message is ever logged.</para>
+    /// </remarks>
+    public sealed class ConversationContentCapture : IDisposable
+    {
+        /// <summary>Most compressed content held for one chunk before the chunk is ended early and saved.</summary>
+        /// <remarks>
+        /// A soft cap, with a bounded overshoot. It is checked before each user starts loading
+        /// (<c>CopilotInteractionHistoryImporter.LoadChunkInParallelAsync</c>), and a user who has started is collected in
+        /// full. At most the import's Graph load parallelism (4) users are past the check at once, and each is limited to
+        /// <c>GraphAiInteractionSourceLoader.MaxPagesPerUser</c> × <c>GraphPageSize</c> (50 × 100 = 5,000) messages a cycle.
+        /// So a chunk holds at most this cap plus the compressed text of 4 × 5,000 messages. That is less than the
+        /// uncompressed Graph payloads the loader already holds for the same users while it reads them.
+        /// </remarks>
+        public const long DefaultChunkBudgetBytes = 64L * 1024 * 1024;
+
+        internal const int SummaryParallelism = 4;
+
+        private readonly ILogger _logger;
+        private readonly IConversationContentSink _sink;
+        private readonly IResponseSummaryBackend _summariser;
+        private readonly bool _ownsSummariser;
+        private readonly string _summaryDeployment;
+        private readonly int _summaryCap;
+        private readonly TimeSpan _summaryBudget;
+        private readonly long _chunkBudgetBytes;
+        private readonly ConcurrentDictionary<InteractionStats, Pending> _pending = new ConcurrentDictionary<InteractionStats, Pending>(ReferenceComparer.Instance);
+        private readonly List<KeyValuePair<CopilotInteraction, Pending>> _tracked = new List<KeyValuePair<CopilotInteraction, Pending>>();
+        private readonly Stopwatch _summaryTime = new Stopwatch();
+        private readonly Stopwatch _storeTime = new Stopwatch();
+        private long _chunkBytes;
+        private volatile bool _bodiesStopped;
+        private volatile bool _summariesStopped;
+        private volatile bool _passIncomplete;
+        private volatile bool _chunkIncomplete;
+        private bool _chunkReadsVouched;
+        private int _summaryRequests;
+        private int _summaryPolicyFailures;
+
+        /// <summary>Messages created at or after this are stored in full; null when full capture is not active.</summary>
+        public DateTime? BodiesFromUtc { get; }
+
+        /// <summary>Responses created at or after this are summarised; null when summaries are not active.</summary>
+        public DateTime? SummariesFromUtc { get; }
+
+        /// <summary>True once this cycle has let content go without recording it as a gap, or stopped keeping a kind of
+        /// content part-way. The pass then cannot vouch for the period it read, so <see cref="RecordPassAsync"/> records
+        /// nothing.</summary>
+        public bool PassIncomplete => _passIncomplete;
+
+        public ConversationContentCounters Counters { get; } = new ConversationContentCounters();
+
+        internal ConversationContentCapture(ILogger logger, IConversationContentSink sink, DateTime? bodiesFromUtc,
+            DateTime? summariesFromUtc, IResponseSummaryBackend summariser, bool ownsSummariser, string summaryDeployment,
+            int summaryCap, TimeSpan summaryBudget, long chunkBudgetBytes = DefaultChunkBudgetBytes)
+        {
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _sink = sink ?? throw new ArgumentNullException(nameof(sink));
+            BodiesFromUtc = bodiesFromUtc;
+            SummariesFromUtc = summariser != null ? summariesFromUtc : null;
+            _summariser = summariser;
+            _ownsSummariser = ownsSummariser;
+            _summaryDeployment = string.IsNullOrWhiteSpace(summaryDeployment) ? "unknown" : summaryDeployment;
+            _summaryCap = summaryCap;
+            _summaryBudget = summaryBudget;
+            _chunkBudgetBytes = chunkBudgetBytes > 0 ? chunkBudgetBytes : DefaultChunkBudgetBytes;
+        }
+
+        /// <summary>
+        /// The capture for this cycle, or null when nothing is to be captured: both switches off (no database call is
+        /// made), the database not upgraded, the importer's identity outside <c>conversation_content_service</c>, or the
+        /// database not yet recording a switch as on.
+        /// </summary>
+        public static async Task<ConversationContentCapture> StartAsync(AppConfig appConfig, ILogger logger, IClock clock,
+            IConversationContentSink sink = null, IResponseSummaryBackend summariser = null)
+        {
+            var settings = appConfig?.ConversationContent;
+            if (settings == null || (!settings.FullCaptureEnabled && !settings.SummariesEnabled)) return null;
+
+            var summariesWanted = settings.SummariesEnabled;
+            if (summariesWanted && summariser == null && !settings.SummaryModelConfigured)
+            {
+                logger.LogWarning("Copilot conversation content: response summaries are switched on, but " +
+                    $"{ConversationContentSettings.SummaryEndpointName} or {ConversationContentSettings.SummaryDeploymentName} is missing " +
+                    "or invalid, so no response is summarised. The prompt-categorisation model is never used instead.");
+                summariesWanted = false;
+            }
+            if (!settings.FullCaptureEnabled && !summariesWanted) return null;
+
+            sink = sink ?? new SqlConversationContentSink(appConfig.ConnectionStrings?.DatabaseConnectionString);
+            ConversationContentStatus status;
+            try
+            {
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    status = await sink.GetStatusAsync(timeout.Token);
+            }
+            catch (Exception ex)
+            {
+                var reason = ConversationContentStore.Classify(ex);
+                logger.LogWarning($"Copilot conversation content: nothing is captured this cycle because the content store could not be read ({reason})." +
+                    (reason == "no-content-role" || reason == "service-role-missing" ? " " + ServiceRoleAdvice : ""));
+                return null;
+            }
+
+            if (!status.Installed)
+            {
+                logger.LogWarning("Copilot conversation content: switched on in settings, but the database has not been upgraded to a " +
+                    "version with the conversation_content schema, or that upgrade has not finished, so nothing is captured. Run the database upgrade.");
+                return null;
+            }
+            if (!status.CallerIsService)
+            {
+                logger.LogWarning("Copilot conversation content: nothing is captured this cycle because the importer's database identity " +
+                    "is not a member of conversation_content_service. " + ServiceRoleAdvice);
+                return null;
+            }
+
+            var retainedFrom = clock.UtcNow.AddDays(-(status.RetentionDays ?? settings.RetentionDays));
+            DateTime? bodiesFrom = null;
+            if (settings.FullCaptureEnabled)
+            {
+                if (status.FullCaptureEnabled && status.FullCaptureSinceUtc != null)
+                    bodiesFrom = Max(status.FullCaptureSinceUtc.Value, retainedFrom);
+                else
+                    logger.LogWarning("Copilot conversation content: full capture is switched on in settings but the database does not " +
+                        "record it as on yet (the ConversationContent stage records it at the start of each cycle), so no text is kept this cycle.");
+            }
+            DateTime? summariesFrom = null;
+            if (summariesWanted)
+            {
+                if (status.SummariesEnabled && status.SummariesSinceUtc != null)
+                    summariesFrom = Max(status.SummariesSinceUtc.Value, retainedFrom);
+                else
+                    logger.LogWarning("Copilot conversation content: response summaries are switched on in settings but the database does " +
+                        "not record them as on yet, so no response is summarised this cycle.");
+            }
+            if (bodiesFrom == null && summariesFrom == null) return null;
+
+            var ownsSummariser = false;
+            if (summariesFrom != null && summariser == null)
+            {
+                summariser = new AzureFoundryResponseSummaryBackend(appConfig);
+                ownsSummariser = true;
+            }
+
+            var capture = new ConversationContentCapture(logger, sink, bodiesFrom, summariesFrom, summariser, ownsSummariser,
+                settings.SummaryDeployment, settings.SummariesMaxPerCycle, TimeSpan.FromSeconds(settings.SummariesBudgetSeconds));
+            logger.LogInformation("Copilot conversation content: " +
+                (bodiesFrom != null ? $"keeping the full text of prompts and responses created since {bodiesFrom:u}" : "full text is not kept") + "; " +
+                (summariesFrom != null ? $"summarising responses created since {summariesFrom:u} (at most {settings.SummariesMaxPerCycle} a cycle)" : "responses are not summarised") + ".");
+            return capture;
+        }
+
+        internal const string ServiceRoleAdvice =
+            "Re-run the installer, or ask a DBA to run: ALTER ROLE conversation_content_service ADD MEMBER [<importer identity>];";
+
+        /// <summary>True once the content held for this chunk reaches its budget; the importer then loads no more users
+        /// into the chunk, saves it, and carries the rest over.</summary>
+        public bool ChunkBudgetExhausted => Interlocked.Read(ref _chunkBytes) >= _chunkBudgetBytes;
+
+        /// <summary>
+        /// Keeps a compressed copy of each message the policy covers, tied to the <paramref name="stats"/> object the
+        /// importer will save it from. Safe to call from parallel loads.
+        /// </summary>
+        public void Collect(IReadOnlyList<AiInteraction> interactions, IReadOnlyList<InteractionStats> stats)
+        {
+            if (interactions == null || stats == null || stats.Count == 0) return;
+            var bodies = BodiesFromUtc != null && !_bodiesStopped;
+            var summaries = SummariesFromUtc != null && !_summariesStopped;
+            if (!bodies && !summaries) return;
+
+            // Keyed on the untruncated session and interaction ids, as the stats were made from them.
+            var payloads = new Dictionary<string, AiInteraction>(StringComparer.Ordinal);
+            foreach (var interaction in interactions)
+            {
+                if (interaction?.Id != null && interaction.SessionId != null)
+                    payloads[interaction.SessionId + "|" + interaction.Id] = interaction;
+            }
+
+            foreach (var s in stats)
+            {
+                var keepBody = bodies && (s.IsUserPrompt || s.IsAiResponse) && s.CreatedUtc >= BodiesFromUtc.Value;
+                var summarise = summaries && s.IsAiResponse && s.CreatedUtc >= SummariesFromUtc.Value;
+                if (!keepBody && !summarise) continue;
+                if (!payloads.TryGetValue(s.SessionRef + "|" + s.GraphInteractionId, out var payload)) continue;
+
+                var original = ConversationContentRendering.BuildOriginal(payload.Body?.ContentType, payload.Body?.Content, payload.Attachments);
+                var compressed = ConversationContentCodec.Compress(original.Text);
+                var pending = new Pending
+                {
+                    CreatedUtc = s.CreatedUtc,
+                    Format = original.Format,
+                    CharCount = original.Text.Length,
+                    Compressed = compressed,
+                    KeepBody = keepBody,
+                    Summarise = summarise
+                };
+                _pending[s] = pending;
+                Interlocked.Add(ref _chunkBytes, compressed.Length);
+            }
+        }
+
+        /// <summary>Ties the content collected for <paramref name="stats"/> to the entity saved for it. Call before the
+        /// save, from one thread.</summary>
+        public void Track(CopilotInteraction entity, InteractionStats stats)
+        {
+            if (entity != null && stats != null && _pending.TryGetValue(stats, out var pending))
+                _tracked.Add(new KeyValuePair<CopilotInteraction, Pending>(entity, pending));
+        }
+
+        /// <summary>Stores the chunk's bodies by the ids the save gave them, summarises its responses, and lets go of
+        /// everything held for the chunk. Never throws.</summary>
+        public async Task FlushChunkAsync()
+        {
+            try
+            {
+                if (_tracked.Count == 0) return;
+                if (ChunkBudgetExhausted) Counters.ChunksEndedEarly++;
+                await StoreBodiesAsync();
+                await SummariseAsync();
+            }
+            catch (Exception ex)
+            {
+                MarkIncomplete();
+                _logger.LogWarning($"Copilot conversation content: storing this chunk's content stopped early ({ConversationContentStore.Classify(ex)}). Interaction statistics are kept.");
+            }
+            finally
+            {
+                // The chunk's verdict for its people's read records, taken before the next chunk can change anything.
+                _chunkReadsVouched = !_chunkIncomplete && !_bodiesStopped && !_summariesStopped;
+                _chunkIncomplete = false;
+                ResetChunk();
+            }
+        }
+
+        /// <summary>
+        /// Records how far the importer has now read each of these people, once their watermarks are saved, so a search
+        /// for one person can tell "no conversations" from "not read". Only when nothing in the chunk just flushed went
+        /// unaccounted for and no kind of content stopped being kept this cycle: a chunk that falls short leaves its people's
+        /// records where they were, and their next read starts each record again. Never throws; a failure, or a record the
+        /// database does not take, means no pass is recorded this cycle.
+        /// </summary>
+        public async Task RecordReadsAsync(IReadOnlyList<UserReadRow> reads)
+        {
+            var vouched = _chunkReadsVouched;
+            _chunkReadsVouched = false;
+            if (reads == null || reads.Count == 0) return;
+            var people = reads.Select(r => r.UserId).Distinct().Count();
+            if (!vouched)
+            {
+                Counters.ReadsWithheld += people;
+                return;
+            }
+            try
+            {
+                int recorded;
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    recorded = await _sink.RecordUserReadsAsync(reads, BodiesFromUtc != null, SummariesFromUtc != null, timeout.Token);
+                Counters.ReadsRecorded += recorded;
+                if (recorded < people)
+                {
+                    Counters.ReadsWithheld += people - recorded;
+                    _passIncomplete = true;
+                    _logger.LogInformation("Copilot conversation content: the database did not record how far some people have been read " +
+                        "(it records other switches than this cycle captured with), so no completed pass is recorded this cycle.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Counters.ReadsWithheld += people;
+                _passIncomplete = true;
+                _logger.LogWarning($"Copilot conversation content: how far {people} people have been read could not be recorded " +
+                    $"({ConversationContentStore.Classify(ex)}), so searches for them report their recent conversations as not read yet " +
+                    "until a later cycle records it.");
+            }
+        }
+
+        /// <summary>
+        /// Records that every message created before <paramref name="coveredToUtc"/> has been read, and its content kept or
+        /// recorded as a gap, so the portal can say a period without content had no activity. The importer calls it only
+        /// after a pass that read everyone in scope; nothing is recorded when <see cref="PassIncomplete"/>, or when the
+        /// database's switches differ from the ones this cycle captured with. Never throws.
+        /// </summary>
+        public async Task<bool> RecordPassAsync(DateTime coveredToUtc)
+        {
+            if (_passIncomplete) return false;
+            try
+            {
+                bool recorded;
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    recorded = await _sink.RecordCapturePassAsync(coveredToUtc, BodiesFromUtc != null, SummariesFromUtc != null, timeout.Token);
+                _logger.LogInformation(recorded
+                    ? $"Copilot conversation content: everyone in scope has been read, so content is complete for messages created before {coveredToUtc:u}."
+                    : "Copilot conversation content: the database records other switches than this cycle captured with, or a later pass, so the period known to be complete is unchanged.");
+                return recorded;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Copilot conversation content: the completed pass could not be recorded ({ConversationContentStore.Classify(ex)}), " +
+                    "so the portal reports recent periods as not imported yet until a later pass is recorded.");
+                return false;
+            }
+        }
+
+        /// <summary>The cycle's content line, logged separately from the import's own summary line.</summary>
+        public void LogCycle()
+        {
+            var c = Counters;
+            _logger.LogInformation(
+                "Copilot conversation content: " +
+                (BodiesFromUtc != null
+                    ? $"{c.BodiesCaptured} bodies captured of {c.BodiesOffered} offered ({c.BytesBeforeCompression / 1048576.0:N1} MB before compression, " +
+                      $"{c.BytesAfterCompression / 1048576.0:N1} MB after), {c.BodiesFailed} failed"
+                    : "full text not kept") + "; " +
+                (SummariesFromUtc != null
+                    ? $"summaries: {c.Summarised} written, {c.NothingToSummarise} with nothing to summarise, {c.Refused} refused by the content filter, " +
+                      $"{c.SummariesFailed} failed, {c.SummariesCapped} not attempted (cap {_summaryCap} a cycle, {_summaryBudget.TotalSeconds:N0}s budget), " +
+                      $"{c.SummariesBeforeSwitchOn} created before summaries were last switched on"
+                    : "responses not summarised") +
+                $"; {c.ChunksEndedEarly} chunk(s) ended early at the {_chunkBudgetBytes / 1048576} MB memory cap; " +
+                $"read records: {c.ReadsRecorded} people recorded, {c.ReadsWithheld} withheld; " +
+                $"{_storeTime.Elapsed.TotalSeconds:N1}s storing, {_summaryTime.Elapsed.TotalSeconds:N1}s summarising." +
+                (c.LastFailure != null ? $" Last failure: {c.LastFailure}." : ""));
+        }
+
+        public void Dispose()
+        {
+            ResetChunk();
+            if (_ownsSummariser) (_summariser as IDisposable)?.Dispose();
+        }
+
+        private async Task StoreBodiesAsync()
+        {
+            if (BodiesFromUtc == null || _bodiesStopped) return;
+            var rows = _tracked
+                .Where(t => t.Value.KeepBody && t.Key.ID > 0)
+                .Select(t => new InteractionBodyRow
+                {
+                    InteractionId = t.Key.ID,
+                    Format = t.Value.Format,
+                    CharCount = t.Value.CharCount,
+                    Body = t.Value.Compressed,
+                    CreatedUtc = t.Value.CreatedUtc
+                })
+                .ToList();
+            if (rows.Count == 0) return;
+
+            _storeTime.Start();
+            try
+            {
+                foreach (var batch in ConversationContentStore.BodyBatches(rows))
+                {
+                    if (_bodiesStopped) return;
+                    Counters.BodiesOffered += batch.Count;
+                    foreach (var row in batch)
+                    {
+                        Counters.BytesBeforeCompression += row.CharCount * 2L;
+                        Counters.BytesAfterCompression += row.Body.Length;
+                    }
+                    try
+                    {
+                        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5)))
+                            Counters.BodiesCaptured += await _sink.CaptureBodiesAsync(batch, timeout.Token);
+                    }
+                    catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.FullCaptureOff)
+                    {
+                        // Switched off since the cycle started: the database is the authority, so nothing more is kept.
+                        _bodiesStopped = true;
+                        MarkIncomplete();
+                        _logger.LogInformation("Copilot conversation content: full capture was switched off during this cycle, so no more text is kept.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Counters.BodiesFailed += batch.Count;
+                        Counters.LastFailure = ConversationContentStore.Classify(ex);
+                        await RecordGapAsync(CaptureGapKind.Bodies, CaptureGapReason.StorageFailed, batch.Select(b => b.CreatedUtc).ToList());
+                    }
+                }
+            }
+            finally
+            {
+                _storeTime.Stop();
+            }
+        }
+
+        private async Task SummariseAsync()
+        {
+            if (SummariesFromUtc == null || _summariesStopped) return;
+            var candidates = _tracked.Where(t => t.Value.Summarise && t.Key.ID > 0).ToList();
+            if (candidates.Count == 0) return;
+
+            // Asked before each chunk's model calls, so a switch-off recorded during the cycle stops the next chunk's calls;
+            // the summaries of calls already made are refused when stored. No model is called unless the database confirms,
+            // and none for a response created before the epoch it confirms: summaries switched off and on again during the
+            // cycle move the epoch past responses this cycle collected under the old one.
+            var policy = await SummariesSwitchedOnSinceAsync();
+            if (policy.Asked && policy.SinceUtc == null)
+            {
+                _summariesStopped = true;
+                MarkIncomplete();
+                _logger.LogInformation("Copilot conversation content: response summaries were switched off during this cycle, so no more responses are summarised.");
+                return;
+            }
+            if (!policy.Asked)
+            {
+                Counters.SummariesCapped += candidates.Count;
+                await RecordGapAsync(CaptureGapKind.Summaries, CaptureGapReason.NotAttempted, candidates.Select(c => c.Value.CreatedUtc).ToList());
+                return;
+            }
+            var epoch = policy.SinceUtc.Value;
+            var beforeEpoch = candidates.Count(c => c.Value.CreatedUtc < epoch);
+            if (beforeEpoch > 0)
+            {
+                // Outside the summaries' coverage by definition, so neither summarised nor a gap.
+                Counters.SummariesBeforeSwitchOn += beforeEpoch;
+                candidates = candidates.Where(c => c.Value.CreatedUtc >= epoch).ToList();
+                if (candidates.Count == 0) return;
+            }
+
+            var results = new ConcurrentBag<ResponseSummaryRow>();
+            var failed = new ConcurrentBag<DateTime>();
+            var capped = new ConcurrentBag<DateTime>();
+            var remaining = _summaryBudget - _summaryTime.Elapsed;
+
+            _summaryTime.Start();
+            try
+            {
+                using (var budget = new CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                using (var throttle = new SemaphoreSlim(SummaryParallelism))
+                {
+                    var calls = new List<Task>();
+                    foreach (var candidate in candidates)
+                    {
+                        await throttle.WaitAsync();
+                        if (_summariesStopped || budget.IsCancellationRequested || _summaryRequests >= _summaryCap)
+                        {
+                            throttle.Release();
+                            capped.Add(candidate.Value.CreatedUtc);
+                            continue;
+                        }
+                        _summaryRequests++;
+                        calls.Add(SummariseOneAsync(candidate.Key, candidate.Value, budget.Token, results, failed, capped)
+                            .ContinueWith(_ => throttle.Release(), TaskScheduler.Default));
+                    }
+                    await Task.WhenAll(calls);
+                }
+            }
+            finally
+            {
+                _summaryTime.Stop();
+            }
+
+            Counters.SummariesCapped += capped.Count;
+            Counters.SummariesFailed += failed.Count;
+            await RecordGapAsync(CaptureGapKind.Summaries, CaptureGapReason.NotAttempted, capped.ToList());
+            await RecordGapAsync(CaptureGapKind.Summaries, CaptureGapReason.ModelFailed, failed.ToList());
+
+            var rows = results.ToList();
+            _storeTime.Start();
+            try
+            {
+                for (var start = 0; start < rows.Count && !_summariesStopped; start += ConversationContentStore.SummaryBatchRows)
+                {
+                    var batch = rows.GetRange(start, Math.Min(ConversationContentStore.SummaryBatchRows, rows.Count - start));
+                    try
+                    {
+                        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+                            Counters.SummariesStored += await _sink.CaptureSummariesAsync(batch, timeout.Token);
+                    }
+                    catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.SummariesOff)
+                    {
+                        _summariesStopped = true;
+                        MarkIncomplete();
+                        _logger.LogInformation("Copilot conversation content: response summaries were switched off during this cycle, so no more are kept.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Counters.SummariesFailed += batch.Count;
+                        Counters.LastFailure = ConversationContentStore.Classify(ex);
+                        await RecordGapAsync(CaptureGapKind.Summaries, CaptureGapReason.StorageFailed, batch.Select(b => b.CreatedUtc).ToList());
+                    }
+                }
+            }
+            finally
+            {
+                _storeTime.Stop();
+            }
+        }
+
+        private async Task SummariseOneAsync(CopilotInteraction entity, Pending pending, CancellationToken budget,
+            ConcurrentBag<ResponseSummaryRow> results, ConcurrentBag<DateTime> failed, ConcurrentBag<DateTime> capped)
+        {
+            try
+            {
+                var text = ConversationContentRendering.ToPlainText(pending.Format, ConversationContentCodec.Decompress(pending.Compressed));
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    // Nothing to send: recorded as such without calling the model.
+                    Interlocked.Increment(ref Counters.NothingToSummariseCount);
+                    results.Add(Row(entity, pending, ResponseSummaryOutcome.NothingToSummarise, null));
+                    return;
+                }
+
+                var result = await _summariser.SummariseAsync(text, budget);
+                if (result == null || (result.Failure != null && result.Failure != "refused"))
+                {
+                    if (budget.IsCancellationRequested && result?.Failure == "timeout") capped.Add(pending.CreatedUtc);
+                    else
+                    {
+                        failed.Add(pending.CreatedUtc);
+                        Counters.LastFailure = "summary-" + (result?.Failure ?? "invalid-response");
+                    }
+                    return;
+                }
+                if (result.Failure == "refused")
+                {
+                    Interlocked.Increment(ref Counters.RefusedCount);
+                    results.Add(Row(entity, pending, ResponseSummaryOutcome.Refused, null));
+                }
+                else if (result.Summary == null)
+                {
+                    Interlocked.Increment(ref Counters.NothingToSummariseCount);
+                    results.Add(Row(entity, pending, ResponseSummaryOutcome.NothingToSummarise, null));
+                }
+                else
+                {
+                    Interlocked.Increment(ref Counters.SummarisedCount);
+                    results.Add(Row(entity, pending, ResponseSummaryOutcome.Summary, result.Summary));
+                }
+            }
+            catch (Exception ex)
+            {
+                failed.Add(pending.CreatedUtc);
+                Counters.LastFailure = "summary-" + (ex is OperationCanceledException ? "timeout" : "unexpected");
+            }
+        }
+
+        private ResponseSummaryRow Row(CopilotInteraction entity, Pending pending, ResponseSummaryOutcome outcome, string summary) =>
+            new ResponseSummaryRow
+            {
+                InteractionId = entity.ID,
+                Outcome = outcome,
+                Summary = summary,
+                ModelDeployment = _summaryDeployment,
+                CreatedUtc = pending.CreatedUtc
+            };
+
+        /// <summary>When the database records summaries as on since (null when off), or Asked false when it could not be
+        /// asked. Never throws.</summary>
+        private async Task<(bool Asked, DateTime? SinceUtc)> SummariesSwitchedOnSinceAsync()
+        {
+            try
+            {
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    return (true, await _sink.SummariesSwitchedOnSinceAsync(timeout.Token));
+            }
+            catch (Exception ex)
+            {
+                var reason = ConversationContentStore.Classify(ex);
+                Counters.LastFailure = "summary-policy-" + reason;
+                if (Interlocked.Increment(ref _summaryPolicyFailures) == 1)
+                    _logger.LogWarning($"Copilot conversation content: could not confirm that response summaries are still switched on ({reason}), " +
+                        "so no model is called for that chunk's responses and they are recorded as a capture gap. Each later chunk asks again.");
+                return (false, null);
+            }
+        }
+
+        /// <summary>Records content that should have been kept but was not: a count and the dates it covers. Never throws.</summary>
+        private async Task RecordGapAsync(CaptureGapKind kind, CaptureGapReason reason, IReadOnlyCollection<DateTime> created)
+        {
+            if (created.Count == 0) return;
+            try
+            {
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    await _sink.RecordCaptureGapAsync(kind, reason, created.Count, created.Min(), created.Max(), timeout.Token);
+            }
+            catch (Exception ex)
+            {
+                MarkIncomplete();
+                _logger.LogWarning($"Copilot conversation content: a capture gap of {created.Count} item(s) could not be recorded " +
+                    $"({ConversationContentStore.Classify(ex)}), so the portal may not show that period as incomplete.");
+            }
+        }
+
+        /// <summary>Content of the current chunk was let go without being kept or recorded as a gap: neither the cycle's
+        /// pass nor the chunk's read records can vouch for it.</summary>
+        private void MarkIncomplete()
+        {
+            _passIncomplete = true;
+            _chunkIncomplete = true;
+        }
+
+        private void ResetChunk()
+        {
+            _pending.Clear();
+            _tracked.Clear();
+            Interlocked.Exchange(ref _chunkBytes, 0);
+        }
+
+        private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;
+
+        /// <summary>Stats objects by identity: two interactions can carry equal values but are never the same message.</summary>
+        private sealed class ReferenceComparer : IEqualityComparer<InteractionStats>
+        {
+            public static readonly ReferenceComparer Instance = new ReferenceComparer();
+            public bool Equals(InteractionStats x, InteractionStats y) => ReferenceEquals(x, y);
+            public int GetHashCode(InteractionStats obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+        }
+
+        private sealed class Pending
+        {
+            public DateTime CreatedUtc;
+            public ConversationContentFormat Format;
+            public int CharCount;
+            public byte[] Compressed;
+            public bool KeepBody;
+            public bool Summarise;
+        }
+    }
+
+    /// <summary>What one cycle's capture did. Counts and classifications only.</summary>
+    public sealed class ConversationContentCounters
+    {
+        public long BodiesOffered;
+        public long BodiesCaptured;
+        public long BodiesFailed;
+        public long BytesBeforeCompression;
+        public long BytesAfterCompression;
+        public int SummarisedCount;
+        public int NothingToSummariseCount;
+        public int RefusedCount;
+        public int SummariesFailed;
+        public int SummariesCapped;
+        public int SummariesStored;
+        /// <summary>Responses collected under the cycle's summaries epoch but created before the one the database confirmed
+        /// before the model calls: summaries were switched off and on again during the cycle. No model sees them.</summary>
+        public int SummariesBeforeSwitchOn;
+        public int ChunksEndedEarly;
+        /// <summary>People whose read records were extended or started this cycle.</summary>
+        public int ReadsRecorded;
+        /// <summary>People read this cycle whose read records were left alone: their chunk let content go without a gap,
+        /// a kind of content stopped being kept, or the record could not be written.</summary>
+        public int ReadsWithheld;
+        public volatile string LastFailure;
+
+        public int Summarised => SummarisedCount;
+        public int NothingToSummarise => NothingToSummariseCount;
+        public int Refused => RefusedCount;
+    }
+}

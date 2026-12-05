@@ -1,5 +1,6 @@
 using Common.Entities;
 using Common.Entities.Config;
+using Common.Entities.ConversationContent;
 using Common.Entities.Entities;
 using Common.Entities.Entities.Copilot;
 using Common.Entities.PromptCategories;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Data.SqlTypes;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
@@ -45,7 +47,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
     /// <b>Privacy.</b> The Graph payload contains real prompt and response text. It is projected to counts by
     /// <see cref="InteractionStatsExtractor"/> and, for prompts only and only when cognitive services are
     /// configured, to a sentiment score, detected language and key phrases. The text itself is never written
-    /// to the database or the log.
+    /// to the log, and reaches the database only through the opt-in conversation content capture
+    /// (<see cref="ConversationContentCapture"/>), into the governed <c>conversation_content</c> schema.
     /// </para>
     /// </remarks>
     public class CopilotInteractionHistoryImporter : AbstractApiLoader
@@ -114,6 +117,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private readonly int _graphLoadParallelism;
         private PromptCategoryClassifier _promptClassifier;
         private PromptCategoryRunStore _promptRunStore;
+        private ConversationContentCapture _content;
+        private int _usersTruncated;
+
+        /// <summary>Test seams for conversation-content capture; production uses SQL and the configured summary model.</summary>
+        internal IConversationContentSink ConversationContentSink { get; set; }
+        internal Common.Entities.ConversationContent.IResponseSummaryBackend ResponseSummaryBackend { get; set; }
 
         public CopilotInteractionHistoryImporter(
             AnalyticsLogger logger,
@@ -166,9 +175,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
+            _usersTruncated = 0;
             _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
+            _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend);
 
+            var stoppedEarly = false;
             try
             {
                 var due = await SelectDueUsersAsync(runLog);
@@ -217,15 +229,22 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     $"calling Graph for {due.Count} of them this cycle (cap {_settings.CopilotInteractionHistoryMaxUsersPerCycle}, " +
                     $"least-recently-run first). Cognitive enrichment is {(_cognitiveEnricher.IsEnabled ? "enabled" : "disabled")}.");
 
-                for (int i = 0; i < due.Count; i += _userChunkSize)
+                // Users a chunk left unloaded (conversation content reached its memory cap) go first into the next.
+                var carried = new List<UserImportState>();
+                for (int i = 0; i < due.Count || carried.Count > 0;)
                 {
                     if (CognitiveBudgetSpent(runLog, due.Count - i))
+                    {
+                        stoppedEarly = true;
                         break;
+                    }
 
                     // GetRange, not Skip().Take(): Skip on a List walks every preceding element, making a
                     // chunking loop quadratic.
-                    var chunk = due.GetRange(i, Math.Min(_userChunkSize, due.Count - i));
-                    await ProcessUserChunkAsync(chunk, runLog);
+                    var take = Math.Min(_userChunkSize - carried.Count, due.Count - i);
+                    var chunk = carried;
+                    if (take > 0) { chunk.AddRange(due.GetRange(i, take)); i += take; }
+                    carried = await ProcessUserChunkAsync(chunk, runLog);
                 }
             }
             catch (Exception ex)
@@ -234,8 +253,28 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 runLog.Error = Truncate(GraphHttpException.DescribeForStorage(ex), 1000);
             }
 
+            if (_content != null && !stoppedEarly && ReadEveryoneInScope(runLog))
+            {
+                // Each user's window ran to at least the pass's start, less the overlap kept for late arrivals.
+                await _content.RecordPassAsync(runLog.RunStartedUtc.AddSeconds(-WatermarkOverlapSeconds));
+            }
+
             return await FinishRunAsync(runLog, sw);
         }
+
+        /// <summary>
+        /// True when this cycle read every in-scope user's window in full: nobody past the per-cycle cap, backed off,
+        /// deferred, failed or cut short by the page cap, and no content let go without a gap. Only such a pass may tell
+        /// the portal that a period without content had no activity; a pass that falls short says nothing.
+        /// </summary>
+        private bool ReadEveryoneInScope(CopilotInteractionImportLog runLog) =>
+            string.IsNullOrEmpty(runLog.Error)
+            && runLog.UsersInScope > 0
+            && runLog.UsersScanned == runLog.UsersInScope
+            && runLog.UsersSkipped == 0
+            && runLog.UsersFailed == 0
+            && _usersTruncated == 0
+            && !_content.PassIncomplete;
 
         #region Scope and scheduling
 
@@ -681,7 +720,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// insert-if-missing, so parallel writers would each see "not there" and race to insert the same row,
         /// colliding on the unique index. This is the same shape as the sent-email importer's address handling.
         /// </remarks>
-        private async Task ProcessUserChunkAsync(List<UserImportState> chunk, CopilotInteractionImportLog runLog)
+        private async Task<List<UserImportState>> ProcessUserChunkAsync(List<UserImportState> chunk, CopilotInteractionImportLog runLog)
         {
             var loaded = await LoadChunkInParallelAsync(chunk);
 
@@ -712,7 +751,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 }
             }
 
-            await UpdateWatermarksAsync(loaded, runLog);
+            if (_content != null) await _content.FlushChunkAsync();
+            // A person's read is recorded only once the watermark that ends it is saved: the record needs that row, and
+            // a save that fails leaves the window to be read again.
+            var reads = await UpdateWatermarksAsync(loaded, runLog);
+            if (_content != null) await _content.RecordReadsAsync(reads);
+
+            var loadedStates = new HashSet<UserImportState>(loaded.Select(r => r.State));
+            return chunk.Where(state => !loadedStates.Contains(state)).ToList();
         }
 
         /// <summary>
@@ -824,6 +870,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             var results = new List<UserLoadResult>(chunk.Count);
             var resultsLock = new object();
+            var started = 0;
 
             using (var throttle = new System.Threading.SemaphoreSlim(_graphLoadParallelism))
             {
@@ -832,6 +879,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     await throttle.WaitAsync();
                     try
                     {
+                        // Conversation content at its memory cap: leave the rest of the chunk for the next one. At least
+                        // one user always loads, so the import always moves forward.
+                        if (_content != null && _content.ChunkBudgetExhausted && System.Threading.Volatile.Read(ref started) > 0)
+                            return;
+                        System.Threading.Interlocked.Increment(ref started);
+
                         var result = await LoadSingleUserAsync(state);
                         lock (resultsLock)
                         {
@@ -860,6 +913,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var result = new UserLoadResult
             {
                 State = state,
+                WindowStartUtc = fromUtc,
                 WindowEndUtc = toUtc,
                 UserNotAvailable = loadResult.UserNotAvailable,
                 Truncated = loadResult.Truncated,
@@ -872,6 +926,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             // Project to content-free stats immediately, keeping the raw bodies only in a local that dies
             // with this method. Everything after this point is counts.
             result.Stats = InteractionStatsExtractor.Extract(loadResult.Interactions);
+            _content?.Collect(loadResult.Interactions, result.Stats);
             result.PromptBodies = BuildPromptBodyLookup(loadResult.Interactions, result.Stats);
             result.NewestReadUtc = InteractionStatsExtractor.GetNewestReadUtc(loadResult.Interactions);
 
@@ -1014,6 +1069,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                         newInteractions.Add(interaction);
                         db.CopilotInteractions.Add(interaction);
+                        _content?.Track(interaction, s);
                         if (s.PromptCategoryId != null) categoryStats.Add(interaction, s);
 
                         if (s.KeyPhrases != null && s.KeyPhrases.Count > 0)
@@ -1266,9 +1322,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// Persists per-user progress: advances the watermark after a complete read, and applies a back-off
         /// to users who returned nothing so they stop consuming the per-cycle call budget.
         /// </summary>
-        private async Task UpdateWatermarksAsync(List<UserLoadResult> loaded, CopilotInteractionImportLog runLog)
+        /// <returns>While conversation content is being kept, how far each person whose load succeeded has now been read,
+        /// for <see cref="ConversationContentCapture.RecordReadsAsync"/>; returned only once the watermarks are saved.
+        /// Otherwise null.</returns>
+        private async Task<List<UserReadRow>> UpdateWatermarksAsync(List<UserLoadResult> loaded, CopilotInteractionImportLog runLog)
         {
             var now = _clock.UtcNow;
+            var reads = _content != null ? new List<UserReadRow>() : null;
 
             using (var db = _dbContextFactory.Create())
             {
@@ -1332,6 +1392,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                     if (result.Truncated)
                     {
+                        _usersTruncated++;
                         // We stopped at the page cap, so the window was only partly read. Advance only as far
                         // as the newest interaction actually received; the rest resumes next cycle. Not
                         // counted as empty - this user is clearly active.
@@ -1360,6 +1421,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             {
                                 AdvanceWatermark(watermark, newestRead.Value);
                             }
+
+                            // Pages arrive oldest first and Graph's filter is a strict "gt" at whole seconds, so everything
+                            // created before the newest row's second was read; nothing later than the overlap allows.
+                            AddRead(reads, result, Earlier(newestRead.Value.AddSeconds(-1),
+                                result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds)), watermark);
                         }
 
                         watermark.ConsecutiveEmptyOrFailed = 0;
@@ -1376,6 +1442,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     // watermark. An inactive user would then be re-queried for ever, never reach the empty
                     // back-off, and keep re-processing the same interaction - a standing cost for no data.
                     AdvanceWatermark(watermark, result.WindowEndUtc);
+                    AddRead(reads, result, result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds), watermark);
 
                     if (result.Stats.Count == 0)
                     {
@@ -1391,7 +1458,42 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                 await db.SaveChangesAsync();
             }
+
+            return reads;
         }
+
+        /// <summary>
+        /// Adds a person's read to <paramref name="reads"/> (null when no content is being kept): from the start of the
+        /// window the load asked for, to <paramref name="readToUtc"/>, before which every message they created was read.
+        /// </summary>
+        /// <remarks>
+        /// The record never ends before the person's next window starts, so consecutive reads chain on to each other. That
+        /// window starts the overlap before the watermark as the database stores it, and its <c>datetime</c> column rounds
+        /// to 1/300 s, possibly upwards: so the record runs at least to the latest value the stored watermark can take,
+        /// less the overlap. That is the importer's own resume point, at most 1/300 s past it, and the next window reads
+        /// it again.
+        /// </remarks>
+        private static void AddRead(List<UserReadRow> reads, UserLoadResult result, DateTime readToUtc, CopilotInteractionUserWatermark watermark)
+        {
+            if (reads == null) return;
+            if (watermark.LastInteractionUtc != null)
+            {
+                var resume = LatestStoredDatetime(watermark.LastInteractionUtc.Value).AddSeconds(-WatermarkOverlapSeconds);
+                if (resume > readToUtc) readToUtc = resume;
+            }
+            if (readToUtc < result.WindowStartUtc) return;
+            reads.Add(new UserReadRow { UserId = result.State.User.ID, WindowFromUtc = result.WindowStartUtc, ReadToUtc = readToUtc });
+        }
+
+        /// <summary>The latest value a SQL Server <c>datetime</c> column can hold for <paramref name="value"/>: it rounds
+        /// to the nearest 1/300 s, so never past the first tick at or after the value.</summary>
+        internal static DateTime LatestStoredDatetime(DateTime value)
+        {
+            var nearest = new SqlDateTime(value).Value;
+            return nearest >= value ? nearest : new SqlDateTime(value.AddTicks(TimeSpan.TicksPerSecond / 300)).Value;
+        }
+
+        private static DateTime Earlier(DateTime a, DateTime b) => a < b ? a : b;
 
         /// <summary>Moves a watermark forward only - never backwards, whatever order results arrive in.</summary>
         private static void AdvanceWatermark(CopilotInteractionUserWatermark watermark, DateTime toUtc)
@@ -1450,6 +1552,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             sw.Stop();
             runLog.RunFinishedUtc = _clock.UtcNow;
+            _content?.LogCycle();
+            _content?.Dispose();
+            _content = null;
 
             using (var db = _dbContextFactory.Create())
             {
@@ -1549,6 +1654,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private class UserLoadResult
         {
             public UserImportState State { get; set; }
+            /// <summary>Start of the window the load asked Graph for.</summary>
+            public DateTime WindowStartUtc { get; set; }
             public DateTime WindowEndUtc { get; set; }
             public List<InteractionStats> Stats { get; set; } = new List<InteractionStats>();
 
