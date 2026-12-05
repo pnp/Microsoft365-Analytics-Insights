@@ -535,6 +535,7 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
             RetentionDays = 30,
             RetainedFromUtc = Now.AddDays(-30),
             LastCycleUtc = Now.AddHours(-1),
+            CoveredFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             PeriodBodyGapItems = 0,
             PeriodSummaryGapItems = 0,
         };
@@ -597,6 +598,7 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
             internal int NameLookups { get; private set; }
             internal DateTime? StatusFrom { get; private set; }
             internal DateTime? StatusTo { get; private set; }
+            internal int? StatusUserId { get; private set; }
 
             private readonly Dictionary<string, int> _users = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
@@ -604,11 +606,12 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
                 ["person2@contoso.com"] = 8,
             };
 
-            public Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, CancellationToken cancellationToken)
+            public Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, int? userId, CancellationToken cancellationToken)
             {
                 StatusCalls++;
                 StatusFrom = fromUtc;
                 StatusTo = toUtc;
+                StatusUserId = userId;
                 return Task.FromResult(Status);
             }
 

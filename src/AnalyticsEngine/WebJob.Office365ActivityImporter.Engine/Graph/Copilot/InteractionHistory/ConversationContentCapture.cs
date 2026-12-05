@@ -25,6 +25,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             DateTime newestCreatedUtc, CancellationToken cancellationToken);
         Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
             CancellationToken cancellationToken);
+        Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken);
     }
 
     public sealed class SqlConversationContentSink : IConversationContentSink
@@ -34,7 +36,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public SqlConversationContentSink(string connectionString) => _connectionString = connectionString;
 
         public Task<ConversationContentStatus> GetStatusAsync(CancellationToken cancellationToken) =>
-            ConversationContentStore.GetStatusAsync(_connectionString, null, null, cancellationToken);
+            ConversationContentStore.GetStatusAsync(_connectionString, null, null, null, cancellationToken);
 
         public Task<int> CaptureBodiesAsync(IReadOnlyList<InteractionBodyRow> batch, CancellationToken cancellationToken) =>
             ConversationContentStore.CaptureBodiesAsync(_connectionString, batch, cancellationToken);
@@ -52,6 +54,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
             CancellationToken cancellationToken) =>
             ConversationContentStore.RecordCapturePassAsync(_connectionString, coveredToUtc, fullCaptureEnabled, summariesEnabled, cancellationToken);
+
+        public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
+            CancellationToken cancellationToken) =>
+            ConversationContentStore.RecordUserReadsAsync(_connectionString, reads, fullCaptureEnabled, summariesEnabled, cancellationToken);
     }
 
     /// <summary>
@@ -100,6 +106,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private volatile bool _bodiesStopped;
         private volatile bool _summariesStopped;
         private volatile bool _passIncomplete;
+        private volatile bool _chunkIncomplete;
+        private bool _chunkReadsVouched;
         private int _summaryRequests;
         private int _summaryPolicyFailures;
 
@@ -287,12 +295,57 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
             catch (Exception ex)
             {
-                _passIncomplete = true;
+                MarkIncomplete();
                 _logger.LogWarning($"Copilot conversation content: storing this chunk's content stopped early ({ConversationContentStore.Classify(ex)}). Interaction statistics are kept.");
             }
             finally
             {
+                // The chunk's verdict for its people's read records, taken before the next chunk can change anything.
+                _chunkReadsVouched = !_chunkIncomplete && !_bodiesStopped && !_summariesStopped;
+                _chunkIncomplete = false;
                 ResetChunk();
+            }
+        }
+
+        /// <summary>
+        /// Records how far the importer has now read each of these people, once their watermarks are saved, so a search
+        /// for one person can tell "no conversations" from "not read". Only when nothing in the chunk just flushed went
+        /// unaccounted for and no kind of content stopped being kept this cycle: a chunk that falls short leaves its people's
+        /// records where they were, and their next read starts each record again. Never throws; a failure, or a record the
+        /// database does not take, means no pass is recorded this cycle.
+        /// </summary>
+        public async Task RecordReadsAsync(IReadOnlyList<UserReadRow> reads)
+        {
+            var vouched = _chunkReadsVouched;
+            _chunkReadsVouched = false;
+            if (reads == null || reads.Count == 0) return;
+            var people = reads.Select(r => r.UserId).Distinct().Count();
+            if (!vouched)
+            {
+                Counters.ReadsWithheld += people;
+                return;
+            }
+            try
+            {
+                int recorded;
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    recorded = await _sink.RecordUserReadsAsync(reads, BodiesFromUtc != null, SummariesFromUtc != null, timeout.Token);
+                Counters.ReadsRecorded += recorded;
+                if (recorded < people)
+                {
+                    Counters.ReadsWithheld += people - recorded;
+                    _passIncomplete = true;
+                    _logger.LogInformation("Copilot conversation content: the database did not record how far some people have been read " +
+                        "(it records other switches than this cycle captured with), so no completed pass is recorded this cycle.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Counters.ReadsWithheld += people;
+                _passIncomplete = true;
+                _logger.LogWarning($"Copilot conversation content: how far {people} people have been read could not be recorded " +
+                    $"({ConversationContentStore.Classify(ex)}), so searches for them report their recent conversations as not read yet " +
+                    "until a later cycle records it.");
             }
         }
 
@@ -339,6 +392,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                       $"{c.SummariesBeforeSwitchOn} created before summaries were last switched on"
                     : "responses not summarised") +
                 $"; {c.ChunksEndedEarly} chunk(s) ended early at the {_chunkBudgetBytes / 1048576} MB memory cap; " +
+                $"read records: {c.ReadsRecorded} people recorded, {c.ReadsWithheld} withheld; " +
                 $"{_storeTime.Elapsed.TotalSeconds:N1}s storing, {_summaryTime.Elapsed.TotalSeconds:N1}s summarising." +
                 (c.LastFailure != null ? $" Last failure: {c.LastFailure}." : ""));
         }
@@ -386,7 +440,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     {
                         // Switched off since the cycle started: the database is the authority, so nothing more is kept.
                         _bodiesStopped = true;
-                        _passIncomplete = true;
+                        MarkIncomplete();
                         _logger.LogInformation("Copilot conversation content: full capture was switched off during this cycle, so no more text is kept.");
                     }
                     catch (Exception ex)
@@ -417,7 +471,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             if (policy.Asked && policy.SinceUtc == null)
             {
                 _summariesStopped = true;
-                _passIncomplete = true;
+                MarkIncomplete();
                 _logger.LogInformation("Copilot conversation content: response summaries were switched off during this cycle, so no more responses are summarised.");
                 return;
             }
@@ -490,7 +544,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.SummariesOff)
                     {
                         _summariesStopped = true;
-                        _passIncomplete = true;
+                        MarkIncomplete();
                         _logger.LogInformation("Copilot conversation content: response summaries were switched off during this cycle, so no more are kept.");
                     }
                     catch (Exception ex)
@@ -596,10 +650,18 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
             catch (Exception ex)
             {
-                _passIncomplete = true;
+                MarkIncomplete();
                 _logger.LogWarning($"Copilot conversation content: a capture gap of {created.Count} item(s) could not be recorded " +
                     $"({ConversationContentStore.Classify(ex)}), so the portal may not show that period as incomplete.");
             }
+        }
+
+        /// <summary>Content of the current chunk was let go without being kept or recorded as a gap: neither the cycle's
+        /// pass nor the chunk's read records can vouch for it.</summary>
+        private void MarkIncomplete()
+        {
+            _passIncomplete = true;
+            _chunkIncomplete = true;
         }
 
         private void ResetChunk()
@@ -648,6 +710,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// before the model calls: summaries were switched off and on again during the cycle. No model sees them.</summary>
         public int SummariesBeforeSwitchOn;
         public int ChunksEndedEarly;
+        /// <summary>People whose read records were extended or started this cycle.</summary>
+        public int ReadsRecorded;
+        /// <summary>People read this cycle whose read records were left alone: their chunk let content go without a gap,
+        /// a kind of content stopped being kept, or the record could not be written.</summary>
+        public int ReadsWithheld;
         public volatile string LastFailure;
 
         public int Summarised => SummarisedCount;

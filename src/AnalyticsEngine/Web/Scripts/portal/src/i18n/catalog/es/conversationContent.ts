@@ -72,6 +72,8 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.coverage.captureFailures': 'Algunos mensajes de este período no se pudieron almacenar, así que el texto está incompleto. El registro del importador tiene los detalles.',
   'conversationContent.coverage.summaryGaps': 'Algunas respuestas de este período no tienen resumen, porque el resumen falló o alcanzó su límite para la ejecución.',
   'conversationContent.coverage.pendingImport': 'Parte de este período todavía no se ha importado para todas las personas del ámbito.',
+  'conversationContent.coverage.personNotRead': 'El importador no ha leído las conversaciones de esta persona con la captura activada: está fuera de su ámbito, no tiene licencia de Copilot o todavía no ha llegado a ella.',
+  'conversationContent.coverage.beforeRead': 'Parte de este período es anterior a lo que el importador ha leído, así que pueden faltar conversaciones de entonces.',
 
   'conversationContent.error.conversationRequestInvalid': 'La solicitud no era válida. Compruebe las fechas, el motivo y los demás campos.',
   'conversationContent.error.conversationReasonRequired': 'Elija por qué lee este contenido. El motivo se registra en la auditoría de acceso.',

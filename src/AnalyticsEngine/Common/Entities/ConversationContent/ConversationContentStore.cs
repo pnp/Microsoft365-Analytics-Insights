@@ -142,6 +142,17 @@ namespace Common.Entities.ConversationContent
         public DateTime CreatedUtc { get; set; }
     }
 
+    /// <summary>
+    /// One person's read, for <c>record_user_reads</c>: the importer read every message they created from
+    /// <see cref="WindowFromUtc"/> to <see cref="ReadToUtc"/>, and kept its content or recorded it as a gap.
+    /// </summary>
+    public sealed class UserReadRow
+    {
+        public int UserId { get; set; }
+        public DateTime WindowFromUtc { get; set; }
+        public DateTime ReadToUtc { get; set; }
+    }
+
     public sealed class ConversationContentExpiryBatch
     {
         public int BodiesDeleted { get; set; }
@@ -173,6 +184,9 @@ namespace Common.Entities.ConversationContent
         /// <summary>Every message created before this has been read for everyone in scope, and its content kept or recorded as
         /// a gap. Moved only by a completed capture pass (<c>record_capture_pass</c>); null until the first.</summary>
         public DateTime? LastCycleUtc { get; set; }
+        /// <summary>Everyone the last completed pass read has been read without a break from this to
+        /// <see cref="LastCycleUtc"/>: the latest start among their read records. Set with it, by the same pass.</summary>
+        public DateTime? CoveredFromUtc { get; set; }
         public DateTime? LastExpiryUtc { get; set; }
         public DateTime? LastAuditExpiryUtc { get; set; }
         public long FailedBodies { get; set; }
@@ -190,6 +204,12 @@ namespace Common.Entities.ConversationContent
         /// <summary>Capture gaps overlapping the period asked about; null when no period was given.</summary>
         public long? PeriodBodyGapItems { get; set; }
         public long? PeriodSummaryGapItems { get; set; }
+
+        /// <summary>For a status asked about one person: the period over which the importer has read their conversations
+        /// without a break while capture was on (<c>conversation_content.user_reads</c>). Both null when it has not: they are
+        /// outside its scope, were purged, or have not been reached yet. Null too when no person was asked about.</summary>
+        public DateTime? UserReadFromUtc { get; set; }
+        public DateTime? UserReadToUtc { get; set; }
         public bool CallerIsReader { get; set; }
         public bool CallerIsAuditor { get; set; }
         public bool CallerIsService { get; set; }
@@ -269,6 +289,7 @@ namespace Common.Entities.ConversationContent
         public const int StatusNotAuthorised = 51161;
         public const int GapNotAuthorised = 51171;
         public const int PassNotAuthorised = 51181;
+        public const int ReadsNotAuthorised = 51151;
 
         /// <summary>Rows and bytes per capture call, so each call's memory, network and log are bounded. Measured (#968
         /// performance gate, synthetic data): the call is superlinear in rows (about 34 / 89 / 370 ms for 500 / 1,000 /
@@ -433,6 +454,38 @@ namespace Common.Entities.ConversationContent
             }
         }
 
+        /// <summary>
+        /// Records the periods over which the importer has read these people's conversations, for those it read completely
+        /// with every message it could not keep recorded as a gap; each needs the person's watermark saved first. With the
+        /// switches it captured with: the procedure records nothing unless they match the recorded ones and one is on.
+        /// Returns how many people's records it wrote.
+        /// </summary>
+        public static async Task<int> RecordUserReadsAsync(string connectionString, IReadOnlyList<UserReadRow> reads,
+            bool fullCaptureEnabled, bool summariesEnabled, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            var table = new DataTable();
+            table.Columns.Add("user_id", typeof(int));
+            table.Columns.Add("window_from_utc", typeof(DateTime));
+            table.Columns.Add("read_to_utc", typeof(DateTime));
+            var seen = new HashSet<int>();
+            foreach (var read in reads)
+            {
+                if (seen.Add(read.UserId)) table.Rows.Add(read.UserId, read.WindowFromUtc, read.ReadToUtc);
+            }
+            if (table.Rows.Count == 0) return 0;
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.record_user_reads", 60))
+            {
+                command.Parameters.Add(new SqlParameter("@reads", SqlDbType.Structured)
+                { TypeName = "conversation_content.user_read_list", Value = table });
+                Add(command, "@full_capture_enabled", SqlDbType.Bit, fullCaptureEnabled);
+                Add(command, "@summaries_enabled", SqlDbType.Bit, summariesEnabled);
+                var recorded = Output(command, "@recorded", SqlDbType.Int);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                return recorded.Value is int n ? n : 0;
+            }
+        }
+
         /// <summary>Records messages whose content should have been kept but was not. Dates and a count only.</summary>
         public static async Task RecordCaptureGapAsync(string connectionString, CaptureGapKind kind, CaptureGapReason reason,
             int items, DateTime oldestCreatedUtc, DateTime newestCreatedUtc, CancellationToken cancellationToken = default(CancellationToken))
@@ -496,11 +549,11 @@ namespace Common.Entities.ConversationContent
             }
         }
 
-        /// <summary><c>get_content_status</c>, optionally for a period. <see cref="ConversationContentStatus.Installed"/> is
+        /// <summary><c>get_content_status</c>, optionally for a period and for one person. <see cref="ConversationContentStatus.Installed"/> is
         /// false when the database has no governed store yet, and also while its migration is not stamped in
         /// <c>__MigrationHistory</c>: see <see cref="IsStampedAsync"/>.</summary>
         public static async Task<ConversationContentStatus> GetStatusAsync(string connectionString, DateTime? fromUtc = null,
-            DateTime? toUtc = null, CancellationToken cancellationToken = default(CancellationToken))
+            DateTime? toUtc = null, int? userId = null, CancellationToken cancellationToken = default(CancellationToken))
         {
             try
             {
@@ -511,6 +564,7 @@ namespace Common.Entities.ConversationContent
                     {
                         Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
                         Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
+                        Add(command, "@user_id", SqlDbType.Int, userId);
                         using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                         {
                             if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
@@ -526,6 +580,7 @@ namespace Common.Entities.ConversationContent
                                 SummaryModelDeployment = reader["summary_model_deployment"] as string,
                                 AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
                                 LastCycleUtc = Utc(reader, "last_cycle_utc"),
+                                CoveredFromUtc = Utc(reader, "covered_from_utc"),
                                 LastExpiryUtc = Utc(reader, "last_expiry_utc"),
                                 LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
                                 FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
@@ -541,6 +596,8 @@ namespace Common.Entities.ConversationContent
                                 AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
                                 PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
                                 PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
+                                UserReadFromUtc = Utc(reader, "user_read_from_utc"),
+                                UserReadToUtc = Utc(reader, "user_read_to_utc"),
                                 CallerIsReader = Value<bool>(reader, "caller_is_reader"),
                                 CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
                                 CallerIsService = Value<bool>(reader, "caller_is_service"),
@@ -671,6 +728,7 @@ namespace Common.Entities.ConversationContent
                 case StateNotAuthorised:
                 case GapNotAuthorised:
                 case PassNotAuthorised:
+                case ReadsNotAuthorised:
                 case PortalReadRefused: return "service-role-missing";
                 case NotAReader: return "not-a-reader";
                 case StatusNotAuthorised: return "no-content-role";

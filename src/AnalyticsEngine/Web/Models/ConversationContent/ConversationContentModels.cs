@@ -15,7 +15,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <summary>What the portal reads about conversation content. One implementation reads SQL; tests supply their own.</summary>
     internal interface IConversationContentSource
     {
-        Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, CancellationToken cancellationToken);
+        /// <summary>The store's status, for a period when one is given, and with the read record of one person when
+        /// <paramref name="userId"/> is given.</summary>
+        Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, int? userId, CancellationToken cancellationToken);
 
         Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken);
 
@@ -36,8 +38,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             _connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
         }
 
-        public Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, CancellationToken cancellationToken) =>
-            ConversationContentStore.GetStatusAsync(_connectionString, fromUtc, toUtc, cancellationToken);
+        public Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, int? userId, CancellationToken cancellationToken) =>
+            ConversationContentStore.GetStatusAsync(_connectionString, fromUtc, toUtc, userId, cancellationToken);
 
         public Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken) =>
             ConversationContentStore.ReadAsync(_connectionString, request, cancellationToken);
@@ -111,6 +113,10 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         internal const string CaptureFailures = "captureFailures";
         internal const string SummaryGaps = "summaryGaps";
         internal const string PendingImport = "pendingImport";
+        /// <summary>Asked about one person, who has no read record: outside the import's scope, purged, or not reached.</summary>
+        internal const string PersonNotRead = "personNotRead";
+        /// <summary>Part of the period is earlier than the read records the claim rests on begin.</summary>
+        internal const string BeforeRead = "beforeRead";
     }
 
     internal static class ConversationCoverageStates
@@ -132,9 +138,17 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// How far the stored content can speak for a period: the difference between "nobody used Copilot" and "nothing was
     /// kept". Text (prompts and responses) and response summaries are judged separately, because each has its own switch.
     /// </summary>
+    /// <remarks>
+    /// A claim rests on read records: a period is covered only where everyone the claim is about was read, with capture on,
+    /// without a break across it. For everyone, that is the latest completed pass: each person it read was read from
+    /// <see cref="ConversationContentStatus.CoveredFromUtc"/> to <see cref="ConversationContentStatus.LastCycleUtc"/>.
+    /// For one person, it is their own record, from <see cref="ConversationContentStatus.UserReadFromUtc"/> to
+    /// <see cref="ConversationContentStatus.UserReadToUtc"/>, which a pass that fell short for someone else does not hold back.
+    /// </remarks>
     internal static class ConversationContentCoverage
     {
-        internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc)
+        internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc,
+            bool forPerson = false)
         {
             if (status == null || !status.Installed) return NotCoveredAtAll(ConversationCoverageReasons.NotInstalled);
             if (!status.CallerIsService) return NotCoveredAtAll(ConversationCoverageReasons.ServiceRoleMissing);
@@ -143,16 +157,19 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             var end = toUtc > nowUtc ? nowUtc : toUtc;
             var retainedFrom = status.RetainedFromUtc
                 ?? (status.RetentionDays.HasValue ? nowUtc.AddDays(-status.RetentionDays.Value) : nowUtc);
+            var read = forPerson
+                ? new ReadRecord(status.UserReadFromUtc, status.UserReadToUtc, ConversationCoverageReasons.PersonNotRead)
+                : new ReadRecord(status.CoveredFromUtc, status.LastCycleUtc, ConversationCoverageReasons.PendingImport);
 
             var textReasons = new List<string>();
             var text = status.FullCaptureEnabled && status.FullCaptureSinceUtc.HasValue
-                ? Window(fromUtc, end, status.FullCaptureSinceUtc.Value, retainedFrom, status.LastCycleUtc, status.PeriodBodyGapItems,
+                ? Window(fromUtc, end, status.FullCaptureSinceUtc.Value, retainedFrom, read, status.PeriodBodyGapItems,
                     ConversationCoverageReasons.BeforeFullCapture, ConversationCoverageReasons.CaptureFailures, textReasons)
                 : Off(ConversationCoverageReasons.FullCaptureOff, textReasons);
 
             var summaryReasons = new List<string>();
             var summaries = status.SummariesEnabled && status.SummariesSinceUtc.HasValue
-                ? Window(fromUtc, end, status.SummariesSinceUtc.Value, retainedFrom, status.LastCycleUtc, status.PeriodSummaryGapItems,
+                ? Window(fromUtc, end, status.SummariesSinceUtc.Value, retainedFrom, read, status.PeriodSummaryGapItems,
                     ConversationCoverageReasons.BeforeSummaries, ConversationCoverageReasons.SummaryGaps, summaryReasons)
                 : Off(ConversationCoverageReasons.SummariesOff, summaryReasons);
 
@@ -172,7 +189,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             return coverage?.Text == ConversationCoverageStates.Covered ? ConversationResultStates.NoActivity : ConversationResultStates.Unavailable;
         }
 
-        private static string Window(DateTime from, DateTime end, DateTime since, DateTime retainedFrom, DateTime? lastCycle, long? gapItems,
+        private static string Window(DateTime from, DateTime end, DateTime since, DateTime retainedFrom, ReadRecord read, long? gapItems,
             string beforeReason, string gapReason, List<string> reasons)
         {
             if (end <= from)
@@ -190,9 +207,19 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                 reasons.Add(ConversationCoverageReasons.Expired);
                 return ConversationCoverageStates.NotCovered;
             }
+            if (!read.FromUtc.HasValue || !read.ToUtc.HasValue)
+            {
+                reasons.Add(read.MissingReason);
+                return ConversationCoverageStates.NotCovered;
+            }
+            if (end <= read.FromUtc.Value)
+            {
+                reasons.Add(ConversationCoverageReasons.BeforeRead);
+                return ConversationCoverageStates.NotCovered;
+            }
 
-            var coveredFrom = new[] { from, since, retainedFrom }.Max();
-            if (!lastCycle.HasValue || lastCycle.Value <= coveredFrom)
+            var coveredFrom = new[] { from, since, retainedFrom, read.FromUtc.Value }.Max();
+            if (read.ToUtc.Value <= coveredFrom)
             {
                 reasons.Add(ConversationCoverageReasons.PendingImport);
                 return ConversationCoverageStates.NotCovered;
@@ -200,7 +227,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
             if (from < since) reasons.Add(beforeReason);
             if (from < retainedFrom) reasons.Add(ConversationCoverageReasons.Expired);
-            if (end > lastCycle.Value) reasons.Add(ConversationCoverageReasons.PendingImport);
+            if (from < read.FromUtc.Value) reasons.Add(ConversationCoverageReasons.BeforeRead);
+            if (end > read.ToUtc.Value) reasons.Add(ConversationCoverageReasons.PendingImport);
             if (gapItems.GetValueOrDefault() > 0) reasons.Add(gapReason);
             return reasons.Count == 0 ? ConversationCoverageStates.Covered : ConversationCoverageStates.Partial;
         }
@@ -217,6 +245,21 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             Summaries = ConversationCoverageStates.NotCovered,
             Reasons = new List<string> { reason },
         };
+
+        /// <summary>The period a claim's read records vouch for, and the reason to give when there are none.</summary>
+        private struct ReadRecord
+        {
+            internal ReadRecord(DateTime? fromUtc, DateTime? toUtc, string missingReason)
+            {
+                FromUtc = fromUtc;
+                ToUtc = toUtc;
+                MissingReason = missingReason;
+            }
+
+            internal DateTime? FromUtc { get; }
+            internal DateTime? ToUtc { get; }
+            internal string MissingReason { get; }
+        }
     }
 
     /// <summary>

@@ -989,7 +989,8 @@ namespace Tests.UnitTests
             {
                 Installed = true, CallerIsService = true, StateRecorded = true, FullCaptureEnabled = true,
                 FullCaptureSinceUtc = now.AddDays(-1), RetentionDays = 30,
-                LastCycleUtc = result.Sink.Passes.Count > 0 ? result.Sink.Passes.Last().CoveredTo : previousPass
+                LastCycleUtc = result.Sink.Passes.Count > 0 ? result.Sink.Passes.Last().CoveredTo : previousPass,
+                CoveredFromUtc = now.AddDays(-1)
             };
             var coverage = Coverage.Evaluate(after, now.AddMinutes(-50), now.AddMinutes(-10), now);
             Assert.AreNotEqual(ResultStates.NoActivity, Coverage.ResultState(0, coverage),
@@ -1232,6 +1233,21 @@ namespace Tests.UnitTests
             {
                 Passes.Add((coveredToUtc, fullCaptureEnabled, summariesEnabled));
                 return Task.FromResult(true);
+            }
+
+            public readonly List<(List<UserReadRow> Reads, bool FullCapture, bool Summaries)> ReadCalls = new List<(List<UserReadRow>, bool, bool)>();
+            public Func<Exception> ReadsFailure;
+            /// <summary>How many people the database records, given those sent; by default all of them.</summary>
+            public Func<IReadOnlyList<UserReadRow>, int> ReadsTaken;
+
+            public IEnumerable<UserReadRow> Reads => ReadCalls.SelectMany(c => c.Reads);
+
+            public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
+                CancellationToken cancellationToken)
+            {
+                if (ReadsFailure != null) throw ReadsFailure();
+                lock (ReadCalls) ReadCalls.Add((reads.ToList(), fullCaptureEnabled, summariesEnabled));
+                return Task.FromResult(ReadsTaken?.Invoke(reads) ?? reads.Select(r => r.UserId).Distinct().Count());
             }
         }
 

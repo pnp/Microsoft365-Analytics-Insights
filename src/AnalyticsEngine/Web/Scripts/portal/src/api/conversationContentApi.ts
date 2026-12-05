@@ -38,6 +38,8 @@ export const COVERAGE_REASON_KEYS: ReadonlyMap<string, TranslationKey> = new Map
   ['captureFailures', 'conversationContent.coverage.captureFailures'],
   ['summaryGaps', 'conversationContent.coverage.summaryGaps'],
   ['pendingImport', 'conversationContent.coverage.pendingImport'],
+  ['personNotRead', 'conversationContent.coverage.personNotRead'],
+  ['beforeRead', 'conversationContent.coverage.beforeRead'],
 ]);
 
 /** The refusals the API words with a stable code. Keep in step with C# `ConversationContentErrors`. */

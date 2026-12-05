@@ -148,8 +148,13 @@ namespace Web.AnalyticsWeb.Controllers
                     return Refuse(HttpStatusCode.Forbidden, ConversationContentErrors.IdentityUnavailableCode, ConversationContentErrors.IdentityUnavailableMessage);
                 }
 
+                // The person first, so that one status read carries their read record. A person the database does not know
+                // is refused only after the store's own refusals, as before.
                 var source = _source();
-                var status = await ReadStatusAsync(fromUtc, toUtc, cancellationToken, source);
+                int? userId = null;
+                if (person != null) userId = await source.FindUserIdAsync(person, cancellationToken);
+
+                var status = await ReadStatusAsync(fromUtc, toUtc, cancellationToken, source, userId);
                 if (!status.Installed)
                 {
                     return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.NotInstalledCode, ConversationContentErrors.NotInstalledMessage);
@@ -158,15 +163,9 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.ServiceRoleMissingCode, ConversationContentErrors.ServiceRoleMissingMessage);
                 }
-
-                int? userId = null;
-                if (person != null)
+                if (person != null && userId == null)
                 {
-                    userId = await source.FindUserIdAsync(person, cancellationToken);
-                    if (userId == null)
-                    {
-                        return Refuse(HttpStatusCode.NotFound, ConversationContentErrors.UserNotFoundCode, ConversationContentErrors.UserNotFoundMessage);
-                    }
+                    return Refuse(HttpStatusCode.NotFound, ConversationContentErrors.UserNotFoundCode, ConversationContentErrors.UserNotFoundMessage);
                 }
 
                 var result = await source.ReadAsync(new ConversationReadRequest
@@ -187,7 +186,7 @@ namespace Web.AnalyticsWeb.Controllers
                 var names = namesVisible && result.Rows.Count > 0
                     ? await source.UserPrincipalNamesAsync(result.Rows.Select(r => r.UserId).Distinct().ToList(), cancellationToken)
                     : null;
-                var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow());
+                var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue);
                 var last = result.Rows.LastOrDefault();
                 return Reply(HttpStatusCode.OK, new ConversationReadModel
                 {
@@ -205,11 +204,11 @@ namespace Web.AnalyticsWeb.Controllers
         private bool NamesVisible() => PortalAccessPolicy.HasRole(User, PortalRoles.SeePii);
 
         private async Task<ConversationContentStatus> ReadStatusAsync(DateTime? fromUtc, DateTime? toUtc, CancellationToken cancellationToken,
-            IConversationContentSource source = null)
+            IConversationContentSource source = null, int? userId = null)
         {
             try
             {
-                return await (source ?? _source()).GetStatusAsync(fromUtc, toUtc, cancellationToken);
+                return await (source ?? _source()).GetStatusAsync(fromUtc, toUtc, userId, cancellationToken);
             }
             catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.StatusNotAuthorised)
             {

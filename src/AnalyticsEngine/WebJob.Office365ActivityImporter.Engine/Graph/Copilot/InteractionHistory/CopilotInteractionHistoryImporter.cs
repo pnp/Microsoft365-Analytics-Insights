@@ -1,5 +1,6 @@
 using Common.Entities;
 using Common.Entities.Config;
+using Common.Entities.ConversationContent;
 using Common.Entities.Entities;
 using Common.Entities.Entities.Copilot;
 using Common.Entities.PromptCategories;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Data.SqlTypes;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
@@ -750,7 +752,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             if (_content != null) await _content.FlushChunkAsync();
-            await UpdateWatermarksAsync(loaded, runLog);
+            // A person's read is recorded only once the watermark that ends it is saved: the record needs that row, and
+            // a save that fails leaves the window to be read again.
+            var reads = await UpdateWatermarksAsync(loaded, runLog);
+            if (_content != null) await _content.RecordReadsAsync(reads);
 
             var loadedStates = new HashSet<UserImportState>(loaded.Select(r => r.State));
             return chunk.Where(state => !loadedStates.Contains(state)).ToList();
@@ -908,6 +913,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var result = new UserLoadResult
             {
                 State = state,
+                WindowStartUtc = fromUtc,
                 WindowEndUtc = toUtc,
                 UserNotAvailable = loadResult.UserNotAvailable,
                 Truncated = loadResult.Truncated,
@@ -1316,9 +1322,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// Persists per-user progress: advances the watermark after a complete read, and applies a back-off
         /// to users who returned nothing so they stop consuming the per-cycle call budget.
         /// </summary>
-        private async Task UpdateWatermarksAsync(List<UserLoadResult> loaded, CopilotInteractionImportLog runLog)
+        /// <returns>While conversation content is being kept, how far each person whose load succeeded has now been read,
+        /// for <see cref="ConversationContentCapture.RecordReadsAsync"/>; returned only once the watermarks are saved.
+        /// Otherwise null.</returns>
+        private async Task<List<UserReadRow>> UpdateWatermarksAsync(List<UserLoadResult> loaded, CopilotInteractionImportLog runLog)
         {
             var now = _clock.UtcNow;
+            var reads = _content != null ? new List<UserReadRow>() : null;
 
             using (var db = _dbContextFactory.Create())
             {
@@ -1411,6 +1421,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             {
                                 AdvanceWatermark(watermark, newestRead.Value);
                             }
+
+                            // Pages arrive oldest first and Graph's filter is a strict "gt" at whole seconds, so everything
+                            // created before the newest row's second was read; nothing later than the overlap allows.
+                            AddRead(reads, result, Earlier(newestRead.Value.AddSeconds(-1),
+                                result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds)), watermark);
                         }
 
                         watermark.ConsecutiveEmptyOrFailed = 0;
@@ -1427,6 +1442,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     // watermark. An inactive user would then be re-queried for ever, never reach the empty
                     // back-off, and keep re-processing the same interaction - a standing cost for no data.
                     AdvanceWatermark(watermark, result.WindowEndUtc);
+                    AddRead(reads, result, result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds), watermark);
 
                     if (result.Stats.Count == 0)
                     {
@@ -1442,7 +1458,42 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                 await db.SaveChangesAsync();
             }
+
+            return reads;
         }
+
+        /// <summary>
+        /// Adds a person's read to <paramref name="reads"/> (null when no content is being kept): from the start of the
+        /// window the load asked for, to <paramref name="readToUtc"/>, before which every message they created was read.
+        /// </summary>
+        /// <remarks>
+        /// The record never ends before the person's next window starts, so consecutive reads chain on to each other. That
+        /// window starts the overlap before the watermark as the database stores it, and its <c>datetime</c> column rounds
+        /// to 1/300 s, possibly upwards: so the record runs at least to the latest value the stored watermark can take,
+        /// less the overlap. That is the importer's own resume point, at most 1/300 s past it, and the next window reads
+        /// it again.
+        /// </remarks>
+        private static void AddRead(List<UserReadRow> reads, UserLoadResult result, DateTime readToUtc, CopilotInteractionUserWatermark watermark)
+        {
+            if (reads == null) return;
+            if (watermark.LastInteractionUtc != null)
+            {
+                var resume = LatestStoredDatetime(watermark.LastInteractionUtc.Value).AddSeconds(-WatermarkOverlapSeconds);
+                if (resume > readToUtc) readToUtc = resume;
+            }
+            if (readToUtc < result.WindowStartUtc) return;
+            reads.Add(new UserReadRow { UserId = result.State.User.ID, WindowFromUtc = result.WindowStartUtc, ReadToUtc = readToUtc });
+        }
+
+        /// <summary>The latest value a SQL Server <c>datetime</c> column can hold for <paramref name="value"/>: it rounds
+        /// to the nearest 1/300 s, so never past the first tick at or after the value.</summary>
+        internal static DateTime LatestStoredDatetime(DateTime value)
+        {
+            var nearest = new SqlDateTime(value).Value;
+            return nearest >= value ? nearest : new SqlDateTime(value.AddTicks(TimeSpan.TicksPerSecond / 300)).Value;
+        }
+
+        private static DateTime Earlier(DateTime a, DateTime b) => a < b ? a : b;
 
         /// <summary>Moves a watermark forward only - never backwards, whatever order results arrive in.</summary>
         private static void AdvanceWatermark(CopilotInteractionUserWatermark watermark, DateTime toUtc)
@@ -1603,6 +1654,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private class UserLoadResult
         {
             public UserImportState State { get; set; }
+            /// <summary>Start of the window the load asked Graph for.</summary>
+            public DateTime WindowStartUtc { get; set; }
             public DateTime WindowEndUtc { get; set; }
             public List<InteractionStats> Stats { get; set; } = new List<InteractionStats>();
 

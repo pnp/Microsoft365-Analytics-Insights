@@ -70,6 +70,8 @@ export const conversationContent = {
   'conversationContent.coverage.captureFailures': 'Some messages in this period could not be stored, so the text is incomplete. The importer log has the details.',
   'conversationContent.coverage.summaryGaps': 'Some responses in this period have no summary, because summarising failed or reached its limit for the run.',
   'conversationContent.coverage.pendingImport': 'Part of this period has not been imported for everyone in scope yet.',
+  'conversationContent.coverage.personNotRead': "The importer has not read this person's conversations while capture was on: they are outside its scope, have no Copilot licence, or have not been reached yet.",
+  'conversationContent.coverage.beforeRead': 'Part of this period is earlier than the importer has read, so conversations from then may be missing.',
 
   'conversationContent.error.conversationRequestInvalid': "That request wasn't valid. Check the dates, the reason and the other fields.",
   'conversationContent.error.conversationReasonRequired': 'Choose why you are reading this content. The reason is recorded in the access audit.',
