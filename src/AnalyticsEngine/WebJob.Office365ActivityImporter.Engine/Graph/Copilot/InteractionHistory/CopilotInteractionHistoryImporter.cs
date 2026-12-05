@@ -9,7 +9,6 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
-using System.Data.SqlTypes;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
@@ -119,6 +118,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private PromptCategoryRunStore _promptRunStore;
         private ConversationContentCapture _content;
         private int _usersTruncated;
+        private int _usersUnavailable;
 
         /// <summary>Test seams for conversation-content capture; production uses SQL and the configured summary model.</summary>
         internal IConversationContentSink ConversationContentSink { get; set; }
@@ -176,6 +176,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
             _usersTruncated = 0;
+            _usersUnavailable = 0;
             _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
             _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend);
@@ -264,9 +265,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// True when this cycle read every in-scope user's window in full: nobody past the per-cycle cap, backed off,
-        /// deferred, failed or cut short by the page cap, and no content let go without a gap. Only such a pass may tell
-        /// the portal that a period without content had no activity; a pass that falls short says nothing.
+        /// deferred, failed, cut short by the page cap or answered "not available" by Graph, and no content let go without a
+        /// gap. Only such a pass may tell the portal that a period without content had no activity; a pass that falls short
+        /// says nothing.
         /// </summary>
+        /// <remarks>
+        /// A user Graph answers "not available" for (no Copilot licence, or out of the import's reach) is backed off and
+        /// has no read recorded, so their period is unknown: the pass can't speak for them, and so not for everyone.
+        /// </remarks>
         private bool ReadEveryoneInScope(CopilotInteractionImportLog runLog) =>
             string.IsNullOrEmpty(runLog.Error)
             && runLog.UsersInScope > 0
@@ -274,6 +280,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             && runLog.UsersSkipped == 0
             && runLog.UsersFailed == 0
             && _usersTruncated == 0
+            && _usersUnavailable == 0
             && !_content.PassIncomplete;
 
         #region Scope and scheduling
@@ -934,13 +941,21 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         }
 
         /// <summary>
+        /// How much earlier than the stored watermark a window starts, on top of the overlap. The watermark column is a
+        /// SQL Server <c>datetime</c>, which holds steps of 1/300 s (about 3.33 ms) and rounds to the nearest, possibly
+        /// upwards, so the stored value can be later than the read that set it. 4 ms is more than a whole step, so the next
+        /// window never starts after the end of the read recorded for the previous one, and a person's read records chain.
+        /// </summary>
+        internal static readonly TimeSpan StoredWatermarkRoundingAllowance = TimeSpan.FromMilliseconds(4);
+
+        /// <summary>
         /// Start of the Graph query window: just before the user's watermark, or a bounded backfill the first
         /// time we see them.
         /// </summary>
         internal static DateTime GetWindowStart(CopilotInteractionUserWatermark watermark, DateTime nowUtc, int maxDaysBackOnFirstRun)
         {
             if (watermark?.LastInteractionUtc != null)
-                return watermark.LastInteractionUtc.Value.AddSeconds(-WatermarkOverlapSeconds);
+                return watermark.LastInteractionUtc.Value.Subtract(StoredWatermarkRoundingAllowance).AddSeconds(-WatermarkOverlapSeconds);
 
             var days = maxDaysBackOnFirstRun > 0
                 ? maxDaysBackOnFirstRun
@@ -1384,7 +1399,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     if (result.UserNotAvailable)
                     {
                         // Terminal for this user (no Copilot licence, no such user). Nothing was read, so
-                        // the watermark stays put; the back-off stops us asking again for a while.
+                        // the watermark stays put; the back-off stops us asking again for a while. Nothing
+                        // is known about their period either, so this cycle can't record a pass for everyone.
+                        _usersUnavailable++;
                         watermark.ConsecutiveEmptyOrFailed++;
                         ApplyBackOff(watermark, now);
                         continue;
@@ -1425,7 +1442,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             // Pages arrive oldest first and Graph's filter is a strict "gt" at whole seconds, so everything
                             // created before the newest row's second was read; nothing later than the overlap allows.
                             AddRead(reads, result, Earlier(newestRead.Value.AddSeconds(-1),
-                                result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds)), watermark);
+                                result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds)));
                         }
 
                         watermark.ConsecutiveEmptyOrFailed = 0;
@@ -1442,7 +1459,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     // watermark. An inactive user would then be re-queried for ever, never reach the empty
                     // back-off, and keep re-processing the same interaction - a standing cost for no data.
                     AdvanceWatermark(watermark, result.WindowEndUtc);
-                    AddRead(reads, result, result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds), watermark);
+                    AddRead(reads, result, result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds));
 
                     if (result.Stats.Count == 0)
                     {
@@ -1467,30 +1484,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// window the load asked for, to <paramref name="readToUtc"/>, before which every message they created was read.
         /// </summary>
         /// <remarks>
-        /// The record never ends before the person's next window starts, so consecutive reads chain on to each other. That
-        /// window starts the overlap before the watermark as the database stores it, and its <c>datetime</c> column rounds
-        /// to 1/300 s, possibly upwards: so the record runs at least to the latest value the stored watermark can take,
-        /// less the overlap. That is the importer's own resume point, at most 1/300 s past it, and the next window reads
-        /// it again.
+        /// The record ends exactly where the read's evidence ends, never later, and none is recorded when that is before
+        /// the window's start. Consecutive records still chain: the next window starts
+        /// <see cref="StoredWatermarkRoundingAllowance"/> and the overlap before the watermark as the database stores it,
+        /// which is never after this record's end.
         /// </remarks>
-        private static void AddRead(List<UserReadRow> reads, UserLoadResult result, DateTime readToUtc, CopilotInteractionUserWatermark watermark)
+        private static void AddRead(List<UserReadRow> reads, UserLoadResult result, DateTime readToUtc)
         {
             if (reads == null) return;
-            if (watermark.LastInteractionUtc != null)
-            {
-                var resume = LatestStoredDatetime(watermark.LastInteractionUtc.Value).AddSeconds(-WatermarkOverlapSeconds);
-                if (resume > readToUtc) readToUtc = resume;
-            }
             if (readToUtc < result.WindowStartUtc) return;
             reads.Add(new UserReadRow { UserId = result.State.User.ID, WindowFromUtc = result.WindowStartUtc, ReadToUtc = readToUtc });
-        }
-
-        /// <summary>The latest value a SQL Server <c>datetime</c> column can hold for <paramref name="value"/>: it rounds
-        /// to the nearest 1/300 s, so never past the first tick at or after the value.</summary>
-        internal static DateTime LatestStoredDatetime(DateTime value)
-        {
-            var nearest = new SqlDateTime(value).Value;
-            return nearest >= value ? nearest : new SqlDateTime(value.AddTicks(TimeSpan.TicksPerSecond / 300)).Value;
         }
 
         private static DateTime Earlier(DateTime a, DateTime b) => a < b ? a : b;

@@ -1164,22 +1164,100 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, result.Sink.Passes.Count);
         }
 
-        /// <summary>A <c>datetime</c> column rounds to the nearest 1/300 s, possibly upwards, so the latest value it can
-        /// hold for a time is the first one at or after it: a read record that runs to it reaches the importer's own resume
-        /// point, and never more than 1/300 s past it.</summary>
+        /// <summary>
+        /// F4: a read cut short by the page cap is recorded only as far as its evidence goes, and not at all when that is
+        /// before its window starts. The stored watermark is 12:00:00.997, so the window starts the overlap and 4 ms earlier,
+        /// at 11:55:00.993; the cap stopped at a message from 11:55:01.200, so only messages before 11:55:00.200 are known
+        /// to have been read, which is before the window.
+        /// </summary>
         [TestMethod]
-        public void LatestStoredDatetime_IsTheFirstValueADatetimeColumnHoldsAtOrAfterTheTime()
+        public async Task Import_ACappedReadWhoseEvidenceEndsBeforeItsWindow_RecordsNothingForThatPerson()
         {
-            var second = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
-            Assert.AreEqual(second, CopilotInteractionHistoryImporter.LatestStoredDatetime(second));
-            foreach (var milliseconds in new[] { 1, 2 })
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 13, 0, 0, DateTimeKind.Utc);
+            var watermark = new DateTime(2026, 11, 20, 12, 0, 0, 997, DateTimeKind.Utc);
+            var newest = new DateTime(2026, 11, 20, 11, 55, 1, 200, DateTimeKind.Utc);
+            RecordingSource loads = null;
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, watermarks: new DateTime?[] { watermark, null },
+                source: upns => loads = new RecordingSource(upns, new PerUserSource(newest, (upn, r) => { if (upn == upns[0]) r.Truncated = true; })));
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(new DateTime(2026, 11, 20, 11, 55, 0, 993, DateTimeKind.Utc), loads.WindowStartOf(0),
+                "The window starts the overlap and 4 ms before the stored watermark.");
+            CollectionAssert.AreEqual(new[] { result.UserIds[1] }, result.Sink.Reads.Select(r => r.UserId).ToList(),
+                "The capped read is known to have read only up to 11:55:00.200, before its window: nothing to record for that person.");
+        }
+
+        /// <summary>F4: a complete read is recorded to its window's end less the overlap, exactly, even where the watermark's
+        /// <c>datetime</c> column will round that end up, here across midnight.</summary>
+        [TestMethod]
+        public async Task Import_ACompleteRead_EndsAtItsWindowsEndLessTheOverlap_NotWhereTheStoredWatermarkRounds()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 21, 0, 4, 59, 997, DateTimeKind.Utc).AddTicks(10);
+
+            var result = await ImportTwoUsersAsync(now, cap: 2);
+
+            Assert.IsNull(result.Error);
+            var end = new DateTime(2026, 11, 20, 23, 59, 59, 997, DateTimeKind.Utc).AddTicks(10);
+            CollectionAssert.AreEqual(new[] { end, end }, result.Sink.Reads.Select(r => r.ReadToUtc).ToList(),
+                "23:59:59.997001, not midnight: the read reached its window's end less the overlap, and no further.");
+        }
+
+        /// <summary>
+        /// F4: when the watermark's <c>datetime</c> column rounds a read's end up to the next second (12:04:59.9984 is
+        /// stored as 12:05:00.000), the next window still starts no later than the end recorded for that read. That is the
+        /// condition on which <c>record_user_reads</c> extends a person's period rather than starting it again.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_TheNextWindowStartsNoLaterThanTheLastRecordedRead_WhenTheStoredWatermarkRoundsUp()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var first = new DateTime(2026, 11, 20, 12, 4, 59, 998, DateTimeKind.Utc).AddTicks(4000);
+            var second = new DateTime(2026, 11, 20, 13, 0, 0, DateTimeKind.Utc);
+            RecordingSource loads = null;
+
+            var result = await ImportTwoUsersAsync(first, cap: 2, laterCycles: new[] { second },
+                source: upns => loads = new RecordingSource(upns, new PerUserSource(first.AddMinutes(-10), null)));
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(2, result.Sink.ReadCalls.Count, "One read record per cycle.");
+            for (var user = 0; user < 2; user++)
             {
-                var value = second.AddMilliseconds(milliseconds);
-                var latest = CopilotInteractionHistoryImporter.LatestStoredDatetime(value);
-                Assert.IsTrue(latest >= value && latest - value < TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 300), $"{milliseconds} ms: {latest:o}");
-                Assert.AreEqual(latest, new System.Data.SqlTypes.SqlDateTime(latest).Value, "A value the column holds as it is.");
-                Assert.IsTrue(new System.Data.SqlTypes.SqlDateTime(value).Value <= latest, "Whichever way the column rounds the time.");
+                var firstRead = result.Sink.ReadCalls[0].Reads.Single(r => r.UserId == result.UserIds[user]);
+                var secondRead = result.Sink.ReadCalls[1].Reads.Single(r => r.UserId == result.UserIds[user]);
+                Assert.AreEqual(first.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), firstRead.ReadToUtc);
+                Assert.AreEqual(loads.WindowStartsOf(user)[1], secondRead.WindowFromUtc);
+                Assert.IsTrue(secondRead.WindowFromUtc <= firstRead.ReadToUtc,
+                    $"The next window ({secondRead.WindowFromUtc:o}) must start no later than the previous read's end ({firstRead.ReadToUtc:o}), " +
+                    "or the person's period starts again instead of being extended.");
             }
+        }
+
+        /// <summary>
+        /// F3: a person Graph answers "not available" for on the first page (a 403) is backed off with no read recorded, so
+        /// the cycle hasn't read everyone in scope: the person read in full is recorded, and no pass is.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_APersonGraphSaysIsNotAvailable_KeepsTheCycleFromRecordingAPass()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var graph = new InteractionPages(now.AddMinutes(-40));
+
+            var result = await ImportTwoUsersAsync(now, cap: 2, source: upns =>
+            {
+                graph.Empty.Add(upns[0]);
+                graph.Forbidden.Add(upns[1]);
+                return graph.Loader();
+            });
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(0, result.Run.UsersFailed, "A first-page 403 is not a failed read: the person is backed off.");
+            CollectionAssert.AreEqual(new[] { result.UserIds[0] }, result.Sink.Reads.Select(r => r.UserId).ToList(),
+                "The person read in full, with nothing to read, is recorded.");
+            Assert.AreEqual(0, result.Sink.Passes.Count, "Nobody read the other person's period, so the cycle can't speak for everyone.");
         }
 
         #endregion
@@ -1188,11 +1266,13 @@ namespace Tests.UnitTests
 
         /// <summary>Two synthetic users in a pilot group, imported once through the real importer and SQL, with content going
         /// to <paramref name="sink"/>. <paramref name="source"/>, given the two user principal names, replaces the default
-        /// of one prompt each. The users, their rows and the run are removed afterwards; <c>UserIds</c> are the users' ids,
-        /// in the order of their names.</summary>
+        /// of one prompt each. <paramref name="watermarks"/> seeds the users' watermarks, in the order of their names, and
+        /// each of <paramref name="laterCycles"/> runs the import again at that time with the same source and sink. The
+        /// users, their rows and the runs are removed afterwards; <c>UserIds</c> are the users' ids, in the order of their
+        /// names, and <c>Run</c> is the last run.</summary>
         private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run, int[] UserIds)> ImportTwoUsersAsync(DateTime now, int cap,
             Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null,
-            int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null)
+            int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null, DateTime?[] watermarks = null, DateTime[] laterCycles = null)
         {
             sink = sink ?? new FakeSink();
             sink.Status = new ConversationContentStatus
@@ -1201,17 +1281,22 @@ namespace Tests.UnitTests
             };
             var upns = new[] { "pass-a-", "pass-b-" }.Select(p => p + Guid.NewGuid().ToString("N") + "@contoso.com").ToArray();
             var userIds = new List<int>();
-            int? runId = null;
+            var runIds = new List<int>();
             try
             {
                 using (var db = new AnalyticsEntitiesContext())
                 {
-                    foreach (var upn in upns)
+                    for (var i = 0; i < upns.Length; i++)
                     {
-                        var user = new User { UserPrincipalName = upn, AccountEnabled = true };
+                        var user = new User { UserPrincipalName = upns[i], AccountEnabled = true };
                         db.users.Add(user);
                         await db.SaveChangesAsync();
                         userIds.Add(user.ID);
+                        if (watermarks?[i] != null)
+                        {
+                            db.CopilotInteractionUserWatermarks.Add(new CopilotInteractionUserWatermark { UserId = user.ID, LastInteractionUtc = watermarks[i] });
+                            await db.SaveChangesAsync();
+                        }
                     }
                 }
 
@@ -1222,16 +1307,20 @@ namespace Tests.UnitTests
                 };
                 var loader = source?.Invoke(upns)
                     ?? new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
-                var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
-                    new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
-                    dbContextFactory: dbContextFactory, userChunkSize: userChunkSize,
-                    clock: new FixedClock(now), promptClassifier: new PromptCategoryClassifier(null, null),
-                    promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
+                CopilotInteractionImportLog run = null;
+                foreach (var cycle in new[] { now }.Concat(laterCycles ?? Array.Empty<DateTime>()))
                 {
-                    ConversationContentSink = sink
-                };
-                var run = await importer.ImportAsync();
-                runId = run.ID;
+                    var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
+                        new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                        dbContextFactory: dbContextFactory, userChunkSize: userChunkSize,
+                        clock: new FixedClock(cycle), promptClassifier: new PromptCategoryClassifier(null, null),
+                        promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
+                    {
+                        ConversationContentSink = sink
+                    };
+                    run = await importer.ImportAsync();
+                    runIds.Add(run.ID);
+                }
                 return (run.Error, sink, run, userIds.ToArray());
             }
             finally
@@ -1244,8 +1333,8 @@ namespace Tests.UnitTests
                               DELETE dbo.copilot_interaction_sessions WHERE user_id=@id;
                               DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@id;
                               DELETE dbo.users WHERE id=@id;", new SqlParameter("@id", id));
-                    if (runId != null)
-                        await db.Database.ExecuteSqlCommandAsync("DELETE dbo.copilot_interaction_import_log WHERE id=@id", new SqlParameter("@id", runId.Value));
+                    foreach (var id in runIds)
+                        await db.Database.ExecuteSqlCommandAsync("DELETE dbo.copilot_interaction_import_log WHERE id=@id", new SqlParameter("@id", id));
                 }
             }
         }
@@ -1535,6 +1624,7 @@ namespace Tests.UnitTests
             public RecordingSource(string[] upns, IAiInteractionSourceLoader inner) { _upns = upns; _inner = inner; }
             public int IndexOf(string upn) => Array.IndexOf(_upns, upn);
             public DateTime WindowStartOf(int index) { lock (Loads) return Loads.Single(l => l.Upn == _upns[index]).FromUtc; }
+            public List<DateTime> WindowStartsOf(int index) { lock (Loads) return Loads.Where(l => l.Upn == _upns[index]).Select(l => l.FromUtc).ToList(); }
             public Task<bool> HasInteractionReadAccessAsync() => _inner.HasInteractionReadAccessAsync();
             public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc)
             {
@@ -1567,7 +1657,8 @@ namespace Tests.UnitTests
         /// <summary>
         /// Graph's interaction history, for the real loader: one synthetic prompt per user on one page. A user in
         /// <see cref="LaterPageGone"/> has a second page, which answers 404 <c>ResourceNotFound</c>; a user in
-        /// <see cref="Unavailable"/> gets that answer on the first page.
+        /// <see cref="Unavailable"/> gets that answer on the first page, and one in <see cref="Forbidden"/> a 403. A user in
+        /// <see cref="Empty"/> gets one empty page.
         /// </summary>
         private sealed class InteractionPages : HttpMessageHandler
         {
@@ -1575,6 +1666,8 @@ namespace Tests.UnitTests
             private readonly DateTime _created;
             public readonly HashSet<string> LaterPageGone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> Unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> Forbidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> Empty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             public InteractionPages(DateTime created) { _created = created; }
 
@@ -1590,10 +1683,15 @@ namespace Tests.UnitTests
                 // /v1.0/copilot/users/{user}/interactionHistory/getAllEnterpriseInteractions
                 var user = Uri.UnescapeDataString(path.Split('/')[4]);
                 if (Unavailable.Contains(user)) return Task.FromResult(NotFound());
+                if (Forbidden.Contains(user))
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)
+                    {
+                        Content = new StringContent("{\"error\":{\"code\":\"Forbidden\",\"message\":\"Synthetic.\"}}", System.Text.Encoding.UTF8, "application/json")
+                    });
 
                 var page = new JObject
                 {
-                    ["value"] = new JArray(JObject.Parse(JsonConvert.SerializeObject(
+                    ["value"] = Empty.Contains(user) ? new JArray() : new JArray(JObject.Parse(JsonConvert.SerializeObject(
                         Prompt("p-" + Guid.NewGuid().ToString("N"), _created, "Contoso synthetic prompt"),
                         new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore })))
                 };

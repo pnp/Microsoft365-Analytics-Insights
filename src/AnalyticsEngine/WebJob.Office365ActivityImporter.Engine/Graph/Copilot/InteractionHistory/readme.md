@@ -198,7 +198,10 @@ that point (a capped read soon after the previous cycle) would skip late arrival
 Graph only supports `$filter` on `createdDateTime` as a **range**, and the comparison is a strict `gt`. If the
 window started exactly on the watermark, a second interaction created in the same second would be skipped
 forever. The window therefore starts `WatermarkOverlapSeconds` (5 minutes) before the watermark, which also
-acts as a safety lag for late-arriving interactions and clock skew between the producing services.
+acts as a safety lag for late-arriving interactions and clock skew between the producing services. It starts another
+4 ms earlier still: the watermark column is a `datetime`, which keeps steps of 1/300 s (about 3.33 ms) and rounds to
+the nearest, possibly upwards, so without that allowance the next window could start a fraction of a second after the
+point the previous read reached.
 
 Anything re-read by that overlap is discarded by an existence check on
 `(session_id, graph_interaction_id)` **before** it reaches cognitive services or the database - so the overlap
@@ -605,7 +608,9 @@ without a break, across the whole period.
 import records how far each of them has now been read:
 * From the start of the window it asked Graph for, to the end of that window less the 5-minute overlap the import
   keeps for messages Graph shows late. A read cut short by the page cap counts only up to the second before the
-  newest message it got, because the next cycle reads on from there.
+  newest message it got, because the next cycle reads on from there. Nothing is recorded when that point is before
+  the window's start. Consecutive records chain: the next window starts the overlap and 4 ms before the watermark as
+  the database stores it (above), which is never after the point just recorded.
 * If the window starts inside the person's recorded period, the period is extended. If it starts after it, something
   in between was read without capture, or not read at all, so the period starts again from that window.
 * Nothing is recorded for a person whose read failed, who has no Copilot licence or wasn't found, or who wasn't read
@@ -630,8 +635,9 @@ import records how far each of them has now been read:
 
 **A search across everyone** rests on the latest pass that read everyone in scope. Only the interaction import
 records one, by calling `record_capture_pass`, and only after a pass where nobody was past the per-cycle cap
-(`CopilotInteractionHistoryMaxUsersPerCycle`), backed off, deferred by the prompt-scoring budget, failed or cut
-short by the page cap, every message the pass couldn't keep was recorded as a gap, and every read was recorded. It
+(`CopilotInteractionHistoryMaxUsersPerCycle`), backed off, deferred by the prompt-scoring budget, failed, cut
+short by the page cap or answered "not available" by Graph (no Copilot licence, or not found), every message the
+pass couldn't keep was recorded as a gap, and every read was recorded. It
 sets:
 * `last_cycle_utc` to the pass's start, less the 5-minute overlap. It only moves forward.
 * `covered_from_utc` to the latest start among the records of the people the pass read, so everyone it read was read
@@ -652,6 +658,11 @@ In a large tenant that can be most of the time. With more people in scope than
 haven't used Copilot lately, no single pass reads everyone, so recent periods stay "not imported for everyone in
 scope yet". Content that was kept is still shown. Only the "no activity" answer is held back, because it would be a
 claim about people nobody has read yet. A search for one person isn't held back this way.
+
+The same goes for a tenant whose scope includes people Graph has no history for, typically people without a
+Copilot licence when `CopilotInteractionHistoryCopilotLicensedOnly` is off. Each cycle either asks Graph for them and
+gets "not available", or skips them while they are backed off, and either way no pass is recorded for everyone. That
+fails safe, and a search for one person who was read still gets its own answer.
 
 **"Everyone" means everyone the import reads.** A person outside its scope (`UserGroupsFilter`,
 `CopilotInteractionHistoryGroupsFilter`, `CopilotInteractionHistoryCopilotLicensedOnly`) is never read, so "no
