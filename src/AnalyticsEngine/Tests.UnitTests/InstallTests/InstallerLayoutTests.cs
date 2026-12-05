@@ -387,12 +387,13 @@ namespace Tests.UnitTests.InstallTests
                 Assert.IsTrue(needed <= facts.Columns[1].Width,
                     $"{where}: '{text}' needs {needed}px but its column is {facts.Columns[1].Width}px, so it ends in an ellipsis.");
             }
-            if (content.FullCaptureEnabled || content.SummariesEnabled)
-            {
-                StringAssert.EndsWith(rows[0].SubItems[1].Text, $"; kept {content.RetentionDays} days", where);
-                StringAssert.Contains(rows[1].SubItems[1].Text, "Portal.ConversationContent", where);
-                StringAssert.Contains(rows[1].SubItems[1].Text, "conversation_content_reader", where);
-            }
+            var kept = content.FullCaptureEnabled
+                ? content.SummariesEnabled ? "Full prompts and responses, and response summaries" : "Full prompts and responses"
+                : content.SummariesEnabled ? "Response summaries only" : null;
+            Assert.AreEqual(kept == null ? "New capture off (config file); earlier content readable until it expires" : $"{kept}; kept {content.RetentionDays} days",
+                rows[0].SubItems[1].Text, where);
+            // Switching capture off deletes nothing and takes no access away, so the same roles read earlier content until it expires.
+            Assert.AreEqual("Portal.ConversationContent or conversation_content_reader", rows[1].SubItems[1].Text, where);
         }
 
         [TestMethod]

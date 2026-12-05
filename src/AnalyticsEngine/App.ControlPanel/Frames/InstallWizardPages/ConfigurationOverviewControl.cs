@@ -158,20 +158,22 @@ namespace App.ControlPanel.Frames.InstallWizard
             };
         }
 
-        /// <summary>Set in the config file only; shown here so an operator can see it before deploying.</summary>
+        /// <summary>Set in the config file only; shown here so an operator can see it before deploying. Switching both
+        /// capture switches off stops new capture but deletes nothing: content kept earlier stays readable until it expires.</summary>
         internal static string ConversationContent(Common.Entities.Installer.ConversationContentInstallConfig content)
         {
             if (!IsKept(content))
-                return "Not kept (config-file setting ConversationContent)";
+                return "New capture off (config file); earlier content readable until it expires";
             var kept = content.FullCaptureEnabled && content.SummariesEnabled ? "Full prompts and responses, and response summaries"
                 : content.FullCaptureEnabled ? "Full prompts and responses" : "Response summaries only";
             return $"{kept}; kept {content.RetentionDays} days";
         }
 
         /// <summary>Who can read kept content: the portal app role or the SQL database role. It has its own row because,
-        /// appended to the content row, it was cut off with an ellipsis at the installer's default and minimum sizes.</summary>
+        /// appended to the content row, it was cut off with an ellipsis at the installer's default and minimum sizes.
+        /// Switching capture off takes no access away, so the roles are shown whatever the switches say.</summary>
         internal static string ConversationAccess(Common.Entities.Installer.ConversationContentInstallConfig content) =>
-            IsKept(content) ? "Portal.ConversationContent or conversation_content_reader" : "Not applicable";
+            "Portal.ConversationContent or conversation_content_reader";
 
         private static bool IsKept(Common.Entities.Installer.ConversationContentInstallConfig content) =>
             content != null && (content.FullCaptureEnabled || content.SummariesEnabled);
