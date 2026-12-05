@@ -440,8 +440,7 @@ namespace App.ControlPanel
 
         private void DatabaseUpgradeForm_Load(object sender, EventArgs e)
         {
-            var workingArea = Screen.FromControl(Owner ?? this).WorkingArea;
-            Size = new Size(Math.Min(Width, workingArea.Width), Math.Min(Height, workingArea.Height));
+            FormPlacement.FitToWorkingArea(this, Screen.FromControl(this).WorkingArea);
 
             // The designer holds a sample connection string so the form reads sensibly at design time. It
             // must not survive to runtime: it names a fictional server, and - because it carries a SQL

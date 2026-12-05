@@ -858,13 +858,19 @@ namespace Tests.UnitTests.InstallTests
         }
 
         /// <summary>The main window opens at 1196x839, taller than a 1366x768 laptop's working area or a 1080p screen's at 150 %
-        /// scaling. It is fitted to the working area, so the wizard's buttons stay on screen; a screen with room leaves it alone
-        /// (release audit F15).</summary>
-        [TestMethod]
-        public void MainWindow_FitsTheWorkingArea()
+        /// scaling. It is fitted to the working area of its screen, wherever that screen is, so the wizard's buttons stay on
+        /// screen; a screen with room leaves it alone (release audit F15, F16).</summary>
+        [DataTestMethod]
+        [DataRow(0, 0, 1366, 728)]
+        [DataRow(0, 0, 1280, 672)]
+        [DataRow(1920, 0, 1366, 728)]
+        [DataRow(1920, 0, 1280, 672)]
+        [DataRow(-1280, 120, 1280, 672)]
+        public void MainWindow_FitsTheWorkingArea(int x, int y, int width, int height)
         {
             RunOnSta(() =>
             {
+                var area = new Rectangle(x, y, width, height);
                 using (var form = new MainForm())
                 {
                     var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -878,31 +884,121 @@ namespace Tests.UnitTests.InstallTests
                     form.Location = new Point(-3000, -2800);
                     form.Show();
                     var designed = form.Size;
-                    var fit = typeof(MainForm).GetMethod("FitToWorkingArea", BindingFlags.Instance | BindingFlags.NonPublic);
-                    Assert.IsNotNull(fit, "The main window is not fitted to the screen it opens on.");
-
-                    // A 1080p screen at 150 % scaling: 1280x720, less a 48 px taskbar.
-                    var small = new Rectangle(-3000, -3000, 1280, 672);
-                    fit.Invoke(form, new object[] { small });
+                    // Where centring on the screen puts it: the top edge above the working area, the bottom edge below it.
+                    form.Location = new Point(area.X + (area.Width - form.Width) / 2, area.Y + (area.Height - form.Height) / 2);
+                    FitToWorkingArea(form, area);
                     Application.DoEvents();
-                    Assert.IsTrue(small.Contains(form.Bounds), $"The window {form.Bounds} does not fit the working area {small}.");
-                    Assert.AreEqual(new Size(designed.Width, small.Height), form.Size);
+                    Assert.IsTrue(area.Contains(form.Bounds), $"The window {form.Bounds} does not fit the working area {area}.");
+                    Assert.AreEqual(new Size(designed.Width, area.Height), form.Size);
                     Find<CheckBox>(form, "chkDisclaimer").Checked = true;
                     Find<Button>(form, "btnStartInstall").PerformClick();
                     Application.DoEvents();
                     var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
                     foreach (var button in new[] { Find<Button>(wizard, "btnBack"), Find<Button>(wizard, "btnNext") })
-                        Assert.IsTrue(small.Contains(button.RectangleToScreen(button.ClientRectangle)), $"{button.Name} is off the screen.");
+                        Assert.IsTrue(area.Contains(button.RectangleToScreen(button.ClientRectangle)), $"{button.Name} is off the screen.");
                     Assert.IsFalse(Find<TableLayoutPanel>(wizard, "workspaceLayout").Bounds
                         .IntersectsWith(Find<TableLayoutPanel>(wizard, "navigationLayout").Bounds));
 
                     form.Size = designed;
-                    var roomy = new Rectangle(-3000, -3000, 1920, 1040);
-                    fit.Invoke(form, new object[] { roomy });
+                    var roomy = new Rectangle(area.Location, new Size(1920, 1040));
+                    FitToWorkingArea(form, roomy);
                     Assert.AreEqual(designed, form.Size, "A working area with room must not resize the window.");
                     Assert.IsTrue(roomy.Contains(form.Bounds));
                 }
             });
+        }
+
+        /// <summary>The deployment review dialog (836x739) is taller than a 1366x768 laptop's working area, and it and the database
+        /// upgrade dialog (656x679) are taller than a 1080p screen's at 150 % scaling. Centring a dialog keeps only its top edge on
+        /// the screen, and neither can be maximised, so the acknowledgement and the Deploy now and Upgrade buttons were below the
+        /// screen. Each dialog is fitted to the working area of its screen when it loads, wherever that screen is, and its actions
+        /// stay in view (release audit F16).</summary>
+        [DataTestMethod]
+        [DataRow(nameof(DeploymentReviewForm))]
+        [DataRow(nameof(DatabaseUpgradeForm))]
+        [DataRow(nameof(OpenAIModelBrowserForm))]
+        public void Dialogs_FitTheWorkingArea_AndKeepTheirActionsInView(string dialog)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = CreateDialog(dialog))
+                {
+                    var screen = Screen.PrimaryScreen.WorkingArea;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(screen.Right - 60, screen.Bottom - 60);
+                    form.ShowInTaskbar = false;
+                    form.Show();
+                    Application.DoEvents();
+                    var loaded = Screen.FromControl(form).WorkingArea;
+                    Assert.IsTrue(loaded.Contains(form.Bounds), $"{dialog} opened at {form.Bounds} is not moved onto the working area {loaded} when it loads.");
+                }
+                foreach (var area in new[]
+                {
+                    new Rectangle(0, 0, 1366, 728), new Rectangle(0, 0, 1280, 672), new Rectangle(1920, 0, 1366, 728),
+                    new Rectangle(1920, 0, 1280, 672), new Rectangle(-1280, 120, 1280, 672)
+                })
+                {
+                    using (var form = CreateDialog(dialog))
+                    {
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = new Point(-3000, -3000);
+                        form.ShowInTaskbar = false;
+                        form.Show();
+                        // Lower on the screen than centring on a main window at its top would put it: the bottom edge well below the screen.
+                        form.Location = new Point(area.X + (area.Width - form.Width) / 2, area.Bottom - form.Height / 2);
+                        FitToWorkingArea(form, area);
+                        form.PerformLayout();
+                        Application.DoEvents();
+                        var where = $"{dialog} in the working area {area}";
+                        Assert.IsTrue(area.Contains(form.Bounds), $"{where}: the dialog {form.Bounds} does not fit.");
+                        foreach (var action in DialogActions(form))
+                            AssertInView(action, where);
+                    }
+                }
+            });
+        }
+
+        private static void FitToWorkingArea(Form form, Rectangle area)
+        {
+            var fit = typeof(MainForm).Assembly.GetType("App.ControlPanel.FormPlacement")?
+                .GetMethod("FitToWorkingArea", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            Assert.IsNotNull(fit, "The installer's windows are not fitted to the screen they open on.");
+            fit.Invoke(null, new object[] { form, area });
+        }
+
+        private static Form CreateDialog(string dialog)
+        {
+            switch (dialog)
+            {
+                case nameof(DeploymentReviewForm): return new DeploymentReviewForm(SolutionInstallConfig.NewConfig(), new[] { "Usage reports" });
+                case nameof(DatabaseUpgradeForm): return new DatabaseUpgradeForm();
+                case nameof(OpenAIModelBrowserForm): return new OpenAIModelBrowserForm();
+                default: throw new ArgumentOutOfRangeException(nameof(dialog), dialog, null);
+            }
+        }
+
+        /// <summary>The controls that finish or leave a dialog, including the box that must be ticked before it can finish.</summary>
+        private static Control[] DialogActions(Form form)
+        {
+            var names = form is DeploymentReviewForm ? new[] { "acknowledgeDeployment", "confirmDeployment", "cancelReview" }
+                : form is DatabaseUpgradeForm ? new[] { "chkConfirm", "btnUpgrade", "btnCancel" }
+                : new[] { "applyModel" };
+            var actions = names.Select(name => Find<Control>(form, name)).ToList();
+            if (form.CancelButton is Control cancel && !actions.Contains(cancel)) actions.Add(cancel);
+            return actions.ToArray();
+        }
+
+        /// <summary>Shown, and not cut off by the dialog or by any container between the two.</summary>
+        private static void AssertInView(Control control, string where)
+        {
+            var name = string.IsNullOrEmpty(control.Name) ? control.Text : control.Name;
+            Assert.IsTrue(control.Visible, $"{where}: {name} is hidden.");
+            var bounds = control.RectangleToScreen(control.ClientRectangle);
+            for (var parent = control.Parent; parent != null; parent = parent.Parent)
+            {
+                var visible = parent.RectangleToScreen(parent.ClientRectangle);
+                Assert.IsTrue(visible.Contains(bounds), $"{where}: {name} {bounds} is cut off by {parent.Name} {visible}.");
+            }
         }
 
         /// <summary>The main window with the wizard open, sized like a user's window. Its Load handler, which reads the machine's

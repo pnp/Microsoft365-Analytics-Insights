@@ -20,6 +20,7 @@ namespace App.ControlPanel
             ShowIcon = false;
             MinimizeBox = false;
             MaximizeBox = false;
+            Load += (sender, args) => FormPlacement.FitToWorkingArea(this, Screen.FromControl(this).WorkingArea);
             var layout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,

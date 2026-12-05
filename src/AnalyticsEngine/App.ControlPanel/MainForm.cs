@@ -67,7 +67,7 @@ namespace App.ControlPanel
 
         private void StartForm_Load(object sender, EventArgs e)
         {
-            FitToWorkingArea(Screen.FromControl(this).WorkingArea);
+            FormPlacement.FitToWorkingArea(this, Screen.FromControl(this).WorkingArea);
             SetMenu(MainVisualState.MainMenu);
             SetFormLoadingState(AppWaitState.Ready);
 
@@ -116,20 +116,6 @@ namespace App.ControlPanel
             installSPOSitesControl.TestsConfig = SavedPreferences.TestsConfig;
 
             EnableDisableControls();
-        }
-
-        /// <summary>
-        /// The window opens at 1196x839, which is taller than the working area of a 1366x768 laptop, or of a 1080p screen
-        /// at 150 % scaling. Centring then pushed its bottom edge, with the wizard's buttons, off the screen. Fit the
-        /// window, and its minimum size, to the working area, and keep it inside it.
-        /// </summary>
-        private void FitToWorkingArea(System.Drawing.Rectangle area)
-        {
-            MinimumSize = new System.Drawing.Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
-            Size = new System.Drawing.Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
-            Location = new System.Drawing.Point(
-                Math.Max(area.Left, Math.Min(Left, area.Right - Width)),
-                Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)));
         }
 
         #region Display Functions
