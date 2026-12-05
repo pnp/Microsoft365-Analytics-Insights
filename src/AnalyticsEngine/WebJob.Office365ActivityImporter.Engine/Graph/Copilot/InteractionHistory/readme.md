@@ -507,7 +507,8 @@ anything is read, then completed with what the call materialised. It never holds
 * **Reads apply retention too.** A read never returns content older than the retention period, even before expiry
   has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
 * **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
-  transaction. What is already stored is kept until it expires.
+  transaction. What is already stored is kept, and can still be read by the conversation-content role, until it
+  expires. The portal says so, rather than implying that nothing is left to read.
 * **Switching summaries off stops model calls from the next chunk.** Before each chunk's summary calls (a chunk is up
   to 25 people), the importer asks the database whether summaries are still on, and calls no model unless it says
   so. If the database can't be asked, that chunk's responses are recorded as a gap and the next chunk asks again.
