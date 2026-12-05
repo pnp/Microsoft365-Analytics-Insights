@@ -348,8 +348,10 @@ the solution, not something any portal administrator can switch on.
 | `ConversationContentSummariesMaxPerCycle` | `1000` | 0-100000. Responses summarised per cycle |
 
 The summary model has its own endpoint, deployment and key. It **never falls back** to the prompt-categorisation
-model; with no valid endpoint and deployment, summaries are logged as misconfigured and recorded as off. These three
-are App Service settings only. The installer never writes them, so they survive an installer run:
+model; with no valid endpoint and deployment, summaries are logged as misconfigured and recorded as off. The installer
+writes the endpoint and deployment above from its config file, and clears them when summaries are off. The key and
+the two time budgets below are App Service settings only. The installer never writes them, so they survive an
+installer run:
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -423,16 +425,34 @@ EXEC conversation_content.read_conversations
 that is the server's Microsoft Entra administrator
 ([IS_MEMBER](https://learn.microsoft.com/sql/t-sql/functions/is-member-transact-sql)). Anything other than a yes is
 refused, so a grant that doesn't work fails closed. After granting, have the person, or a member of the group, run
-`EXEC conversation_content.get_content_status;`. It returns `caller_is_reader = 1` when the grant works, and error
-51161 for someone in none of the conversation-content roles. A group change can need a new connection.
+`EXEC conversation_content.get_content_status;`. It returns `caller_is_reader = 1` when the grant works. Someone the
+grant hasn't reached gets error 229 (`The EXECUTE permission was denied on the object 'get_content_status'`), or
+51161 if they can run procedures some other way, such as a database-wide `GRANT EXECUTE`. A group change can need a
+new connection.
 
 `conversation_content_auditor` reads the access audit (`read_access_audit`), not content. The analytics service
 identity is a member of **`conversation_content_service`**, which stores, expires and, for the portal, reads
 content. `db_datawriter` is not enough.
-* The installer adds the App Service's managed identity to that role.
-* If you upgrade the database by hand, add it yourself: `ALTER ROLE conversation_content_service ADD MEMBER
-  [contoso-analytics-web];`. Until then the importer logs that it is not in the role, and captures nothing.
-* With SQL authentication, the service connects as `dbo` and needs nothing.
+* **With Microsoft Entra authentication**, the installer adds the App Service's managed identity to that role each
+  time it runs, with its other database roles. The database upgrade creates the role but adds no one to it.
+* **So a schema-only upgrade leaves the identity out of the role** until the installer runs again. That is the
+  control panel's **File > Upgrade Database Schema**, or running the migration's `.manual.sql` script yourself.
+  Until the identity is added, nothing is captured or expired, and the portal can't read content:
+  * The importer logs `the capture policy could not be recorded and expired content was not deleted this cycle
+    (service-role-missing)` every cycle and, when a switch is on, `nothing is captured this cycle because the
+    content store could not be read (no-content-role)`. Both lines end with the fix.
+  * The *Copilot conversations* page says that the portal's database identity is not a member of
+    `conversation_content_service`.
+  * In SQL, the procedures refuse the identity with error 51131 when the cycle records its policy, and 51161 at the
+    status check that comes before each capture and each portal read. Capture and portal reads stop there, so
+    51101 (storing text) and 51112 (a portal read) appear only if those procedures are called directly.
+
+  Fix it before you switch capture on: re-run the installer, or have a database owner run `ALTER ROLE
+  conversation_content_service ADD MEMBER [contoso-analytics-web];` with your App Service's name.
+* **With SQL authentication**, there is nothing to add. The App Service connects with the server's administrator
+  login, which the installer puts in its connection string. That login is the database's `dbo`, which the
+  procedures accept as a database owner. If you have replaced it with a less privileged login, add that login's
+  database user to the role instead.
 
 ### How the database enforces it
 
@@ -532,7 +552,9 @@ anything is read, then completed with what the call materialised. It never holds
   Neither path creates any procedure after that step, and the manual script ends with a second `NOT stamped` error
   saying so. Until the upgrade is recorded in `__MigrationHistory`, the importer records, captures and expires nothing
   (it logs `... has not been upgraded to a version with the conversation_content schema, or that upgrade has not
-  finished ...` when a switch is on) and the portal reports the store as not installed.
+  finished ...` when a switch is on) and the portal reports the store as not installed. After a schema-only upgrade
+  of a deployment that uses Microsoft Entra authentication, also add the App Service's identity to
+  `conversation_content_service` (see [Who can read it](#who-can-read-it)).
 
 ### User purge
 
@@ -589,13 +611,18 @@ Two gaps aren't recorded:
 
 ### Scale and sizing
 
-These are preliminary figures, from 1 million synthetic interactions on LocalDB. The performance gate replaces
-them before release.
-* **Size.** Prompts averaged about 380 characters and compressed to about 270 bytes. Responses averaged about
-  2,400 characters and compressed to about 1,250 bytes. Allow about 0.9 KB per stored message and 0.6 KB per summary,
-  including row overhead.
-* **Rows stay in-row.** Almost all bodies (99.5%) are small enough to stay in the row, rather than in separate
-  large-object pages.
+These figures come from the release's performance gate: synthetic Contoso data at 1 million and 5 million
+interactions, with content for the newest 30 days, on SQL Server 2025 Express (LocalDB) on an 8-vCPU VM shared with
+other builds. Real prompts and responses compress differently, so treat them as a guide.
+* **Size.** Each stored message (a prompt or a response) takes 958.5 bytes, and each summary 637.5 bytes, including
+  row overhead and the `created_utc` index. With both switches on, that is 1,277 bytes per retained interaction
+  (every message kept, and a summary for each response): 1.28 GB per million interactions. The figures per row were
+  the same at 1 million and 5 million.
+* **Rows stay in-row.** Text is stored compressed in the row unless it compresses to more than 8,000 bytes, as 0.49%
+  of responses did. Kept out of row instead, it measured 8% larger, with 4.7 times the log to insert it and 16 times
+  the reads for a page of results. Uncompressed, it measured 3.6 times the size.
+* **Log.** Storing content writes about 1,170 bytes of log per message, plus about 12 KB per call, and expiry about
+  1,000–1,060 bytes per row it deletes.
 * **Aggregate queries over `copilot_interactions` are unchanged**, because the content is in other tables.
 * **Memory is capped per chunk.** The importer holds the compressed text it captures for one chunk of people, and
   ends the chunk early once that reaches 64 MB. The cap is checked before each person starts loading, and a person
@@ -611,9 +638,10 @@ them before release.
   chunk, and one per failed storage batch. `get_content_status` reads the gaps through an index that holds every
   column it needs, so its cost is bounded by the size of that index. The performance gate measured 16–20 logical
   reads at realistic gap counts, and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. Past
-    the defaults (a much higher user cap with long retention), see issue #970.
-* **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is about 12 million stored messages:
-  roughly 11 GB, plus 3.6 GB of summaries. Size the database for your volume.
+  the defaults (a much higher user cap with long retention), see issue #970.
+* **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is 12 million stored messages and 6 million
+  summaries: about 15 GB (12 million × 1,277 bytes). At the design's upper bound, 200,000 people at the same rate,
+  it is about 307 GB. Size the database for your volume.
 * **Id range.** `copilot_interactions.id` is an `int`, and the content tables key on it. Starting from empty, it
   runs out in about a year and a half at 4 million interactions a day, and in about nine months at 8 million
   (issue #964).
