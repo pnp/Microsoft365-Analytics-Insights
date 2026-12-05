@@ -40,7 +40,12 @@
           and empty capture, a deep keyset page and four concurrent readers. (M27 removed the agent-scoped
           read, so there are no agent scenarios and no candidate copilot_chats indexes);
       F14 byte-budgeted capture TVP batches (2/8/32/64 MB) with a long-tail body distribution: rows/s,
-          MB/s, client memory, tempdb, log, and the capture plan without column statistics.
+          MB/s, client memory, tempdb, log, and the capture plan without column statistics;
+      STATUS conversation_content.get_content_status, which the portal's Read action runs before every
+          read_conversations page: narrow and wide periods, against no, a realistic and three large
+          capture-gap histories (up to a year of gaps every 10 minutes), with the cached plan compiled
+          first for a narrow and then for a wide period. The procedure and capture_gaps' indexes are made
+          to match -MigrationScript's first, so a changed definition is measured by the same command.
 
     Reading the report: every table states its method. "Reads" are logical reads (in-row + LOB) from
     STATISTICS IO, the stable signal; "ms" is client elapsed time (median of warm runs; the cold run is
@@ -74,6 +79,8 @@
     (a fresh fixture, or one after bench.drop_content). M7 is destructive (it purges users), so it always
     runs last. COD (not in the default list) compares Clean Old Data's interaction delete as it shipped
     with the batched loop #968 replaces it with; it deletes and commits four days of history with content.
+    STATUS (not in the default list) times get_content_status; it seeds synthetic capture gaps and deletes
+    them again, and first makes the procedure and capture_gaps' indexes match -MigrationScript's.
 
 .PARAMETER NoAdr
     Create the database without accelerated database recovery. Azure SQL Database always has it on, so
@@ -2068,6 +2075,237 @@ if ('COD' -in $Measurements) {
 }
 
 # ------------------------------------------------------------------------------------------------
+# STATUS - conversation_content.get_content_status, which the portal's Read action runs before EVERY
+# read_conversations page (cursor pages included). Opt-in. Besides the capture_state singleton and the
+# oldest/newest content and audit rows, it sums the capture gaps that overlap the period, so capture_gaps
+# is what can grow: it is seeded with synthetic gaps (recorded_utc = 2000-01-01, which no real gap has),
+# deleted again at the end. The procedure and capture_gaps' indexes are made to match -MigrationScript's.
+# ------------------------------------------------------------------------------------------------
+function Get-ScriptBatch([string]$Path, [string]$StartPattern) {
+    $lines = @(Get-Content -Path $Path)
+    $start = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match $StartPattern) { $start = $i; break } }
+    if ($start -lt 0) { return $null }
+    $end = $start
+    while ($end -lt $lines.Count -and $lines[$end].Trim() -ne 'GO') { $end++ }
+    return ($lines[$start..($end - 1)] -join "`n")
+}
+function Get-ModuleBody([string]$Text) {
+    $lines = @(($Text -replace "`r", '') -split "`n" | ForEach-Object { $_.TrimEnd() })
+    $i = 0
+    while ($i -lt $lines.Count -and ($lines[$i] -eq '' -or $lines[$i] -match '^\s*--')) { $i++ }
+    if ($i -ge $lines.Count) { return '' }
+    # SQL Server keeps CREATE OR ALTER as "CREATE   PROCEDURE" in the module's text.
+    return ((($lines[$i..($lines.Count - 1)]) -join "`n").Trim() -replace '^CREATE\s+(OR\s+ALTER\s+)?PROCEDURE\s+', 'CREATE PROCEDURE ')
+}
+function New-LoadProbe {
+    try {
+        $probe = [pscustomobject]@{
+            Cpu   = New-Object System.Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total')
+            Write = New-Object System.Diagnostics.PerformanceCounter('PhysicalDisk', 'Avg. Disk sec/Write', '_Total')
+            Iops  = New-Object System.Diagnostics.PerformanceCounter('PhysicalDisk', 'Disk Transfers/sec', '_Total')
+        }
+        [void]$probe.Cpu.NextValue(); [void]$probe.Write.NextValue(); [void]$probe.Iops.NextValue()
+        return $probe
+    }
+    catch { return $null }
+}
+# Machine-wide averages since New-LoadProbe: a rate counter's NextValue covers the interval since its previous call.
+function Read-LoadProbe($Probe) {
+    if (-not $Probe) { return 'n/a' }
+    return ("CPU {0:N0} %, {1:N0} ms/write, {2:N0} IO/s" -f $Probe.Cpu.NextValue(), ($Probe.Write.NextValue() * 1000), $Probe.Iops.NextValue())
+}
+function Get-ActualPlans($Conn, [string]$Sql, [hashtable]$Params) {
+    $plans = New-Object System.Collections.Generic.List[string]
+    Invoke-NonQuery $Conn "SET STATISTICS XML ON;"
+    try {
+        $cmd = New-Cmd $Conn $Sql $Params
+        $reader = $cmd.ExecuteReader()
+        do {
+            $isPlan = $reader.FieldCount -eq 1 -and $reader.GetName(0) -like '*Showplan*'
+            while ($reader.Read()) { if ($isPlan) { $plans.Add([string]$reader.GetValue(0)) } }
+        } while ($reader.NextResult())
+        $reader.Close(); $cmd.Dispose()
+    }
+    finally { Invoke-NonQuery $Conn "SET STATISTICS XML OFF;" }
+    return , $plans
+}
+<# Rows each table's operators read in an actual plan (ActualRowsRead where the plan has it, else ActualRows; key lookups included). #>
+function Get-RowsReadPerTable([System.Collections.Generic.List[string]]$Plans) {
+    $rows = @{}
+    foreach ($planText in $Plans) {
+        $xml = [xml]$planText
+        $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+        $ns.AddNamespace("p", "http://schemas.microsoft.com/sqlserver/2004/07/showplan")
+        foreach ($relOp in $xml.SelectNodes("//p:RelOp", $ns)) {
+            $object = $relOp.SelectSingleNode("./*/p:Object", $ns)
+            if ($object -eq $null) { continue }
+            $table = $object.GetAttribute("Table").Trim('[', ']')
+            $n = [int64]0
+            foreach ($t in $relOp.SelectNodes("./p:RunTimeInformation/p:RunTimeCountersPerThread", $ns)) {
+                $read = $t.GetAttribute('ActualRowsRead')
+                $n += $(if ($read) { [int64]$read } else { [int64]$t.GetAttribute('ActualRows') })
+            }
+            if ($rows.ContainsKey($table)) { $rows[$table] += $n } else { $rows[$table] = $n }
+        }
+    }
+    return $rows
+}
+if ('STATUS' -in $Measurements) {
+    Log "STATUS: get_content_status"
+    $statusProc = 'conversation_content.get_content_status'
+    if ($null -eq (Invoke-Scalar $conn "SELECT OBJECT_ID(N'$statusProc', N'P')")) { throw "STATUS needs $statusProc in the database: apply the migration first." }
+    $shippedStatus = Get-ScriptBatch $MigrationScript '^CREATE OR ALTER PROCEDURE conversation_content\.get_content_status\b'
+    if (-not $shippedStatus) { throw "STATUS: $(Split-Path -Leaf $MigrationScript) has no get_content_status." }
+    $installed = [string](Invoke-Scalar $conn "SELECT OBJECT_DEFINITION(OBJECT_ID(N'$statusProc'))")
+    if ((Get-ModuleBody $installed) -ceq (Get-ModuleBody $shippedStatus)) { $statusVersion = "identical to $(Split-Path -Leaf $MigrationScript)'s (header aside), left as it was" }
+    else { Invoke-NonQuery $conn $shippedStatus; $statusVersion = "DIFFERED from $(Split-Path -Leaf $MigrationScript)'s, so it was replaced with that definition before measuring" }
+    Log "  procedure $statusVersion"
+    # capture_gaps' nonclustered indexes decide the plan, so they follow -MigrationScript too (dropped, created or
+    # rebuilt to match), and one command re-measures a changed index as well as a changed procedure.
+    $scriptText = (Get-Content -Raw -Path $MigrationScript) -replace "`r", ''
+    $wantIdx = @{}
+    foreach ($m in [regex]::Matches($scriptText, '(?im)^[ \t]*CREATE[ \t]+(?:NONCLUSTERED[ \t]+)?INDEX[ \t]+(\w+)[ \t]+ON[ \t]+conversation_content\.capture_gaps[ \t]*\(([^)]*)\)(?:\s*INCLUDE\s*\(([^)]*)\))?(?:\s*WITH\s*\([^)]*\))?')) {
+        $keys = @($m.Groups[2].Value -split ',' | ForEach-Object { ($_.Trim() -replace '(?i)\s+ASC$', '') -replace '\s+', ' ' })
+        $incl = [string[]]@($m.Groups[3].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }); [Array]::Sort($incl, [StringComparer]::Ordinal)
+        $wantIdx[$m.Groups[1].Value] = [pscustomobject]@{ Sql = $m.Value.Trim(); Def = (($keys -join ', ') + $(if ($incl.Count) { ' INCLUDE ' + ($incl -join ', ') } else { '' })) }
+    }
+    if ($wantIdx.Count -eq 0 -and $scriptText -match '(?i)INDEX\s+\w+\s+ON\s+conversation_content\.capture_gaps\b') { throw "STATUS: cannot read capture_gaps' index from $(Split-Path -Leaf $MigrationScript)." }
+    $haveIdx = @{}
+    foreach ($row in (Invoke-Rows $conn @"
+SELECT i.name,
+  (SELECT STRING_AGG(c.name + CASE WHEN ic.is_descending_key = 1 THEN N' DESC' ELSE N'' END, N', ') WITHIN GROUP (ORDER BY ic.key_ordinal)
+   FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+   WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0) AS keys,
+  (SELECT STRING_AGG(c.name, N', ') WITHIN GROUP (ORDER BY c.name COLLATE Latin1_General_BIN2)
+   FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+   WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 1) AS incl
+FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'conversation_content.capture_gaps') AND i.type = 2 AND i.is_primary_key = 0 AND i.is_unique_constraint = 0;
+"@).Rows) { $haveIdx[[string]$row.name] = ([string]$row.keys) + $(if ($row.incl -isnot [DBNull] -and $row.incl) { ' INCLUDE ' + $row.incl } else { '' }) }
+    $indexChanges = @()
+    foreach ($name in @($haveIdx.Keys)) { if (-not $wantIdx.ContainsKey($name)) { Invoke-NonQuery $conn "DROP INDEX [$name] ON conversation_content.capture_gaps;"; $indexChanges += "dropped $name" } }
+    foreach ($name in @($wantIdx.Keys)) {
+        if ($haveIdx.ContainsKey($name) -and $haveIdx[$name] -ceq $wantIdx[$name].Def) { continue }
+        $stmt = $wantIdx[$name].Sql
+        if ($haveIdx.ContainsKey($name)) { $stmt = $(if ($stmt -match '(?i)WITH\s*\(') { $stmt -replace '\)\s*$', ', DROP_EXISTING = ON)' } else { "$stmt WITH (DROP_EXISTING = ON)" }) }
+        Invoke-NonQuery $conn "$stmt;"
+        $indexChanges += "$(if ($haveIdx.ContainsKey($name)) { 'rebuilt' } else { 'created' }) $name ($($wantIdx[$name].Def))"
+    }
+    $indexVersion = if ($indexChanges.Count) { "capture_gaps' indexes DIFFERED from $(Split-Path -Leaf $MigrationScript)'s and were changed to match it before measuring: $($indexChanges -join '; ')" } else { "capture_gaps' indexes match $(Split-Path -Leaf $MigrationScript)'s" }
+    Log "  $indexVersion"
+    $gapIndexes = @((Invoke-Rows $conn "SELECT i.name, STRING_AGG(CASE WHEN ic.is_included_column = 1 THEN N'INCLUDE ' ELSE N'' END + c.name, N', ') WITHIN GROUP (ORDER BY ic.is_included_column, ic.key_ordinal) AS cols FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id WHERE i.object_id = OBJECT_ID(N'conversation_content.capture_gaps') GROUP BY i.name ORDER BY i.name;").Rows | ForEach-Object { "$($_.name) ($($_.cols))" })
+
+    # What a portal page costs anyway: read_conversations' first page on the user and the all-users paths.
+    $today = $nowUtc.Date.AddDays(1)
+    $readSql = Get-ReadSql 'conversation_content.read_conversations'
+    $refPages = @()
+    foreach ($sc in @(
+            @{ Name = 'one user x 92 d, max 200'; From = $today.AddDays(-92); To = $today; User = $typicalUser; Max = 200 },
+            @{ Name = 'all users x 1 d, max 200'; From = $today.AddDays(-2); To = $today.AddDays(-1); User = $null; Max = 200 })) {
+        $s = Measure-Adaptive $conn $readSql (Get-ReadParams $sc) 'copilot_interactions'
+        $refPages += [pscustomobject]@{ Name = $sc.Name; Reads = $s.Reads; Ms = $s.ElapsedMs; Cpu = $s.CpuMs }
+        Log ("  read_conversations {0}: reads {1:N0}, {2:N1} ms" -f $sc.Name, $s.Reads, $s.ElapsedMs)
+    }
+    $refPage = $refPages | Sort-Object Reads | Select-Object -First 1
+
+    $sn = [DateTime]::UtcNow; $statusNow = $sn.AddTicks(-($sn.Ticks % [TimeSpan]::TicksPerMinute))
+    $periods = @(
+        [pscustomobject]@{ Name = 'no period'; From = $null; To = $null },
+        [pscustomobject]@{ Name = '1 d'; From = $statusNow.AddDays(-1); To = $statusNow },
+        [pscustomobject]@{ Name = '92 d'; From = $statusNow.AddDays(-92); To = $statusNow },
+        [pscustomobject]@{ Name = '365 d'; From = $statusNow.AddDays(-365); To = $statusNow },
+        [pscustomobject]@{ Name = '1 d, 60 d ago'; From = $statusNow.AddDays(-61); To = $statusNow.AddDays(-60) }
+    )
+    $compileFor = @([pscustomobject]@{ Name = 'narrow'; Period = $periods[1] }, [pscustomobject]@{ Name = 'wide'; Period = $periods[3] })
+    $statusSql = "EXEC conversation_content.get_content_status @from_utc = @from, @to_utc = @to;"
+    $gapMarker = [datetime]'2000-01-01'
+    # A year with a failed cycle every 19 days (two body batches and a summary batch) and a deferred batch every 45.
+    $gapYearSql = @"
+WITH d AS (SELECT TOP (365) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) - 1 AS n FROM sys.all_objects)
+INSERT conversation_content.capture_gaps (recorded_utc, content_kind, reason, items, oldest_created_utc, newest_created_utc)
+SELECT @m, k.kind, k.reason, k.items, DATEADD(MINUTE, -k.span, DATEADD(HOUR, -(2 + d.n % 20), DATEADD(DAY, -d.n, @now))), DATEADD(HOUR, -(2 + d.n % 20), DATEADD(DAY, -d.n, @now))
+FROM d CROSS APPLY (VALUES (1, 1, 500, 90), (1, 1, 500, 150), (2, 3, 120, 120)) AS k (kind, reason, items, span)
+WHERE d.n % 19 = 7
+UNION ALL
+SELECT @m, 1, 2, 2000, DATEADD(HOUR, -30, DATEADD(DAY, -d.n, @now)), DATEADD(HOUR, -6, DATEADD(DAY, -d.n, @now))
+FROM d WHERE d.n % 45 = 11;
+"@
+    # An importer failing every 10-minute cycle for the newest weeks, each gap covering its cycle's 10 minutes.
+    $gapCyclesSql = @"
+WITH c AS (SELECT TOP (@cycles) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+INSERT conversation_content.capture_gaps (recorded_utc, content_kind, reason, items, oldest_created_utc, newest_created_utc)
+SELECT @m, k.kind, k.reason, k.items, DATEADD(MINUTE, -10 * c.n - 10, @now), DATEADD(MINUTE, -10 * c.n - 1, @now)
+FROM c CROSS APPLY (VALUES (1, 1, 1, 250), (2, 2, 3, 120), (3, 1, 1, 250), (4, 1, 2, 500)) AS k (slot, kind, reason, items)
+WHERE k.slot <= @per_cycle;
+"@
+    $gapStates = @(
+        [pscustomobject]@{ Name = 'none'; Seed = @() },
+        [pscustomobject]@{ Name = 'a year of occasional failures'; Seed = @(@{ Sql = $gapYearSql; P = @{} }) },
+        [pscustomobject]@{ Name = 'the year + 4 weeks failing every 10-minute cycle (3 gaps each)'; Seed = @(@{ Sql = $gapYearSql; P = @{} }, @{ Sql = $gapCyclesSql; P = @{ cycles = 4 * 7 * 144; per_cycle = 3 } }) },
+        [pscustomobject]@{ Name = 'the year + 12 weeks failing every 10-minute cycle (4 gaps each)'; Seed = @(@{ Sql = $gapYearSql; P = @{} }, @{ Sql = $gapCyclesSql; P = @{ cycles = 12 * 7 * 144; per_cycle = 4 } }) },
+        # The importer records a summary gap per chunk once a cycle's summary cap or budget is spent, so a large tenant
+        # with summaries on can hold this many gaps within its retention without anything failing.
+        [pscustomobject]@{ Name = 'the year + 52 weeks of 4 gaps every 10 minutes'; Seed = @(@{ Sql = $gapYearSql; P = @{} }, @{ Sql = $gapCyclesSql; P = @{ cycles = 52 * 7 * 144; per_cycle = 4 } }) }
+    )
+    $statusRuns = @()
+    try {
+        foreach ($state in $gapStates) {
+            Invoke-NonQuery $conn "DELETE FROM conversation_content.capture_gaps WHERE recorded_utc = @m;" @{ m = $gapMarker }
+            foreach ($seed in $state.Seed) { Invoke-NonQuery $conn $seed.Sql (@{ m = $gapMarker; now = $statusNow } + $seed.P) }
+            # Compact, as the append-only production table is, and with fresh statistics: the previous state's delete
+            # leaves ghost pages that a scan reads, and the seeds arrive out of key order, which leaves a secondary index sparse.
+            Invoke-NonQuery $conn "ALTER INDEX ALL ON conversation_content.capture_gaps REBUILD; UPDATE STATISTICS conversation_content.capture_gaps WITH FULLSCAN;"
+            $gapRows = [int](Invoke-Scalar $conn "SELECT COUNT(*) FROM conversation_content.capture_gaps")
+            foreach ($mode in $compileFor) {
+                # The plan is cached: whichever period runs first after a recompile decides it for every later call.
+                Invoke-NonQuery $conn "EXEC sp_recompile N'$statusProc';"
+                [void](Invoke-Rows $conn $statusSql @{ from = $mode.Period.From; to = $mode.Period.To })
+                foreach ($period in $periods) {
+                    $pp = @{ from = $period.From; to = $period.To }
+                    $overlap = if ($null -eq $period.From) { 0 } else { [int](Invoke-Scalar $conn "SELECT COUNT(*) FROM conversation_content.capture_gaps WHERE oldest_created_utc < @to AND newest_created_utc >= @from" $pp) }
+                    $probe = New-LoadProbe
+                    $samples = @()
+                    for ($r = 0; $r -le $Repeats; $r++) { $s = Measure-Command2 $conn $statusSql $pp; if ($r -gt 0) { $samples += $s } }
+                    $load = Read-LoadProbe $probe
+                    $plans = Get-ActualPlans $conn $statusSql $pp
+                    $sum = Get-Summary $samples
+                    $rowsRead = Get-RowsReadPerTable $plans
+                    $gapOps = @(((Get-PlanSummary -Plans $plans -Marker 'capture_gaps') -split '; | \| |\|\|') | Where-Object { $_ -like '*capture_gaps*' } | ForEach-Object { $_.Trim() -replace 'capture_gaps\.', '' -replace '_conversation_content_capture_gaps', '' } | Sort-Object -Unique)
+                    $statusRuns += [pscustomobject]@{
+                        State = $state.Name; GapRows = $gapRows; Period = $period.Name; Overlapping = $overlap; CompiledFor = $mode.Name
+                        Reads = $sum.Reads; CpuMs = $sum.CpuMs; Ms = $sum.ElapsedMs; MinMs = $sum.MinMs; MaxMs = $sum.MaxMs
+                        GapRowsRead = $(if ($rowsRead.ContainsKey('capture_gaps')) { $rowsRead['capture_gaps'] } else { 0 })
+                        RowsRead = (($rowsRead.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', ')
+                        GapPlan = ($gapOps -join '; '); Load = $load; FromUtc = $period.From; ToUtc = $period.To
+                    }
+                    Log ("  gaps {0} ({1:N0}), {2}, plan for {3}: reads {4:N0}, {5:N1} ms, capture_gaps rows read {6:N0}" -f $state.Name, $gapRows, $period.Name, $mode.Name, $sum.Reads, $sum.ElapsedMs, $statusRuns[-1].GapRowsRead)
+                }
+            }
+        }
+    }
+    finally {
+        Invoke-NonQuery $conn "DELETE FROM conversation_content.capture_gaps WHERE recorded_utc = @m; ALTER INDEX ALL ON conversation_content.capture_gaps REBUILD; UPDATE STATISTICS conversation_content.capture_gaps WITH FULLSCAN; EXEC sp_recompile N'$statusProc';" @{ m = $gapMarker }
+    }
+    $raw.status = @{ version = $statusVersion; index_version = $indexVersion; gap_indexes = $gapIndexes; reference_pages = $refPages; runs = $statusRuns }; Save-Raw
+    Write-Report "## STATUS - get_content_status, which the portal's Read action runs before every read_conversations page (cursor pages included)`n"
+    Write-Report "- Procedure: $statusVersion. Indexes: $indexVersion; capture_gaps now has $($gapIndexes -join '; ').`n- read_conversations first pages in this run (the cost a portal page has anyway): $(($refPages | ForEach-Object { '{0}: {1:N0} reads, {2:N1} ms' -f $_.Name, $_.Reads, $_.Ms }) -join '; '). The cheaper one is the denominator of '% of a page'.`n"
+    Write-Report "Synthetic gaps (deleted afterwards): a year with a failed cycle every 19 days (two body batches and a summary batch) and a deferred batch every 45 days; the larger states add an importer failing every 10-minute cycle for the newest 4 weeks (3 gaps per cycle) or 12 weeks (4 per cycle), and a whole year of 4 gaps every 10 minutes (the importer records a summary gap per chunk once a cycle's summary cap or budget is spent, so a large tenant with summaries on can reach this without anything failing). Periods end now; '1 d, 60 d ago' is a past day. Each figure is the median of $Repeats warm runs (cold run discarded), first with the procedure's plan compiled for a 1-day period, then recompiled for a 365-day period: the plan is cached, so whichever period runs first after a recompile decides it for later calls. Reads are logical reads (STATISTICS IO); CPU ms is what STATISTICS TIME reports, summed over the statements and the EXEC, so up to twice the true figure; rows read per table come from the actual plan (key lookups included). Load is the machine-wide average over the measured runs.`n"
+    Write-Report "| Gaps held | Period | Gaps overlapping it | Reads, plan for 1 d / 365 d | CPU ms | ms median (min-max), plan for 1 d / 365 d | capture_gaps rows read | Rows read per table (plan for 1 d) | capture_gaps access, plan for 1 d / 365 d | % of a page: reads, ms (worse plan) | Load (1 d / 365 d plan) |"
+    Write-Report "|---|---|---|---|---|---|---|---|---|---|---|"
+    foreach ($state in $gapStates) {
+        foreach ($period in $periods) {
+            $n = $statusRuns | Where-Object { $_.State -eq $state.Name -and $_.Period -eq $period.Name -and $_.CompiledFor -eq 'narrow' } | Select-Object -First 1
+            $w = $statusRuns | Where-Object { $_.State -eq $state.Name -and $_.Period -eq $period.Name -and $_.CompiledFor -eq 'wide' } | Select-Object -First 1
+            if (-not $n -or -not $w) { continue }
+            $worstReads = [Math]::Max($n.Reads, $w.Reads); $worstMs = [Math]::Max($n.Ms, $w.Ms)
+            $plansCell = if ($n.GapPlan -eq $w.GapPlan) { $n.GapPlan } else { "$($n.GapPlan) / $($w.GapPlan)" }
+            Write-Report ("| {0} ({1:N0}) | {2} | {3:N0} | {4:N0} / {5:N0} | {6:N0} / {7:N0} | {8:N1} ({9:N1}-{10:N1}) / {11:N1} ({12:N1}-{13:N1}) | {14:N0} / {15:N0} | {16} | {17} | {18:N1} %, {19:N0} % | {20} / {21} |" -f $state.Name, $n.GapRows, $period.Name, $n.Overlapping, $n.Reads, $w.Reads, $n.CpuMs, $w.CpuMs, $n.Ms, $n.MinMs, $n.MaxMs, $w.Ms, $w.MinMs, $w.MaxMs, $n.GapRowsRead, $w.GapRowsRead, $n.RowsRead, $(if ($plansCell) { $plansCell } else { '(not run: no period)' }), (100.0 * $worstReads / [Math]::Max(1, $refPage.Reads)), (100.0 * $worstMs / [Math]::Max(0.1, $refPage.Ms)), $n.Load, $w.Load)
+        }
+    }
+    Write-Report ""
+}
+
+# ------------------------------------------------------------------------------------------------
 # M7 - user purge and Clean Old Data, with and without content, under concurrent capture. Destructive.
 # ------------------------------------------------------------------------------------------------
 $purgeWindowSql = @"
@@ -2096,6 +2334,8 @@ function Invoke-PurgeRun([int[]]$Users, [int]$Window, [string]$Label) {
     # (the "without content" runs already got one from Remove-M7Content; the "with content" runs did not).
     Invoke-NonQuery $conn "CHECKPOINT;"
     $after = 0; $windows = 0; $affected = 0; $winMs = @(); $winLog = @(); $stmtLog = [int64]0
+    $costBefore = Get-SessionCost $conn
+    $probe = New-LoadProbe
     $total = [System.Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -2106,7 +2346,24 @@ function Invoke-PurgeRun([int[]]$Users, [int]$Window, [string]$Label) {
         $winMs += $sw.Elapsed.TotalMilliseconds; $winLog += [int64]$t.Rows[0].log_bytes; $stmtLog += [int64]$t.Rows[0].log_bytes
     }
     $total.Stop()
-    return [pscustomobject]@{ Run = $Label; Window = $Window; Users = $Users.Count; Windows = $windows; Deleted = $affected; Bodies = [int]$held.bodies; Summaries = [int]$held.summaries; Seconds = [Math]::Round($total.Elapsed.TotalSeconds, 2); TotalMs = $total.Elapsed.TotalMilliseconds; MaxWindowMs = [Math]::Round(($winMs | Measure-Object -Maximum).Maximum, 0); MedianWindowMs = [Math]::Round((Get-Median $winMs), 1); LogMB = [Math]::Round($stmtLog / 1MB, 1); LogBytes = $stmtLog; MaxWindowLogMB = [Math]::Round((($winLog | Measure-Object -Maximum).Maximum) / 1MB, 2) }
+    $load = Read-LoadProbe $probe
+    $cost = Get-SessionCost $conn $costBefore
+    return [pscustomobject]@{ Run = $Label; Window = $Window; Users = $Users.Count; Windows = $windows; Deleted = $affected; Bodies = [int]$held.bodies; Summaries = [int]$held.summaries; Seconds = [Math]::Round($total.Elapsed.TotalSeconds, 2); TotalMs = $total.Elapsed.TotalMilliseconds; MaxWindowMs = [Math]::Round(($winMs | Measure-Object -Maximum).Maximum, 0); MedianWindowMs = [Math]::Round((Get-Median $winMs), 1); LogMB = [Math]::Round($stmtLog / 1MB, 1); LogBytes = $stmtLog; MaxWindowLogMB = [Math]::Round((($winLog | Measure-Object -Maximum).Maximum) / 1MB, 2); Cost = $cost; Load = $load }
+}
+<# This session's server CPU, logical reads and waits since $Since (or the totals when $Since is not given). #>
+function Get-SessionCost($Conn, $Since = $null) {
+    $r = (Invoke-Rows $Conn @"
+SELECT s.cpu_time AS cpu_ms, s.logical_reads,
+       ISNULL(SUM(CASE WHEN w.wait_type = N'WRITELOG' THEN w.wait_time_ms END), 0) AS writelog_ms,
+       ISNULL(SUM(CASE WHEN w.wait_type LIKE N'PAGEIOLATCH%' THEN w.wait_time_ms END), 0) AS pageiolatch_ms,
+       ISNULL(SUM(CASE WHEN w.wait_type LIKE N'LCK%' THEN w.wait_time_ms END), 0) AS lock_ms,
+       ISNULL(SUM(w.wait_time_ms), 0) AS all_waits_ms
+FROM sys.dm_exec_sessions s LEFT JOIN sys.dm_exec_session_wait_stats w ON w.session_id = s.session_id
+WHERE s.session_id = @@SPID GROUP BY s.cpu_time, s.logical_reads;
+"@).Rows[0]
+    $c = [pscustomobject]@{ CpuMs = [int64]$r.cpu_ms; LogicalReads = [int64]$r.logical_reads; WriteLogMs = [int64]$r.writelog_ms; PageIoLatchMs = [int64]$r.pageiolatch_ms; LockMs = [int64]$r.lock_ms; AllWaitsMs = [int64]$r.all_waits_ms }
+    if ($Since) { foreach ($p in $c.PSObject.Properties) { $p.Value = $p.Value - $Since.($p.Name) } }
+    return $c
 }
 if ('M7' -in $Measurements) {
     Log "M7: purge"
@@ -2198,9 +2455,17 @@ SELECT c.user_id FROM c CROSS JOIN m WHERE c.user_id % 100 <> 0 AND c.n BETWEEN 
         Write-Report ("| {0} | {1:N0} | {2:N0} | {3:N0} | {11:N0} / {12:N0} | {4:N1} | {5:N0} | {6:N1} | {7:N0} | {8:N1} | {9} | {10:N2} |" -f $r.Run, $r.Window, $r.Windows, $r.Deleted, $r.Seconds, $perK, $r.MedianWindowMs, $r.MaxWindowMs, $r.LogMB, $logRow, $r.MaxWindowLogMB, $r.Bodies, $r.Summaries)
     }
     Write-Report ""
-    Write-Report "With content against without, same window and round (time and log per interaction deleted):`n"
-    Write-Report "| Window | Round | ms per 1,000 rows with / without | Ratio | Log bytes per row with / without | Ratio |"
-    Write-Report "|---|---|---|---|---|---|"
+    Write-Report "Where each run's time went: the purging session's server CPU and logical reads (sys.dm_exec_sessions) and its waits (sys.dm_exec_session_wait_stats), from just after the CHECKPOINT to the end of the run; 'unaccounted' is elapsed minus CPU minus waits (client round trips, and CPU not yet charged). CPU and logical reads do not depend on the disk; WRITELOG and PAGEIOLATCH are the disk. Load is the machine-wide average over the run.`n"
+    Write-Report "| Run | Seconds | CPU s | WRITELOG s | PAGEIOLATCH s | Lock waits s | Other waits s | Unaccounted s | CPU ms per 1,000 rows | Logical reads per row | Load |"
+    Write-Report "|---|---|---|---|---|---|---|---|---|---|---|"
+    foreach ($r in $m7) {
+        $c = $r.Cost; $other = $c.AllWaitsMs - $c.WriteLogMs - $c.PageIoLatchMs - $c.LockMs
+        Write-Report ("| {0} | {1:N1} | {2:N1} | {3:N1} | {4:N1} | {5:N1} | {6:N1} | {7:N1} | {8:N0} | {9:N1} | {10} |" -f $r.Run, $r.Seconds, ($c.CpuMs / 1000), ($c.WriteLogMs / 1000), ($c.PageIoLatchMs / 1000), ($c.LockMs / 1000), ($other / 1000), (($r.TotalMs - $c.CpuMs - $c.AllWaitsMs) / 1000), ($c.CpuMs / [Math]::Max(1, $r.Deleted) * 1000), ($c.LogicalReads / [Math]::Max(1, $r.Deleted)), $r.Load)
+    }
+    Write-Report ""
+    Write-Report "With content against without, same window and round (time, log, server CPU and logical reads per interaction deleted):`n"
+    Write-Report "| Window | Round | ms per 1,000 rows with / without | Ratio | Log bytes per row with / without | Ratio | CPU ms per 1,000 rows with / without | Ratio | Logical reads per row with / without | Ratio |"
+    Write-Report "|---|---|---|---|---|---|---|---|---|---|"
     foreach ($round in 1..2) {
         foreach ($window in @(20000, 5000)) {
             $w = $m7 | Where-Object { $_.Round -eq $round -and $_.Window -eq $window -and $_.Content } | Select-Object -First 1
@@ -2209,7 +2474,10 @@ SELECT c.user_id FROM c CROSS JOIN m WHERE c.user_id % 100 <> 0 AND c.n BETWEEN 
             $a = $w.TotalMs / $w.Deleted * 1000; $b = $wo.TotalMs / $wo.Deleted * 1000
             $la = $w.LogBytes / $w.Deleted; $lb2 = $wo.LogBytes / $wo.Deleted
             $logCell = "{0:N0} / {1:N0} | {2:N2}x" -f $la, $lb2, ($la / [Math]::Max(1, $lb2))
-            Write-Report ("| {0:N0} | {1} | {2:N0} / {3:N0} | {4:N2}x | {5} |" -f $window, $(if ($round -eq 1) { 'quiet' } else { 'under capture' }), $a, $b, ($a / [Math]::Max(0.001, $b)), $logCell)
+            $ca = $w.Cost.CpuMs / $w.Deleted * 1000; $cb = $wo.Cost.CpuMs / $wo.Deleted * 1000
+            $ra = $w.Cost.LogicalReads / $w.Deleted; $rb = $wo.Cost.LogicalReads / $wo.Deleted
+            $costCell = "{0:N0} / {1:N0} | {2:N2}x | {3:N1} / {4:N1} | {5:N2}x" -f $ca, $cb, ($ca / [Math]::Max(0.001, $cb)), $ra, $rb, ($ra / [Math]::Max(0.001, $rb))
+            Write-Report ("| {0:N0} | {1} | {2:N0} / {3:N0} | {4:N2}x | {5} | {6} |" -f $window, $(if ($round -eq 1) { 'quiet' } else { 'under capture' }), $a, $b, ($a / [Math]::Max(0.001, $b)), $logCell, $costCell)
         }
     }
     Write-Report ""
