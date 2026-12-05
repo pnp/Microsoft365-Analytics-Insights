@@ -801,6 +801,88 @@ INSERT dbo.copilot_interaction_user_watermarks(user_id, last_run_utc, consecutiv
             }
         }
 
+        [TestMethod]
+        public async Task GroupPath_NobodyLeftAfterTheSecondRead_IsReportedAsBackingOffOnlyWhenEveryoneIs()
+        {
+            // The group path's second read can drop every user it chose. A back-off that started between the reads is a
+            // back-off, and the log may say so; a disabled account is not, so the log must not blame back-off for it.
+            RequireIsolatedLocalDb();
+            var tag = Guid.NewGuid().ToString("N");
+            var disabledUpn = $"dropped-{tag}-disabled@contoso.com";
+            var backingOffUpn = $"dropped-{tag}-backoff@contoso.com";
+            var userIds = new List<int>();
+            var runIds = new List<int>();
+
+            try
+            {
+                string connectionString;
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    connectionString = db.Database.Connection.ConnectionString;
+                    foreach (var upn in new[] { disabledUpn, backingOffUpn })
+                    {
+                        var user = new User { UserPrincipalName = upn, AccountEnabled = true };
+                        db.users.Add(user);
+                        await db.SaveChangesAsync();
+                        userIds.Add(user.ID);
+                    }
+                    db.CopilotInteractionUserWatermarks.Add(new CopilotInteractionUserWatermark { UserId = userIds[1], LastRunUtc = CognitiveNow.AddDays(-1) });
+                    await db.SaveChangesAsync();
+                }
+
+                var disabled = await ImportWithAChangeBeforeTheSecondReadAsync(connectionString, disabledUpn,
+                    $"UPDATE dbo.users SET account_enabled = 0 WHERE id = {userIds[0]};", runIds);
+                Assert.IsTrue(disabled.Any(m => m.Contains("none of the user(s) chosen this cycle could still be imported")),
+                    string.Join(Environment.NewLine, disabled));
+                Assert.IsFalse(disabled.Any(m => m.Contains("back-off window")), "Nobody is backing off: the only user chosen was disabled.");
+
+                var backingOff = await ImportWithAChangeBeforeTheSecondReadAsync(connectionString, backingOffUpn,
+                    $"UPDATE dbo.copilot_interaction_user_watermarks SET consecutive_empty_or_failed = 3, skip_until_utc = '{SqlDate(CognitiveNow.AddDays(1))}' WHERE user_id = {userIds[1]};",
+                    runIds);
+                Assert.IsTrue(backingOff.Any(m => m.Contains("all 1 in-scope user(s) are inside their back-off window")),
+                    string.Join(Environment.NewLine, backingOff));
+            }
+            finally
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    foreach (var id in userIds)
+                    {
+                        db.Database.ExecuteSqlCommand(
+                            @"DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@p0;
+                              DELETE dbo.users WHERE id=@p0;", id);
+                    }
+                    foreach (var id in runIds)
+                        db.Database.ExecuteSqlCommand("DELETE dbo.copilot_interaction_import_log WHERE id=@p0", id);
+                }
+            }
+        }
+
+        /// <summary>Imports one group member, running <paramref name="sql"/> between the group path's two reads, and returns the Information log lines.</summary>
+        private static async Task<List<string>> ImportWithAChangeBeforeTheSecondReadAsync(string connectionString, string upn, string sql, List<int> runIds)
+        {
+            var between = new ChangeBeforeTheSecondWatermarkRead(connectionString, sql);
+            var source = new PerUserInteractionSource(_ => new List<AiInteraction>());
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                System.Data.Entity.Infrastructure.Interception.DbInterception.Add(between);
+                try
+                {
+                    var run = await NewBudgetImporter(captured.Logger, new AppConfig { CopilotInteractionHistoryMaxUsersPerCycle = 10 },
+                        source, CognitiveNow, new[] { upn }).ImportAsync();
+                    runIds.Add(run.ID);
+                }
+                finally
+                {
+                    System.Data.Entity.Infrastructure.Interception.DbInterception.Remove(between);
+                }
+
+                Assert.IsTrue(between.Changed, "The change must land between the two reads, or this test proves nothing.");
+                Assert.AreEqual(0, source.CalledFor.Count, "Nobody is left to import, so Graph is never called.");
+                return captured.Messages(SeverityLevel.Information);
+            }
+        }
+
         /// <summary>
         /// Runs a statement on its own connection just before the second statement that reads this scratch database's
         /// watermarks starts: in the group path, the read of the full rows that follows the selection.

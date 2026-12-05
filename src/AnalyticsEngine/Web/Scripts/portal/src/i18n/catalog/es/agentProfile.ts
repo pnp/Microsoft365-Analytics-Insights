@@ -82,7 +82,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.departments.turnsWithheld':
     'Los turnos contabilizados por departamento solo se muestran a quienes tienen el permiso See PII: junto a los turnos por día, permitirían deducir los turnos de un día oculto por tener muy pocas personas.',
   'agentProfile.departments.floor':
-    'Se omiten los departamentos de menos de {count} personas y también el departamento más pequeño de los mostrados, para que ningún departamento omitido pueda deducirse de los totales. El más pequeño también se omite cuando algunos turnos no se han podido asociar a ninguna persona, para que esos turnos tampoco puedan deducirse.',
+    'Se omiten los departamentos de menos de {count} personas y también el departamento más pequeño de los mostrados, para que ningún departamento omitido pueda deducirse de los totales. El departamento más pequeño también se omite cuando hay turnos que no se han podido asociar a ninguna persona.',
   'agentProfile.departments.empty': 'Ningún departamento tiene suficientes personas para mostrarlo sin identificar a alguien.',
 
   // Personas

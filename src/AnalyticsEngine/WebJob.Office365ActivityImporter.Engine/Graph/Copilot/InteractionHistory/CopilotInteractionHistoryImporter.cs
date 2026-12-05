@@ -108,6 +108,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private readonly UserGroupsFilterModel _historyGroupsFilter;
         private InteractionCognitiveCycleStats _cognitiveCycle = new InteractionCognitiveCycleStats();
         private bool _scopeEmptyExplained;
+        private int _chosenUsersDroppedOnLoad;
         private readonly IAnalyticsDbContextFactory _dbContextFactory;
         private readonly IClock _clock;
         private readonly int _userChunkSize;
@@ -205,9 +206,18 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                 if (due.Count == 0)
                 {
-                    _logger.LogInformation(
-                        $"Copilot interaction history: all {runLog.UsersInScope} in-scope user(s) are inside their " +
-                        "back-off window, so no Graph calls were made this cycle.");
+                    // Only the group path can drop a user it has chosen, in its second read. The directory path chooses in
+                    // one read that leaves out backed-off users only and doesn't count them in UsersSkipped, so an empty
+                    // choice there always means everyone in scope is backing off.
+                    if (_chosenUsersDroppedOnLoad == 0 || runLog.UsersSkipped >= runLog.UsersInScope)
+                        _logger.LogInformation(
+                            $"Copilot interaction history: all {runLog.UsersInScope} in-scope user(s) are inside their " +
+                            "back-off window, so no Graph calls were made this cycle.");
+                    else
+                        _logger.LogInformation(
+                            "Copilot interaction history: none of the user(s) chosen this cycle could still be imported " +
+                            "when they were loaded (an account disabled, a Copilot seat removed or a back-off started " +
+                            "since they were chosen), so no Graph calls were made this cycle.");
                     return await FinishRunAsync(runLog, sw);
                 }
 
@@ -274,6 +284,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 : AppConfig.DefaultCopilotInteractionHistoryMaxUsersPerCycle;
 
             _scopeEmptyExplained = false;
+            _chosenUsersDroppedOnLoad = 0;
 
             // CopilotInteractionHistoryGroupsFilter exists only to narrow this import, so a value that can't - it names
             // no group, or matches every group - is a mistake to surface, not a request to widen. Nobody is imported
@@ -461,6 +472,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     }
                 }
 
+                _chosenUsersDroppedOnLoad = selectedIds.Count - loaded.Count;
                 return selectedIds
                     .Where(loaded.ContainsKey)
                     .Select(id => loaded[id])

@@ -39,9 +39,9 @@ const overview: Record<keyof typeof en, string> = {
   'overview.dataCount.licenceTypes.name': 'SKU de licencia',
   'overview.dataCount.licenceTypes.hint': 'Tipos de licencia asignados en el inquilino',
   'overview.dataCount.copilotStudioCreditDays.name': 'Líneas de créditos de Copilot Studio',
-  'overview.dataCount.copilotStudioCreditDays.hint': 'Créditos de agente facturados: una línea por agente, entorno, característica de facturación y día',
+  'overview.dataCount.copilotStudioCreditDays.hint': 'Créditos de agente de Copilot Studio, facturados y no facturados: una línea por agente, entorno, característica de facturación y día',
   'overview.dataCount.azureCostDays.name': 'Líneas de coste de Azure',
-  'overview.dataCount.azureCostDays.hint': 'Gasto diario de Azure desde Cost Management: una línea por recurso, medidor y día (la agrupación predeterminada)',
+  'overview.dataCount.azureCostDays.hint': 'Líneas de gasto diario de Azure desde Cost Management, por ámbito de facturación y divididas según la agrupación configurada (recurso y medidor de forma predeterminada)',
 
   // Qué cuenta cada cifra y la antigüedad de sus datos. El servidor solo envía hechos (un 'kind' estable,
   // la duración de una ventana y fechas UTC); estas entradas redactan las frases.

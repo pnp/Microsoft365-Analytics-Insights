@@ -42,9 +42,9 @@ export const overview = {
   'overview.dataCount.licenceTypes.name': 'Licence SKUs',
   'overview.dataCount.licenceTypes.hint': 'Licence types assigned in the tenant',
   'overview.dataCount.copilotStudioCreditDays.name': 'Copilot Studio credit lines',
-  'overview.dataCount.copilotStudioCreditDays.hint': 'Billed agent credits: one line per agent, environment, billing feature and day',
+  'overview.dataCount.copilotStudioCreditDays.hint': 'Copilot Studio agent credits, billed and non-billed: one line per agent, environment, billing feature and day',
   'overview.dataCount.azureCostDays.name': 'Azure cost lines',
-  'overview.dataCount.azureCostDays.hint': 'Daily Azure spend from Cost Management: one line per resource, meter and day (the default grouping)',
+  'overview.dataCount.azureCostDays.hint': 'Daily Azure spend lines from Cost Management, kept per billing scope and split by the configured grouping (resource and meter by default)',
 
   // What each figure counts, and how old the data behind it is. api/SystemStatus sends facts only - a
   // stable 'kind' (DataFigureKinds in SystemStatusApiModel.cs), a window length and UTC dates - and

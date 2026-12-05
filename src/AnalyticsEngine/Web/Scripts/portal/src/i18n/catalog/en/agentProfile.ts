@@ -80,7 +80,7 @@ export const agentProfile = {
   'agentProfile.departments.turnsWithheld':
     'Counted turns per department are shown only to people with the See PII permission: next to the turns per day, they could give back the turns of a day withheld for having too few people.',
   'agentProfile.departments.floor':
-    'Departments of fewer than {count} people are left out, and so is the smallest department listed with them, so that no department left out can be worked out from the totals. The smallest is also left out when some turns couldn’t be matched to a person, so that those turns can’t be worked out either.',
+    'Departments of fewer than {count} people are left out, and so is the smallest department listed with them, so that no department left out can be worked out from the totals. The smallest department is also left out while some turns couldn’t be matched to a person.',
   'agentProfile.departments.empty': 'No department has enough people to list without singling someone out.',
 
   // People
