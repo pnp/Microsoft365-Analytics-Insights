@@ -667,9 +667,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// True once this cycle has sent <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c> prompts to Azure AI
         /// Language. The remaining due users are then left for this import's next run with their watermarks untouched,
         /// so they sort first then: users are taken least-recently-run first. That run is the next one the cadence gate
-        /// lets through. The gate counts elapsed time, not WebJob loops: it is the first loop once
-        /// <c>CopilotInteractionHistoryIntervalHours</c> (24 hours by default) has passed since this import last ran, or
-        /// the next loop when the interval is 0.
+        /// lets through. The gate counts elapsed time from this import's last successful run, not WebJob loops, so that
+        /// run is normally the first loop once <c>CopilotInteractionHistoryIntervalHours</c> (24 hours by default) has
+        /// passed since that success. It is the next loop instead when the interval is 0, when
+        /// <c>ForceGraphMetadataImport</c> is true, or when this run itself ends with an error: an unsuccessful run writes
+        /// no stamp, and this import has no failure back-off.
         /// </summary>
         /// <remarks>
         /// Checked before each chunk of users, so a chunk can take the cycle past the budget: a soft ceiling. It stops
