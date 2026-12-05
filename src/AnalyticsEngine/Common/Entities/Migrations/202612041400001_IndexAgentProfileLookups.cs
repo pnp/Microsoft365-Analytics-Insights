@@ -55,8 +55,12 @@ namespace Common.Entities.Migrations
     /// previous migration's and EF never raises <c>AutomaticDataLossException</c>.
     ///
     /// Safety: idempotent and guarded. Each index's table, columns and current definition are checked, so a database
-    /// that already has the shape is skipped and a missing table or column is skipped rather than erroring. A missing
-    /// <c>IX_usage_date_dimension_hash</c> is not recreated: it belongs to the EF model, and a unique index can fail to
+    /// that already has the shape is skipped. Earlier migrations always create every table and column the two required
+    /// builds need, so a missing one means the database has drifted from the migration chain: the Up then stops with an
+    /// error (severity 16) naming the index, table and column(s), before anything is changed, and the migration is not
+    /// recorded. Skipping instead would let the installer record it without its index, and EF never runs a recorded
+    /// migration again. A missing <c>IX_usage_date_dimension_hash</c> is not recreated, and is the one index whose
+    /// missing table or column is still only skipped: it belongs to the EF model, and a unique index can fail to
     /// build on rows that are already there. Uniqueness is never changed: a missing or non-unique
     /// <c>IX_usage_date_dimension_hash</c> gets a warning (severity 10) with a query for its duplicate pairs, and the
     /// upgrade carries on. Each build attempts <c>ONLINE</c> on capable editions (Enterprise 3 / Azure SQL DB 5 / MI 8)
@@ -96,6 +100,7 @@ DECLARE @indexId int;
 DECLARE @isUnique bit;
 DECLARE @isCurrent bit;
 DECLARE @rowCount bigint;
+DECLARE @missing nvarchar(400);
 
 -- The three indexes, in build order. key_ordinal 0 in @targetColumn is an INCLUDE column. An index is widened in
 -- place (DROP_EXISTING) when it exists in another shape, created when it is missing and create_if_missing is 1,
@@ -129,6 +134,41 @@ SET @msg = @migration + N': starting at ' + CONVERT(nvarchar(30), @start, 121) +
         THEN N'; ONLINE index builds will be attempted (with offline fallback).'
         ELSE N'; ONLINE index builds are not supported on this edition, so each build locks its table while it runs - run this with the importer stopped, in a maintenance window.' END;
 RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+-- Earlier migrations create every table and column the two required builds need, unconditionally, so one that is
+-- missing means this database has drifted from the migration chain. Skipping that build would let the upgrade record
+-- this migration without its index, and Entity Framework never runs a recorded migration again, so the upgrade stops
+-- here instead, before anything is changed. Only IX_usage_date_dimension_hash (create_if_missing 0) is still skipped
+-- with a message, in the loop below.
+WHILE 1 = 1
+BEGIN
+    SELECT TOP (1) @step = step, @table = table_name, @index = index_name
+    FROM @target
+    WHERE step > @step AND create_if_missing = 1
+    ORDER BY step;
+    IF @@ROWCOUNT = 0 BREAK;
+
+    SET @objectId = OBJECT_ID(N'dbo.' + @table, N'U');
+    SET @missing = NULL;
+    SELECT @missing = ISNULL(@missing + N', ', N'') + QUOTENAME(t.column_name)
+    FROM @targetColumn AS t
+    WHERE t.step = @step
+      AND NOT EXISTS (SELECT 1 FROM sys.columns AS c WHERE c.object_id = @objectId AND c.name = t.column_name);
+
+    IF @objectId IS NULL OR @missing IS NOT NULL
+    BEGIN
+        SET @msg = @migration + N': FAILED - [' + @index + N'] needs '
+            + CASE WHEN @objectId IS NULL
+                   THEN N'table dbo.' + @table + N', which does not exist'
+                   ELSE N'column(s) ' + @missing + N' of dbo.' + @table + N', missing from this database' END
+            + N'. Earlier migrations always create every table and column this migration needs, so this database has'
+            + N' drifted from the migration chain. Nothing has been changed and this migration is not recorded:'
+            + N' restore the missing schema, then run the upgrade again.';
+        RAISERROR(@msg, 16, 1) WITH NOWAIT;
+        RETURN;
+    END
+END
+SET @step = 0;
 
 -- The Entity Framework model expects IX_usage_date_dimension_hash to be UNIQUE. This migration widens it where it
 -- exists, keeping its uniqueness, and never creates it or makes it unique: that can fail on rows already there. So
@@ -165,6 +205,8 @@ BEGIN
     SET @isCurrent = 0;
     SET @onlineDone = 0;
 
+    -- Only IX_usage_date_dimension_hash can reach these two skips: the check above has already stopped the upgrade
+    -- for a required build's missing table or column.
     IF @objectId IS NULL
     BEGIN
         SET @msg = @migration + N': dbo.' + @table + N' does not exist; skipping [' + @index + N'].';

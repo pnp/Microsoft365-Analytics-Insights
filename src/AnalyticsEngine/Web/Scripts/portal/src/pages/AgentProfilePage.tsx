@@ -515,6 +515,9 @@ function DepartmentsCard({ summary }: { summary: AgentProfileSummary }) {
   const t = useT();
   // The usage card says why there is nothing to break down.
   if (summary.withheld || !summary.turns || !summary.users) return null;
+  // A reader without See PII is given people per department and never turns: beside the turns per day, a department's
+  // turns could give back those of a day withheld for too few people.
+  const showTurns = summary.departments.some((d) => d.turns !== null);
 
   return (
     <Card>
@@ -537,7 +540,7 @@ function DepartmentsCard({ summary }: { summary: AgentProfileSummary }) {
               <tr>
                 <th className={styles.th}>{t('agentProfile.departments.col.department')}</th>
                 <th className={mergeClasses(styles.th, styles.thNumeric)}>{t('agentProfile.departments.col.people')}</th>
-                <th className={mergeClasses(styles.th, styles.thNumeric)}>{t('agentProfile.departments.col.turns')}</th>
+                {showTurns && <th className={mergeClasses(styles.th, styles.thNumeric)}>{t('agentProfile.departments.col.turns')}</th>}
               </tr>
             </thead>
             <tbody>
@@ -545,12 +548,17 @@ function DepartmentsCard({ summary }: { summary: AgentProfileSummary }) {
                 <tr key={d.name ?? ''}>
                   <td className={mergeClasses(styles.td, d.name ? undefined : styles.tdMuted)}>{departmentText(d.name, t)}</td>
                   <td className={mergeClasses(styles.td, styles.tdNumeric)}>{formatCount(d.users)}</td>
-                  <td className={mergeClasses(styles.td, styles.tdNumeric)}>{formatCount(d.turns)}</td>
+                  {showTurns && <td className={mergeClasses(styles.td, styles.tdNumeric)}>{formatCount(d.turns)}</td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+      {!showTurns && summary.departments.length > 0 && (
+        <Text size={200} className={styles.muted}>
+          {t('agentProfile.departments.turnsWithheld')}
+        </Text>
       )}
       {summary.moreDepartments && summary.departments.length > 0 && (
         <Text size={200} className={styles.muted}>

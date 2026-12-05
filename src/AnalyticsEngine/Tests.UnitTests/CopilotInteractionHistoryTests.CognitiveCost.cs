@@ -511,6 +511,7 @@ namespace Tests.UnitTests
             {
                 CopilotInteractionHistoryMaxUsersPerCycle = 10,
                 CopilotInteractionCognitiveMaxPromptsPerCycle = 3,
+                CopilotInteractionHistoryIntervalHours = 24,
             };
 
             try
@@ -544,8 +545,10 @@ namespace Tests.UnitTests
                     Assert.AreEqual(4, run.CognitiveDocsScored, "A soft ceiling: the user that crossed it is finished.");
 
                     var information = captured.Messages(SeverityLevel.Information);
-                    StringAssert.Contains(information.Single(m => m.Contains("reached CopilotInteractionCognitiveMaxPromptsPerCycle")),
-                        "CopilotInteractionCognitiveMaxPromptsPerCycle (3)");
+                    var budgetLine = information.Single(m => m.Contains("reached CopilotInteractionCognitiveMaxPromptsPerCycle"));
+                    StringAssert.Contains(budgetLine, "CopilotInteractionCognitiveMaxPromptsPerCycle (3)");
+                    StringAssert.Contains(budgetLine, "this import's next run, in about 24 h (CopilotInteractionHistoryIntervalHours)",
+                        "Deferred users wait for this import's next eligible run, which the cadence interval decides.");
                     var finished = information.Single(m => m.Contains("Copilot interaction history import finished"));
                     StringAssert.Contains(finished, "2 skipped as trivial");
                     StringAssert.Contains(finished, "4 estimated text record(s) submitted");
@@ -753,6 +756,170 @@ INSERT dbo.copilot_interaction_user_watermarks(user_id, last_run_utc, consecutiv
                 var groups = await SelectDueUserIdsAsync(NewScopeImporter(fixture, settings, new UserGroupsFilterModel("Contoso Pilot"),
                     new FakePilotGroupMemberResolver("a@contoso.com", "b@contoso.com"), null));
                 CollectionAssert.AreEqual(new[] { 1 }, groups.Ids, "The group path applies the seat test too.");
+            }
+        }
+
+        [TestMethod]
+        public async Task GroupPath_ReChecksEligibilityAsItLoadsTheRows_SoAChangeBetweenItsTwoReadsCanOnlyDropAUser()
+        {
+            // The group path reads twice: ids, back-off and order first, then the full rows of the users it picked.
+            // Everybody is eligible for the first read. Before the second, b@ is disabled, c@ loses its Copilot seat
+            // and d@ starts backing off. Only a@ may be loaded - and never e@, who was in scope but past the cap.
+            using (var fixture = await CreateHistoryScopeFixtureAsync())
+            {
+                await ExecuteAsync(fixture, $@"
+INSERT dbo.users(user_name, account_enabled) VALUES ('d@contoso.com', 1), ('e@contoso.com', 1);
+INSERT dbo.license_types(name, sku_id) VALUES ('Microsoft 365 Copilot', 'Microsoft_365_Copilot');
+INSERT dbo.user_license_type_lookups(user_id, license_type_id) VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1);
+INSERT dbo.copilot_interaction_user_watermarks(user_id, last_run_utc, consecutive_empty_or_failed, skip_until_utc) VALUES
+(5, '{SqlDate(CognitiveNow.AddDays(-1))}', 0, NULL);");
+                var settings = new AppConfig { CopilotInteractionHistoryCopilotLicensedOnly = true, CopilotInteractionHistoryMaxUsersPerCycle = 4 };
+                var importer = NewScopeImporter(fixture, settings, new UserGroupsFilterModel("Contoso Pilot"),
+                    new FakePilotGroupMemberResolver("a@contoso.com", "b@contoso.com", "c@contoso.com", "d@contoso.com", "e@contoso.com"), null);
+                var between = new ChangeBeforeTheSecondWatermarkRead(fixture.ConnectionString, $@"
+UPDATE dbo.users SET account_enabled = 0 WHERE id = 2;
+DELETE dbo.user_license_type_lookups WHERE user_id = 3;
+INSERT dbo.copilot_interaction_user_watermarks(user_id, last_run_utc, consecutive_empty_or_failed, skip_until_utc) VALUES
+(4, '{SqlDate(CognitiveNow.AddHours(-1))}', 3, '{SqlDate(CognitiveNow.AddDays(1))}');");
+
+                System.Data.Entity.Infrastructure.Interception.DbInterception.Add(between);
+                (int[] Ids, CopilotInteractionImportLog Log) selection;
+                try
+                {
+                    selection = await SelectDueUserIdsAsync(importer, inCallOrder: true);
+                }
+                finally
+                {
+                    System.Data.Entity.Infrastructure.Interception.DbInterception.Remove(between);
+                }
+
+                Assert.IsTrue(between.Changed, "The change must land between the two reads, or this test proves nothing.");
+                CollectionAssert.AreEqual(new[] { 1 }, selection.Ids,
+                    "b@ was disabled, c@ lost its seat and d@ started backing off after the first read; e@ was never picked.");
+                Assert.AreEqual(5, selection.Log.UsersInScope, "The first read's count.");
+                Assert.AreEqual(1, selection.Log.UsersSkipped, "d@ is counted as backing off.");
+            }
+        }
+
+        [TestMethod]
+        public async Task GroupPath_NobodyLeftAfterTheSecondRead_IsReportedAsBackingOffOnlyWhenEveryoneIs()
+        {
+            // The group path's second read can drop every user it chose. A back-off that started between the reads is a
+            // back-off, and the log may say so; a disabled account is not, so the log must not blame back-off for it.
+            RequireIsolatedLocalDb();
+            var tag = Guid.NewGuid().ToString("N");
+            var disabledUpn = $"dropped-{tag}-disabled@contoso.com";
+            var backingOffUpn = $"dropped-{tag}-backoff@contoso.com";
+            var userIds = new List<int>();
+            var runIds = new List<int>();
+
+            try
+            {
+                string connectionString;
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    connectionString = db.Database.Connection.ConnectionString;
+                    foreach (var upn in new[] { disabledUpn, backingOffUpn })
+                    {
+                        var user = new User { UserPrincipalName = upn, AccountEnabled = true };
+                        db.users.Add(user);
+                        await db.SaveChangesAsync();
+                        userIds.Add(user.ID);
+                    }
+                    db.CopilotInteractionUserWatermarks.Add(new CopilotInteractionUserWatermark { UserId = userIds[1], LastRunUtc = CognitiveNow.AddDays(-1) });
+                    await db.SaveChangesAsync();
+                }
+
+                var disabled = await ImportWithAChangeBeforeTheSecondReadAsync(connectionString, disabledUpn,
+                    $"UPDATE dbo.users SET account_enabled = 0 WHERE id = {userIds[0]};", runIds);
+                Assert.IsTrue(disabled.Any(m => m.Contains("none of the user(s) chosen this cycle could still be imported")),
+                    string.Join(Environment.NewLine, disabled));
+                Assert.IsFalse(disabled.Any(m => m.Contains("back-off window")), "Nobody is backing off: the only user chosen was disabled.");
+
+                var backingOff = await ImportWithAChangeBeforeTheSecondReadAsync(connectionString, backingOffUpn,
+                    $"UPDATE dbo.copilot_interaction_user_watermarks SET consecutive_empty_or_failed = 3, skip_until_utc = '{SqlDate(CognitiveNow.AddDays(1))}' WHERE user_id = {userIds[1]};",
+                    runIds);
+                Assert.IsTrue(backingOff.Any(m => m.Contains("all 1 in-scope user(s) are inside their back-off window")),
+                    string.Join(Environment.NewLine, backingOff));
+            }
+            finally
+            {
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    foreach (var id in userIds)
+                    {
+                        db.Database.ExecuteSqlCommand(
+                            @"DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@p0;
+                              DELETE dbo.users WHERE id=@p0;", id);
+                    }
+                    foreach (var id in runIds)
+                        db.Database.ExecuteSqlCommand("DELETE dbo.copilot_interaction_import_log WHERE id=@p0", id);
+                }
+            }
+        }
+
+        /// <summary>Imports one group member, running <paramref name="sql"/> between the group path's two reads, and returns the Information log lines.</summary>
+        private static async Task<List<string>> ImportWithAChangeBeforeTheSecondReadAsync(string connectionString, string upn, string sql, List<int> runIds)
+        {
+            var between = new ChangeBeforeTheSecondWatermarkRead(connectionString, sql);
+            var source = new PerUserInteractionSource(_ => new List<AiInteraction>());
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                System.Data.Entity.Infrastructure.Interception.DbInterception.Add(between);
+                try
+                {
+                    var run = await NewBudgetImporter(captured.Logger, new AppConfig { CopilotInteractionHistoryMaxUsersPerCycle = 10 },
+                        source, CognitiveNow, new[] { upn }).ImportAsync();
+                    runIds.Add(run.ID);
+                }
+                finally
+                {
+                    System.Data.Entity.Infrastructure.Interception.DbInterception.Remove(between);
+                }
+
+                Assert.IsTrue(between.Changed, "The change must land between the two reads, or this test proves nothing.");
+                Assert.AreEqual(0, source.CalledFor.Count, "Nobody is left to import, so Graph is never called.");
+                return captured.Messages(SeverityLevel.Information);
+            }
+        }
+
+        /// <summary>
+        /// Runs a statement on its own connection just before the second statement that reads this scratch database's
+        /// watermarks starts: in the group path, the read of the full rows that follows the selection.
+        /// </summary>
+        private sealed class ChangeBeforeTheSecondWatermarkRead : System.Data.Entity.Infrastructure.Interception.DbCommandInterceptor
+        {
+            private readonly string _connectionString;
+            private readonly string _database;
+            private readonly string _sql;
+            private int _watermarkReads;
+
+            internal ChangeBeforeTheSecondWatermarkRead(string connectionString, string sql)
+            {
+                _connectionString = connectionString;
+                _database = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString).InitialCatalog;
+                _sql = sql;
+            }
+
+            internal bool Changed { get; private set; }
+
+            public override void ReaderExecuting(System.Data.Common.DbCommand command,
+                System.Data.Entity.Infrastructure.Interception.DbCommandInterceptionContext<System.Data.Common.DbDataReader> interceptionContext)
+            {
+                if (!string.Equals(command.Connection?.Database, _database, StringComparison.OrdinalIgnoreCase)
+                    || command.CommandText.IndexOf("copilot_interaction_user_watermarks", StringComparison.OrdinalIgnoreCase) < 0
+                    || ++_watermarkReads != 2)
+                {
+                    return;
+                }
+
+                using (var connection = new Microsoft.Data.SqlClient.SqlConnection(_connectionString))
+                using (var change = new Microsoft.Data.SqlClient.SqlCommand(_sql, connection))
+                {
+                    connection.Open();
+                    change.ExecuteNonQuery();
+                }
+                Changed = true;
             }
         }
 

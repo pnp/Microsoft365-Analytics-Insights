@@ -225,28 +225,88 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsLeftOut_SoTheTurnsLessTheDepartmentsShownAreNeverThoseTurnsAlone()
+        public void WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsStillLeftOut_AndNoDepartmentCarriesTurns()
         {
             var built = Summary(users: 25, days: new[] { 25 }, departments: new[] { 12, 8, 5 });
             built.Trend[0].Turns = built.Turns = built.Departments.Sum(d => d.Turns);
 
             var withoutThem = AgentProfileFloor.ForReader(built, Min);
-            Assert.AreEqual(3, withoutThem.Departments.Count, "Every department is of five or more, and they add up to the period's turns.");
+            Assert.AreEqual(3, withoutThem.Departments.Count, "Every department is of five or more.");
             Assert.IsFalse(withoutThem.MoreDepartments);
 
             WithUnattributedTurns(built, day: 0, turns: 3);
             var shown = AgentProfileFloor.ForReader(built, Min);
 
-            CollectionAssert.AreEqual(new[] { "Department 1", "Department 2" }, shown.Departments.Select(d => d.Name).ToArray());
+            CollectionAssert.AreEqual(new[] { "Department 1", "Department 2" }, shown.Departments.Select(d => d.Name).ToArray(),
+                "The rule from when departments carried turns stays, so withholding their turns shows no department withheld before.");
             Assert.IsTrue(shown.MoreDepartments);
-            var notShown = shown.Turns - shown.Departments.Sum(d => d.Turns);
-            Assert.AreNotEqual(built.UnattributedTurns, notShown);
-            Assert.AreEqual(built.UnattributedTurns + built.Departments[2].Turns, notShown,
-                "The 3 turns no person was found for together with the 5-person department.");
+            Assert.IsTrue(shown.Departments.All(d => d.Turns == null),
+                "No department carries turns, so the period's turns less the departments' are never the 3 turns no person was found for.");
 
             var withSeePii = AgentProfileFloor.ForReader(built, null);
             Assert.AreEqual(3, withSeePii.Departments.Count, "A reader with See PII is given every department.");
             Assert.IsFalse(withSeePii.MoreDepartments);
+            Assert.AreEqual(built.Turns - built.UnattributedTurns, withSeePii.Departments.Sum(d => d.Turns), "With their turns.");
+        }
+
+        /// <summary>
+        /// The shape of final critique round 0's C1, all synthetic: a date only one department's people used the agent on, a
+        /// date of two people that is withheld, and a department of one person. Turns add up over dates and over departments
+        /// alike, so a department's turns beside its date's would give back one person's turns on the withheld date. A
+        /// department carries its people and never its turns, as a date carries its turns and never its people.
+        /// </summary>
+        [TestMethod]
+        public void ADepartmentListed_KeepsItsPeopleButNeverItsTurns_SoADepartmentLessADateNeverGivesBackAWithheldDatesTurns()
+        {
+            var built = new AgentProfileSummary
+            {
+                Agent = new AgentProfileAgent { AgentKey = DeclarativeKey, Name = "Contoso Travel Assistant" },
+                From = Day0,
+                To = Day0.AddDays(27),
+                Turns = 67,
+                Users = 12,
+                ActiveDays = 3,
+                FirstActiveDate = Day0,
+                LastActiveDate = Day0.AddDays(2),
+                Trend = new List<AgentProfileDay>
+                {
+                    // Department A's six people, and no one else.
+                    new AgentProfileDay { Date = Day0, Users = 6, Turns = 24 },
+                    // Department B's five people.
+                    new AgentProfileDay { Date = Day0.AddDays(1), Users = 5, Turns = 25 },
+                    // One of Department A's people, with 7 turns, and Department C's one person, with 11.
+                    new AgentProfileDay { Date = Day0.AddDays(2), Users = 2, Turns = 18 },
+                },
+                Departments = new List<AgentProfileDepartment>
+                {
+                    new AgentProfileDepartment { Name = "Department A", Users = 6, Turns = 31 },
+                    new AgentProfileDepartment { Name = "Department B", Users = 5, Turns = 25 },
+                    new AgentProfileDepartment { Name = "Department C", Users = 1, Turns = 11 },
+                },
+            };
+
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            Assert.IsFalse(shown.Withheld);
+            CollectionAssert.AreEqual(new[] { "24", "withheld", "withheld" },
+                shown.Trend.Select(d => d.Withheld ? "withheld" : d.Turns.ToString()).ToArray(),
+                "The two-person date is withheld with the five-person date that protects it; the date only Department A used is shown.");
+            CollectionAssert.AreEqual(new[] { "Department A|6" }, shown.Departments.Select(d => $"{d.Name}|{d.Users}").ToArray(),
+                "Department C's one person is left out, and with it Department B, the smallest still listed.");
+            Assert.IsTrue(shown.Departments.All(d => d.Turns == null),
+                "Department A's 31 turns less its date's 24 would be the 7 turns one of its people made on the withheld date.");
+            Assert.AreEqual(6, shown.Users - shown.Departments.Sum(d => d.Users),
+                "The people left out are Department B's five and Department C's one, together.");
+            Assert.IsFalse(shown.Departments.Any(d => built.Departments.Any(b => ReferenceEquals(b, d))), "Every department is a new row.");
+
+            var json = JObject.Parse(new ObjectContent<AgentProfileSummary>(shown, new JsonMediaTypeFormatter()).ReadAsStringAsync().Result);
+            Assert.IsTrue(json["departments"].All(d => d["turns"] != null && d["turns"].Type == JTokenType.Null),
+                $"A department shown to a reader without See PII is written with null turns: {json}");
+
+            CollectionAssert.AreEqual(new long?[] { 31, 25, 11 }, built.Departments.Select(d => d.Turns).ToArray(), "The shared build is never edited.");
+            CollectionAssert.AreEqual(new[] { "Department A|6|31", "Department B|5|25", "Department C|1|11" },
+                AgentProfileFloor.ForReader(built, null).Departments.Select(d => $"{d.Name}|{d.Users}|{d.Turns}").ToArray(),
+                "A reader with See PII is given every department with its turns.");
         }
 
         [TestMethod]

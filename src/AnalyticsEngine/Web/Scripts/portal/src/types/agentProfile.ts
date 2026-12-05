@@ -39,7 +39,11 @@ export interface AgentProfileDepartment {
   /** Null for people with no department. Data, never translated. */
   name: string | null;
   users: number;
-  turns: number;
+  /**
+   * Null for a reader without See PII: beside the turns per date, a department's turns could give back the turns of a
+   * date withheld for too few people. Such a reader is given people per department, as a date gives turns only.
+   */
+  turns: number | null;
 }
 
 export interface AgentProfileSummary {

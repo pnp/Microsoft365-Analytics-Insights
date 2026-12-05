@@ -681,7 +681,9 @@ namespace Common.Entities.Config
         /// </summary>
         public int ImportStartStaggerMinutes { get; set; } = 0;
 
-        // Console WebJobs do not have ASP.NET's App Service appSettings override.
+        // Reads the App Service variable first, then the config file. App Service also applies its app settings and
+        // connection strings to the WebJob's configuration (see the SQLAzure note in the WebJob's App.Template.config,
+        // #511), so settings read only through ConfigurationManager, such as ClientID, still reach the hosted job.
         private static string ReadRuntimeSetting(string name) =>
             Environment.GetEnvironmentVariable("APPSETTING_" + name) ??
             Environment.GetEnvironmentVariable(name) ?? ConfigurationManager.AppSettings.Get(name);
@@ -748,7 +750,7 @@ namespace Common.Entities.Config
 
         /// <summary>
         /// Soft per-cycle ceiling on the prompts sent for analysis. Once reached, the remaining due users wait for
-        /// the next cycle. Default 0, unlimited. <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c>.
+        /// this import's next run. Default 0, unlimited. <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c>.
         /// </summary>
         public int CopilotInteractionCognitiveMaxPromptsPerCycle { get; set; } = 0;
 

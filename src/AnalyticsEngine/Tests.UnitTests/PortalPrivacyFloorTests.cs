@@ -161,12 +161,15 @@ namespace Tests.UnitTests
                     + "of 1-4 people is withheld, and with it the shown date of fewest people, because one person can be behind "
                     + "several dates (SmallPopulations.WithholdOverlappingComplement); a department of 1-4 people is left out with "
                     + "the smallest department still listed, as is the smallest when the list goes on past its top rows "
-                    + "(WebActivitySmallGroups.WithoutSmallRows), so the totals less the rows shown never give back a small one. "
+                    + "(WebActivitySmallGroups.WithoutSmallRows), so the period's people less the rows shown never give back a small one. "
                     + "Turns no person was found for count as at least one person (AgentProfileFloor.PeopleBehind): an agent or a "
                     + "date whose only turns are such turns is withheld, never shown as nobody's, and while the period has any, the "
-                    + "smallest department listed is left out too, so the turns less the departments shown are never those turns alone. "
+                    + "smallest department listed is left out too, a rule kept from when departments carried turns for this reader. "
                     + "People per date are shown only with See PII: alongside the period's people they would give the number of "
-                    + "people absent on a date (critique round 3, #1), so a date shown keeps its turns and its people are null.")
+                    + "people absent on a date (critique round 3, #1), so a date shown keeps its turns and its people are null. "
+                    + "Turns per department are shown only with See PII too: turns add up over dates and departments alike, so a "
+                    + "department's turns less those of a date only its people used the agent on could be one person's turns on a "
+                    + "withheld date (final critique round 0, F1), so a department listed keeps its people and its turns are null.")
                 .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.WithoutSmallGroups))
                 .ProvenBy(
                     Test<AgentProfileTests>(nameof(AgentProfileTests.AReaderWithoutSeePii_GetsEveryFigureWithheld_WhenOneToFourPeopleUsedTheAgent_NeverZero)),
@@ -176,10 +179,11 @@ namespace Tests.UnitTests
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShownToAReaderWithoutSeePii_GoesOnTheWireWithItsTurns_AndNullPeople_InJson)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentOfOneToFourPeople_IsLeftOut_WithTheSmallestDepartmentListed)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListThatGoesOnPastTheTop_LeavesOutItsSmallestListedDepartmentToo)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListed_KeepsItsPeopleButNeverItsTurns_SoADepartmentLessADateNeverGivesBackAWithheldDatesTurns)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateWhoseTurnsNoPersonWasFoundFor_IsWithheld_WithTheSmallestDateOfFiveOrMore_NeverShownAsNobodysTurns)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.AnAgentWhoseOnlyTurnsNoPersonWasFoundFor_IsWithheld_NotShownAsUsedByNobody)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.TurnsNoPersonWasFoundFor_OnADateOfFiveOrMorePeople_AreShownInThatDatesTurns)),
-                    Test<AgentProfileTests>(nameof(AgentProfileTests.WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsLeftOut_SoTheTurnsLessTheDepartmentsShownAreNeverThoseTurnsAlone)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsStillLeftOut_AndNoDepartmentCarriesTurns)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.TheTurnsNoPersonWasFoundFor_AreOnNoCopyForAReader_AndNeverOnTheWire_InJsonOrXml)),
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheSummaryAction_HoldsAReaderWithoutSeePiiToTheFloor_WithoutEditingTheBuildAReaderWithSeePiiIsGiven)))
                 .Refusing("from, to",
@@ -187,13 +191,14 @@ namespace Tests.UnitTests
                 .WithKnownGap(CreditWindows)
                 .WithKnownGap("#955 review, not fixed: the floor holds every shown figure, and every difference between shown figures "
                     + "in one response, to five or more attributed people, but not inference from per-person lower bounds. Every "
-                    + "person makes at least one turn, so when the people left out made one turn each, the turns left out can give "
-                    + "the exact number of turns no person was found for, for example when a department of five is left out because "
-                    + "such turns exist. Complement suppression (WebActivitySmallGroups.WithoutSmallRows) allows the same reasoning "
-                    + "wherever it is used."),
+                    + "person makes at least one turn, so the period's turns less its people are at least the turns no person was "
+                    + "found for, and exactly those turns when everyone else made one turn each. The review's example, the turns of "
+                    + "a department of five left out because such turns exist, needs department turns, which a reader without See "
+                    + "PII is no longer given (final critique round 0, F1). Complement suppression "
+                    + "(WebActivitySmallGroups.WithoutSmallRows) allows the same reasoning wherever a row carries people and turns."),
             ["AgentProfileAPIController.Costs"] = Floored(
                     "The agent's billed Copilot Studio credits, in total, by date and by environment, add up only the ledger lines "
-                    + "carrying exactly its key that the floor shows (CopilotStudioLedgerFloor, as on the Agent costs page). Lines that "
+                    + "carrying its key (equal under the database's collation and of equal length; never by name) that the floor shows (CopilotStudioLedgerFloor, as on the Agent costs page). Lines that "
                     + "matched but are all withheld give withheld: true and no figure, never 0, and someLinesWithheld says others were "
                     + "left out, never how many. A line is shown or withheld by its calendar month, never by the period asked for, so "
                     + "two periods differ only by lines shown. Billing names no person, and no figure divides a cost between people.")

@@ -219,7 +219,7 @@ describe('ReportsPage', () => {
     });
     renderReport('/insights/reports/copilot-prompts');
 
-    expect(await screen.findByText(/^Scored prompts: 250 of 1,000 in this period \(25%\)\./)).toBeVisible();
+    expect(await screen.findByText(/^Scored prompts: 250 of 1,000 imported prompts in this period \(25%\)\./)).toBeVisible();
     expect(screen.getAllByText('How to read this chart')).toHaveLength(1);
     expect(screen.getByText(/It is not satisfaction or prompt quality/)).toBeVisible();
   });
