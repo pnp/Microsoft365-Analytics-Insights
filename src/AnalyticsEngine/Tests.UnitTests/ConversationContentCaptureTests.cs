@@ -197,6 +197,46 @@ namespace Tests.UnitTests
                 ConversationContentRendering.ToPlainText(original.Format, original.Text));
         }
 
+        /// <summary>F7: in an HTML body, a raw marker no attachment of the message has is kept as literal text, as the
+        /// escaped form is, not stripped as markup.</summary>
+        [TestMethod]
+        public void Rendering_HtmlRawUnknownMarker_IsKeptAsLiteralText()
+        {
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = ZeroGuid, contentType = "text", content = "Contoso inline" })
+            };
+            var original = ConversationContentRendering.BuildOriginal("html",
+                $"<p>See <attachment id=\"{ZeroGuid}\"></attachment> and type <attachment id=\"example\"/> in the Contoso template.</p>", attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            Assert.AreEqual("See Contoso inline and type <attachment id=\"example\"/> in the Contoso template.",
+                ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
+        /// <summary>F7: an attachment with empty or blank content is a reference: its id is kept, and its name never is.</summary>
+        [TestMethod]
+        public void Rendering_AttachmentWithBlankContent_IsAReference_AndItsNameIsNeverStored()
+        {
+            const string emptyId = "00000000-0000-0000-0000-000000000003";
+            const string blankId = "00000000-0000-0000-0000-000000000004";
+            var attachments = new List<JToken>
+            {
+                JObject.FromObject(new { attachmentId = emptyId, contentType = "text", name = "Contoso synthetic name one.docx", content = "" }),
+                JObject.FromObject(new { attachmentId = blankId, contentType = "text", name = "Contoso synthetic name two.docx", content = " \n " })
+            };
+
+            var original = ConversationContentRendering.BuildOriginal("text",
+                $"Compare <attachment id=\"{emptyId}\"></attachment> with <attachment id=\"{blankId}\"></attachment> today.", attachments);
+
+            Assert.AreEqual(ConversationContentFormat.Envelope, original.Format);
+            var envelope = JObject.Parse(original.Text);
+            CollectionAssert.AreEqual(new[] { emptyId, blankId }, envelope["references"].Select(t => (string)t).ToArray());
+            Assert.AreEqual(0, ((JArray)envelope["attachments"]).Count);
+            Assert.IsFalse(original.Text.Contains("synthetic name"), "Never the name of an attachment without content.");
+            Assert.AreEqual("Compare with today.", ConversationContentRendering.ToPlainText(original.Format, original.Text));
+        }
+
         [TestMethod]
         public void Codec_IsGzipOfUtf16_SoSqlDecompressCanReadIt()
         {

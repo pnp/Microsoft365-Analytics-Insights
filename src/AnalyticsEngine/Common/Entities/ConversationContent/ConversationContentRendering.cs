@@ -65,7 +65,8 @@ namespace Common.Entities.ConversationContent
                 foreach (var attachment in attachments.OfType<JObject>())
                 {
                     var content = Str(attachment["content"]);
-                    if (content == null)
+                    // Empty or blank content is no content: the attachment is a reference, kept as its id alone, never its name.
+                    if (string.IsNullOrWhiteSpace(content))
                     {
                         var id = Str(attachment["attachmentId"]);
                         if (id != null && referenceIds.Add(id)) references.Add(id);
@@ -206,8 +207,10 @@ namespace Common.Entities.ConversationContent
                 }
                 else
                 {
-                    // No attachment of this message has that id, so it is text the person typed, not a marker.
-                    result.Append(html ? HtmlToText(marker.Value) : marker.Value);
+                    // No attachment of this message has that id, so it is text the person typed, not a marker, and it is kept
+                    // as literal text. In an HTML body a raw marker is decoded but not stripped as markup, so it reads as the
+                    // escaped form does.
+                    result.Append(!html ? marker.Value : marker.Groups[1].Success ? WebUtility.HtmlDecode(marker.Value) : HtmlToText(marker.Value));
                 }
                 at = marker.Index + marker.Length;
             }
