@@ -1098,6 +1098,156 @@ namespace Tests.UnitTests.InstallTests
             Application.DoEvents();
         }
 
+        /// <summary>Manual subscription entry is narrower than the picker and its Refresh button: in a window 750 px wide the
+        /// picker scrolls sideways and manual entry 3 px, and at 770 px manual entry fits. So widening the window while manual
+        /// entry shows takes the page back to its left edge without anyone scrolling it. That is not the operator scrolling:
+        /// switching back returns to the picker's sideways offset, clamped to the picker's range, with Enter manually and
+        /// Refresh in view (review round 3).</summary>
+        [TestMethod]
+        public void SubscriptionManualEntry_WideningTheWindowIsNotScrollingSideways()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(750))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    var refresh = Find<Control>(azure, "btnRefreshSubs");
+                    var saved = -azure.AutoScrollPosition.X;
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(azure.HorizontalScroll.Visible, "At 750 px wide, manual entry scrolls sideways.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var where = "Widened from 750 to 770 px in manual entry";
+                    var problems = SidewaysOffsetProblems(azure, saved, where);
+                    foreach (var control in new Control[] { toggle, refresh })
+                    {
+                        if (!ShownWhole(control))
+                            problems.Add($"{where}: back on the picker, {control.Name} {control.Parent.RectangleToScreen(control.Bounds)} is cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>As above, with the window narrowed again, to where manual entry scrolls sideways, before switching back: a
+        /// second move the page's layout makes is not the operator scrolling either. The window is as wide as before the switch,
+        /// so the page is back where it was, with Enter manually whole. At this width the page can't show Refresh whole too
+        /// (review round 3).</summary>
+        [TestMethod]
+        public void SubscriptionManualEntry_WideningAndNarrowingTheWindowIsNotScrollingSideways()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(750))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    var refresh = Find<Control>(azure, "btnRefreshSubs");
+                    var saved = -azure.AutoScrollPosition.X;
+                    var shown = new Control[] { toggle, refresh }.ToDictionary(control => control, control => control.Parent.RectangleToScreen(control.Bounds));
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    Assert.IsTrue(azure.HorizontalScroll.Visible, "At 750 px wide, manual entry scrolls sideways.");
+                    ResizeInManualEntry(form, azure, 770, false);
+                    ResizeInManualEntry(form, azure, 750, true);
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var where = "Widened from 750 to 770 px and narrowed to 750 px again in manual entry";
+                    var problems = SidewaysOffsetProblems(azure, saved, where);
+                    if (!ShownWhole(toggle))
+                        problems.Add($"{where}: back on the picker, {toggle.Name} {toggle.Parent.RectangleToScreen(toggle.Bounds)} is cut off by the page {azure.RectangleToScreen(azure.ClientRectangle)}.");
+                    foreach (var pair in shown)
+                    {
+                        var now = pair.Key.Parent.RectangleToScreen(pair.Key.Bounds);
+                        if (now != pair.Value) problems.Add($"{where}: back on the picker, {pair.Key.Name} is at {now}, not where it was before the switch, {pair.Value}.");
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>If the operator scrolls sideways in manual entry, switching back keeps their position, clamped to the picker's
+        /// range, and still does when a resize then clamps it: in a window 740 px wide manual entry scrolls 13 px sideways, and
+        /// at 750 px, 3 px (review round 3).</summary>
+        [DataTestMethod]
+        [DataRow(5, 0)]
+        [DataRow(10, 750)]
+        public void SubscriptionManualEntry_KeepsTheOperatorsSidewaysScroll(int scrollTo, int resizeTo)
+        {
+            RunOnSta(() =>
+            {
+                using (var form = ShowSubscriptionPickerScrolledRight(740))
+                {
+                    var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                    var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var opened = -azure.AutoScrollPosition.X;
+                    Assert.IsTrue(opened > scrollTo, $"At 740 px wide, manual entry opens scrolled {opened} px sideways, not more than {scrollTo} px.");
+                    azure.AutoScrollPosition = new Point(scrollTo, -azure.AutoScrollPosition.Y);
+                    Application.DoEvents();
+                    Assert.AreEqual(scrollTo, -azure.AutoScrollPosition.X, "The operator's sideways scroll in manual entry did not happen.");
+                    var where = $"Scrolled from {opened} to {scrollTo} px sideways in manual entry";
+                    if (resizeTo != 0)
+                    {
+                        ResizeInManualEntry(form, azure, resizeTo, true);
+                        Assert.IsTrue(-azure.AutoScrollPosition.X < scrollTo, $"At {resizeTo} px wide, manual entry can still scroll {scrollTo} px sideways.");
+                        where += $", then clamped to {-azure.AutoScrollPosition.X} px by a resize to {resizeTo} px";
+                    }
+                    var kept = -azure.AutoScrollPosition.X;
+                    ClickLink(toggle);
+                    Application.DoEvents();
+                    var problems = SidewaysOffsetProblems(azure, kept, where);
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>The Azure page in a main window fitted to a 600 px high working area of the given width, on the subscription
+        /// picker, scrolled right to Refresh and then back just far enough to show Enter manually whole.</summary>
+        private static MainForm ShowSubscriptionPickerScrolledRight(int width)
+        {
+            var form = ShowWizardInMainWindow(Size.Empty, false, null, new Rectangle(-3000, -3000, width, 600));
+            try
+            {
+                ShowWizardPage(Find<InstallSPOSitesControl>(form, "installSPOSitesControl"), "tabPageAzureConfig");
+                var azure = Find<UserControl>(form, "azureBaseConfigControl1");
+                azure.ScrollControlIntoView(Find<Control>(azure, "btnRefreshSubs"));
+                azure.ScrollControlIntoView(Find<Control>(azure, "btnSwitchSubscriptionInput"));
+                Application.DoEvents();
+                Assert.IsTrue(azure.AutoScrollPosition.X < 0, $"At {width} px wide, the subscription picker does not scroll sideways.");
+                return form;
+            }
+            catch
+            {
+                form.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>Resizes the window, with no scrolling: only the page's own layout moves it. Checks that manual entry then
+        /// scrolls sideways, or doesn't, as the test needs.</summary>
+        private static void ResizeInManualEntry(Form form, ScrollableControl azure, int width, bool scrollsSideways)
+        {
+            form.Width = width;
+            Application.DoEvents();
+            Assert.AreEqual(width, form.Width, $"The window was not resized to {width} px.");
+            Assert.AreEqual(scrollsSideways, azure.HorizontalScroll.Visible, $"At {width} px wide, manual entry {(scrollsSideways ? "does not scroll" : "still scrolls")} sideways.");
+        }
+
+        /// <summary>Back on the picker, the page is scrolled sideways by the given offset, clamped to the picker's range.</summary>
+        private static List<string> SidewaysOffsetProblems(ScrollableControl azure, int offset, string where)
+        {
+            var problems = new List<string>();
+            var expected = Math.Min(offset, Math.Max(0, azure.DisplayRectangle.Width - azure.ClientSize.Width));
+            if (-azure.AutoScrollPosition.X != expected)
+                problems.Add($"{where}: switching back to the picker scrolls the page {-azure.AutoScrollPosition.X} px sideways, not {expected} px.");
+            return problems;
+        }
+
         /// <summary>The deployment review dialog (836x739) is taller than a 1366x768 laptop's working area, and it and the database
         /// upgrade dialog (656x679) are taller than a 1080p screen's at 150 % scaling. Centring a dialog keeps only its top edge on
         /// the screen, and neither can be maximised, so the acknowledgement and the Deploy now and Upgrade buttons were below the
@@ -1321,7 +1471,9 @@ namespace Tests.UnitTests.InstallTests
         }
 
         /// <summary>The review dialog at its designed size. Its Load handler fits it to the screen the test runs on, and a small
-        /// screen would shrink it and its minimum size, so both are put back, and checked, before anything is measured.</summary>
+        /// screen would shrink it and its minimum size, so both are put back, and checked, before anything is measured. The size
+        /// is checked with Windows: ClientSize echoes the size just asked for, even when the runner's screen or window limits
+        /// gave the dialog a smaller one (review round 3).</summary>
         private static DeploymentReviewForm ShowReviewAtItsDesignedSize(SolutionInstallConfig config)
         {
             var review = new DeploymentReviewForm(config, new[] { "Usage reports" });
@@ -1337,6 +1489,9 @@ namespace Tests.UnitTests.InstallTests
                 review.ClientSize = designed;
                 Application.DoEvents();
                 Assert.AreEqual(designed, review.ClientSize, "The review dialog is not measured at its designed size.");
+                Assert.IsTrue(GetClientRect(review.Handle, out var client), "Windows did not report the review dialog's client area.");
+                var given = new Size(client.Right - client.Left, client.Bottom - client.Top);
+                Assert.AreEqual(designed, given, $"The runner's screen or window limits stopped the review dialog opening at its designed size: Windows gave it a {given.Width}x{given.Height} client area, not {designed.Width}x{designed.Height}, so its widths can't be measured.");
                 Assert.AreEqual(minimum, review.MinimumSize, "The review dialog is not measured with its designed minimum size.");
                 return review;
             }
@@ -1478,6 +1633,16 @@ namespace Tests.UnitTests.InstallTests
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetActiveWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetClientRect(IntPtr window, out NativeRect rect);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect
+        {
+            public int Left, Top, Right, Bottom;
+        }
 
         private static void RunOnSta(Action action)
         {
