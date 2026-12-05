@@ -99,7 +99,7 @@ namespace App.ControlPanel
                 SelectedCapacity = (int)_capacity.Value;
                 DialogResult = DialogResult.OK;
             };
-            Load += (s, e) => FormPlacement.FitToWorkingArea(this, Screen.FromControl(this).WorkingArea);
+            Load += (s, e) => FormPlacement.FitToScreen(this);
             Shown += async (s, e) => { if (LoadModelsAsync != null) await RefreshModelsAsync(); };
             FormClosing += (s, e) => _lookup?.Cancel();
             DisplayChoices();

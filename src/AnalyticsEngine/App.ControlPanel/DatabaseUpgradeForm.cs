@@ -440,7 +440,7 @@ namespace App.ControlPanel
 
         private void DatabaseUpgradeForm_Load(object sender, EventArgs e)
         {
-            FormPlacement.FitToWorkingArea(this, Screen.FromControl(this).WorkingArea);
+            FormPlacement.FitToScreen(this);
 
             // The designer holds a sample connection string so the form reads sensibly at design time. It
             // must not survive to runtime: it names a fictional server, and - because it carries a SQL

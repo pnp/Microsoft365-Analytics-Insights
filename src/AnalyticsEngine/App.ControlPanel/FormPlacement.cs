@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace App.ControlPanel
@@ -14,9 +15,27 @@ namespace App.ControlPanel
     internal static class FormPlacement
     {
         /// <summary>
+        /// Fits the form to the working area of the screen it opens on. Call it from the form's Load event: for a modal
+        /// dialog, Form.OnLoad centres the dialog on its owner before it raises Load, so the fit has the last word.
+        /// </summary>
+        internal static void FitToScreen(Form form) =>
+            FitToWorkingArea(form, Screen.FromHandle(PlacementWindow(form)).WorkingArea);
+
+        /// <summary>
+        /// The window whose screen the form opens on. Form centres a modal dialog on its native owner window and keeps it on
+        /// that window's screen, but a centred dialog can overlap another screen more, so the owner decides. ShowDialog(owner)
+        /// sets the native owner without setting Form.Owner, so the owner is read from the window. A window with no owner,
+        /// such as the main window, opens on its own screen.
+        /// </summary>
+        internal static IntPtr PlacementWindow(Form form)
+        {
+            var owner = GetWindow(new HandleRef(form, form.Handle), GW_OWNER);
+            return owner != IntPtr.Zero ? owner : form.Handle;
+        }
+
+        /// <summary>
         /// Shrinks the form, and its minimum size, to fit the working area, and moves it inside it. A form that already
-        /// fits keeps its size. Call it from the form's Load event: for a modal dialog, Form.OnLoad centres the dialog on its
-        /// owner before it raises Load, so the fit has the last word.
+        /// fits keeps its size.
         /// </summary>
         internal static void FitToWorkingArea(Form form, Rectangle workingArea)
         {
@@ -26,5 +45,10 @@ namespace App.ControlPanel
                 Math.Max(workingArea.Left, Math.Min(form.Left, workingArea.Right - form.Width)),
                 Math.Max(workingArea.Top, Math.Min(form.Top, workingArea.Bottom - form.Height)));
         }
+
+        private const int GW_OWNER = 4;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(HandleRef window, int relationship);
     }
 }

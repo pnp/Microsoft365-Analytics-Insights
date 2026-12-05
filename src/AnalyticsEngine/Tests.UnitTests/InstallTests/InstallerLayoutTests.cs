@@ -5,10 +5,13 @@ using App.ControlPanel.Frames;
 using App.ControlPanel.Frames.InstallWizard;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -620,13 +623,11 @@ namespace Tests.UnitTests.InstallTests
                         config.NetworkConfig.Enabled = network != "off";
                         config.NetworkConfig.AllowPublicAccess = network == "public";
                         config.HealthMonitoring.Enabled = alerts;
-                        using (var review = new DeploymentReviewForm(config, new[] { "Usage reports" }))
+                        using (var review = ShowReviewAtItsDesignedSize(config))
                         {
-                            review.StartPosition = FormStartPosition.Manual;
-                            review.Location = new Point(-3000, -3000);
-                            review.Show();
                             review.Size = review.MinimumSize;
                             Application.DoEvents();
+                            Assert.AreEqual(review.MinimumSize, review.Size, "The review dialog is not at its minimum size.");
                             var facts = Find<ListView>(review, "reviewFacts");
                             AssertFactsFit(facts, $"Review dialog at its minimum size, network {network}, alerts {(alerts ? "on" : "off")}",
                                 facts.Items.Cast<ListViewItem>().Select(item => item.Text).Distinct().ToArray());
@@ -719,6 +720,38 @@ namespace Tests.UnitTests.InstallTests
                     wizard.ConfigureUI(other);
                     Assert.AreEqual(2, picker.Items.Count, "A different subscription is still listed.");
                     Assert.AreEqual(other.Subscription.SubId, wizard.GetConfigurationState().Subscription.SubId);
+                }
+            });
+        }
+
+        /// <summary>Reopening a configuration whose subscription name changed only in case shows the new name. The combo box does
+        /// not redraw an item replaced by one whose text differs only in case, so ComboBox.Text has the new name while the list
+        /// and the closed box still show the old one; the native text is checked.</summary>
+        [TestMethod]
+        public void SubscriptionPicker_ShowsANameThatChangedOnlyInCase()
+        {
+            RunOnSta(() =>
+            {
+                using (var wizard = new InstallSPOSitesControl())
+                using (var host = ShowControl(wizard, new Size(1100, 750)))
+                {
+                    ShowWizardPage(wizard, "tabPageAzureConfig");
+                    var page = Find<Control>(wizard, "azureBaseConfigControl1");
+                    var picker = Find<ComboBox>(page, "cmbSubscriptions");
+                    foreach (var name in new[] { "Contoso subscription (synthetic)", "Contoso Subscription (Synthetic)" })
+                    {
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.Subscription = new AzureSubscription(Guid.Empty.ToString(), name);
+                        wizard.ConfigureUI(config);
+                        ShowWizardPage(wizard, "tabPageAzureConfig");
+                        Assert.IsTrue(picker.IsHandleCreated);
+                        Assert.AreEqual(1, picker.Items.Count, "Reopening a configuration listed its subscription again.");
+                        Assert.AreEqual(0, picker.SelectedIndex, "The subscription is not selected.");
+                        Assert.AreEqual(name, NativeListText(picker, 0), "The picker's list still shows the subscription's old name.");
+                        Assert.AreEqual(name, NativeWindowText(picker), "The closed picker still shows the subscription's old name.");
+                        Assert.AreEqual(name, SubscriptionToolTip(page).GetToolTip(picker));
+                        Assert.AreEqual(Guid.Empty.ToString(), wizard.GetConfigurationState().Subscription.SubId);
+                    }
                 }
             });
         }
@@ -908,6 +941,125 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
+        /// <summary>Fitted to a short working area, the main window is shorter than its designed minimum, so a page can be taller
+        /// than the room it has. Every field and action on every wizard page can still be reached: it is in view, or its page
+        /// scrolls it into view. On the Azure page this holds with the subscription picker and with manual entry, which moves
+        /// what is below it down, and switching to manual entry and back with the page scrolled puts everything back where it
+        /// was. The Back and Next buttons stay in view, outside the scrolling page (review of release audit F15).</summary>
+        [DataTestMethod]
+        [DataRow(1092, 584)]
+        [DataRow(1280, 672)]
+        public void WizardPages_EveryFieldAndActionCanBeReached_InAWindowFittedToTheScreen(int width, int height)
+        {
+            RunOnSta(() =>
+            {
+                // Off the screen, like the other windows these tests show.
+                var area = new Rectangle(-3000, -3000, width, height);
+                var config = SolutionInstallConfig.NewConfig();
+                var imports = config.SolutionConfig.ImportTaskSettings;
+                foreach (var import in imports.GetType().GetProperties()
+                    .Where(property => property.PropertyType == typeof(bool) && property.CanWrite && property.GetSetMethod() != null))
+                    import.SetValue(imports, true);
+                using (var form = ShowWizardInMainWindow(Size.Empty, false, config, area))
+                {
+                    Assert.IsTrue(area.Contains(form.Bounds), $"The window {form.Bounds} does not fit the working area {area}.");
+                    var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
+                    var pages = ((List<Panel>)typeof(InstallSPOSitesControl).GetField("_pages", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .GetValue(wizard)).ToArray();
+                    Assert.IsTrue(pages.Any(page => page.Name == "tabSharePoint"), "Every workload is chosen, so the SharePoint page is shown.");
+                    var problems = new List<string>();
+                    foreach (var page in pages)
+                    {
+                        ShowWizardPage(wizard, page.Name);
+                        var where = $"{page.Name} at {width}x{height}";
+                        problems.AddRange(UnreachableControls(page, where));
+                        if (page.Name == "tabPageAzureConfig") problems.AddRange(ManualSubscriptionEntryProblems(page, where));
+                        foreach (var button in new[] { Find<Button>(wizard, "btnBack"), Find<Button>(wizard, "btnNext") })
+                        {
+                            AssertInView(button, where);
+                            Assert.IsTrue(area.Contains(button.RectangleToScreen(button.ClientRectangle)), $"{where}: {button.Name} is off the screen.");
+                        }
+                    }
+                    Assert.AreEqual(0, problems.Count, Environment.NewLine + string.Join(Environment.NewLine, problems));
+                }
+            });
+        }
+
+        /// <summary>The visible, enabled fields and actions on the page that are not inside the page, and every container around
+        /// it, once each scrolling container around them has scrolled to them: a control past a page's scroll range.</summary>
+        private static List<string> UnreachableControls(Control page, string where)
+        {
+            var problems = new List<string>();
+            var controls = InteractiveControls(page).ToArray();
+            if (controls.Length == 0) problems.Add($"{where}: the page has no fields or actions.");
+            foreach (var control in controls)
+            {
+                for (var parent = control.Parent; parent != null; parent = parent.Parent)
+                    if (parent is ScrollableControl scrolling && scrolling.AutoScroll) scrolling.ScrollControlIntoView(control);
+                Application.DoEvents();
+                var name = string.IsNullOrEmpty(control.Name) ? $"{control.GetType().Name} '{control.Text}'" : control.Name;
+                var bounds = control.Parent.RectangleToScreen(control.Bounds);
+                var clipping = Ancestors(control).FirstOrDefault(parent => !parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds));
+                if (clipping != null)
+                    problems.Add($"{where}: {name} {bounds} cannot be scrolled into view; {clipping.Name} shows {clipping.RectangleToScreen(clipping.ClientRectangle)}.");
+            }
+            return problems;
+        }
+
+        private static IEnumerable<Control> Ancestors(Control control)
+        {
+            for (var parent = control.Parent; parent != null; parent = parent.Parent) yield return parent;
+        }
+
+        private static IEnumerable<Control> InteractiveControls(Control parent) =>
+            parent.Controls.Cast<Control>().Where(control => control.Visible && control.Enabled).SelectMany(control =>
+                control is ButtonBase || control is LinkLabel || control is ComboBox || control is TextBoxBase || control is UpDownBase
+                    || control is ListView || control is DataGridView || control is ListBox || control is TreeView || control is TrackBar
+                    || control is DateTimePicker
+                    ? new[] { control } : InteractiveControls(control));
+
+        /// <summary>Manual subscription entry takes the picker's place, beside its label, and moves what is below it down. Switch to
+        /// it and back with the page scrolled as far down as it goes: everything can still be reached, and switching back puts
+        /// everything where it was.</summary>
+        private static List<string> ManualSubscriptionEntryProblems(Control page, string where)
+        {
+            var problems = new List<string>();
+            var azure = Find<UserControl>(page, "azureBaseConfigControl1");
+            var toggle = Find<LinkLabel>(azure, "btnSwitchSubscriptionInput");
+            var manual = Find<GroupBox>(azure, "grpSubDetails");
+            var label = Find<Label>(azure, "lblGUIAzureConfigSubsAvailable");
+            ScrollToTheEnd(azure);
+            var scrolled = -azure.AutoScrollPosition.Y;
+            var picker = azure.Controls.Cast<Control>().Where(control => control.Visible)
+                .ToDictionary(control => control, control => control.Location - (Size)azure.AutoScrollPosition);
+
+            ClickLink(toggle);
+            Application.DoEvents();
+            Assert.IsTrue(manual.Visible, $"{where}: manual subscription entry did not open.");
+            if (manual.Top != label.Top)
+                problems.Add($"{where}: switched with the page scrolled by {scrolled} px, the manual entry {manual.Bounds} is not beside its label {label.Bounds}.");
+            problems.AddRange(UnreachableControls(page, where + ", subscription entered manually"));
+
+            ScrollToTheEnd(azure);
+            ClickLink(toggle);
+            Application.DoEvents();
+            Assert.IsFalse(manual.Visible, $"{where}: manual subscription entry did not close.");
+            foreach (var pair in picker)
+            {
+                var now = pair.Key.Location - (Size)azure.AutoScrollPosition;
+                if (now != pair.Value) problems.Add($"{where}: back on the picker, {pair.Key.Name} is at {now}, not {pair.Value}.");
+            }
+            problems.AddRange(UnreachableControls(page, where + ", back to the picker"));
+            return problems;
+        }
+
+        /// <summary>Scrolls as far down as a user can: a page without a scroll bar does not scroll.</summary>
+        private static void ScrollToTheEnd(ScrollableControl page)
+        {
+            if (page.VerticalScroll.Visible) page.AutoScrollPosition = new Point(-page.AutoScrollPosition.X, page.DisplayRectangle.Height);
+            Application.DoEvents();
+        }
+
         /// <summary>The deployment review dialog (836x739) is taller than a 1366x768 laptop's working area, and it and the database
         /// upgrade dialog (656x679) are taller than a 1080p screen's at 150 % scaling. Centring a dialog keeps only its top edge on
         /// the screen, and neither can be maximised, so the acknowledgement and the Deploy now and Upgrade buttons were below the
@@ -958,6 +1110,72 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
+        /// <summary>A dialog is fitted to the screen it is centred on. Form centres a modal dialog on its native owner window, which
+        /// ShowDialog(owner) sets without setting Form.Owner, so the screen is chosen from that window; a window with no owner, such
+        /// as the main window, keeps its own screen (review of release audit F16).</summary>
+        [TestMethod]
+        public void Dialogs_AreFittedToTheScreenOfTheirOwnerWindow()
+        {
+            RunOnSta(() =>
+            {
+                var choose = typeof(MainForm).Assembly.GetType("App.ControlPanel.FormPlacement")?
+                    .GetMethod("PlacementWindow", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                Assert.IsNotNull(choose, "A dialog is not fitted to the screen of the window that opened it.");
+                using (var owner = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) })
+                using (var dialog = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -2800), ShowInTaskbar = false })
+                {
+                    owner.Show();
+                    Assert.AreEqual(owner.Handle, (IntPtr)choose.Invoke(null, new object[] { owner }), "A window with no owner keeps its own screen.");
+                    var chosen = IntPtr.Zero;
+                    dialog.Shown += (sender, args) =>
+                    {
+                        chosen = (IntPtr)choose.Invoke(null, new object[] { dialog });
+                        dialog.Close();
+                    };
+                    dialog.ShowDialog(owner);
+                    Assert.IsNull(dialog.Owner, "ShowDialog(owner) sets the native owner only.");
+                    Assert.AreEqual(owner.Handle, chosen, "A dialog is not fitted to the screen of the window that opened it.");
+                }
+            });
+        }
+
+        /// <summary>The database upgrade dialog is opened with the main window as its owner, so it is centred on, and fitted to, the
+        /// main window's screen even when another window is active (review of release audit F16).</summary>
+        [TestMethod]
+        public void DatabaseUpgrade_IsOwnedByTheMainWindow()
+        {
+            RunOnSta(() =>
+            {
+                using (var form = new MainForm())
+                using (var other = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -2600), ShowInTaskbar = false })
+                using (var watch = new System.Windows.Forms.Timer { Interval = 50 })
+                {
+                    var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
+                    form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
+                    form.ShowInTaskbar = false;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.Show();
+                    other.Show();
+                    SetActiveWindow(other.Handle);
+                    Assert.AreEqual(other.Handle, GetActiveWindow(), "Another window is active.");
+                    var owner = (IntPtr)(-1);
+                    watch.Tick += (sender, args) =>
+                    {
+                        var upgrade = Application.OpenForms.OfType<DatabaseUpgradeForm>().FirstOrDefault();
+                        if (upgrade == null || !upgrade.Visible) return;
+                        watch.Stop();
+                        owner = GetWindow(upgrade.Handle, 4 /* GW_OWNER */);
+                        upgrade.Close();
+                    };
+                    watch.Start();
+                    typeof(MainForm).GetMethod("upgradeDatabaseSchemaToolStripMenuItem_Click", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(form, new object[] { form, EventArgs.Empty });
+                    Assert.AreEqual(form.Handle, owner, "The database upgrade dialog is not owned by the main window.");
+                }
+            });
+        }
+
         private static void FitToWorkingArea(Form form, Rectangle area)
         {
             var fit = typeof(MainForm).Assembly.GetType("App.ControlPanel.FormPlacement")?
@@ -1001,9 +1219,9 @@ namespace Tests.UnitTests.InstallTests
             }
         }
 
-        /// <summary>The main window with the wizard open, sized like a user's window. Its Load handler, which reads the machine's
-        /// saved preferences and proxy configuration, is not run.</summary>
-        private static MainForm ShowWizardInMainWindow(Size size, bool clientSize, SolutionInstallConfig config = null)
+        /// <summary>The main window with the wizard open, sized like a user's window, or fitted to a working area. Its Load handler,
+        /// which reads the machine's saved preferences and proxy configuration, is not run.</summary>
+        private static MainForm ShowWizardInMainWindow(Size size, bool clientSize, SolutionInstallConfig config = null, Rectangle? workingArea = null)
         {
             var form = new MainForm();
             var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -1016,7 +1234,8 @@ namespace Tests.UnitTests.InstallTests
             form.StartPosition = FormStartPosition.Manual;
             form.Location = new Point(-3000, -3000);
             form.Show();
-            if (clientSize) form.ClientSize = size;
+            if (workingArea.HasValue) FitToWorkingArea(form, workingArea.Value);
+            else if (clientSize) form.ClientSize = size;
             else form.Size = size;
             Find<CheckBox>(form, "chkDisclaimer").Checked = true;
             Find<Button>(form, "btnStartInstall").PerformClick();
@@ -1033,18 +1252,34 @@ namespace Tests.UnitTests.InstallTests
 
         private static void ForReviewAtDefaultAndMinimumSize(SolutionInstallConfig config, Action<ListView, string> check)
         {
-            using (var review = new DeploymentReviewForm(config, new[] { "Usage reports" }))
+            using (var review = ShowReviewAtItsDesignedSize(config))
             {
-                review.StartPosition = FormStartPosition.Manual;
-                review.Location = new Point(-3000, -3000);
-                review.Show();
-                Application.DoEvents();
                 var facts = Find<ListView>(review, "reviewFacts");
                 check(facts, "Review dialog at its default size");
                 review.Size = review.MinimumSize;
                 Application.DoEvents();
+                Assert.AreEqual(review.MinimumSize, review.Size, "The review dialog is not at its minimum size.");
                 check(facts, "Review dialog at its minimum size");
             }
+        }
+
+        /// <summary>The review dialog at its designed size. Its Load handler fits it to the screen the test runs on, and a small
+        /// screen would shrink it and its minimum size, so both are put back, and checked, before anything is measured.</summary>
+        private static DeploymentReviewForm ShowReviewAtItsDesignedSize(SolutionInstallConfig config)
+        {
+            var review = new DeploymentReviewForm(config, new[] { "Usage reports" });
+            var designed = review.ClientSize;
+            var minimum = review.MinimumSize;
+            review.StartPosition = FormStartPosition.Manual;
+            review.Location = new Point(-3000, -3000);
+            review.ShowInTaskbar = false;
+            review.Show();
+            review.MinimumSize = minimum;
+            review.ClientSize = designed;
+            Application.DoEvents();
+            Assert.AreEqual(designed, review.ClientSize, "The review dialog is not measured at its designed size.");
+            Assert.AreEqual(minimum, review.MinimumSize, "The review dialog is not measured with its designed minimum size.");
+            return review;
         }
 
         /// <summary>Enabled with the longest threshold and a long address; enabled with no address yet; disabled.</summary>
@@ -1138,6 +1373,45 @@ namespace Tests.UnitTests.InstallTests
 
         private static TreeNode[] Nodes(TreeView navigator) => navigator.Nodes.Cast<TreeNode>()
             .SelectMany(group => group.Nodes.Cast<TreeNode>()).ToArray();
+
+        /// <summary>The text the combo box's own list holds for an item, which is what it draws.</summary>
+        private static string NativeListText(ComboBox comboBox, int index)
+        {
+            var length = (int)SendMessage(comboBox.Handle, 0x0149 /* CB_GETLBTEXTLEN */, (IntPtr)index, IntPtr.Zero);
+            Assert.IsTrue(length >= 0, $"The combo box has no item {index}.");
+            var text = new StringBuilder(length + 1);
+            SendMessage(comboBox.Handle, 0x0148 /* CB_GETLBTEXT */, (IntPtr)index, text);
+            return text.ToString();
+        }
+
+        /// <summary>The text a closed drop-down list shows, read from the window rather than from ComboBox.Text.</summary>
+        private static string NativeWindowText(Control control)
+        {
+            var text = new StringBuilder(GetWindowTextLength(control.Handle) + 1);
+            GetWindowText(control.Handle, text, text.Capacity);
+            return text.ToString();
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, StringBuilder lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowTextLength(IntPtr window);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder text, int maxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr window, int relationship);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetActiveWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetActiveWindow();
 
         private static void RunOnSta(Action action)
         {

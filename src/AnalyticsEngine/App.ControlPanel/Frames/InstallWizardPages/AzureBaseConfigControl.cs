@@ -34,6 +34,8 @@ namespace App.ControlPanel.Frames.InstallWizardPages
             _subscriptionToolTip = new ToolTip(components);
             cmbSubscriptions.FontChanged += cmbSubscriptions_FontOrSizeChanged;
             cmbSubscriptions.SizeChanged += cmbSubscriptions_FontOrSizeChanged;
+            // A main window fitted to a short screen is shorter than this page's design, so the page scrolls.
+            AutoScroll = true;
         }
 
         private readonly ToolTip _subscriptionToolTip;
@@ -127,9 +129,16 @@ namespace App.ControlPanel.Frames.InstallWizardPages
                     {
                         cmbSubscriptions.Items.Add(value);
                     }
-                    else
+                    else if (string.Equals(cmbSubscriptions.GetItemText(cmbSubscriptions.Items[index]), cmbSubscriptions.GetItemText(value), StringComparison.Ordinal))
                     {
                         cmbSubscriptions.Items[index] = value;
+                    }
+                    else
+                    {
+                        // Replacing an item whose text differs only in case keeps the old text on screen: the combo box
+                        // compares the two ignoring case and leaves its own list alone.
+                        cmbSubscriptions.Items.RemoveAt(index);
+                        cmbSubscriptions.Items.Insert(index, value);
                     }
                     cmbSubscriptions.SelectedItem = value;
                     FitSubscriptionPicker();
@@ -335,6 +344,11 @@ namespace App.ControlPanel.Frames.InstallWizardPages
 
         void SetSubscriptionInputMethod(SubscriptionInputMethod method)
         {
+            // Lay the page out unscrolled: a control that has never been shown has no window, so scrolling does not move it,
+            // and the manual-entry group would open below its label, by as far as the page was scrolled.
+            var scrolled = AutoScrollPosition;
+            AutoScrollPosition = System.Drawing.Point.Empty;
+
             cmbSubscriptions.Visible = (method == SubscriptionInputMethod.Picker);
             btnRefreshSubs.Visible = (method == SubscriptionInputMethod.Picker);
 
@@ -354,6 +368,7 @@ namespace App.ControlPanel.Frames.InstallWizardPages
 
             _subscriptionFormInputMethod = method;
             MakeRoomForManualSubscription(method == SubscriptionInputMethod.Manual);
+            AutoScrollPosition = new System.Drawing.Point(-scrolled.X, -scrolled.Y);
         }
 
         /// <summary>
