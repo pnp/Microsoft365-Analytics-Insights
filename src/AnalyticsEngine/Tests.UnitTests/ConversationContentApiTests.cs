@@ -476,8 +476,7 @@ namespace Tests.UnitTests
         {
             using (var db = ScratchDatabase.Create("personsearch", "SQL_Latin1_General_CP1_CI_AS"))
             {
-                var longName = new string('a', 237) + "@contoso.com";
-                Assert.AreEqual(SqlConversationContentSource.UserNameMaxLength, longName.Length);
+                var longName = new string('a', SqlConversationContentSource.UserNameMaxLength - "@contoso.com".Length) + "@contoso.com";
                 db.Execute(@"
 CREATE TABLE dbo.users (id int IDENTITY PRIMARY KEY, user_name varchar(250) NOT NULL);
 CREATE UNIQUE NONCLUSTERED INDEX IX_users ON dbo.users (user_name);
@@ -493,12 +492,15 @@ INSERT dbo.users (user_name) VALUES ('" + longName + "');");
                 Assert.IsNull(await source.FindUserIdAsync(longName + "b", CancellationToken.None),
                     "A name one character longer than users.user_name allows is nobody's, not the user it starts with.");
 
+                // dm_exec_sql_text has no dbid for a prepared statement, so the plan's own dbid attribute picks this database.
                 var cached = (string)db.Scalar(@"
 SELECT TOP (1) LEFT(t.text, 30) + N'|' + CAST(p.query_plan AS nvarchar(max))
 FROM sys.dm_exec_query_stats AS s
 CROSS APPLY sys.dm_exec_sql_text(s.sql_handle) AS t
 CROSS APPLY sys.dm_exec_query_plan(s.plan_handle) AS p
-WHERE t.dbid = DB_ID() AND t.text LIKE N'%FROM dbo.users WHERE user_name = @upn%' AND t.text NOT LIKE N'%dm[_]exec%';");
+CROSS APPLY sys.dm_exec_plan_attributes(s.plan_handle) AS a
+WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
+  AND t.text LIKE N'%FROM dbo.users WHERE user_name = @upn%' AND t.text NOT LIKE N'%dm[_]exec%';");
                 Assert.IsNotNull(cached, "The lookup's plan should be in the plan cache.");
                 StringAssert.Contains(cached, "PhysicalOp=\"Index Seek\"", cached);
                 StringAssert.Contains(cached, "Index=\"[IX_users]\"", cached);
