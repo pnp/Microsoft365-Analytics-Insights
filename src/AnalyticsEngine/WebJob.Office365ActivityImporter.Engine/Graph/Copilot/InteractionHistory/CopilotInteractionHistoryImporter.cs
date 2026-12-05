@@ -857,8 +857,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                     if (!string.IsNullOrEmpty(s.SessionRef)
                         && sessionIdByUserAndRef.TryGetValue(SessionKey(userId, StoredSessionRef(s.SessionRef)), out var sessionId)
-                        && existing.Contains(InteractionKey(sessionId, s.GraphInteractionId)))
+                        && existing.TryGetValue(InteractionKey(sessionId, s.GraphInteractionId), out var existingId))
                     {
+                        // Saved already, but its content may not be: a run can stop between the two. The flush checks.
+                        _content?.TrackExisting(existingId, s);
                         continue;
                     }
 
@@ -1055,9 +1057,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             continue;
 
                         // The watermark overlap intentionally re-fetches a few seconds of interactions, so
-                        // already-imported rows are expected here and are simply dropped.
-                        if (existingKeys.Contains(InteractionKey(sessionId, s.GraphInteractionId)))
+                        // already-imported rows are expected here and are simply dropped. An id of 0 is the same
+                        // message earlier in this batch, which is tracked as a new row.
+                        if (existingKeys.TryGetValue(InteractionKey(sessionId, s.GraphInteractionId), out var existingId))
+                        {
+                            if (existingId > 0) _content?.TrackExisting(existingId, s);
                             continue;
+                        }
 
                         var interaction = new CopilotInteraction
                         {
@@ -1091,7 +1097,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             keyPhrasesByInteraction[interaction] = s.KeyPhrases;
 
                         // Guard against the same interaction appearing twice inside one batch.
-                        existingKeys.Add(InteractionKey(sessionId, s.GraphInteractionId));
+                        existingKeys[InteractionKey(sessionId, s.GraphInteractionId)] = 0;
                     }
                 }
 
@@ -1268,9 +1274,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             return oldest.AddDays(-DedupLookbackMarginDays);
         }
 
-        private async Task<HashSet<string>> LoadExistingInteractionKeysAsync(AnalyticsEntitiesContext db, List<int> sessionIds, DateTime fromUtc)
+        /// <summary>The saved interactions of these sessions created since <paramref name="fromUtc"/>, by
+        /// <see cref="InteractionKey"/>, with their ids.</summary>
+        private async Task<Dictionary<string, int>> LoadExistingInteractionKeysAsync(AnalyticsEntitiesContext db, List<int> sessionIds, DateTime fromUtc)
         {
-            var keys = new HashSet<string>(StringComparer.Ordinal);
+            var keys = new Dictionary<string, int>(StringComparer.Ordinal);
             if (sessionIds == null || sessionIds.Count == 0)
                 return keys;
 
@@ -1280,14 +1288,15 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 // Bounded by created_utc so a long-lived thread's whole history isn't re-read every cycle
                 // (issue #294). Seeks IX_copilot_interactions_dedup_window (session_id, created_utc)
                 // INCLUDE (graph_interaction_id), which serves the range predicate and the projection
-                // without touching the base table.
+                // without touching the base table: the id is the clustered key, which the index carries as
+                // its row locator.
                 var rows = await db.CopilotInteractions
                     .Where(i => idChunk.Contains(i.SessionId) && i.CreatedUtc >= fromUtc)
-                    .Select(i => new { i.SessionId, i.GraphInteractionId })
+                    .Select(i => new { i.ID, i.SessionId, i.GraphInteractionId })
                     .ToListAsync();
 
                 foreach (var row in rows)
-                    keys.Add(InteractionKey(row.SessionId, row.GraphInteractionId));
+                    keys[InteractionKey(row.SessionId, row.GraphInteractionId)] = row.ID;
             }
 
             return keys;

@@ -527,6 +527,9 @@ namespace Tests.UnitTests
             public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
                 CancellationToken cancellationToken) =>
                 _inner.RecordUserReadsAsync(reads, fullCaptureEnabled, summariesEnabled, cancellationToken);
+
+            public Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken) =>
+                _inner.FindUncapturedAsync(rows, cancellationToken);
         }
 
         private sealed class SyntheticSource : IAiInteractionSourceLoader

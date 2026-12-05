@@ -27,6 +27,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             CancellationToken cancellationToken);
         Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
             CancellationToken cancellationToken);
+        /// <summary>Of messages read again and dropped as already saved, those whose content of a kind that is switched on
+        /// is neither stored nor recorded as a gap. Ids and flags only.</summary>
+        Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken);
     }
 
     public sealed class SqlConversationContentSink : IConversationContentSink
@@ -58,6 +61,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
             CancellationToken cancellationToken) =>
             ConversationContentStore.RecordUserReadsAsync(_connectionString, reads, fullCaptureEnabled, summariesEnabled, cancellationToken);
+
+        public Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken) =>
+            ConversationContentStore.FindUncapturedAsync(_connectionString, rows, cancellationToken);
     }
 
     /// <summary>
@@ -70,6 +76,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
     /// keeps a compressed copy of every message the policy covers, tied to the stats object the importer saves it from.
     /// <see cref="Track"/> ties that copy to the entity saved for it, and <see cref="FlushChunkAsync"/>, after the save,
     /// stores bodies by the saved ids and summarises responses. Nothing is kept from one chunk to the next.</para>
+    /// <para>A message read again and dropped as already saved is tied to its saved id by <see cref="TrackExisting"/>. The
+    /// flush asks the database which of those lack content they should have and have no gap for it (a run that stopped
+    /// between saving them and storing their content leaves them so), and offers those again through the same paths, so
+    /// a chunk's read records never vouch for content that is neither held nor recorded as a gap.</para>
     /// <para>Forward-only: only messages created at or after the database's epoch for each switch, and inside the
     /// retention period, are taken. The capture procedures apply the same rule, and they decide.</para>
     /// <para>Never fatal: a failure is counted, recorded as a capture gap (dates and a count) and logged as a fixed
@@ -100,6 +110,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private readonly long _chunkBudgetBytes;
         private readonly ConcurrentDictionary<InteractionStats, Pending> _pending = new ConcurrentDictionary<InteractionStats, Pending>(ReferenceComparer.Instance);
         private readonly List<KeyValuePair<CopilotInteraction, Pending>> _tracked = new List<KeyValuePair<CopilotInteraction, Pending>>();
+        private readonly List<Item> _existing = new List<Item>();
         private readonly Stopwatch _summaryTime = new Stopwatch();
         private readonly Stopwatch _storeTime = new Stopwatch();
         private long _chunkBytes;
@@ -282,16 +293,30 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 _tracked.Add(new KeyValuePair<CopilotInteraction, Pending>(entity, pending));
         }
 
-        /// <summary>Stores the chunk's bodies by the ids the save gave them, summarises its responses, and lets go of
-        /// everything held for the chunk. Never throws.</summary>
+        /// <summary>Ties the content collected for <paramref name="stats"/> to the message the database already holds for
+        /// it: the importer read it again and dropped it as saved. The flush offers it again only if the database lacks
+        /// its content and has no gap for it. Call from one thread.</summary>
+        public void TrackExisting(int interactionId, InteractionStats stats)
+        {
+            if (interactionId > 0 && stats != null && _pending.TryGetValue(stats, out var pending))
+                _existing.Add(new Item(interactionId, pending));
+        }
+
+        /// <summary>Stores the chunk's bodies by the ids the save gave them, summarises its responses, offers again the
+        /// content of messages read again that the database lacks, and lets go of everything held for the chunk. Never
+        /// throws.</summary>
         public async Task FlushChunkAsync()
         {
             try
             {
-                if (_tracked.Count == 0) return;
+                if (_tracked.Count == 0 && _existing.Count == 0) return;
                 if (ChunkBudgetExhausted) Counters.ChunksEndedEarly++;
-                await StoreBodiesAsync();
-                await SummariseAsync();
+                var saved = _tracked.Where(t => t.Key.ID > 0).Select(t => new Item(t.Key.ID, t.Value)).ToList();
+                var missing = await ReconcileAsync();
+                await StoreBodiesAsync(saved, false);
+                await StoreBodiesAsync(missing.Bodies, true);
+                await SummariseAsync(saved, false);
+                await SummariseAsync(missing.Summaries, true);
             }
             catch (Exception ex)
             {
@@ -393,6 +418,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     : "responses not summarised") +
                 $"; {c.ChunksEndedEarly} chunk(s) ended early at the {_chunkBudgetBytes / 1048576} MB memory cap; " +
                 $"read records: {c.ReadsRecorded} people recorded, {c.ReadsWithheld} withheld; " +
+                $"messages read again: {c.BodiesRestored} bodies and {c.SummariesRestored} summaries restored; " +
                 $"{_storeTime.Elapsed.TotalSeconds:N1}s storing, {_summaryTime.Elapsed.TotalSeconds:N1}s summarising." +
                 (c.LastFailure != null ? $" Last failure: {c.LastFailure}." : ""));
         }
@@ -403,18 +429,82 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             if (_ownsSummariser) (_summariser as IDisposable)?.Dispose();
         }
 
-        private async Task StoreBodiesAsync()
+        /// <summary>
+        /// Of the messages this chunk read again and dropped as already saved, those whose content of a kind this cycle
+        /// keeps is neither stored nor recorded as a gap, to be offered again through the normal paths. A run that stopped
+        /// between saving messages and storing their content, or a chunk that could neither store nor record a gap for
+        /// some, leaves them so; their watermark may have moved on, and the overlap reads them again. When the database
+        /// cannot be asked, or reports content this cycle cannot offer, the chunk's people are not recorded as read.
+        /// </summary>
+        private async Task<(List<Item> Bodies, List<Item> Summaries)> ReconcileAsync()
+        {
+            var bodies = new List<Item>();
+            var summaries = new List<Item>();
+            var keepBodies = BodiesFromUtc != null && !_bodiesStopped;
+            var keepSummaries = SummariesFromUtc != null && !_summariesStopped;
+            var candidates = new Dictionary<int, Pending>();
+            foreach (var item in _existing)
+            {
+                if ((keepBodies && item.Pending.KeepBody) || (keepSummaries && item.Pending.Summarise))
+                    candidates[item.InteractionId] = item.Pending;
+            }
+            if (candidates.Count == 0) return (bodies, summaries);
+
+            var probe = candidates.Select(c => new InteractionProbeRow { InteractionId = c.Key, CreatedUtc = c.Value.CreatedUtc }).ToList();
+            var missing = new List<UncapturedInteraction>();
+            _storeTime.Start();
+            try
+            {
+                for (var start = 0; start < probe.Count; start += ConversationContentStore.ProbeBatchRows)
+                {
+                    var batch = probe.GetRange(start, Math.Min(ConversationContentStore.ProbeBatchRows, probe.Count - start));
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                        missing.AddRange(await _sink.FindUncapturedAsync(batch, timeout.Token));
+                }
+            }
+            catch (Exception ex)
+            {
+                var reason = ConversationContentStore.Classify(ex);
+                MarkIncomplete();
+                Counters.LastFailure = "reconcile-" + reason;
+                _logger.LogWarning($"Copilot conversation content: could not check whether {candidates.Count} message(s) read again have their " +
+                    $"content ({reason}), so this chunk's people are not recorded as read this cycle. Interaction statistics are kept.");
+                return (bodies, summaries);
+            }
+            finally
+            {
+                _storeTime.Stop();
+            }
+
+            foreach (var found in missing)
+            {
+                if (!candidates.TryGetValue(found.InteractionId, out var pending)) continue;
+                if (found.MissingBody)
+                {
+                    if (keepBodies && pending.KeepBody) bodies.Add(new Item(found.InteractionId, pending));
+                    else MarkIncomplete();
+                }
+                if (found.MissingSummary)
+                {
+                    if (keepSummaries && pending.Summarise) summaries.Add(new Item(found.InteractionId, pending));
+                    else MarkIncomplete();
+                }
+            }
+            return (bodies, summaries);
+        }
+
+        private async Task StoreBodiesAsync(IReadOnlyList<Item> items, bool restoring)
         {
             if (BodiesFromUtc == null || _bodiesStopped) return;
-            var rows = _tracked
-                .Where(t => t.Value.KeepBody && t.Key.ID > 0)
-                .Select(t => new InteractionBodyRow
+            var rows = items
+                .Where(i => i.Pending.KeepBody)
+                .Select(i => new InteractionBodyRow
                 {
-                    InteractionId = t.Key.ID,
-                    Format = t.Value.Format,
-                    CharCount = t.Value.CharCount,
-                    Body = t.Value.Compressed,
-                    CreatedUtc = t.Value.CreatedUtc
+                    InteractionId = i.InteractionId,
+                    Format = i.Pending.Format,
+                    CharCount = i.Pending.CharCount,
+                    Body = i.Pending.Compressed,
+                    CreatedUtc = i.Pending.CreatedUtc
                 })
                 .ToList();
             if (rows.Count == 0) return;
@@ -433,8 +523,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     }
                     try
                     {
+                        int captured;
                         using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5)))
-                            Counters.BodiesCaptured += await _sink.CaptureBodiesAsync(batch, timeout.Token);
+                            captured = await _sink.CaptureBodiesAsync(batch, timeout.Token);
+                        Counters.BodiesCaptured += captured;
+                        if (restoring) Counters.BodiesRestored += captured;
                     }
                     catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.FullCaptureOff)
                     {
@@ -457,10 +550,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
         }
 
-        private async Task SummariseAsync()
+        private async Task SummariseAsync(IReadOnlyList<Item> items, bool restoring)
         {
             if (SummariesFromUtc == null || _summariesStopped) return;
-            var candidates = _tracked.Where(t => t.Value.Summarise && t.Key.ID > 0).ToList();
+            var candidates = items.Where(i => i.Pending.Summarise).ToList();
             if (candidates.Count == 0) return;
 
             // Asked before each chunk's model calls, so a switch-off recorded during the cycle stops the next chunk's calls;
@@ -478,16 +571,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             if (!policy.Asked)
             {
                 Counters.SummariesCapped += candidates.Count;
-                await RecordGapAsync(CaptureGapKind.Summaries, CaptureGapReason.NotAttempted, candidates.Select(c => c.Value.CreatedUtc).ToList());
+                await RecordGapAsync(CaptureGapKind.Summaries, CaptureGapReason.NotAttempted, candidates.Select(c => c.Pending.CreatedUtc).ToList());
                 return;
             }
             var epoch = policy.SinceUtc.Value;
-            var beforeEpoch = candidates.Count(c => c.Value.CreatedUtc < epoch);
+            var beforeEpoch = candidates.Count(c => c.Pending.CreatedUtc < epoch);
             if (beforeEpoch > 0)
             {
                 // Outside the summaries' coverage by definition, so neither summarised nor a gap.
                 Counters.SummariesBeforeSwitchOn += beforeEpoch;
-                candidates = candidates.Where(c => c.Value.CreatedUtc >= epoch).ToList();
+                candidates = candidates.Where(c => c.Pending.CreatedUtc >= epoch).ToList();
                 if (candidates.Count == 0) return;
             }
 
@@ -509,11 +602,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         if (_summariesStopped || budget.IsCancellationRequested || _summaryRequests >= _summaryCap)
                         {
                             throttle.Release();
-                            capped.Add(candidate.Value.CreatedUtc);
+                            capped.Add(candidate.Pending.CreatedUtc);
                             continue;
                         }
                         _summaryRequests++;
-                        calls.Add(SummariseOneAsync(candidate.Key, candidate.Value, budget.Token, results, failed, capped)
+                        calls.Add(SummariseOneAsync(candidate.InteractionId, candidate.Pending, budget.Token, results, failed, capped)
                             .ContinueWith(_ => throttle.Release(), TaskScheduler.Default));
                     }
                     await Task.WhenAll(calls);
@@ -538,8 +631,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     var batch = rows.GetRange(start, Math.Min(ConversationContentStore.SummaryBatchRows, rows.Count - start));
                     try
                     {
+                        int stored;
                         using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
-                            Counters.SummariesStored += await _sink.CaptureSummariesAsync(batch, timeout.Token);
+                            stored = await _sink.CaptureSummariesAsync(batch, timeout.Token);
+                        Counters.SummariesStored += stored;
+                        if (restoring) Counters.SummariesRestored += stored;
                     }
                     catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.SummariesOff)
                     {
@@ -561,7 +657,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
         }
 
-        private async Task SummariseOneAsync(CopilotInteraction entity, Pending pending, CancellationToken budget,
+        private async Task SummariseOneAsync(int interactionId, Pending pending, CancellationToken budget,
             ConcurrentBag<ResponseSummaryRow> results, ConcurrentBag<DateTime> failed, ConcurrentBag<DateTime> capped)
         {
             try
@@ -571,7 +667,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 {
                     // Nothing to send: recorded as such without calling the model.
                     Interlocked.Increment(ref Counters.NothingToSummariseCount);
-                    results.Add(Row(entity, pending, ResponseSummaryOutcome.NothingToSummarise, null));
+                    results.Add(Row(interactionId, pending, ResponseSummaryOutcome.NothingToSummarise, null));
                     return;
                 }
 
@@ -589,17 +685,17 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 if (result.Failure == "refused")
                 {
                     Interlocked.Increment(ref Counters.RefusedCount);
-                    results.Add(Row(entity, pending, ResponseSummaryOutcome.Refused, null));
+                    results.Add(Row(interactionId, pending, ResponseSummaryOutcome.Refused, null));
                 }
                 else if (result.Summary == null)
                 {
                     Interlocked.Increment(ref Counters.NothingToSummariseCount);
-                    results.Add(Row(entity, pending, ResponseSummaryOutcome.NothingToSummarise, null));
+                    results.Add(Row(interactionId, pending, ResponseSummaryOutcome.NothingToSummarise, null));
                 }
                 else
                 {
                     Interlocked.Increment(ref Counters.SummarisedCount);
-                    results.Add(Row(entity, pending, ResponseSummaryOutcome.Summary, result.Summary));
+                    results.Add(Row(interactionId, pending, ResponseSummaryOutcome.Summary, result.Summary));
                 }
             }
             catch (Exception ex)
@@ -609,10 +705,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
         }
 
-        private ResponseSummaryRow Row(CopilotInteraction entity, Pending pending, ResponseSummaryOutcome outcome, string summary) =>
+        private ResponseSummaryRow Row(int interactionId, Pending pending, ResponseSummaryOutcome outcome, string summary) =>
             new ResponseSummaryRow
             {
-                InteractionId = entity.ID,
+                InteractionId = interactionId,
                 Outcome = outcome,
                 Summary = summary,
                 ModelDeployment = _summaryDeployment,
@@ -668,6 +764,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             _pending.Clear();
             _tracked.Clear();
+            _existing.Clear();
             Interlocked.Exchange(ref _chunkBytes, 0);
         }
 
@@ -690,6 +787,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             public bool KeepBody;
             public bool Summarise;
         }
+
+        /// <summary>Content held for a message, with the id the database holds the message under.</summary>
+        private struct Item
+        {
+            public readonly int InteractionId;
+            public readonly Pending Pending;
+            public Item(int interactionId, Pending pending) { InteractionId = interactionId; Pending = pending; }
+        }
     }
 
     /// <summary>What one cycle's capture did. Counts and classifications only.</summary>
@@ -710,6 +815,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// before the model calls: summaries were switched off and on again during the cycle. No model sees them.</summary>
         public int SummariesBeforeSwitchOn;
         public int ChunksEndedEarly;
+        /// <summary>Bodies stored for messages read again and dropped as already saved, which the database lacked with no
+        /// gap: a run stopped between saving them and storing their text, or could neither store nor record a gap.</summary>
+        public long BodiesRestored;
+        /// <summary>Summaries stored for responses read again and dropped as already saved, which the database lacked with
+        /// no gap.</summary>
+        public int SummariesRestored;
         /// <summary>People whose read records were extended or started this cycle.</summary>
         public int ReadsRecorded;
         /// <summary>People read this cycle whose read records were left alone: their chunk let content go without a gap,
