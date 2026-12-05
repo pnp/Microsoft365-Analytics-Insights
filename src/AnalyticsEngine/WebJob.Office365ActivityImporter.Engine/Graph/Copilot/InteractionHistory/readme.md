@@ -539,6 +539,10 @@ anything is read, then completed with what the call materialised. It never holds
   to 25 people), the importer asks the database whether summaries are still on, and calls no model unless it says
   so. If the database can't be asked, that chunk's responses are recorded as a gap and the next chunk asks again.
   A chunk that has already asked makes the rest of its calls, and their summaries are refused when stored.
+  The database also answers with the time summaries were last switched on. If they were switched off and on again
+  during the cycle, no response created before that time is sent to the model, even one the cycle had already read:
+  the cycle line counts them as "created before summaries were last switched on", and they are not a gap, because
+  summaries never covered them.
 * **Deleting everything now.** As `dbo`, a `db_owner` member or a member of `conversation_content_service`:
 
   ```sql
