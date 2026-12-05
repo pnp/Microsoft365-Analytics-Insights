@@ -22,6 +22,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <summary>When the oldest content is this far past its retention period, the status line becomes a warning.</summary>
         internal const int OverdueWarningHours = 24;
 
+        /// <summary>Logged, when a switch is on, while the database has no governed store or its upgrade is not recorded.</summary>
+        internal const string NotUpgradedWarning = "Copilot conversation content: switched on in settings, but the database has not been upgraded to a " +
+            "version with the conversation_content schema, or that upgrade has not finished. Run the database upgrade.";
+
         /// <summary>Started when this process's previous expiry started, so its elapsed time sizes the next automatic budget.
         /// A run that stops before expiry leaves it alone, so the next budget also covers the cycle that deleted nothing.</summary>
         private static Stopwatch _sincePreviousExpiry;
@@ -44,6 +48,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                    // Nothing is recorded until the upgrade is. Capture waits for it too, so a switch-on recorded earlier would
+                    // date the start of capture before the first message actually kept, and that period would read as kept.
+                    if (!await ConversationContentStore.IsInstalledAsync(connectionString, timeout.Token))
+                    {
+                        if (anyOn) logger.LogWarning(NotUpgradedWarning);
+                        return;
+                    }
                     await ConversationContentStore.RecordCaptureStateAsync(connectionString, settings.FullCaptureEnabled, summariesOn,
                         settings.RetentionDays, settings.SummaryDeployment, settings.AuditRetentionDays, timeout.Token);
                 }
@@ -53,9 +64,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 var number = ConversationContentStore.SqlErrorNumber(ex);
                 if (number == ConversationContentStore.ProcedureMissing)
                 {
-                    if (anyOn)
-                        logger.LogWarning("Copilot conversation content: switched on in settings, but the database has not been upgraded to a " +
-                            "version with the conversation_content schema. Run the database upgrade.");
+                    if (anyOn) logger.LogWarning(NotUpgradedWarning);
                     return;
                 }
                 var message = $"Copilot conversation content: the capture policy could not be recorded and expired content was not deleted " +

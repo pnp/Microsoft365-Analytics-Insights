@@ -1,8 +1,10 @@
+using Common.Entities.Migrations;
 using DataUtils.Sql;
 using Microsoft.Data.SqlClient;
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Entity.Migrations.Infrastructure;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -154,7 +156,8 @@ namespace Common.Entities.ConversationContent
     /// <summary>What <c>get_content_status</c> reports: policy, coverage and expiry. Never any content.</summary>
     public sealed class ConversationContentStatus
     {
-        /// <summary>False when the database has not been upgraded to a version with the governed store.</summary>
+        /// <summary>False when the database has not been upgraded to a version with the governed store, including while the
+        /// upgrade has not finished and been recorded in <c>__MigrationHistory</c>.</summary>
         public bool Installed { get; set; }
         public bool StateRecorded { get; set; }
         public bool FullCaptureEnabled { get; set; }
@@ -437,58 +440,92 @@ namespace Common.Entities.ConversationContent
             }
         }
 
-        /// <summary><c>get_content_status</c>, optionally for a period; <see cref="ConversationContentStatus.Installed"/>
-        /// is false when the database has no governed store yet.</summary>
+        /// <summary><c>get_content_status</c>, optionally for a period. <see cref="ConversationContentStatus.Installed"/> is
+        /// false when the database has no governed store yet, and also while its migration is not stamped in
+        /// <c>__MigrationHistory</c>: see <see cref="IsStampedAsync"/>.</summary>
         public static async Task<ConversationContentStatus> GetStatusAsync(string connectionString, DateTime? fromUtc = null,
             DateTime? toUtc = null, CancellationToken cancellationToken = default(CancellationToken))
         {
             try
             {
                 using (var connection = await OpenAsync(connectionString, cancellationToken))
-                using (var command = Procedure(connection, "conversation_content.get_content_status", 60))
                 {
-                    Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
-                    Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
-                    using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                    if (!await IsStampedAsync(connection, cancellationToken)) return new ConversationContentStatus { Installed = false };
+                    using (var command = Procedure(connection, "conversation_content.get_content_status", 60))
                     {
-                        if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
-                        return new ConversationContentStatus
+                        Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
+                        Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
+                        using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                         {
-                            Installed = true,
-                            StateRecorded = Value<bool>(reader, "state_recorded"),
-                            FullCaptureEnabled = Value<bool>(reader, "full_capture_enabled"),
-                            SummariesEnabled = Value<bool>(reader, "summaries_enabled"),
-                            RetentionDays = Nullable<int>(reader, "retention_days"),
-                            FullCaptureSinceUtc = Utc(reader, "full_capture_since_utc"),
-                            SummariesSinceUtc = Utc(reader, "summaries_since_utc"),
-                            SummaryModelDeployment = reader["summary_model_deployment"] as string,
-                            AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
-                            LastCycleUtc = Utc(reader, "last_cycle_utc"),
-                            LastExpiryUtc = Utc(reader, "last_expiry_utc"),
-                            LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
-                            FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
-                            FailedSummaries = Convert.ToInt64(reader["failed_summaries"]),
-                            LastCaptureFailureUtc = Utc(reader, "last_capture_failure_utc"),
-                            RetainedFromUtc = Utc(reader, "retained_from_utc"),
-                            OldestBodyUtc = Utc(reader, "oldest_body_utc"),
-                            NewestBodyUtc = Utc(reader, "newest_body_utc"),
-                            OldestSummaryUtc = Utc(reader, "oldest_summary_utc"),
-                            NewestSummaryUtc = Utc(reader, "newest_summary_utc"),
-                            ContentOverdueHours = Convert.ToInt32(reader["content_overdue_hours"]),
-                            OldestAuditUtc = Utc(reader, "oldest_audit_utc"),
-                            AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
-                            PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
-                            PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
-                            CallerIsReader = Value<bool>(reader, "caller_is_reader"),
-                            CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
-                            CallerIsService = Value<bool>(reader, "caller_is_service"),
-                        };
+                            if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
+                            return new ConversationContentStatus
+                            {
+                                Installed = true,
+                                StateRecorded = Value<bool>(reader, "state_recorded"),
+                                FullCaptureEnabled = Value<bool>(reader, "full_capture_enabled"),
+                                SummariesEnabled = Value<bool>(reader, "summaries_enabled"),
+                                RetentionDays = Nullable<int>(reader, "retention_days"),
+                                FullCaptureSinceUtc = Utc(reader, "full_capture_since_utc"),
+                                SummariesSinceUtc = Utc(reader, "summaries_since_utc"),
+                                SummaryModelDeployment = reader["summary_model_deployment"] as string,
+                                AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
+                                LastCycleUtc = Utc(reader, "last_cycle_utc"),
+                                LastExpiryUtc = Utc(reader, "last_expiry_utc"),
+                                LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
+                                FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
+                                FailedSummaries = Convert.ToInt64(reader["failed_summaries"]),
+                                LastCaptureFailureUtc = Utc(reader, "last_capture_failure_utc"),
+                                RetainedFromUtc = Utc(reader, "retained_from_utc"),
+                                OldestBodyUtc = Utc(reader, "oldest_body_utc"),
+                                NewestBodyUtc = Utc(reader, "newest_body_utc"),
+                                OldestSummaryUtc = Utc(reader, "oldest_summary_utc"),
+                                NewestSummaryUtc = Utc(reader, "newest_summary_utc"),
+                                ContentOverdueHours = Convert.ToInt32(reader["content_overdue_hours"]),
+                                OldestAuditUtc = Utc(reader, "oldest_audit_utc"),
+                                AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
+                                PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
+                                PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
+                                CallerIsReader = Value<bool>(reader, "caller_is_reader"),
+                                CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
+                                CallerIsService = Value<bool>(reader, "caller_is_service"),
+                            };
+                        }
                     }
                 }
             }
             catch (SqlException ex) when (ex.Number == ProcedureMissing)
             {
                 return new ConversationContentStatus { Installed = false };
+            }
+        }
+
+        /// <summary>The migration that creates the governed store.</summary>
+        public static readonly string MigrationId = ((IMigrationMetadata)new AddCopilotConversationContent()).Id;
+
+        /// <summary>Whether the governed store's upgrade has finished and been recorded: see <see cref="IsStampedAsync"/>.
+        /// Cheaper than <see cref="GetStatusAsync"/>, for a caller that must not touch the store before then.</summary>
+        public static async Task<bool> IsInstalledAsync(string connectionString, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            {
+                return await IsStampedAsync(connection, cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Whether <see cref="MigrationId"/> is stamped in <c>__MigrationHistory</c>. Both upgrade paths stamp it only after
+        /// <c>validate_install</c> has passed, which checks both cascading foreign keys, so a store whose upgrade stopped
+        /// part-way (its procedures without the keys, for instance) never counts as installed: content captured there would
+        /// outlive its interaction. A caller that cannot read <c>__MigrationHistory</c> gets the SQL error, not a guess.
+        /// </summary>
+        private static async Task<bool> IsStampedAsync(SqlConnection connection, CancellationToken cancellationToken)
+        {
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = @migration_id) THEN 1 ELSE 0 END;";
+                command.CommandTimeout = 30;
+                Add(command, "@migration_id", SqlDbType.NVarChar, MigrationId, 150);
+                return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 1;
             }
         }
 

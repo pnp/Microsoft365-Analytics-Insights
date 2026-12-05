@@ -516,6 +516,10 @@ anything is read, then completed with what the call materialised. It never holds
   nothing, with an error that starts `AddCopilotConversationContent [51150]: NOT finished`, followed by SQL Server's
   own lock time-out errors (1222, then 1750). The installer logs it as `outcome=Failed ... sqlError=50000`. Stop the
   Office 365 importer WebJob, run the upgrade again (what it already created is kept), then start the importer.
+  Neither path creates any procedure after that step, and the manual script ends with a second `NOT stamped` error
+  saying so. Until the upgrade is recorded in `__MigrationHistory`, the importer records, captures and expires nothing
+  (it logs `... has not been upgraded to a version with the conversation_content schema, or that upgrade has not
+  finished ...` when a switch is on) and the portal reports the store as not installed.
 
 ### User purge
 

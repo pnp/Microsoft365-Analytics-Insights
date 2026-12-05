@@ -41,13 +41,17 @@ namespace Common.Entities.Migrations
     /// a running import or a long report query holds. That batch never queues for the lock for more than a second at a
     /// time, so it does not stall the importer or reports while it waits; after 30 seconds it fails with error 51150,
     /// asking for the Office 365 importer WebJob to be stopped. Everything already created is kept and a re-run carries
-    /// on.
+    /// on. Nothing after that step runs: EF stops at the failed step, and the manual script stops itself with
+    /// <c>SET NOEXEC ON</c> in a batch of its own, so no procedure exists that could store content without the keys.
     /// </para>
     /// <para>
     /// <b>Validated before it is recorded.</b> The last batch runs <c>conversation_content.validate_install</c>, which
     /// checks the schema owner, the DENY, every column of every table and table type, the indexes, both cascading foreign
     /// keys, every procedure and every grant, and throws 51190 naming what is wrong. EF does not record the migration, and
-    /// the manual script does not stamp it, unless that passes. Every batch repairs what is missing on a re-run.
+    /// the manual script does not stamp it, unless that passes. Every batch repairs what is missing on a re-run. The
+    /// importer and the portal treat the store as installed only once the migration is recorded
+    /// (<c>ConversationContentStore.IsInstalledAsync</c>), so after an upgrade that stopped part-way the importer records
+    /// and captures nothing and the portal shows nothing.
     /// </para>
     /// <para>
     /// <b>Retention</b> is enforced twice: <c>read_conversations</c> never returns content older than the retention period

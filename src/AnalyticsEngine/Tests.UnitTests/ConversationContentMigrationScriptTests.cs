@@ -1,5 +1,8 @@
+using Common.Entities.Config;
+using Common.Entities.ConversationContent;
 using Common.Entities.Migrations;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -10,6 +13,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Tests.UnitTests.FakeLoaderClasses;
+using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
 
 namespace Tests.UnitTests
 {
@@ -814,6 +819,9 @@ SELECT @d;";
                 StringAssert.Contains(lockError, "Stop the Office 365 importer WebJob");
                 Assert.IsFalse(errors.Any(e => e.Contains("session left with")), string.Join(Environment.NewLine, errors));
                 Assert.IsTrue(errors.Last().Contains("NOT stamped"), errors.Last());
+                StringAssert.Contains(errors.Last(), "not linked to dbo.copilot_interactions");
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
+                    "Nothing that could store content may exist before both tables are linked to their interactions.");
                 Assert.AreEqual(0, StampCount(db));
                 Assert.AreEqual(0, CascadingForeignKeys(db));
                 Assert.IsTrue(timer.Elapsed >= TimeSpan.FromSeconds(30), $"It gave up after {timer.Elapsed.TotalSeconds:N1} s.");
@@ -822,6 +830,44 @@ SELECT @d;";
 
                 Assert.AreEqual(2, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// The importer and the portal go by the migration's record, not by whether a procedure answers: both upgrade paths
+        /// run step by step, so one that stopped part-way can leave procedures without the foreign keys that delete content
+        /// with its interaction. Until the record exists the importer records no switch (a switch-on recorded before capture
+        /// can run would read as a period kept) and captures nothing, and the portal reports the store as not installed.
+        /// </summary>
+        [TestMethod]
+        public async Task UntilTheUpgradeIsRecordedTheImporterRecordsAndCapturesNothing()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+                Assert.AreEqual(MigrationId, ConversationContentStore.MigrationId);
+                Assert.IsTrue(await ConversationContentStore.IsInstalledAsync(db.ConnectionString));
+
+                db.Execute("ALTER TABLE conversation_content.interaction_bodies DROP CONSTRAINT FK_conversation_content_interaction_bodies_interaction; " +
+                    $"DELETE dbo.__MigrationHistory WHERE MigrationId = N'{MigrationId}';");
+
+                Assert.IsFalse(await ConversationContentStore.IsInstalledAsync(db.ConnectionString));
+                Assert.IsFalse((await ConversationContentStore.GetStatusAsync(db.ConnectionString)).Installed,
+                    "Its procedures answer, but the step that links content to its interactions never finished.");
+
+                var log = new RecordingLogger();
+                var values = new Dictionary<string, string> { [ConversationContentSettings.FullCaptureEnabledName] = "true" };
+                await ConversationContentMaintenance.RunAsync(new AppConfig
+                {
+                    ConnectionStrings = new AppConnectionStrings { DatabaseConnectionString = db.ConnectionString },
+                    ConversationContent = ConversationContentSettings.Read(name => values.TryGetValue(name, out var value) ? value : null)
+                }, log);
+
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.capture_state"),
+                    "A switch-on recorded now would date the start of capture before anything can be kept.");
+                Assert.IsTrue(log.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("or that upgrade has not finished")),
+                    string.Join(Environment.NewLine, log.Entries.Select(e => e.Message)));
             }
         }
 

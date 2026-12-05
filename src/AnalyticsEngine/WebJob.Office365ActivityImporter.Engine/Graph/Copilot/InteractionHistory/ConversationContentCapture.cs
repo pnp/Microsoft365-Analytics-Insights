@@ -145,7 +145,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             if (!status.Installed)
             {
                 logger.LogWarning("Copilot conversation content: switched on in settings, but the database has not been upgraded to a " +
-                    "version with the conversation_content schema, so nothing is captured. Run the database upgrade.");
+                    "version with the conversation_content schema, or that upgrade has not finished, so nothing is captured. Run the database upgrade.");
                 return null;
             }
             if (!status.CallerIsService)

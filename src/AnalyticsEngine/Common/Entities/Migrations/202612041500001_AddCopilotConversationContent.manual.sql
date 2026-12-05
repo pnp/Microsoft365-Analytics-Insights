@@ -17,8 +17,9 @@
      Linking the new tables to dbo.copilot_interactions needs a brief schema lock on that table, which a
      running import or a long report query holds. The script never queues for that lock for more than a
      second at a time, so waiting for it does not hold up the importer or reports, and after 30 seconds it
-     stops with error 51150 and "NOT stamped". Stop the Office 365 importer WebJob, run the script again
-     (everything already created is kept), deploy the matching binaries, then start the importer.
+     stops with error 51150 and "NOT stamped", before it creates any procedure. Stop the Office 365
+     importer WebJob, run the script again (everything already created is kept), deploy the matching
+     binaries, then start the importer.
 
    RUN IT OUTSIDE A TRANSACTION
      Each step commits on its own, and the step that links the new tables to dbo.copilot_interactions
@@ -332,6 +333,21 @@ BEGIN
  END CATCH;
 END;
 SET LOCK_TIMEOUT -1;
+GO
+
+/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless the step above linked both
+   tables to dbo.copilot_interactions. Without those cascading keys, content could be stored that deleting its
+   interaction (a user purge, data clean-up) would leave behind, so nothing after this point is created until a
+   re-run adds them. It is a batch of its own because SET NOEXEC ON inside the step above would stop that step
+   re-raising SQL Server's own error. The installer needs no such check: it stops at the first step that fails. */
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
+               AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
+                  AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
+BEGIN
+    RAISERROR('AddCopilotConversationContent: NOT stamped - conversation content is not linked to dbo.copilot_interactions, because the step that links it failed (its error is above). Nothing after that step has been created, so no content can be stored that deleting its interaction would leave behind. Act on that error, then run the script again; everything already created is kept.', 16, 1) WITH NOWAIT;
+    SET NOEXEC ON;
+END
 GO
 
 -- AddCopilotConversationContent.RecordCaptureState_Sql
