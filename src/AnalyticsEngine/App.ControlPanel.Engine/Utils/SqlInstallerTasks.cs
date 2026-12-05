@@ -137,6 +137,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     $"Database initialisation failed: downloaded control-panel app exited with code {result.ExitCode}. " +
                     $"Last output: {LastNonEmptyLine(result.StandardOutput, result.StandardError) ?? "(no output captured)"}. " +
                     DownloadedBuildEntraHint(needsEntraAuth, result.StandardOutput, result.StandardError) +
+                    KnownUpgradeFailureAdvice(result.StandardOutput, result.StandardError) +
                     $"Full details in Windows application log (event ID {InstallerConstants.EVENT_LOG_CATEGORY_ID}).");
             }
             else
@@ -392,6 +393,17 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 if (lines.Length > 0) return lines[lines.Length - 1].Trim();
             }
             return null;
+        }
+
+        /// <summary>
+        /// What to do about a known upgrade failure in the downloaded app's output, with a trailing space; empty when
+        /// none is recognised. The last output line is usually the end of a stack trace, so without this the advice the
+        /// migration raised would only be in the application log.
+        /// </summary>
+        internal static string KnownUpgradeFailureAdvice(string standardOutput, string standardError)
+        {
+            var advice = MigrationFailureAdvice.For(standardOutput) ?? MigrationFailureAdvice.For(standardError);
+            return advice != null ? advice + " " : string.Empty;
         }
 
         /// <summary>

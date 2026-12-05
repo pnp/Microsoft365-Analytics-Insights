@@ -127,7 +127,7 @@ function withShare(count: number, of: number): string {
 /**
  * One person's Copilot consumption and what it went on: both credit sources side by side and never added, each over
  * time, then what they used Copilot for - apps, agents, goals, key phrases and their latest prompts. Prompts are described
- * by their metadata; their text is never stored, so it is never shown.
+ * by their metadata: this report never shows the text of prompts or responses.
  */
 export default function SpendPersonDialog({ query, userId, name, onClose }: {
   query: SpendQuery;

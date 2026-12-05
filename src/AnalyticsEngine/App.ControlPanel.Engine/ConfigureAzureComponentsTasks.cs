@@ -753,6 +753,12 @@ namespace App.ControlPanel.Engine
             appSettings.Properties.Add("TeamsMaxChannelsPerTeamPerCycle",
                 this.Config.TeamsMaxChannelsPerTeamPerCycle.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
+            // Installer-managed, so a config with conversation content off switches it off on the site too.
+            foreach (var setting in (this.Config.ConversationContent ?? new Common.Entities.Installer.ConversationContentInstallConfig()).ToAppSettings())
+            {
+                appSettings.Properties.Add(setting.Key, setting.Value);
+            }
+
             if (this.Config.SolutionConfig.ImportTaskSettings.CopilotCostManagement)
             {
                 _logger.LogInformation(CopilotCostConnectionSetupMessage);

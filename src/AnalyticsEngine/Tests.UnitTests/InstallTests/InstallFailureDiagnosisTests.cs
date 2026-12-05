@@ -161,6 +161,52 @@ namespace Tests.UnitTests.InstallTests
 
         #endregion
 
+        #region Conversation-content upgrade lock time-out ([51150])
+
+        // RAISERROR with text reports error 50000, so the marker in the message is the only signal. These use plain
+        // exceptions carrying the text, as a SqlException cannot be constructed here.
+        private const string InteractionsLockTimeoutText =
+            "AddCopilotConversationContent [51150]: NOT finished - linking conversation content to dbo.copilot_interactions " +
+            "and dbo.copilot_interaction_user_watermarks could not get a brief lock on one of those tables in 30 seconds.";
+
+        [TestMethod]
+        public void InteractionsLockTimeout_GetsStopTheImporterAdvice_EvenWhenWrapped()
+        {
+            var wrapped = new InvalidOperationException("Migration failed.", new Exception(InteractionsLockTimeoutText));
+
+            var advice = MigrationFailureAdvice.For(wrapped);
+
+            StringAssert.Contains(advice, "Stop the Office 365 importer WebJob");
+            StringAssert.Contains(advice, "run the upgrade again");
+            Assert.AreEqual(advice, MigrationFailureAdvice.For(new AggregateException(new Exception(InteractionsLockTimeoutText))));
+        }
+
+        [TestMethod]
+        public void OtherUpgradeFailures_GetNoAdvice()
+        {
+            Assert.IsNull(MigrationFailureAdvice.For(new Exception("Lock request time out period exceeded.")),
+                "A lock time-out anywhere else is not this upgrade's, so it must not get this advice.");
+            Assert.IsNull(MigrationFailureAdvice.For((Exception)null));
+            Assert.IsNull(MigrationFailureAdvice.For((string)null));
+            Assert.AreEqual(string.Empty, SqlInstallerTasks.KnownUpgradeFailureAdvice("Initialise database failed with EF.", null));
+        }
+
+        [TestMethod]
+        public void InstallerFailureMessage_CarriesTheAdvice_FromTheDownloadedAppsOutput()
+        {
+            var childOutput =
+                "[2000-01-01T00:00:00.0000000Z] MigrationOutcome: migration=202612041500001_AddCopilotConversationContent stage=apply " +
+                "outcome=Failed elapsedMs=30000 exceptionType=SqlException sqlError=50000.\r\n" +
+                "Initialise database failed with EF. Exception: 'Microsoft.Data.SqlClient.SqlException (0x80131904): " +
+                InteractionsLockTimeoutText + "'\r\n" +
+                "   at System.Data.Entity.Migrations.DbMigrator.Update(String targetMigration)";
+
+            StringAssert.Contains(SqlInstallerTasks.KnownUpgradeFailureAdvice(childOutput, string.Empty), "Stop the Office 365 importer WebJob");
+            StringAssert.Contains(SqlInstallerTasks.KnownUpgradeFailureAdvice(null, InteractionsLockTimeoutText), "Stop the Office 365 importer WebJob");
+        }
+
+        #endregion
+
         #region Downloaded-build capability probe
 
         /// <summary>

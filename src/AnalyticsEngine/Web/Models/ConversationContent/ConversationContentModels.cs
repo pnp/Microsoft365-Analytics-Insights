@@ -1,0 +1,551 @@
+using Common.Entities.ConversationContent;
+using DataUtils.Sql;
+using Newtonsoft.Json;
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Web.AnalyticsWeb.Models.ConversationContent
+{
+    /// <summary>What the portal reads about conversation content. One implementation reads SQL; tests supply their own.</summary>
+    internal interface IConversationContentSource
+    {
+        /// <summary>The store's status, for a period when one is given, and with the read record of one person when
+        /// <paramref name="userId"/> is given.</summary>
+        Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, int? userId, CancellationToken cancellationToken);
+
+        Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken);
+
+        /// <summary>The <c>users.id</c> of a user principal name, or null when the database does not know it.</summary>
+        Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken);
+
+        /// <summary>The user principal names of <paramref name="userIds"/>. Only called for a reader with See PII.</summary>
+        Task<IReadOnlyDictionary<int, string>> UserPrincipalNamesAsync(IReadOnlyCollection<int> userIds, CancellationToken cancellationToken);
+    }
+
+    /// <summary>The governed procedures through <see cref="ConversationContentStore"/>, and two lookups in <c>dbo.users</c>.</summary>
+    internal sealed class SqlConversationContentSource : IConversationContentSource
+    {
+        private readonly string _connectionString;
+
+        internal SqlConversationContentSource(string connectionString)
+        {
+            _connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        }
+
+        public Task<ConversationContentStatus> GetStatusAsync(DateTime? fromUtc, DateTime? toUtc, int? userId, CancellationToken cancellationToken) =>
+            ConversationContentStore.GetStatusAsync(_connectionString, fromUtc, toUtc, userId, cancellationToken);
+
+        public Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken) =>
+            ConversationContentStore.ReadAsync(_connectionString, request, cancellationToken);
+
+        public async Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken)
+        {
+            // users.user_name is varchar(250). A longer name can't be stored, and sending it would be cut to 250 and match a
+            // different person.
+            if (userPrincipalName == null || userPrincipalName.Length > UserNameMaxLength) return null;
+
+            using (var connection = AzureSqlTokenAuth.CreateConnection(_connectionString, cancellationToken))
+            {
+                await connection.OpenAsync(cancellationToken);
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT TOP (1) id FROM dbo.users WHERE user_name = @upn ORDER BY id;";
+                    // The column's own type, so the lookup seeks IX_users rather than converting every row to nvarchar.
+                    command.Parameters.Add("@upn", SqlDbType.VarChar, UserNameMaxLength).Value = userPrincipalName;
+                    var id = await command.ExecuteScalarAsync(cancellationToken);
+                    return id is int value ? value : (int?)null;
+                }
+            }
+        }
+
+        internal const int UserNameMaxLength = 250;
+
+        public async Task<IReadOnlyDictionary<int, string>> UserPrincipalNamesAsync(IReadOnlyCollection<int> userIds, CancellationToken cancellationToken)
+        {
+            var names = new Dictionary<int, string>();
+            if (userIds == null || userIds.Count == 0) return names;
+
+            using (var connection = AzureSqlTokenAuth.CreateConnection(_connectionString, cancellationToken))
+            {
+                await connection.OpenAsync(cancellationToken);
+                using (var command = connection.CreateCommand())
+                {
+                    var parameters = new List<string>();
+                    foreach (var id in userIds.Distinct())
+                    {
+                        var name = "@u" + parameters.Count.ToString(CultureInfo.InvariantCulture);
+                        command.Parameters.Add(name, SqlDbType.Int).Value = id;
+                        parameters.Add(name);
+                    }
+
+                    command.CommandText = "SELECT id, user_name FROM dbo.users WHERE id IN (" + string.Join(", ", parameters) + ");";
+                    using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                    {
+                        while (await reader.ReadAsync(cancellationToken))
+                        {
+                            names[reader.GetInt32(0)] = reader.IsDBNull(1) ? null : reader.GetString(1);
+                        }
+                    }
+                }
+            }
+
+            return names;
+        }
+    }
+
+    /// <summary>Why a period's content is not fully covered. Stable keys: the portal words each one.</summary>
+    internal static class ConversationCoverageReasons
+    {
+        internal const string NotInstalled = "notInstalled";
+        internal const string ServiceRoleMissing = "serviceRoleMissing";
+        internal const string NotRecorded = "notRecorded";
+        internal const string FullCaptureOff = "fullCaptureOff";
+        internal const string BeforeFullCapture = "beforeFullCapture";
+        internal const string SummariesOff = "summariesOff";
+        internal const string BeforeSummaries = "beforeSummaries";
+        internal const string Expired = "expired";
+        internal const string CaptureFailures = "captureFailures";
+        internal const string SummaryGaps = "summaryGaps";
+        internal const string PendingImport = "pendingImport";
+        /// <summary>Asked about one person, who has no read record: outside the import's scope, purged, or not reached.</summary>
+        internal const string PersonNotRead = "personNotRead";
+        /// <summary>Part of the period is earlier than the read records the claim rests on begin.</summary>
+        internal const string BeforeRead = "beforeRead";
+    }
+
+    internal static class ConversationCoverageStates
+    {
+        internal const string Covered = "covered";
+        internal const string Partial = "partial";
+        internal const string NotCovered = "notCovered";
+    }
+
+    /// <summary>What one read found: content, a period with no activity at all, or a period content cannot speak for.</summary>
+    internal static class ConversationResultStates
+    {
+        internal const string Content = "content";
+        internal const string NoActivity = "noActivity";
+        internal const string Unavailable = "unavailable";
+    }
+
+    /// <summary>
+    /// How far the stored content can speak for a period: the difference between "nobody used Copilot" and "nothing was
+    /// kept". Text (prompts and responses) and response summaries are judged separately, because each has its own switch.
+    /// </summary>
+    /// <remarks>
+    /// A claim rests on read records: a period is covered only where everyone the claim is about was read, with capture on,
+    /// without a break across it. For everyone, that is the latest completed pass: each person it read was read from
+    /// <see cref="ConversationContentStatus.CoveredFromUtc"/> to <see cref="ConversationContentStatus.LastCycleUtc"/>.
+    /// For one person, it is their own record, from <see cref="ConversationContentStatus.UserReadFromUtc"/> to
+    /// <see cref="ConversationContentStatus.UserReadToUtc"/>, which a pass that fell short for someone else does not hold back.
+    /// <para>Content expiry can delete rows between the status read and the audited read, so a read is classified
+    /// against the later of the status's floor and the floor the read reports
+    /// (<see cref="ConversationReadResult.RetainedFromUtc"/>), never the status's alone.</para>
+    /// </remarks>
+    internal static class ConversationContentCoverage
+    {
+        internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc,
+            bool forPerson = false, DateTime? readRetainedFromUtc = null)
+        {
+            if (status == null || !status.Installed) return NotCoveredAtAll(ConversationCoverageReasons.NotInstalled);
+            if (!status.CallerIsService) return NotCoveredAtAll(ConversationCoverageReasons.ServiceRoleMissing);
+            if (!status.StateRecorded) return NotCoveredAtAll(ConversationCoverageReasons.NotRecorded);
+
+            var end = toUtc > nowUtc ? nowUtc : toUtc;
+            var retainedFrom = status.RetainedFromUtc
+                ?? (status.RetentionDays.HasValue ? nowUtc.AddDays(-status.RetentionDays.Value) : nowUtc);
+            if (readRetainedFromUtc.HasValue && readRetainedFromUtc.Value > retainedFrom) retainedFrom = readRetainedFromUtc.Value;
+            var read = forPerson
+                ? new ReadRecord(status.UserReadFromUtc, status.UserReadToUtc, ConversationCoverageReasons.PersonNotRead)
+                : new ReadRecord(status.CoveredFromUtc, status.LastCycleUtc, ConversationCoverageReasons.PendingImport);
+
+            var textReasons = new List<string>();
+            var text = status.FullCaptureEnabled && status.FullCaptureSinceUtc.HasValue
+                ? Window(fromUtc, end, status.FullCaptureSinceUtc.Value, retainedFrom, read, status.PeriodBodyGapItems,
+                    ConversationCoverageReasons.BeforeFullCapture, ConversationCoverageReasons.CaptureFailures, textReasons)
+                : Off(ConversationCoverageReasons.FullCaptureOff, textReasons);
+
+            var summaryReasons = new List<string>();
+            var summaries = status.SummariesEnabled && status.SummariesSinceUtc.HasValue
+                ? Window(fromUtc, end, status.SummariesSinceUtc.Value, retainedFrom, read, status.PeriodSummaryGapItems,
+                    ConversationCoverageReasons.BeforeSummaries, ConversationCoverageReasons.SummaryGaps, summaryReasons)
+                : Off(ConversationCoverageReasons.SummariesOff, summaryReasons);
+
+            return new ConversationCoverageModel
+            {
+                Text = text,
+                Summaries = summaries,
+                Reasons = textReasons.Concat(summaryReasons).Distinct(StringComparer.Ordinal).ToList(),
+            };
+        }
+
+        /// <summary>The read's result: content when there is any, and "no activity" only when the text covered the whole
+        /// period with nothing failed, pending or expired.</summary>
+        internal static string ResultState(int rows, ConversationCoverageModel coverage)
+        {
+            if (rows > 0) return ConversationResultStates.Content;
+            return coverage?.Text == ConversationCoverageStates.Covered ? ConversationResultStates.NoActivity : ConversationResultStates.Unavailable;
+        }
+
+        private static string Window(DateTime from, DateTime end, DateTime since, DateTime retainedFrom, ReadRecord read, long? gapItems,
+            string beforeReason, string gapReason, List<string> reasons)
+        {
+            if (end <= from)
+            {
+                reasons.Add(ConversationCoverageReasons.PendingImport);
+                return ConversationCoverageStates.NotCovered;
+            }
+            if (end <= since)
+            {
+                reasons.Add(beforeReason);
+                return ConversationCoverageStates.NotCovered;
+            }
+            if (end <= retainedFrom)
+            {
+                reasons.Add(ConversationCoverageReasons.Expired);
+                return ConversationCoverageStates.NotCovered;
+            }
+            if (!read.FromUtc.HasValue || !read.ToUtc.HasValue)
+            {
+                reasons.Add(read.MissingReason);
+                return ConversationCoverageStates.NotCovered;
+            }
+            if (end <= read.FromUtc.Value)
+            {
+                reasons.Add(ConversationCoverageReasons.BeforeRead);
+                return ConversationCoverageStates.NotCovered;
+            }
+
+            var coveredFrom = new[] { from, since, retainedFrom, read.FromUtc.Value }.Max();
+            if (read.ToUtc.Value <= coveredFrom)
+            {
+                reasons.Add(ConversationCoverageReasons.PendingImport);
+                return ConversationCoverageStates.NotCovered;
+            }
+
+            if (from < since) reasons.Add(beforeReason);
+            if (from < retainedFrom) reasons.Add(ConversationCoverageReasons.Expired);
+            if (from < read.FromUtc.Value) reasons.Add(ConversationCoverageReasons.BeforeRead);
+            if (end > read.ToUtc.Value) reasons.Add(ConversationCoverageReasons.PendingImport);
+            if (gapItems.GetValueOrDefault() > 0) reasons.Add(gapReason);
+            return reasons.Count == 0 ? ConversationCoverageStates.Covered : ConversationCoverageStates.Partial;
+        }
+
+        private static string Off(string reason, List<string> reasons)
+        {
+            reasons.Add(reason);
+            return ConversationCoverageStates.NotCovered;
+        }
+
+        private static ConversationCoverageModel NotCoveredAtAll(string reason) => new ConversationCoverageModel
+        {
+            Text = ConversationCoverageStates.NotCovered,
+            Summaries = ConversationCoverageStates.NotCovered,
+            Reasons = new List<string> { reason },
+        };
+
+        /// <summary>The period a claim's read records vouch for, and the reason to give when there are none.</summary>
+        private struct ReadRecord
+        {
+            internal ReadRecord(DateTime? fromUtc, DateTime? toUtc, string missingReason)
+            {
+                FromUtc = fromUtc;
+                ToUtc = toUtc;
+                MissingReason = missingReason;
+            }
+
+            internal DateTime? FromUtc { get; }
+            internal DateTime? ToUtc { get; }
+            internal string MissingReason { get; }
+        }
+    }
+
+    /// <summary>
+    /// A label for a person that a reader without See PII can follow down a page but not turn back into a name: a keyed
+    /// hash of <c>users.id</c> with a key made when the web app starts, so the same person keeps the same label until it
+    /// restarts and nobody can compute it from outside.
+    /// </summary>
+    internal static class ConversationPseudonyms
+    {
+        private static readonly byte[] Key = NewKey();
+
+        internal static string For(int userId) => For(userId, Key);
+
+        internal static string For(int userId, byte[] key)
+        {
+            using (var hmac = new HMACSHA256(key))
+            {
+                // 64 bits: with 32, two of 200,000 people would almost certainly share a label somewhere in the tenant.
+                var hash = hmac.ComputeHash(BitConverter.GetBytes(userId));
+                return BitConverter.ToString(hash, 0, 8).Replace("-", string.Empty).ToLowerInvariant();
+            }
+        }
+
+        private static byte[] NewKey()
+        {
+            var key = new byte[32];
+            using (var random = RandomNumberGenerator.Create()) random.GetBytes(key);
+            return key;
+        }
+    }
+
+    /// <summary>Page boundary: the last row's <c>created_utc</c> ticks and interaction id.</summary>
+    internal static class ConversationCursor
+    {
+        /// <summary>SQL Server <c>datetime</c> starts in 1753; an earlier cursor could never have come from a page.</summary>
+        private static readonly long MinimumTicks = new DateTime(1753, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
+
+        internal static string Format(DateTime createdUtc, int interactionId) =>
+            createdUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "." + interactionId.ToString(CultureInfo.InvariantCulture);
+
+        internal static bool TryParse(string cursor, out DateTime? createdUtc, out int? interactionId)
+        {
+            createdUtc = null;
+            interactionId = null;
+            if (string.IsNullOrWhiteSpace(cursor)) return true;
+
+            var parts = cursor.Trim().Split('.');
+            if (parts.Length != 2
+                || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+                || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                || ticks < MinimumTicks || ticks > DateTime.MaxValue.Ticks || id <= 0)
+            {
+                return false;
+            }
+
+            createdUtc = new DateTime(ticks, DateTimeKind.Utc);
+            interactionId = id;
+            return true;
+        }
+    }
+
+    /// <summary>The wire names of <see cref="ConversationReadReason"/>; the portal words each one.</summary>
+    internal static class ConversationReadReasons
+    {
+        internal static readonly IReadOnlyDictionary<string, ConversationReadReason> ByName =
+            new Dictionary<string, ConversationReadReason>(StringComparer.Ordinal)
+            {
+                ["investigation"] = ConversationReadReason.Investigation,
+                ["legal"] = ConversationReadReason.LegalOrEDiscovery,
+                ["compliance"] = ConversationReadReason.ComplianceReview,
+                ["userRequest"] = ConversationReadReason.UserRequest,
+                ["other"] = ConversationReadReason.Other,
+            };
+    }
+
+    /// <summary>Body of <c>POST api/ConversationContent/read</c>. In the body, never the URL: request logs record URLs.</summary>
+    public sealed class ConversationReadBody
+    {
+        /// <summary>investigation, legal, compliance, userRequest or other. Required; recorded in the access audit.</summary>
+        [JsonProperty("reason")]
+        public string Reason { get; set; }
+
+        /// <summary>Optional case or ticket number, at most 100 characters. Recorded in the access audit.</summary>
+        [JsonProperty("caseReference")]
+        public string CaseReference { get; set; }
+
+        /// <summary>First day, <c>yyyy-MM-dd</c>, UTC.</summary>
+        [JsonProperty("from")]
+        public string From { get; set; }
+
+        /// <summary>Last day, inclusive, <c>yyyy-MM-dd</c>, UTC.</summary>
+        [JsonProperty("to")]
+        public string To { get; set; }
+
+        /// <summary>One person's content, by user principal name. Needs the See PII app role.</summary>
+        [JsonProperty("userPrincipalName")]
+        public string UserPrincipalName { get; set; }
+
+        /// <summary>The previous page's <c>nextCursor</c>.</summary>
+        [JsonProperty("cursor")]
+        public string Cursor { get; set; }
+    }
+
+    internal sealed class ConversationCoverageModel
+    {
+        /// <summary>Prompts and responses: covered, partial or notCovered.</summary>
+        [JsonProperty("text")]
+        public string Text { get; set; }
+
+        [JsonProperty("summaries")]
+        public string Summaries { get; set; }
+
+        [JsonProperty("reasons")]
+        public List<string> Reasons { get; set; } = new List<string>();
+    }
+
+    internal sealed class ConversationPolicyModel
+    {
+        [JsonProperty("fullCapture")]
+        public bool FullCapture { get; set; }
+
+        [JsonProperty("fullCaptureSinceUtc")]
+        public DateTime? FullCaptureSinceUtc { get; set; }
+
+        [JsonProperty("summaries")]
+        public bool Summaries { get; set; }
+
+        [JsonProperty("summariesSinceUtc")]
+        public DateTime? SummariesSinceUtc { get; set; }
+
+        [JsonProperty("retentionDays")]
+        public int? RetentionDays { get; set; }
+
+        [JsonProperty("retainedFromUtc")]
+        public DateTime? RetainedFromUtc { get; set; }
+
+        [JsonProperty("lastImportUtc")]
+        public DateTime? LastImportUtc { get; set; }
+
+        internal static ConversationPolicyModel From(ConversationContentStatus status) => new ConversationPolicyModel
+        {
+            FullCapture = status.FullCaptureEnabled,
+            FullCaptureSinceUtc = status.FullCaptureSinceUtc,
+            Summaries = status.SummariesEnabled,
+            SummariesSinceUtc = status.SummariesSinceUtc,
+            RetentionDays = status.RetentionDays,
+            RetainedFromUtc = status.RetainedFromUtc,
+            LastImportUtc = status.LastCycleUtc,
+        };
+    }
+
+    /// <summary>
+    /// <c>api/ConversationContent/status</c>. A caller without the Conversation content app role gets
+    /// <c>{"entitled":false}</c> and nothing else: no dates, no counts.
+    /// </summary>
+    internal sealed class ConversationStatusModel
+    {
+        [JsonProperty("entitled")]
+        public bool Entitled { get; set; }
+
+        [JsonProperty("namesVisible", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? NamesVisible { get; set; }
+
+        [JsonProperty("installed", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Installed { get; set; }
+
+        /// <summary>False when the portal cannot read content at all: not installed, or its database identity is not in
+        /// <c>conversation_content_service</c>.</summary>
+        [JsonProperty("ready", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Ready { get; set; }
+
+        [JsonProperty("policy", NullValueHandling = NullValueHandling.Ignore)]
+        public ConversationPolicyModel Policy { get; set; }
+
+        /// <summary>For the period asked about, when one was.</summary>
+        [JsonProperty("coverage", NullValueHandling = NullValueHandling.Ignore)]
+        public ConversationCoverageModel Coverage { get; set; }
+
+        internal static ConversationStatusModel NotEntitled() => new ConversationStatusModel { Entitled = false };
+    }
+
+    internal sealed class ConversationSummaryModel
+    {
+        /// <summary>summary, nothingToSummarise or refused.</summary>
+        [JsonProperty("outcome")]
+        public string Outcome { get; set; }
+
+        /// <summary>The model's summary, as plain text. Untrusted: render it as text, never as markup.</summary>
+        [JsonProperty("text")]
+        public string Text { get; set; }
+    }
+
+    internal sealed class ConversationMessageModel
+    {
+        [JsonProperty("interactionId")]
+        public int InteractionId { get; set; }
+
+        [JsonProperty("createdUtc")]
+        public DateTime CreatedUtc { get; set; }
+
+        /// <summary>The conversation (Copilot session) it belongs to, to group a page by.</summary>
+        [JsonProperty("conversationId")]
+        public int ConversationId { get; set; }
+
+        /// <summary>Pseudonymous label: the same person has the same key until the web app restarts.</summary>
+        [JsonProperty("personKey")]
+        public string PersonKey { get; set; }
+
+        /// <summary>Only for a reader holding the See PII app role itself.</summary>
+        [JsonProperty("userPrincipalName", NullValueHandling = NullValueHandling.Ignore)]
+        public string UserPrincipalName { get; set; }
+
+        /// <summary>prompt or response.</summary>
+        [JsonProperty("kind")]
+        public string Kind { get; set; }
+
+        /// <summary>The stored original's form: text, html or envelope. Null when only a summary is held.</summary>
+        [JsonProperty("originalFormat")]
+        public string OriginalFormat { get; set; }
+
+        [JsonProperty("charCount")]
+        public int? CharCount { get; set; }
+
+        /// <summary>The message as plain text, converted on the server. Never markup.</summary>
+        [JsonProperty("text")]
+        public string Text { get; set; }
+
+        [JsonProperty("summary")]
+        public ConversationSummaryModel Summary { get; set; }
+    }
+
+    internal sealed class ConversationReadModel
+    {
+        /// <summary>The access-audit row this read wrote, so a reader can quote it.</summary>
+        [JsonProperty("auditId")]
+        public long? AuditId { get; set; }
+
+        [JsonProperty("namesVisible")]
+        public bool NamesVisible { get; set; }
+
+        /// <summary>content, noActivity or unavailable.</summary>
+        [JsonProperty("resultState")]
+        public string ResultState { get; set; }
+
+        [JsonProperty("coverage")]
+        public ConversationCoverageModel Coverage { get; set; }
+
+        [JsonProperty("moreAvailable")]
+        public bool MoreAvailable { get; set; }
+
+        [JsonProperty("nextCursor")]
+        public string NextCursor { get; set; }
+
+        [JsonProperty("messages")]
+        public List<ConversationMessageModel> Messages { get; set; } = new List<ConversationMessageModel>();
+    }
+
+    internal static class ConversationWireNames
+    {
+        internal static string Kind(ConversationInteractionKind kind) =>
+            kind == ConversationInteractionKind.Prompt ? "prompt" : "response";
+
+        internal static string Format(ConversationContentFormat? format)
+        {
+            switch (format)
+            {
+                case ConversationContentFormat.Text: return "text";
+                case ConversationContentFormat.Html: return "html";
+                case ConversationContentFormat.Envelope: return "envelope";
+                default: return null;
+            }
+        }
+
+        internal static string Outcome(ResponseSummaryOutcome outcome)
+        {
+            switch (outcome)
+            {
+                case ResponseSummaryOutcome.Summary: return "summary";
+                case ResponseSummaryOutcome.NothingToSummarise: return "nothingToSummarise";
+                case ResponseSummaryOutcome.Refused: return "refused";
+                default: return "unknown";
+            }
+        }
+    }
+}

@@ -44,8 +44,9 @@ manual REST calls through the shared confidential-client HTTP handler (Graph, Az
 Power Platform licensing and any other JSON endpoint it reaches) and SDK Graph calls routed through
 `GraphServiceClientFactory`. Microsoft 365 usage reports requested as JSON are inspected; CSV downloads are
 skipped by the JSON-only content-type gate. Token endpoints, Key Vault, OAuth token bodies and Copilot AI
-interaction-history responses are explicitly excluded; the product does not store prompt/response text from
-the interaction-history API.
+interaction-history responses are explicitly excluded, so this inspection never stores prompt or response text
+from the interaction-history API. Only the opt-in conversation content capture keeps that text, in its own
+role-restricted tables (see the [interaction history readme](../Graph/Copilot/InteractionHistory/readme.md)).
 
 Installer upgrades merge unmanaged App Service app settings before writing the replacement settings
 collection, so a manually-added `MessageTraceMatch` is preserved by an upgrade.

@@ -25,8 +25,11 @@ joins back to the audit-derived accessed resources for the same conversation.
 ## What we store - and what we deliberately don't
 
 **The Graph payload contains the user's literal prompt and Copilot's literal answer.** That is the most
-sensitive data this product can see, so the importer reads each body, derives statistics from it, and throws
-it away. There is no column anywhere in this feature capable of holding a message body.
+sensitive data this product can see, so by default the importer reads each body, derives statistics from it,
+and throws it away. No table this import writes outside the `conversation_content` schema can hold a message
+body. Keeping the full text, or a model-written summary of each response, is a separate opt-in with a role, an
+access audit and a retention period of its own, and both are off by default: see
+[Conversation content](#conversation-content).
 
 Stored for every interaction (no cognitive services needed):
 
@@ -209,7 +212,10 @@ that point (a capped read soon after the previous cycle) would skip late arrival
 Graph only supports `$filter` on `createdDateTime` as a **range**, and the comparison is a strict `gt`. If the
 window started exactly on the watermark, a second interaction created in the same second would be skipped
 forever. The window therefore starts `WatermarkOverlapSeconds` (5 minutes) before the watermark, which also
-acts as a safety lag for late-arriving interactions and clock skew between the producing services.
+acts as a safety lag for late-arriving interactions and clock skew between the producing services. It starts another
+4 ms earlier still: the watermark column is a `datetime`, which keeps steps of 1/300 s (about 3.33 ms) and rounds to
+the nearest, possibly upwards, so without that allowance the next window could start a fraction of a second after the
+point the previous read reached.
 
 Anything re-read by that overlap is discarded by an existence check on
 `(session_id, graph_interaction_id)` **before** it reaches cognitive services or the database - so the overlap
@@ -290,10 +296,494 @@ is intentionally a **non-cascading** foreign key: users already reach interactio
 `users -> copilot_interaction_sessions -> copilot_interactions`, and adding a second cascade path to the same
 table is something SQL Server rejects outright.
 
+## Conversation content
+
+Everything above keeps statistics only. **Conversation content** is the opt-in exception: the full text of prompts
+and responses, and a short model-written summary of each response, kept in the reporting database in a schema of
+its own (`conversation_content`). Reading it needs a role of its own, in the portal and in SQL. Every read is
+recorded without its text, and everything is deleted after a retention period, 30 days by default. The two kinds
+are switched on separately, and **both are off by default**:
+
+| Kind | Switch | What is kept |
+|---|---|---|
+| Prompts and responses | `ConversationContentFullCaptureEnabled` | The whole message as Graph returned it, **not** cut to the length the analysis above uses |
+| Response summaries | `ConversationContentSummariesEnabled` | At most 1,000 characters per response, written by an Azure OpenAI deployment you choose for this purpose |
+
+Summaries don't need full capture, so an organisation can keep summaries without the text they summarise. Prompts,
+responses and summaries are all conversation content: the same role, audit, retention and purge apply to each.
+
+### What is captured, and what isn't
+
+* **Forward only.** A message is kept only if it was *created* at or after the moment the importer recorded the
+  switch as on (`full_capture_since_utc` and `summaries_since_utc` in `conversation_content.capture_state`). The
+  database enforces this. The importer applies it again before any text is sent to the summary model. That moment
+  is taken only after any batch still being stored has finished, and is kept to a ten-millionth of a second, not
+  rounded to the second. The importer and the database both compare it with the creation time Graph gave, to the
+  same precision: `copilot_interactions.created_utc` is a `datetime`, which SQL Server keeps to 1/300 of a second,
+  so the importer sends Graph's time with each body and summary rather than letting the database use the rounded
+  one, which within about 2 ms of the switch can fall on the other side of it. Nothing is backfilled: not the
+  first-run lookback, not the overlap window, not responses imported before
+  summaries were switched on. Switching off and on again starts a new period, so messages created while it was off
+  are never kept.
+* **The original, in its own format.** A body is stored as Graph sent it, flagged as text, HTML or an *envelope*. A
+  Microsoft 365 Copilot Chat response's `body` can be nothing but an `<attachment id="…"></attachment>` marker,
+  with the answer in that attachment's inline `content`: an Adaptive Card, as a JSON string. Storing the body alone
+  would keep only the marker. So a message whose body holds marker syntax, or that has an attachment with inline
+  content, is stored as a versioned JSON envelope of the body, every attachment that has inline content and, in
+  `references`, the ids (never the names or URLs) of the attachments that have none. An attachment that is only a
+  link (`contentUrl`) is never fetched.
+* **Shown as text, never as HTML.** The portal and the summary model get a plain-text rendering: HTML converted to
+  text, and each marker that names an inline attachment replaced by its text, once, at its first marker. A marker
+  that names a reference attachment is dropped. Anything else that looks like a marker is text the person typed,
+  and is kept. A text body keeps its spacing and indentation, such as code pasted into a prompt: only its line
+  endings and blank ends change. Direct SQL readers get the stored original (`body_format` 1 text, 2 HTML, 3
+  envelope).
+* **Compressed, not truncated.** The importer gzips each body (UTF-16LE) before it leaves the process.
+  `CAST(DECOMPRESS(body) AS nvarchar(max))` reads it back in SQL.
+* **Same scope as the import.** Content is captured only for the interactions this import reads, so only for the
+  users in its scope (content has no scope of its own), and never for Copilot Studio agents, which the API
+  excludes.
+* **Summaries are bounded.** Plain chat completion with no tools, temperature 0, the first 12,000 characters of the
+  response in, at most 200 tokens out, and at most `ConversationContentSummariesMaxPerCycle` responses within
+  `ConversationContentSummariesBudgetSeconds` per cycle.
+  * A response the model finds nothing to summarise in, or that the content filter refuses, is recorded as such
+    and never retried.
+  * A response that wasn't attempted (the cap or the time budget) or failed isn't retried either. It is recorded as
+    a gap (below).
+  * The summary is untrusted model output: it is stored and shown as text only.
+
+### Switching it on
+
+Set these in the installer's config file, in its `ConversationContent` object; the wizard has no page for them. The
+installer writes them as App Service application settings, and the config file is the source of truth: a switch
+turned on directly on the App Service is turned off again by the next installer run whose config has it off.
+These are deliberately not a portal setting: keeping everyone's conversations is a decision for whoever deploys
+the solution, not something any portal administrator can switch on.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `ConversationContentFullCaptureEnabled` | `false` | Keep the full text of prompts and responses |
+| `ConversationContentRetentionDays` | `30` | 1-3650. One retention for bodies and summaries |
+| `ConversationContentAuditRetentionDays` | `365` | 0 (keep for ever) or 30-3650. How long the access audit is kept |
+| `ConversationContentSummariesEnabled` | `false` | Summarise each new response |
+| `FoundryResponseSummaryEndpoint` | none | `https://<name>.openai.azure.com/` or `https://<name>.cognitiveservices.azure.com/` |
+| `FoundryResponseSummaryDeployment` | none | The model deployment that writes summaries |
+| `ConversationContentSummariesMaxPerCycle` | `1000` | 0-100000. Responses summarised per cycle |
+
+The summary model has its own endpoint, deployment and key. It **never falls back** to the prompt-categorisation
+model; with no valid endpoint and deployment, summaries are logged as misconfigured and recorded as off. The installer
+writes the endpoint and deployment above from its config file, and clears them when summaries are off. The key and
+the two time budgets below are App Service settings only. The installer never writes them, so they survive an
+installer run:
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `FoundryResponseSummaryKey` | none | Optional. Without it, the importer signs in as the solution's app registration, which then needs **Cognitive Services OpenAI User** on that resource. The installer doesn't grant it. |
+| `ConversationContentSummariesBudgetSeconds` | `600` | 30-7200. Time budget for summarising, per cycle |
+| `ConversationContentExpiryBudgetSeconds` | automatic | 10-3600. A fixed time budget for deleting expired content, per cycle. Leave it unset for the automatic budget (below) |
+
+An invalid value is logged as a warning, and its default is used instead.
+
+**The automatic expiry budget** is a tenth of the time since the previous cycle's expiry, at least 2 minutes (all the
+first cycle after a restart gets) and at most an hour: a 4-hour cycle gets 24 minutes. Expiry deleted about 3,400
+rows a second on the benchmark, so a tenth of every day is about 30 million rows a day. That is 2.5 to 3.7 times what
+200,000 users writing 20 prompts a day store. A fixed 2 minutes deletes about 400,000 rows a cycle, which falls behind
+once cycles are hours apart, so content would be kept past its retention period. Set the budget only to cap how long
+expiry may hold up a cycle, and watch for `stopped at its time budget with more to delete` if you do.
+
+Summarising sends response text to that Azure OpenAI resource. Make sure it's one your organisation controls, in
+the region you need, with your content-filter and data-handling policy. Treat it as part of your data-protection
+impact assessment.
+
+### Who can read it
+
+**In the portal**, the *Copilot conversations* page (Insights) needs the **`Portal.ConversationContent`** app role.
+Define it on the solution's runtime app registration, next to `Portal.Administration` and `Portal.SeePII`, and
+assign it only to the people approved to read conversations.
+* It is **refused to everyone without it, even when `EnforcePortalRoles` is off**, the setting that otherwise lets
+  every signed-in user see everything.
+* **Names need See PII as well.** Without an actual `Portal.SeePII` assignment, people are shown as pseudonymous
+  labels (16 hex characters, which change when the web app restarts), and the page browses by date range only, with
+  no person search.
+* **Every read asks for a reason:** investigation, legal hold or eDiscovery, compliance review, request from the
+  person, or other. It can also take a case reference of at most 100 characters.
+* The reason travels in the request body, never the URL. Responses are sent with `Cache-Control: no-store`.
+* The global filter bar doesn't narrow conversation content: a search covers the period and the person chosen.
+  What is captured at all is decided by the import's user scope.
+
+**In SQL**, a DBA adds the person to the **`conversation_content_reader`** database role:
+
+```sql
+ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
+```
+
+They read through the one procedure that audits, from SSMS or sqlcmd:
+
+```sql
+DECLARE @audit_id bigint, @more bit, @retained_from datetime2(7);
+EXEC conversation_content.read_conversations
+    @reason_code = 1,                  -- 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other
+    @case_reference = N'CASE-0000',    -- optional, at most 100 characters; never message text
+    @from_utc = '2026-01-01', @to_utc = '2026-01-08',   -- at most 92 days
+    @user_id = 42,                     -- optional: dbo.users.id
+    @kinds = 7,                        -- add up: 1 prompts, 2 responses, 4 summaries
+    @max_rows = 200,                   -- 1-1000
+    @audit_id = @audit_id OUTPUT, @more_available = @more OUTPUT,
+    @retained_from_utc = @retained_from OUTPUT;
+```
+
+* **Paging.** Rows come oldest first, one per message. For the next page, pass the last row's `created_utc` and
+  `interaction_id` as `@after_created_utc` and `@after_interaction_id`. A page can end between a prompt and its
+  response, and stops early at about 16 MB of text.
+* **An empty page before `@retained_from_utc` proves nothing.** That output is the content floor in force once the
+  rows were read: the later of the retention cutoff and the content-loss bound, the point before which content may
+  already have been deleted (for example after retention was shortened, or set to 0 to clear all content). The bound
+  moves first and expiry then deletes in batches, so older rows can still be there for a while: it bounds what is
+  covered, it doesn't prove that everything before it is gone. Expiry can run between any status check and the read,
+  so the portal classifies each search against the later of the status's floor and this one, and never calls a
+  period with no rows "no activity" when part of it falls before the floor.
+* **By person and date range.** Conversation content can be read by person and date range. Reading by agent isn't
+  in this release: content can only be tied to an agent through its conversation thread, which can mix several
+  agents' turns, and that read's cost grew with the agent's activity rather than with the page. See
+  [#966](https://github.com/pnp/Microsoft365-Analytics-Insights/issues/966).
+* **Not inside a transaction.** The procedure refuses to run in one (error 51110, and the caller's transaction is
+  left as it was), so its audit row can't be rolled back.
+* **Power BI isn't supported for reading content** in this release. Aggregate reporting is unaffected.
+  * Any export or Power BI import of content is a copy outside retention and outside the audit.
+  * SQL audits the identity that refreshes a dataset, not the people who view the report.
+
+**Check a grant works.** Membership is checked with `IS_MEMBER`, which supports Entra groups except one: the group
+that is the server's Microsoft Entra administrator
+([IS_MEMBER](https://learn.microsoft.com/sql/t-sql/functions/is-member-transact-sql)). Anything other than a yes is
+refused, so a grant that doesn't work fails closed. After granting, have the person, or a member of the group, run
+`EXEC conversation_content.get_content_status;`. It returns `caller_is_reader = 1` when the grant works. Someone the
+grant hasn't reached gets error 229 (`The EXECUTE permission was denied on the object 'get_content_status'`), or
+51161 if they can run procedures some other way, such as a database-wide `GRANT EXECUTE`. A group change can need a
+new connection.
+
+`conversation_content_auditor` reads the access audit (`read_access_audit`), not content. The analytics service
+identity is a member of **`conversation_content_service`**, which stores, expires and, for the portal, reads
+content. `db_datawriter` is not enough.
+* **With Microsoft Entra authentication**, the installer adds the App Service's managed identity to that role each
+  time it runs, with its other database roles. The database upgrade creates the role but adds no one to it.
+* **So a schema-only upgrade leaves the identity out of the role** until the installer runs again. That is the
+  control panel's **File > Upgrade Database Schema**, or running the migration's `.manual.sql` script yourself.
+  Until the identity is added, nothing is captured or expired, and the portal can't read content:
+  * The importer logs `the capture policy could not be recorded and expired content was not deleted this cycle
+    (service-role-missing)` every cycle and, when a switch is on, `nothing is captured this cycle because the
+    content store could not be read (no-content-role)`. Both lines end with the fix.
+  * The *Copilot conversations* page says that the portal's database identity is not a member of
+    `conversation_content_service`.
+  * In SQL, the procedures refuse the identity with error 51131 when the cycle records its policy, and 51161 at the
+    status check that comes before each capture and each portal read. Capture and portal reads stop there, so
+    51101 (storing text) and 51112 (a portal read) appear only if those procedures are called directly.
+
+  Fix it before you switch capture on: re-run the installer, or have a database owner run `ALTER ROLE
+  conversation_content_service ADD MEMBER [contoso-analytics-web];` with your App Service's name.
+* **With SQL authentication**, there is nothing to add. The App Service connects with the server's administrator
+  login, which the installer puts in its connection string. That login is the database's `dbo`, which the
+  procedures accept as a database owner. If you have replaced it with a less privileged login, add that login's
+  database user to the role instead.
+
+### How the database enforces it
+
+* **Readers can't query the tables.** `DENY SELECT, INSERT, UPDATE, DELETE ON SCHEMA::conversation_content TO
+  public`. A DENY overrides the database-wide `SELECT` that `db_datareader` gives, so people who report straight
+  from the database see none of it ([DENY](https://learn.microsoft.com/sql/t-sql/statements/deny-transact-sql)).
+* **The procedures are the only way in.** The schema is owned by `conversation_content_owner`, a user without login,
+  so its procedures reach its tables through an ownership chain
+  ([ownership chains](https://learn.microsoft.com/sql/relational-databases/tutorial-ownership-chains-and-context-switching)).
+  A view or procedure someone creates in `dbo` has a different owner, so the chain breaks and the DENY applies.
+* **No cost per query.** There is no row-level security, so other queries pay no predicate. Aggregate queries over
+  `copilot_interactions` never touch the content tables.
+* **Proven on LocalDB** with synthetic principals. Tests pin it:
+  * `db_datareader`, report readers, `db_ddladmin`, `db_securityadmin`, the auditor role and `db_owner` members
+    are all refused a direct `SELECT` on every content table;
+  * readers read only through the procedure, and every read is audited;
+  * a `db_datawriter`-only identity can't store, expire or read for the portal;
+  * a read inside a transaction is refused;
+  * cascading deletes still work for an identity that is denied the tables.
+
+**Administrators are trusted, and can lift these controls.** That is how SQL Server works, not something this
+schema can prevent:
+
+| Who | What they can do |
+|---|---|
+| `dbo`, the Azure SQL server admin and the Microsoft Entra admin | Read the tables directly: a DENY doesn't apply to the database owner. Their reads through the procedure are audited. |
+| `db_owner` and `db_securityadmin` members | Grant themselves access in two steps that are visible in metadata: revoke the DENY, or join the reader role. They are then audited on every procedure read. |
+| `db_ddladmin` members, **including the App Service managed identity this installer creates** | Create a procedure inside the schema and read without an audit row, alter the read procedure, or truncate the audit. Issue #962 proposes narrowing that identity's rights. |
+
+Where this matters, enable [Azure SQL auditing](https://learn.microsoft.com/azure/azure-sql/database/auditing-overview).
+It records administrators' activity, including schema and permission changes, outside the database.
+* With SQL authentication, the portal and importers connect as `dbo`. The portal still reads only through the
+  audited procedure, but the database can't enforce anything against the solution's own login.
+* The installer's "additional database users" are made `db_owner`. For people who report from the database but
+  must not see content, grant `db_datareader` instead.
+
+### The access audit
+
+`conversation_content.read_audit` gets one row per call to `read_conversations`. The row is committed **before**
+anything is read, then completed with what the call materialised. It never holds message text. It records:
+* **Who:** `original_login` and `database_user`, as SQL Server knows them. For a portal read, those are the
+  service's identity, and the signed-in person's UPN and object ID are recorded as asserted by the service.
+  `client_app` and `client_host` are recorded too, but the client sets them.
+* **When:** `requested_utc`, and `materialized_utc` once the rows were materialised. If the latter is empty, the
+  read failed part-way.
+* **Why:** a reason code and an optional case reference.
+* **Scope:** the user, date range and kinds asked for, and the page boundary: the cursor in and out.
+* **How much:** `rows_materialized` and `content_items_materialized`.
+
+* **Reading the audit.** Members of `conversation_content_auditor` call
+  `EXEC conversation_content.read_access_audit @from_utc = ..., @to_utc = ..., @max_rows = 1000;`. There is no
+  portal viewer in this release (issue #963).
+* **Kept for** `ConversationContentAuditRetentionDays` (365 days by default, 0 for ever). A user purge keeps the
+  audit rows about that person: they identify the person only by a numeric user id.
+* **Leave `DELAYED_DURABILITY` at `DISABLED`.** `FORCED` makes every commit lazy, including the audit row's, so a
+  server crash just after a read could lose the record of content that was already returned
+  ([transaction durability](https://learn.microsoft.com/sql/relational-databases/logs/control-transaction-durability)).
+
+### Retention, expiry and switching off
+
+* **Expiry runs every cycle, whatever the import is doing.** It runs before the Graph import, outside every import
+  gate, so content still expires when the interaction import is off or failing. The stage:
+  1. records the configured policy;
+  2. deletes content past `ConversationContentRetentionDays` in batches of 2,000, oldest first, each batch its own
+     short transaction, within the expiry budget (automatic unless `ConversationContentExpiryBudgetSeconds` is set);
+  3. deletes access-audit rows past their own retention the same way.
+
+  What's left over is picked up next cycle. The two deletions fail separately: content that can't be expired this
+  cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. The access audit
+  always gets one batch a cycle, even when content used the whole budget, so a cycle can overrun the budget by at most
+  one content batch and one audit batch, each limited to 5 minutes.
+* **Reads apply retention too.** A read never returns content older than the retention period, even before expiry
+  has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
+* **Expiry is remembered.** Each `expire_content` call first raises the content-loss bound
+  (`capture_state.content_lost_before_utc`, which only moves forward) to its cutoff and then deletes in batches, so
+  the bound marks where content may already have been deleted, not where deletion has finished. The status reports
+  content as retained only
+  from the later of that point and the retention cut-off (`retained_from_utc`). So raising the retention period
+  after a shorter one has deleted content, or after deleting everything, never makes the deleted period look
+  complete: it reads as expired, not as having no activity.
+* **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
+  transaction. What is already stored is kept, and can still be read by the conversation-content role, until it
+  expires. The portal says so, rather than implying that nothing is left to read.
+* **Switching summaries off stops model calls from the next chunk.** Before each chunk's summary calls (a chunk is up
+  to 25 people), the importer asks the database whether summaries are still on, and calls no model unless it says
+  so. If the database can't be asked, that chunk's responses are recorded as a gap and the next chunk asks again.
+  A chunk that has already asked makes the rest of its calls, and their summaries are refused when stored.
+  The database also answers with the time summaries were last switched on. If they were switched off and on again
+  during the cycle, no response created before that time is sent to the model, even one the cycle had already read:
+  the cycle line counts them as "created before summaries were last switched on", and they are not a gap, because
+  summaries never covered them.
+* **Deleting everything now.** As `dbo`, a `db_owner` member or a member of `conversation_content_service`:
+
+  ```sql
+  DECLARE @more bit = 1;
+  WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 0, @batch_size = 2000, @more_remaining = @more OUTPUT;
+  ```
+
+  The schema and the access audit stay.
+* **Rolling back.** The migration's `Down()` deliberately drops nothing. An older build ignores the schema, but also
+  stops expiring content, so use the command above if you roll back.
+* **The upgrade needs a brief schema lock** on `dbo.copilot_interactions` and on
+  `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. It never queues for a lock for more than
+  a second at a time, so waiting for one doesn't hold up the importer or reports, and it never holds the lock on one
+  table while it waits for the other.
+  If a running import or a long report query keeps a table busy for 30 seconds, the upgrade stops and stamps
+  nothing, with an error that starts `AddCopilotConversationContent [51150]: NOT finished`, followed by SQL Server's
+  own lock time-out errors (1222, then 1750). The installer logs it as `outcome=Failed ... sqlError=50000`. Stop the
+  Office 365 importer WebJob, run the upgrade again (what it already created is kept), then start the importer.
+  Neither path creates any procedure after that step, and the manual script ends with a second `NOT stamped` error
+  saying so. Until the upgrade is recorded in `__MigrationHistory`, the importer records, captures and expires nothing
+  (it logs `... has not been upgraded to a version with the conversation_content schema, or that upgrade has not
+  finished ...` when a switch is on) and the portal reports the store as not installed. After a schema-only upgrade
+  of a deployment that uses Microsoft Entra authentication, also add the App Service's identity to
+  `conversation_content_service` (see [Who can read it](#who-can-read-it)).
+
+### User purge
+
+Both content tables reference `dbo.copilot_interactions` with `ON DELETE CASCADE`. So everything that deletes a
+person's interactions deletes their conversation content too: the user-scope purge, `CleanDataByUser`, and
+`Clean Old Data Data.sql`. This works for the service identity even though it is denied the tables, because
+cascading deletes aren't permission-checked on the referencing table. Access-audit rows are kept, as above.
+
+The record of how far a person has been read (`user_reads`) references their watermark
+(`dbo.copilot_interaction_user_watermarks`) with `ON DELETE CASCADE`, and the watermark references `dbo.users` the
+same way. The user-scope purge and `CleanDataByUser` both delete the watermark, so the record goes with it. A record
+can't outlive the person's watermark, so it never vouches for content a purge has deleted.
+
+### What stays outside the governed tables
+
+The role governs the **full text**. The derived analytics described above stay in the ordinary reporting tables,
+readable by anyone with `db_datareader`: sentiment, language, key phrases, prompt categories, and the character and
+word counts. A key phrase can be a whole short prompt, word for word. Issue #965 tracks suppressing or moving
+phrases like that.
+
+### Telling "not captured" from "no activity"
+
+Before the portal says a period had no activity, it checks that the period was fully covered: capture was on, the
+period is inside retention, no gaps were recorded, and everyone the answer is about was read, with capture on and
+without a break, across the whole period.
+* `capture_state` records the switches and when they changed, and the period over which content is known to be
+  complete for everyone in scope (`covered_from_utc` to `last_cycle_utc`).
+* `user_reads` records, for each person, the period over which the importer has read their conversations while
+  capture was on (`read_from_utc` to `read_to_utc`): one row per person, with no text and no message times.
+* `capture_gaps` records, by time range and without any text, the messages that couldn't be stored, and the
+  summaries that weren't attempted or failed.
+* `get_content_status` reports all three, with how far behind expiry is. Given `@user_id`, it also returns that
+  person's period.
+
+**How each person's record grows.** Once a chunk of people (25) has been read and their watermarks saved, the
+import records how far each of them has now been read:
+* From the start of the window it asked Graph for, to the end of that window less the 5-minute overlap the import
+  keeps for messages Graph shows late. A read cut short by the page cap counts only up to the second before the
+  newest message it got, because the next cycle reads on from there. Nothing is recorded when that point is before
+  the window's start. Consecutive records chain: the next window starts the overlap and 4 ms before the watermark as
+  the database stores it (above), which is never after the point just recorded.
+* If the window starts inside the person's recorded period, the period is extended. If it starts after it, something
+  in between was read without capture, or not read at all, so the period starts again from that window.
+* Nothing is recorded for a person whose read failed, who has no Copilot licence or wasn't found, or who wasn't read
+  this cycle (past the per-cycle cap, backed off or deferred). Their record stays as it was.
+* Nothing is recorded for a whole chunk if anything in it went unaccounted for (a message neither stored nor recorded
+  as a gap), and nothing for any chunk once a switch has been turned off during the cycle. Those people's records
+  start again at their next read. A chunk that falls short doesn't hold back the chunks after it.
+* **Messages read again are checked first.** The window overlaps the previous one, so the import reads some messages
+  it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database which
+  of those duplicates lack content they should have: their text while full capture is on, or a summary while
+  summaries are on, for a message created since that switch was turned on and still inside retention, with no gap
+  recorded for it. That check, `find_uncaptured`, takes message ids with their exact Graph creation time
+  (`graph_created_utc`) and returns ids with two flags, never content; the import sends at most 5,000 ids a call. It
+  applies capture's eligibility (each kind's switch and epoch, and retention) plus the content-loss bound
+  (`content_lost_before_utc`, above: the point before which content may already have been deleted), so it never
+  asks for content a clear-all or a shortened retention removed. It stores that text, and summarises those responses,
+  through the normal paths, under the same
+  switches, summary cap and memory cap. Duplicates that already have their content cost one query for each 5,000 of
+  a chunk's duplicates (usually one a chunk), which reads no gap history at all, and no store or model call; the gap
+  history is checked only for messages that lack content. The cycle's content line counts
+  what came back (`messages read again: ... bodies and ... summaries restored`). If the database can't be asked, the
+  import logs `could not check whether ... message(s) read again have their content`, and if it reports content this
+  cycle can't offer again, the chunk is treated as unaccounted for. Either way that chunk's reads aren't recorded, and
+  no pass is recorded for everyone.
+* Nothing is recorded until the watermark that ends the read has been saved. If it can't be saved, the window is
+  read again next cycle.
+* A read is recorded only if at least one capture switch (full capture or summaries) is on in the database, and both
+  switches there match what the importer captured with. So an organisation that keeps summaries without full text
+  gets the same answers.
+* The cycle's content line counts them (`read records: ... people recorded, ... withheld`). If the database can't
+  or won't record them, the import logs `how far ... people have been read could not be recorded` or `the database
+  did not record how far some people have been read`, and no pass is recorded for everyone that cycle (below).
+
+**A search for one person** rests on that person's record alone:
+* With no record, the answer is "not read" (`personNotRead`), never no activity: the person is outside the import's
+  scope, has no Copilot licence, hasn't been reached yet, or has been purged.
+* The part of the period before their record starts is "earlier than the importer has read" (`beforeRead`), and the
+  part after it ends is "not imported yet" (`pendingImport`).
+* It doesn't wait for a pass that reads everyone, which a large tenant may rarely get (below).
+
+**A search across everyone** rests on the latest pass that read everyone in scope. Only the interaction import
+records one, by calling `record_capture_pass`, and only after a pass where nobody was past the per-cycle cap
+(`CopilotInteractionHistoryMaxUsersPerCycle`), backed off, deferred by the prompt-scoring budget, failed, cut
+short by the page cap or answered "not available" by Graph (no Copilot licence, or not found), every message the
+pass couldn't keep was recorded as a gap, and every read was recorded. It
+sets:
+* `last_cycle_utc` to the pass's start, less the 5-minute overlap. It only moves forward.
+* `covered_from_utc` to the latest start among the records of the people the pass read, so everyone it read was read
+  without a break from `covered_from_utc` to `last_cycle_utc`. Each pass replaces it.
+
+Nothing else moves them:
+* The maintenance stage records the switches at the start of every cycle, before the import has read anything, so
+  it never moves them.
+* A pass that ran with other switches than the database records changes nothing. For example, summaries switched on
+  in settings with no summary model configured.
+
+A period before `covered_from_utc` is "earlier than the importer has read" (`beforeRead`). Anything after
+`last_cycle_utc` is reported as "not imported for everyone in scope yet" (`pendingImport`), never as no activity,
+and so is every period until the first such pass.
+
+In a large tenant that can be most of the time. With more people in scope than
+`CopilotInteractionHistoryMaxUsersPerCycle` (500 by default), or with people the import backs off because they
+haven't used Copilot lately, no single pass reads everyone, so recent periods stay "not imported for everyone in
+scope yet". Content that was kept is still shown. Only the "no activity" answer is held back, because it would be a
+claim about people nobody has read yet. A search for one person isn't held back this way.
+
+The same goes for a tenant whose scope includes people Graph has no history for, typically people without a
+Copilot licence when `CopilotInteractionHistoryCopilotLicensedOnly` is off. Each cycle either asks Graph for them and
+gets "not available", or skips them while they are backed off, and either way no pass is recorded for everyone. That
+fails safe, and a search for one person who was read still gets its own answer.
+
+**"Everyone" means everyone the import reads.** A person outside its scope (`UserGroupsFilter`,
+`CopilotInteractionHistoryGroupsFilter`, `CopilotInteractionHistoryCopilotLicensedOnly`) is never read, so "no
+activity" across everyone says nothing about them. A search for that person answers "not read".
+
+**Deleting interactions outside expiry.**
+* A user purge and `CleanDataByUser` delete the person's watermark, and their record goes with it (see
+  [User purge](#user-purge)), so a search for them answers "not read".
+* `Clean Old Data Data.sql` deletes interactions, and their content with them, but leaves watermarks and records
+  alone. If its horizon is shorter than `ConversationContentRetentionDays`, a period it emptied can read as no
+  activity. Keep its horizon at least as long as the retention. Its default, one calendar month, can be as short
+  as 28 days, so with the default 30-day retention set `@archiveDateMax` to `dateadd(day, -30, GETDATE())` or
+  earlier.
+
+Two gaps aren't recorded:
+* If the importer stops between saving interactions and storing their bodies, those messages are imported without
+  content. The chunk's watermarks are saved only after its content, so the next cycle reads those messages again,
+  finds their content missing (above) and stores it before it records anyone as read.
+* If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
+  identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
+  says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either, so the records
+  of the people read that cycle start again at their next read, and no later pass covers that period. Only the
+  messages the next cycle's 5-minute overlap reads again get their content back.
+
+### Scale and sizing
+
+These figures come from the release's performance gate: synthetic Contoso data at 1 million and 5 million
+interactions, with content for the newest 30 days, on SQL Server 2025 Express (LocalDB) on an 8-vCPU VM shared with
+other builds. Real prompts and responses compress differently, so treat them as a guide.
+* **Size.** Each stored message (a prompt or a response) takes 958.5 bytes, and each summary 637.5 bytes, including
+  row overhead and the `created_utc` index. With both switches on, that is 1,277 bytes per retained interaction
+  (every message kept, and a summary for each response): 1.28 GB per million interactions. The figures per row were
+  the same at 1 million and 5 million.
+* **Rows stay in-row.** Text is stored compressed in the row unless it compresses to more than 8,000 bytes, as 0.49%
+  of responses did. Kept out of row instead, it measured 8% larger, with 4.7 times the log to insert it and 16 times
+  the reads for a page of results. Uncompressed, it measured 3.6 times the size.
+* **Log.** Storing content writes about 1,170 bytes of log per message, plus about 12 KB per call, and expiry about
+  1,000–1,060 bytes per row it deletes.
+* **Aggregate queries over `copilot_interactions` are unchanged**, because the content is in other tables.
+* **Memory is capped per chunk.** The importer holds the compressed text it captures for one chunk of people, and
+  ends the chunk early once that reaches 64 MB. The cap is checked before each person starts loading, and a person
+  who has started is captured in full, so a chunk can end above it, by a bounded amount. At most 4 people load at
+  once, and the import reads at most 5,000 messages (50 pages of 100) per person per cycle. So a chunk holds at most
+  64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
+  already holds for the same people while it reads them.
+* **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap is spent, each remaining
+  chunk of people (25 a chunk) writes one "not attempted" row to `capture_gaps`, and rows expire with the content. So
+  routine rows number at most (chunks a cycle after the cap) × (cycles within the retention period). At the defaults
+  (up to 500 people a cycle, one cycle a day, 30 days) that is about 20 rows a day and 600 retained. That figure is
+  derived from the code, not measured, and real counts can be higher: a chunk that stops early at the memory cap adds
+  a chunk, up to one per person (500 a cycle) in the worst case; model and storage failures add at most one row per
+  chunk, and one per failed storage batch; and more cycles a day (a shorter interval, or a run that errored and runs
+  again) add their own rows. `get_content_status` reads the gaps through an index that holds every column it needs,
+  so its cost grows with the gap rows from the period's start onwards. Measured: 16–20 logical reads with 0–65 gap
+  rows; for the procedure's text at round 2 (before the loss bound; not re-measured), over 92 days with no gap rows,
+  10 reads for everyone and 13 for one person;
+  and 3,102 reads (41 ms) for a 365-day period with 210,000 synthetic gaps. No run of it measured 600 rows. Past the
+  defaults (a much higher user cap with long retention), see issue #970. The re-read check (`find_uncaptured`,
+  above) reads `capture_gaps` only for messages that lack content. Measured on synthetic data with 25 and 5,000
+  messages a call: no gap reads at all when every message has its content, at 600 and at 240,000 gap rows; when some
+  lack it, one pass over the gaps newer than the oldest of them, 4–10 reads at 600 rows and 52–2,084 reads (at most
+  203 ms) at 240,000.
+* **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is 12 million stored messages and 6 million
+  summaries: about 15 GB (12 million × 1,277 bytes). At the design's upper bound, 200,000 people at the same rate,
+  it is about 307 GB. Size the database for your volume.
+* **Id range.** `copilot_interactions.id` is an `int`, and the content tables key on it. Starting from empty, it
+  runs out in about a year and a half at 4 million interactions a day, and in about nine months at 8 million
+  (issue #964).
+
 ## Retention
 
-These rows describe how individual people used Copilot, turn by turn. No prompt or response text is stored,
-but it is still personal usage data and should not be kept forever.
+These rows describe how individual people used Copilot, turn by turn. They hold no prompt or response text (that
+is [conversation content](#conversation-content), which has its own, much shorter retention), but they are still
+personal usage data and should not be kept forever.
 
 * `src/Clean Old Data Data.sql` ages out interactions, their key phrases, now-empty sessions and the import
   log, then removes any keyword left referenced by nothing (an extracted key phrase can amount to a whole

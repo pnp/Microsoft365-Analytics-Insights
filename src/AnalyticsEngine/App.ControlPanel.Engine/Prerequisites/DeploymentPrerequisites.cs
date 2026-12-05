@@ -484,9 +484,9 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "The importer and portal authenticate to Microsoft 365 as this application. The installer uses its client-secret credential for runtime Azure RBAC fallback; this is not DefaultAzureCredential.",
                 "Create the app, configure the supported credential and portal HTTPS Web redirect URI, and grant only the selected API permissions with tenant admin consent. API consent does not follow from Azure Owner. An appropriately privileged consent administrator (for example Privileged Role Administrator for Graph application permissions) approves; the runtime app needs no Entra administrator directory role.", GraphReference,
                 "App-registration owner prepares the deployment/runtime applications and credentials; Entra consent administrator approves API access. The installer consumes those details; it does not create the registrations.");
-            b.Check("portal-roles", "Portal.Administration / Portal.SeePII", "Portal users and groups - app roles", "Runtime enterprise application",
-                "Portal administration and access to identifiable-person analytics are independent permissions; neither implies the other.",
-                "Define and assign the documented app roles to approved users/groups. Assign Administration to operators and SeePII only to authorised analysts; aggregates do not require SeePII. Do not substitute Entra Global Administrator for portal access.", ProjectReference,
+            b.Check("portal-roles", "Portal.Administration / Portal.SeePII / Portal.ConversationContent", "Portal users and groups - app roles", "Runtime enterprise application",
+                "Portal administration, access to identifiable-person analytics and access to Copilot conversation content are independent permissions; none implies another.",
+                "Define and assign the documented app roles to approved users/groups. Assign Administration to operators and SeePII only to authorised analysts; aggregates do not require SeePII. Assign ConversationContent only to the people approved to read Copilot prompts, responses and summaries; it is refused to everyone else even when EnforcePortalRoles is false, and names still need SeePII. Do not substitute Entra Global Administrator for portal access.", ProjectReference,
                 "App-registration / enterprise-application owner defines the portal app roles and assigns approved users/groups. Azure resource provisioning does not make these user-access decisions.");
             var production = config.EnvironmentType == Models.EnvironmentTypeEnum.Production;
             b.Resource("app-service", "Windows App Service plan + web app", "Portal and both continuous WebJobs",
@@ -513,9 +513,9 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "The installer grants runtime secret Get/List and certificate Get, and managed-identity secret/certificate Get. RBAC vaults use these built-in roles; access-policy vaults use the corresponding permissions.",
                 "Keep vault reads separate from management roles. Certificate private-key retrieval also needs secret access. Grant no vault-write access to these runtime identities.");
             if (config.SqlAuthMode == SqlServerAuthMode.EntraId)
-                b.Add("sql-runtime", PrerequisiteCategory.RuntimeAccess, "db_datareader + db_datawriter + db_ddladmin",
+                b.Add("sql-runtime", PrerequisiteCategory.RuntimeAccess, "db_datareader + db_datawriter + db_ddladmin + conversation_content_service",
                     "App Service system-assigned managed identity - SQL contained user", "Analytics database only",
-                    "Current Entra-authentication path grants these roles to the App Service identity for the portal and hosted WebJobs; Azure RBAC Reader/Contributor does not grant SQL data access.",
+                    "Current Entra-authentication path grants these roles to the App Service identity for the portal and hosted WebJobs; Azure RBAC Reader/Contributor does not grant SQL data access. conversation_content_service lets the solution store and expire Copilot conversation content and call its audited read procedure; the installer creates the role when it is missing.",
                     "Provision the contained user and these database roles. Keep the installer database owner separate. Existing SQL authentication is detected at deployment, so validate existing-server mode rather than assume this selection converts it.",
                     "https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview");
             else
@@ -525,7 +525,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             if (config.SqlAuthMode == SqlServerAuthMode.EntraId && config.SQLEntraDatabaseUsers?.Any() == true)
                 b.Add("sql-additional-users", PrerequisiteCategory.RuntimeAccess, "db_owner (additional database users)",
                     "Configured Entra users/groups - SQL contained users", "Analytics database only",
-                    "Additional database users are selected. The current installer grants db_owner, not read-only access, to each configured principal. Direct SQL access bypasses portal PII restrictions.",
+                    "Additional database users are selected. The current installer grants db_owner, not read-only access, to each configured principal. Direct SQL access bypasses portal PII restrictions, and db_owner can also read Copilot conversation content when it is kept.",
                     "Have the DBA approve these broad grants separately, or use a manually managed read-only alternative if sufficient. Provide principal object IDs out of band to avoid extra directory-resolution grants; do not replace the server Entra administrator.", ProjectReference);
 
             b.Add("deploy-azure", PrerequisiteCategory.DeploymentAccess, "Contributor + Role Based Access Control Administrator (or equivalent)",
