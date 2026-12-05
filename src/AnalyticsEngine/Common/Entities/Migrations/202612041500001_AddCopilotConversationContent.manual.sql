@@ -54,7 +54,7 @@
          their conversations while capture was on, so that a period with no conversations can be told from
          one nobody read. Deleting the person's Copilot interaction watermark (a user purge) deletes it.
        - Six empty tables (capture_state, interaction_bodies, response_summaries, capture_gaps, read_audit,
-         user_reads), three table types and twelve procedures.
+         user_reads), four table types and thirteen procedures.
        - Finally conversation_content.validate_install checks all of it; the script stamps only if it passes.
      dbo and members of db_owner, db_ddladmin and db_securityadmin administer this database and can lift
      these controls; they are trusted.
@@ -109,9 +109,10 @@ SET QUOTED_IDENTIFIER ON;
    very end of the script restores the session.
 
    Because those batches are still compiled, a refused run can also print
-   'Cannot find data type conversation_content.interaction_body_list' (or response_summary_list, or
-   user_read_list) and 'Must declare the table variable "@bodies"' (or "@summaries", or "@reads") after
-   the first error. They come from compiling three procedures whose parameter types were never created.
+   'Cannot find data type conversation_content.interaction_body_list' (or response_summary_list,
+   user_read_list or interaction_id_list) and 'Must declare the table variable "@bodies"' (or
+   "@summaries", "@reads" or "@ids") after the first error. They come from compiling four procedures
+   whose parameter types were never created.
    Nothing has been changed: act on the FIRST error, then run the script again.
    ===================================================================================================== */
 IF @@TRANCOUNT > 0
@@ -193,11 +194,15 @@ IF OBJECT_ID(N'conversation_content.capture_state', N'U') IS NULL
   failed_bodies bigint NOT NULL CONSTRAINT DF_conversation_content_capture_state_failed_bodies DEFAULT (0),
   failed_summaries bigint NOT NULL CONSTRAINT DF_conversation_content_capture_state_failed_summaries DEFAULT (0),
   last_capture_failure_utc datetime2(0) NULL,
+  content_lost_before_utc datetime2(7) NULL,
   CONSTRAINT PK_conversation_content_capture_state PRIMARY KEY CLUSTERED (singleton),
   CONSTRAINT CK_conversation_content_capture_state_singleton CHECK (singleton = 1),
   CONSTRAINT CK_conversation_content_capture_state_retention CHECK (retention_days BETWEEN 1 AND 3650),
   CONSTRAINT CK_conversation_content_capture_state_audit_retention
    CHECK (audit_retention_days IS NULL OR audit_retention_days = 0 OR audit_retention_days BETWEEN 30 AND 3650));
+-- A capture_state of the earlier shape, without the bound below which expire_content has deleted content, gets it.
+IF COL_LENGTH(N'conversation_content.capture_state', N'content_lost_before_utc') IS NULL
+ ALTER TABLE conversation_content.capture_state ADD content_lost_before_utc datetime2(7) NULL;
 IF OBJECT_ID(N'conversation_content.interaction_bodies', N'U') IS NULL
  CREATE TABLE conversation_content.interaction_bodies (
   interaction_id int NOT NULL,
@@ -316,6 +321,10 @@ IF TYPE_ID(N'conversation_content.user_read_list') IS NULL
   user_id int NOT NULL PRIMARY KEY,
   window_from_utc datetime2(7) NOT NULL,
   read_to_utc datetime2(7) NOT NULL);
+IF TYPE_ID(N'conversation_content.interaction_id_list') IS NULL
+ CREATE TYPE conversation_content.interaction_id_list AS TABLE (
+  interaction_id int NOT NULL PRIMARY KEY,
+  graph_created_utc datetime2(7) NOT NULL);
 GO
 
 -- AddCopilotConversationContent.Up_ForeignKeys_Sql
@@ -672,6 +681,56 @@ BEGIN
 END;
 GO
 
+-- AddCopilotConversationContent.FindUncaptured_Sql
+CREATE OR ALTER PROCEDURE conversation_content.find_uncaptured
+ @ids conversation_content.interaction_id_list READONLY
+AS
+BEGIN
+ -- Of interactions the importer read again and dropped as already saved, returns those whose content of a kind that
+ -- is switched on should be held but is not: neither stored nor recorded as a capture gap of that kind. A message is
+ -- eligible as the capture procedures decide it: created (graph_created_utc) since its kind was switched on, inside
+ -- the retention period and not before content_lost_before_utc, which expiry has deleted below. Returns ids and two
+ -- flags, never content. The importer re-offers what it returns through the normal capture paths before it records
+ -- that it read the person, so a message saved by a run that stopped before storing its content is not lost.
+ SET NOCOUNT ON;
+ SET XACT_ABORT ON;
+ IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
+  THROW 51105, N'find_uncaptured: only the analytics service identity (conversation_content_service) can check which conversation content is missing.', 1;
+ DECLARE @full bit, @summaries bit, @full_since datetime2(7), @summaries_since datetime2(7), @retention_days int,
+  @lost_before datetime2(7);
+ BEGIN TRANSACTION;
+ SELECT @full = full_capture_enabled, @summaries = summaries_enabled, @full_since = full_capture_since_utc,
+  @summaries_since = summaries_since_utc, @retention_days = retention_days, @lost_before = content_lost_before_utc
+ FROM conversation_content.capture_state WITH (REPEATABLEREAD)
+ WHERE singleton = 1;
+ DECLARE @retained datetime2(7) = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
+ IF @lost_before > @retained SET @retained = @lost_before;
+ DECLARE @bodies_from datetime2(7) = CASE WHEN @full = 1 AND @full_since IS NOT NULL
+  THEN CASE WHEN @full_since > @retained THEN @full_since ELSE @retained END END;
+ DECLARE @summaries_from datetime2(7) = CASE WHEN @summaries = 1 AND @summaries_since IS NOT NULL
+  THEN CASE WHEN @summaries_since > @retained THEN @summaries_since ELSE @retained END END;
+ SELECT x.interaction_id, x.missing_body, x.missing_summary
+ FROM (
+  SELECT u.interaction_id,
+   CAST(CASE WHEN u.graph_created_utc >= @bodies_from AND t.name IN (N'userPrompt', N'aiResponse')
+              AND NOT EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = u.interaction_id)
+              AND NOT EXISTS (SELECT 1 FROM conversation_content.capture_gaps g WHERE g.content_kind = 1
+                              AND g.newest_created_utc >= i.created_utc AND g.oldest_created_utc <= i.created_utc)
+             THEN 1 ELSE 0 END AS bit) AS missing_body,
+   CAST(CASE WHEN u.graph_created_utc >= @summaries_from AND t.name = N'aiResponse'
+              AND NOT EXISTS (SELECT 1 FROM conversation_content.response_summaries s WHERE s.interaction_id = u.interaction_id)
+              AND NOT EXISTS (SELECT 1 FROM conversation_content.capture_gaps g WHERE g.content_kind = 2
+                              AND g.newest_created_utc >= i.created_utc AND g.oldest_created_utc <= i.created_utc)
+             THEN 1 ELSE 0 END AS bit) AS missing_summary
+  FROM @ids u
+  JOIN dbo.copilot_interactions i ON i.id = u.interaction_id
+  JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id) AS x
+ WHERE x.missing_body = 1 OR x.missing_summary = 1
+ ORDER BY x.interaction_id;
+ COMMIT;
+END;
+GO
+
 -- AddCopilotConversationContent.ReadConversations_Sql
 CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @reason_code tinyint,
@@ -857,7 +916,10 @@ BEGIN
  -- Deletes ONE batch of the oldest content past the retention period: up to @batch_size prompts and responses, as
  -- many summaries and as many capture-gap records, each in its own short transaction. Call it again while
  -- @more_remaining = 1; the importer does, checking its time budget between calls. @retention_days = 0 deletes all
- -- content. Never touches the access audit, which expire_access_audit expires on its own schedule.
+ -- content. Never touches the access audit, which expire_access_audit expires on its own schedule. Before deleting
+ -- anything it raises capture_state.content_lost_before_utc to the cutoff (now, for @retention_days = 0), and never
+ -- lowers it: get_content_status reports nothing before it as retained, so a shorter retention that is later
+ -- lengthened, or a deletion of all content, never makes a period whose content and gaps were deleted look complete.
  SET NOCOUNT ON;
  SELECT @bodies_deleted = 0, @summaries_deleted = 0, @gaps_deleted = 0, @more_remaining = 0;
  IF @@TRANCOUNT > 0
@@ -875,6 +937,10 @@ BEGIN
   THROW 51124, N'expire_content: @batch_size must be between 1 and 4000, which keeps each batch below lock escalation.', 1;
  DECLARE @cutoff datetime = CASE WHEN @retention_days = 0 THEN CONVERT(datetime, '99991231', 112)
                                  ELSE DATEADD(DAY, -@retention_days, SYSUTCDATETIME()) END;
+ DECLARE @lost_before datetime2(7) = SYSUTCDATETIME();
+ IF @lost_before > @cutoff SET @lost_before = @cutoff;
+ UPDATE conversation_content.capture_state SET content_lost_before_utc = @lost_before
+ WHERE singleton = 1 AND (content_lost_before_utc IS NULL OR content_lost_before_utc < @lost_before);
  WITH oldest AS (
   SELECT TOP (@batch_size) interaction_id FROM conversation_content.interaction_bodies
   WHERE created_utc < @cutoff ORDER BY created_utc, interaction_id)
@@ -947,7 +1013,8 @@ BEGIN
  -- period, the capture gaps that overlap it. Never any content. Overdue hours are how long ago the oldest row held
  -- passed out of its retention period; up to one importer cycle is normal. With @user_id it also returns the
  -- period over which the importer has read that person's conversations while capture was on (user_reads), or NULLs
- -- when it has not: the person is outside its scope, was purged, or has not been reached yet.
+ -- when it has not: the person is outside its scope, was purged, or has not been reached yet. retained_from_utc is
+ -- the later of the retention cutoff and content_lost_before_utc, below which expiry has deleted content.
  SET NOCOUNT ON;
  DECLARE @is_reader bit = CASE WHEN ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) = 1
                                  OR DATABASE_PRINCIPAL_ID() = 1 THEN 1 ELSE 0 END;
@@ -972,7 +1039,8 @@ BEGIN
   c.audit_retention_days, c.last_cycle_utc, c.covered_from_utc, c.last_expiry_utc, c.last_audit_expiry_utc,
   ISNULL(c.failed_bodies, 0) AS failed_bodies, ISNULL(c.failed_summaries, 0) AS failed_summaries,
   c.last_capture_failure_utc,
-  CAST(DATEADD(DAY, -c.retention_days, @now) AS datetime2(0)) AS retained_from_utc,
+  CASE WHEN c.content_lost_before_utc > DATEADD(DAY, -c.retention_days, @now) THEN c.content_lost_before_utc
+       ELSE CAST(DATEADD(DAY, -c.retention_days, @now) AS datetime2(7)) END AS retained_from_utc,
   @oldest_body AS oldest_body_utc,
   (SELECT MAX(created_utc) FROM conversation_content.interaction_bodies) AS newest_body_utc,
   @oldest_summary AS oldest_summary_utc,
@@ -1033,7 +1101,8 @@ CREATE OR ALTER PROCEDURE conversation_content.validate_install
 AS
 BEGIN
  -- Checks that the conversation_content store is complete and has the shape this release expects: the schema
- -- owner, the roles, the DENY to public, every column of every table and table type, the indexes, the three
+ -- owner, the roles, the DENY to public, every column of every table and table type (with the precision and scale
+ -- of every date and time column), the indexes, the three
  -- cascading foreign keys, every procedure and every grant. The upgrade runs it last and is not recorded as applied unless it
  -- passes. It reads only metadata, so run it as dbo or a member of db_owner, who can see all of it.
  SET NOCOUNT ON;
@@ -1050,92 +1119,100 @@ BEGIN
   SET @problems += N' SELECT, INSERT, UPDATE and DELETE on the schema conversation_content are not all denied to public.';
 
  DECLARE @expected TABLE (object_name sysname NOT NULL, column_name sysname NOT NULL, type_name sysname NOT NULL,
-  max_length smallint NOT NULL, is_nullable bit NOT NULL, PRIMARY KEY (object_name, column_name));
- INSERT @expected (object_name, column_name, type_name, max_length, is_nullable) VALUES
-  (N'capture_state', N'singleton', N'tinyint', 1, 0),
-  (N'capture_state', N'full_capture_enabled', N'bit', 1, 0),
-  (N'capture_state', N'summaries_enabled', N'bit', 1, 0),
-  (N'capture_state', N'retention_days', N'int', 4, 0),
-  (N'capture_state', N'full_capture_since_utc', N'datetime2', 8, 1),
-  (N'capture_state', N'summaries_since_utc', N'datetime2', 8, 1),
-  (N'capture_state', N'summary_model_deployment', N'nvarchar', 256, 1),
-  (N'capture_state', N'audit_retention_days', N'int', 4, 1),
-  (N'capture_state', N'last_cycle_utc', N'datetime2', 8, 1),
-  (N'capture_state', N'covered_from_utc', N'datetime2', 8, 1),
-  (N'capture_state', N'last_expiry_utc', N'datetime2', 6, 1),
-  (N'capture_state', N'last_audit_expiry_utc', N'datetime2', 6, 1),
-  (N'capture_state', N'failed_bodies', N'bigint', 8, 0),
-  (N'capture_state', N'failed_summaries', N'bigint', 8, 0),
-  (N'capture_state', N'last_capture_failure_utc', N'datetime2', 6, 1),
-  (N'interaction_bodies', N'interaction_id', N'int', 4, 0),
-  (N'interaction_bodies', N'created_utc', N'datetime', 8, 0),
-  (N'interaction_bodies', N'kind', N'tinyint', 1, 0),
-  (N'interaction_bodies', N'content_format', N'tinyint', 1, 0),
-  (N'interaction_bodies', N'char_count', N'int', 4, 0),
-  (N'interaction_bodies', N'body', N'varbinary', -1, 0),
-  (N'interaction_bodies', N'captured_utc', N'datetime2', 6, 0),
-  (N'response_summaries', N'interaction_id', N'int', 4, 0),
-  (N'response_summaries', N'created_utc', N'datetime', 8, 0),
-  (N'response_summaries', N'outcome', N'tinyint', 1, 0),
-  (N'response_summaries', N'summary', N'nvarchar', 2000, 1),
-  (N'response_summaries', N'model_deployment', N'nvarchar', 256, 0),
-  (N'response_summaries', N'summarised_utc', N'datetime2', 6, 0),
-  (N'capture_gaps', N'id', N'bigint', 8, 0),
-  (N'capture_gaps', N'recorded_utc', N'datetime2', 6, 0),
-  (N'capture_gaps', N'content_kind', N'tinyint', 1, 0),
-  (N'capture_gaps', N'reason', N'tinyint', 1, 0),
-  (N'capture_gaps', N'items', N'int', 4, 0),
-  (N'capture_gaps', N'oldest_created_utc', N'datetime', 8, 0),
-  (N'capture_gaps', N'newest_created_utc', N'datetime', 8, 0),
-  (N'read_audit', N'id', N'bigint', 8, 0),
-  (N'read_audit', N'requested_utc', N'datetime2', 7, 0),
-  (N'read_audit', N'access_path', N'tinyint', 1, 0),
-  (N'read_audit', N'original_login', N'nvarchar', 512, 0),
-  (N'read_audit', N'database_user', N'nvarchar', 512, 0),
-  (N'read_audit', N'asserted_user_upn', N'nvarchar', 512, 1),
-  (N'read_audit', N'asserted_user_object_id', N'uniqueidentifier', 16, 1),
-  (N'read_audit', N'client_app', N'nvarchar', 512, 1),
-  (N'read_audit', N'client_host', N'nvarchar', 512, 1),
-  (N'read_audit', N'reason_code', N'tinyint', 1, 0),
-  (N'read_audit', N'case_reference', N'nvarchar', 200, 1),
-  (N'read_audit', N'scope_user_id', N'int', 4, 1),
-  (N'read_audit', N'scope_from_utc', N'datetime', 8, 0),
-  (N'read_audit', N'scope_to_utc', N'datetime', 8, 0),
-  (N'read_audit', N'kinds', N'tinyint', 1, 0),
-  (N'read_audit', N'max_rows', N'int', 4, 0),
-  (N'read_audit', N'cursor_in_created_utc', N'datetime', 8, 1),
-  (N'read_audit', N'cursor_in_interaction_id', N'int', 4, 1),
-  (N'read_audit', N'materialized_utc', N'datetime2', 7, 1),
-  (N'read_audit', N'rows_materialized', N'int', 4, 1),
-  (N'read_audit', N'content_items_materialized', N'int', 4, 1),
-  (N'read_audit', N'cursor_out_created_utc', N'datetime', 8, 1),
-  (N'read_audit', N'cursor_out_interaction_id', N'int', 4, 1),
-  (N'user_reads', N'user_id', N'int', 4, 0),
-  (N'user_reads', N'read_from_utc', N'datetime2', 8, 0),
-  (N'user_reads', N'read_to_utc', N'datetime2', 8, 0),
-  (N'interaction_body_list', N'interaction_id', N'int', 4, 0),
-  (N'interaction_body_list', N'graph_created_utc', N'datetime2', 8, 0),
-  (N'interaction_body_list', N'content_format', N'tinyint', 1, 0),
-  (N'interaction_body_list', N'char_count', N'int', 4, 0),
-  (N'interaction_body_list', N'body', N'varbinary', -1, 0),
-  (N'response_summary_list', N'interaction_id', N'int', 4, 0),
-  (N'response_summary_list', N'graph_created_utc', N'datetime2', 8, 0),
-  (N'response_summary_list', N'outcome', N'tinyint', 1, 0),
-  (N'response_summary_list', N'summary', N'nvarchar', 2000, 1),
-  (N'response_summary_list', N'model_deployment', N'nvarchar', 256, 0),
-  (N'user_read_list', N'user_id', N'int', 4, 0),
-  (N'user_read_list', N'window_from_utc', N'datetime2', 8, 0),
-  (N'user_read_list', N'read_to_utc', N'datetime2', 8, 0);
+  max_length smallint NOT NULL, is_nullable bit NOT NULL, precision tinyint NULL, scale tinyint NULL,
+  PRIMARY KEY (object_name, column_name));
+ INSERT @expected (object_name, column_name, type_name, max_length, is_nullable, precision, scale) VALUES
+  (N'capture_state', N'singleton', N'tinyint', 1, 0, NULL, NULL),
+  (N'capture_state', N'full_capture_enabled', N'bit', 1, 0, NULL, NULL),
+  (N'capture_state', N'summaries_enabled', N'bit', 1, 0, NULL, NULL),
+  (N'capture_state', N'retention_days', N'int', 4, 0, NULL, NULL),
+  (N'capture_state', N'full_capture_since_utc', N'datetime2', 8, 1, 27, 7),
+  (N'capture_state', N'summaries_since_utc', N'datetime2', 8, 1, 27, 7),
+  (N'capture_state', N'summary_model_deployment', N'nvarchar', 256, 1, NULL, NULL),
+  (N'capture_state', N'audit_retention_days', N'int', 4, 1, NULL, NULL),
+  (N'capture_state', N'last_cycle_utc', N'datetime2', 8, 1, 27, 7),
+  (N'capture_state', N'covered_from_utc', N'datetime2', 8, 1, 27, 7),
+  (N'capture_state', N'last_expiry_utc', N'datetime2', 6, 1, 19, 0),
+  (N'capture_state', N'last_audit_expiry_utc', N'datetime2', 6, 1, 19, 0),
+  (N'capture_state', N'failed_bodies', N'bigint', 8, 0, NULL, NULL),
+  (N'capture_state', N'failed_summaries', N'bigint', 8, 0, NULL, NULL),
+  (N'capture_state', N'last_capture_failure_utc', N'datetime2', 6, 1, 19, 0),
+  (N'capture_state', N'content_lost_before_utc', N'datetime2', 8, 1, 27, 7),
+  (N'interaction_bodies', N'interaction_id', N'int', 4, 0, NULL, NULL),
+  (N'interaction_bodies', N'created_utc', N'datetime', 8, 0, 23, 3),
+  (N'interaction_bodies', N'kind', N'tinyint', 1, 0, NULL, NULL),
+  (N'interaction_bodies', N'content_format', N'tinyint', 1, 0, NULL, NULL),
+  (N'interaction_bodies', N'char_count', N'int', 4, 0, NULL, NULL),
+  (N'interaction_bodies', N'body', N'varbinary', -1, 0, NULL, NULL),
+  (N'interaction_bodies', N'captured_utc', N'datetime2', 6, 0, 19, 0),
+  (N'response_summaries', N'interaction_id', N'int', 4, 0, NULL, NULL),
+  (N'response_summaries', N'created_utc', N'datetime', 8, 0, 23, 3),
+  (N'response_summaries', N'outcome', N'tinyint', 1, 0, NULL, NULL),
+  (N'response_summaries', N'summary', N'nvarchar', 2000, 1, NULL, NULL),
+  (N'response_summaries', N'model_deployment', N'nvarchar', 256, 0, NULL, NULL),
+  (N'response_summaries', N'summarised_utc', N'datetime2', 6, 0, 19, 0),
+  (N'capture_gaps', N'id', N'bigint', 8, 0, NULL, NULL),
+  (N'capture_gaps', N'recorded_utc', N'datetime2', 6, 0, 19, 0),
+  (N'capture_gaps', N'content_kind', N'tinyint', 1, 0, NULL, NULL),
+  (N'capture_gaps', N'reason', N'tinyint', 1, 0, NULL, NULL),
+  (N'capture_gaps', N'items', N'int', 4, 0, NULL, NULL),
+  (N'capture_gaps', N'oldest_created_utc', N'datetime', 8, 0, 23, 3),
+  (N'capture_gaps', N'newest_created_utc', N'datetime', 8, 0, 23, 3),
+  (N'read_audit', N'id', N'bigint', 8, 0, NULL, NULL),
+  (N'read_audit', N'requested_utc', N'datetime2', 7, 0, 23, 3),
+  (N'read_audit', N'access_path', N'tinyint', 1, 0, NULL, NULL),
+  (N'read_audit', N'original_login', N'nvarchar', 512, 0, NULL, NULL),
+  (N'read_audit', N'database_user', N'nvarchar', 512, 0, NULL, NULL),
+  (N'read_audit', N'asserted_user_upn', N'nvarchar', 512, 1, NULL, NULL),
+  (N'read_audit', N'asserted_user_object_id', N'uniqueidentifier', 16, 1, NULL, NULL),
+  (N'read_audit', N'client_app', N'nvarchar', 512, 1, NULL, NULL),
+  (N'read_audit', N'client_host', N'nvarchar', 512, 1, NULL, NULL),
+  (N'read_audit', N'reason_code', N'tinyint', 1, 0, NULL, NULL),
+  (N'read_audit', N'case_reference', N'nvarchar', 200, 1, NULL, NULL),
+  (N'read_audit', N'scope_user_id', N'int', 4, 1, NULL, NULL),
+  (N'read_audit', N'scope_from_utc', N'datetime', 8, 0, 23, 3),
+  (N'read_audit', N'scope_to_utc', N'datetime', 8, 0, 23, 3),
+  (N'read_audit', N'kinds', N'tinyint', 1, 0, NULL, NULL),
+  (N'read_audit', N'max_rows', N'int', 4, 0, NULL, NULL),
+  (N'read_audit', N'cursor_in_created_utc', N'datetime', 8, 1, 23, 3),
+  (N'read_audit', N'cursor_in_interaction_id', N'int', 4, 1, NULL, NULL),
+  (N'read_audit', N'materialized_utc', N'datetime2', 7, 1, 23, 3),
+  (N'read_audit', N'rows_materialized', N'int', 4, 1, NULL, NULL),
+  (N'read_audit', N'content_items_materialized', N'int', 4, 1, NULL, NULL),
+  (N'read_audit', N'cursor_out_created_utc', N'datetime', 8, 1, 23, 3),
+  (N'read_audit', N'cursor_out_interaction_id', N'int', 4, 1, NULL, NULL),
+  (N'user_reads', N'user_id', N'int', 4, 0, NULL, NULL),
+  (N'user_reads', N'read_from_utc', N'datetime2', 8, 0, 27, 7),
+  (N'user_reads', N'read_to_utc', N'datetime2', 8, 0, 27, 7),
+  (N'interaction_body_list', N'interaction_id', N'int', 4, 0, NULL, NULL),
+  (N'interaction_body_list', N'graph_created_utc', N'datetime2', 8, 0, 27, 7),
+  (N'interaction_body_list', N'content_format', N'tinyint', 1, 0, NULL, NULL),
+  (N'interaction_body_list', N'char_count', N'int', 4, 0, NULL, NULL),
+  (N'interaction_body_list', N'body', N'varbinary', -1, 0, NULL, NULL),
+  (N'response_summary_list', N'interaction_id', N'int', 4, 0, NULL, NULL),
+  (N'response_summary_list', N'graph_created_utc', N'datetime2', 8, 0, 27, 7),
+  (N'response_summary_list', N'outcome', N'tinyint', 1, 0, NULL, NULL),
+  (N'response_summary_list', N'summary', N'nvarchar', 2000, 1, NULL, NULL),
+  (N'response_summary_list', N'model_deployment', N'nvarchar', 256, 0, NULL, NULL),
+  (N'user_read_list', N'user_id', N'int', 4, 0, NULL, NULL),
+  (N'user_read_list', N'window_from_utc', N'datetime2', 8, 0, 27, 7),
+  (N'user_read_list', N'read_to_utc', N'datetime2', 8, 0, 27, 7),
+  (N'interaction_id_list', N'interaction_id', N'int', 4, 0, NULL, NULL),
+  (N'interaction_id_list', N'graph_created_utc', N'datetime2', 8, 0, 27, 7);
  DECLARE @actual TABLE (object_name sysname NOT NULL, column_name sysname NOT NULL, type_name sysname NOT NULL,
-  max_length smallint NOT NULL, is_nullable bit NOT NULL);
- INSERT @actual (object_name, column_name, type_name, max_length, is_nullable)
- SELECT o.name, c.name, ty.name, c.max_length, c.is_nullable
+  max_length smallint NOT NULL, is_nullable bit NOT NULL, precision tinyint NULL, scale tinyint NULL);
+ INSERT @actual (object_name, column_name, type_name, max_length, is_nullable, precision, scale)
+ SELECT o.name, c.name, ty.name, c.max_length, c.is_nullable,
+  CASE WHEN ty.name IN (N'datetime2', N'datetime', N'time', N'datetimeoffset') THEN c.precision END,
+  CASE WHEN ty.name IN (N'datetime2', N'datetime', N'time', N'datetimeoffset') THEN c.scale END
  FROM sys.objects o
  JOIN sys.columns c ON c.object_id = o.object_id
  JOIN sys.types ty ON ty.user_type_id = c.user_type_id
  WHERE o.schema_id = SCHEMA_ID(N'conversation_content') AND o.type = N'U'
  UNION ALL
- SELECT tt.name, c.name, ty.name, c.max_length, c.is_nullable
+ SELECT tt.name, c.name, ty.name, c.max_length, c.is_nullable,
+  CASE WHEN ty.name IN (N'datetime2', N'datetime', N'time', N'datetimeoffset') THEN c.precision END,
+  CASE WHEN ty.name IN (N'datetime2', N'datetime', N'time', N'datetimeoffset') THEN c.scale END
  FROM sys.table_types tt
  JOIN sys.columns c ON c.object_id = tt.type_table_object_id
  JOIN sys.types ty ON ty.user_type_id = c.user_type_id
@@ -1143,8 +1220,8 @@ BEGIN
  DECLARE @drift TABLE (object_name sysname NOT NULL, column_name sysname NOT NULL, problem nvarchar(40) NOT NULL);
  INSERT @drift (object_name, column_name, problem)
  SELECT d.object_name, d.column_name, N'is missing or has the wrong type'
- FROM (SELECT object_name, column_name, type_name, max_length, is_nullable FROM @expected
-       EXCEPT SELECT object_name, column_name, type_name, max_length, is_nullable FROM @actual) d
+ FROM (SELECT object_name, column_name, type_name, max_length, is_nullable, precision, scale FROM @expected
+       EXCEPT SELECT object_name, column_name, type_name, max_length, is_nullable, precision, scale FROM @actual) d
  UNION ALL
  SELECT d.object_name, d.column_name, N'is not expected'
  FROM (SELECT object_name, column_name FROM @actual EXCEPT SELECT object_name, column_name FROM @expected) d;
@@ -1154,7 +1231,7 @@ BEGIN
   SELECT TOP (1) @first = N'conversation_content.' + object_name + N'.' + column_name + N' ' + problem
   FROM @drift ORDER BY object_name, column_name;
   SET @problems += N' ' + CAST(@count AS nvarchar(10))
-   + N' column(s) of the tables and table types do not have the expected name, type, length or nullability, starting with '
+   + N' column(s) of the tables and table types do not have the expected name, type, length, precision, scale or nullability, starting with '
    + @first + N'. A table with the wrong shape must be renamed or dropped before the upgrade can create it.';
  END;
 
@@ -1189,7 +1266,7 @@ BEGIN
  DECLARE @procedures TABLE (name sysname NOT NULL PRIMARY KEY);
  INSERT @procedures (name) VALUES (N'record_capture_state'), (N'record_capture_pass'), (N'record_user_reads'),
   (N'capture_interaction_bodies'), (N'capture_response_summaries'), (N'record_capture_gap'), (N'read_conversations'), (N'expire_content'),
-  (N'expire_access_audit'), (N'get_content_status'), (N'read_access_audit'), (N'validate_install');
+  (N'expire_access_audit'), (N'get_content_status'), (N'read_access_audit'), (N'find_uncaptured'), (N'validate_install');
  SET @first = NULL;
  SELECT TOP (1) @first = p.name FROM @procedures p
  WHERE OBJECT_ID(N'conversation_content.' + p.name, N'P') IS NULL ORDER BY p.name;
@@ -1212,6 +1289,7 @@ BEGIN
   (1, N'conversation_content.capture_interaction_bodies', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.capture_response_summaries', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.record_capture_gap', N'conversation_content_service', N'EXECUTE'),
+  (1, N'conversation_content.find_uncaptured', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.read_conversations', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.expire_content', N'conversation_content_service', N'EXECUTE'),
   (1, N'conversation_content.expire_access_audit', N'conversation_content_service', N'EXECUTE'),
@@ -1222,7 +1300,8 @@ BEGIN
   (1, N'dbo.copilot_interaction_sessions', N'conversation_content_service', N'SELECT'),
   (6, N'conversation_content.interaction_body_list', N'conversation_content_service', N'EXECUTE'),
   (6, N'conversation_content.response_summary_list', N'conversation_content_service', N'EXECUTE'),
-  (6, N'conversation_content.user_read_list', N'conversation_content_service', N'EXECUTE');
+  (6, N'conversation_content.user_read_list', N'conversation_content_service', N'EXECUTE'),
+  (6, N'conversation_content.interaction_id_list', N'conversation_content_service', N'EXECUTE');
  SET @first = NULL;
  SELECT TOP (1) @first = g.permission_name + N' on ' + g.securable + N' to ' + g.grantee
  FROM @grants g
@@ -1259,6 +1338,7 @@ GRANT EXECUTE ON OBJECT::conversation_content.record_user_reads TO conversation_
 GRANT EXECUTE ON OBJECT::conversation_content.capture_interaction_bodies TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.capture_response_summaries TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.record_capture_gap TO conversation_content_service;
+GRANT EXECUTE ON OBJECT::conversation_content.find_uncaptured TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.read_conversations TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.expire_content TO conversation_content_service;
 GRANT EXECUTE ON OBJECT::conversation_content.expire_access_audit TO conversation_content_service;
@@ -1270,6 +1350,7 @@ GRANT SELECT ON OBJECT::dbo.copilot_interaction_sessions TO conversation_content
 GRANT EXECUTE ON TYPE::conversation_content.interaction_body_list TO conversation_content_service;
 GRANT EXECUTE ON TYPE::conversation_content.response_summary_list TO conversation_content_service;
 GRANT EXECUTE ON TYPE::conversation_content.user_read_list TO conversation_content_service;
+GRANT EXECUTE ON TYPE::conversation_content.interaction_id_list TO conversation_content_service;
 GO
 
 -- AddCopilotConversationContent.Up_Validate_Sql

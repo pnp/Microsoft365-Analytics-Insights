@@ -153,6 +153,25 @@ namespace Common.Entities.ConversationContent
         public DateTime ReadToUtc { get; set; }
     }
 
+    /// <summary>
+    /// An interaction the importer read again and dropped as already saved, for <c>find_uncaptured</c>: its id, and when
+    /// Graph says it was created, to 100 ns, which the procedure compares with the capture epochs as the capture
+    /// procedures do.
+    /// </summary>
+    public sealed class InteractionProbeRow
+    {
+        public int InteractionId { get; set; }
+        public DateTime CreatedUtc { get; set; }
+    }
+
+    /// <summary>What <c>find_uncaptured</c> found missing for one interaction. Never content.</summary>
+    public sealed class UncapturedInteraction
+    {
+        public int InteractionId { get; set; }
+        public bool MissingBody { get; set; }
+        public bool MissingSummary { get; set; }
+    }
+
     public sealed class ConversationContentExpiryBatch
     {
         public int BodiesDeleted { get; set; }
@@ -290,6 +309,7 @@ namespace Common.Entities.ConversationContent
         public const int GapNotAuthorised = 51171;
         public const int PassNotAuthorised = 51181;
         public const int ReadsNotAuthorised = 51151;
+        public const int ProbeNotAuthorised = 51105;
 
         /// <summary>Rows and bytes per capture call, so each call's memory, network and log are bounded. Measured (#968
         /// performance gate, synthetic data): the call is superlinear in rows (about 34 / 89 / 370 ms for 500 / 1,000 /
@@ -298,6 +318,10 @@ namespace Common.Entities.ConversationContent
         public const int BodyBatchRows = 500;
         public const int BodyBatchBytes = 2 * 1024 * 1024;
         public const int SummaryBatchRows = 500;
+
+        /// <summary>Ids per <c>find_uncaptured</c> call. Ids and a date only, so a call stays small; the steady state sends
+        /// about one per person read.</summary>
+        public const int ProbeBatchRows = 5000;
 
         /// <summary>Rows deleted per table in one <c>expire_content</c> or <c>expire_access_audit</c> call.</summary>
         public const int DefaultExpiryBatchSize = 2000;
@@ -484,6 +508,45 @@ namespace Common.Entities.ConversationContent
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 return recorded.Value is int n ? n : 0;
             }
+        }
+
+        /// <summary>
+        /// Of interactions the importer read again and dropped as already saved, those whose content of a kind that is
+        /// switched on should be held but is neither stored nor recorded as a gap (<c>find_uncaptured</c>). Ids and flags
+        /// only, never content. Send at most <see cref="ProbeBatchRows"/> per call.
+        /// </summary>
+        public static async Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(string connectionString,
+            IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            var table = new DataTable();
+            table.Columns.Add("interaction_id", typeof(int));
+            table.Columns.Add("graph_created_utc", typeof(DateTime));
+            var seen = new HashSet<int>();
+            foreach (var row in rows)
+            {
+                if (seen.Add(row.InteractionId)) table.Rows.Add(row.InteractionId, row.CreatedUtc);
+            }
+            var found = new List<UncapturedInteraction>();
+            if (table.Rows.Count == 0) return found;
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.find_uncaptured", 60))
+            {
+                command.Parameters.Add(new SqlParameter("@ids", SqlDbType.Structured)
+                { TypeName = "conversation_content.interaction_id_list", Value = table });
+                using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                {
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        found.Add(new UncapturedInteraction
+                        {
+                            InteractionId = reader.GetInt32(0),
+                            MissingBody = reader.GetBoolean(1),
+                            MissingSummary = reader.GetBoolean(2)
+                        });
+                    }
+                }
+            }
+            return found;
         }
 
         /// <summary>Records messages whose content should have been kept but was not. Dates and a count only.</summary>
@@ -729,6 +792,7 @@ namespace Common.Entities.ConversationContent
                 case GapNotAuthorised:
                 case PassNotAuthorised:
                 case ReadsNotAuthorised:
+                case ProbeNotAuthorised:
                 case PortalReadRefused: return "service-role-missing";
                 case NotAReader: return "not-a-reader";
                 case StatusNotAuthorised: return "no-content-role";

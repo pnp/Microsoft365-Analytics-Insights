@@ -1,3 +1,6 @@
+extern alias AnalyticsWeb;
+
+using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
 using Common.Entities.Config;
 using Common.Entities.ConversationContent;
 using Common.Entities.Migrations;
@@ -302,7 +305,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     "The schema must be owned by a user without login, so nothing in dbo can chain into it.");
                 Assert.AreEqual(4, DeniesToPublic(db), "SELECT, INSERT, UPDATE and DELETE must be denied to public.");
                 Assert.AreEqual(6, Count(db, "SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
-                Assert.AreEqual(12, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
+                Assert.AreEqual(13, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"));
                 Assert.AreEqual(3, Count(db, "SELECT COUNT(*) FROM sys.database_principals WHERE type = N'R' AND name IN " +
                     "(N'conversation_content_reader', N'conversation_content_auditor', N'conversation_content_service')"));
                 Assert.AreEqual(3, CascadingForeignKeys(db));
@@ -442,6 +445,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     ["DECLARE @t datetime = GETUTCDATE(); EXEC conversation_content.record_capture_gap @content_kind = 1, @reason = 1, @items = 1, @oldest_created_utc = @t, @newest_created_utc = @t;"] = 51171,
                     ["DECLARE @t datetime2(7) = SYSUTCDATETIME(); EXEC conversation_content.record_capture_pass @covered_to_utc = @t, @full_capture_enabled = 1, @summaries_enabled = 1;"] = 51181,
                     ["DECLARE @r conversation_content.user_read_list; EXEC conversation_content.record_user_reads @reads = @r, @full_capture_enabled = 1, @summaries_enabled = 1;"] = 51151,
+                    ["DECLARE @i conversation_content.interaction_id_list; EXEC conversation_content.find_uncaptured @ids = @i;"] = 51105,
                     ["EXEC conversation_content.expire_content @retention_days = 0;"] = 51121,
                     ["EXEC conversation_content.expire_access_audit @audit_retention_days = 30;"] = 51125,
                     [Window + "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to, " + PortalUser + ";"] = 51112,
@@ -1383,6 +1387,192 @@ SELECT @d;";
                     "A switch-on recorded now would date the start of capture before anything can be kept.");
                 Assert.IsTrue(log.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("or that upgrade has not finished")),
                     string.Join(Environment.NewLine, log.Entries.Select(e => e.Message)));
+            }
+        }
+
+        /// <summary>
+        /// datetime2(6) and datetime2(7) are both 8 bytes, so a check of type and length alone accepts a table type that
+        /// rounds what the importer sends to the microsecond. Validation compares precision and scale as well.
+        /// </summary>
+        [TestMethod]
+        public void ATableTypeOfTheWrongScaleFailsValidationAndIsNotStamped()
+        {
+            using (var db = NewDatabase())
+            {
+                db.Execute("EXEC ('CREATE SCHEMA conversation_content');");
+                db.Execute("CREATE TYPE conversation_content.user_read_list AS TABLE (user_id int NOT NULL PRIMARY KEY, " +
+                    "window_from_utc datetime2(6) NOT NULL, read_to_utc datetime2(7) NOT NULL);");
+
+                var errors = RunLikeSqlcmd(db, Script());
+
+                Assert.IsTrue(errors.Any(e => e.Contains("conversation_content.user_read_list.window_from_utc is missing or has the wrong type")),
+                    string.Join(Environment.NewLine, errors));
+                Assert.IsTrue(errors.Last().Contains("NOT stamped"), errors.Last());
+                Assert.AreEqual(0, StampCount(db));
+                var validation = Assert.ThrowsException<SqlException>(() => db.Execute("EXEC conversation_content.validate_install;"));
+                Assert.AreEqual(51190, validation.Number, validation.Message);
+            }
+        }
+
+        /// <summary>
+        /// Expiry records how far it has deleted content, and the status never reports anything earlier as retained. A
+        /// retention period that is shortened, expired and lengthened again, or a deletion of all content, therefore never
+        /// leaves a period whose content and gaps were deleted looking complete, and a search over it never says that
+        /// nothing happened.
+        /// </summary>
+        [TestMethod]
+        public async Task APeriodWhoseContentExpiryDeletedIsNeverCoveredAgain()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute(@"UPDATE conversation_content.capture_state SET full_capture_since_utc = DATEADD(DAY, -20, SYSUTCDATETIME()),
+    summaries_since_utc = DATEADD(DAY, -20, SYSUTCDATETIME()), covered_from_utc = DATEADD(DAY, -20, SYSUTCDATETIME()),
+    last_cycle_utc = DATEADD(MINUTE, -1, SYSUTCDATETIME());
+INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
+VALUES (N'g4', 1, 1, N'r4', 1, DATEADD(DAY, -10, GETUTCDATE()));");
+                var tenDaysAgo = (DateTime)db.Scalar("SELECT created_utc FROM dbo.copilot_interactions WHERE id = 4");
+                AsUser(db, "u_service", connection => Execute(connection, $@"
+DECLARE @bodies conversation_content.interaction_body_list;
+INSERT @bodies (interaction_id, graph_created_utc, content_format, char_count, body)
+VALUES (4, {Literal(tenDaysAgo)}, 1, 22, COMPRESS(N'Contoso ten-day prompt'));
+DECLARE @captured int;
+EXEC conversation_content.capture_interaction_bodies @bodies = @bodies, @captured = @captured OUTPUT;
+IF @captured <> 1 THROW 50000, N'expected the ten-day-old prompt to be captured', 1;"));
+
+                Func<DateTime, DateTime, Task<ConversationCoverageModel>> coverage = async (from, to) => ConversationContentCoverage.Evaluate(
+                    await ConversationContentStore.GetStatusAsync(db.ConnectionString, from, to), from, to, DateTime.UtcNow);
+                var now = DateTime.UtcNow;
+                var kept = await coverage(now.AddDays(-11), now.AddDays(-9));
+                Assert.AreEqual(ConversationCoverageStates.Covered, kept.Text, "Precondition: the period was read with capture on, and kept.");
+                Assert.AreEqual(ConversationResultStates.NoActivity, ConversationContentCoverage.ResultState(0, kept),
+                    "Precondition: a covered period with no rows reads as no activity.");
+
+                const string expire = @"DECLARE @more bit = 1;
+WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = {0}, @more_remaining = @more OUTPUT;";
+                const string state = "EXEC conversation_content.record_capture_state @full_capture_enabled = 1, @summaries_enabled = 1, " +
+                    "@retention_days = {0}, @summary_model_deployment = N'contoso-summary', @audit_retention_days = 365;";
+                AsUser(db, "u_service", connection => Execute(connection, string.Format(state, 3)));
+                AsUser(db, "u_service", connection => Execute(connection, string.Format(expire, 3)));
+                AsUser(db, "u_service", connection => Execute(connection, string.Format(state, 30)));
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies WHERE interaction_id = 4"),
+                    "Precondition: the three-day retention period expired it.");
+                var bound = (DateTime)db.Scalar("SELECT content_lost_before_utc FROM conversation_content.capture_state");
+                Assert.IsTrue(bound > DateTime.UtcNow.AddDays(-3).AddMinutes(-5) && bound < DateTime.UtcNow.AddDays(-3).AddMinutes(5), bound.ToString("O"));
+
+                var expired = await coverage(now.AddDays(-11), now.AddDays(-9));
+                Assert.AreEqual(ConversationCoverageStates.NotCovered, expired.Text,
+                    "Lengthening the retention period again does not bring back what expiry deleted.");
+                CollectionAssert.Contains(expired.Reasons, ConversationCoverageReasons.Expired);
+                Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, expired));
+                var across = await coverage(bound.AddHours(-1), bound.AddHours(1));
+                Assert.AreEqual(ConversationCoverageStates.Partial, across.Text, "Nothing earlier than the bound is covered.");
+                CollectionAssert.Contains(across.Reasons, ConversationCoverageReasons.Expired);
+                Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, across));
+                Assert.AreEqual(ConversationCoverageStates.Covered, (await coverage(bound.AddMinutes(1), bound.AddHours(1))).Text,
+                    "After the bound, what was read and kept is still covered.");
+
+                AsUser(db, "u_service", connection => Execute(connection, string.Format(expire, 0)));
+                var cleared = (DateTime)db.Scalar("SELECT content_lost_before_utc FROM conversation_content.capture_state");
+                Assert.IsTrue(cleared > DateTime.UtcNow.AddMinutes(-5), "Deleting all content moves the bound to the present.");
+                var afterClearing = await coverage(DateTime.UtcNow.AddDays(-2), DateTime.UtcNow.AddDays(-1));
+                Assert.AreEqual(ConversationCoverageStates.NotCovered, afterClearing.Text);
+                CollectionAssert.Contains(afterClearing.Reasons, ConversationCoverageReasons.Expired);
+                Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, afterClearing));
+
+                AsUser(db, "u_service", connection => Execute(connection, string.Format(expire, 30)));
+                Assert.AreEqual(cleared, (DateTime)db.Scalar("SELECT content_lost_before_utc FROM conversation_content.capture_state"),
+                    "The bound never moves back.");
+            }
+        }
+
+        /// <summary>Calls find_uncaptured as <paramref name="user"/> for every interaction, each with its own creation time
+        /// as Graph's, and returns "id:missing_body:missing_summary" for each row it returns.</summary>
+        private static List<string> Uncaptured(ScratchDatabase db, string user = "u_service")
+        {
+            var rows = new List<string>();
+            using (var connection = new SqlConnection(db.ConnectionString))
+            using (var command = new SqlCommand("SELECT id, created_utc FROM dbo.copilot_interactions ORDER BY id;", connection))
+            {
+                connection.Open();
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read()) rows.Add($"({reader.GetInt32(0)}, {Literal(reader.GetDateTime(1))})");
+                }
+            }
+            return AsUser(db, user, connection =>
+            {
+                var found = new List<string>();
+                using (var command = new SqlCommand("DECLARE @ids conversation_content.interaction_id_list; " +
+                    "INSERT @ids (interaction_id, graph_created_utc) VALUES " + string.Join(", ", rows) + "; " +
+                    "EXEC conversation_content.find_uncaptured @ids = @ids;", connection))
+                using (var reader = command.ExecuteReader())
+                {
+                    CollectionAssert.AreEqual(new[] { "interaction_id", "missing_body", "missing_summary" },
+                        Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray(), "Ids and flags, never content.");
+                    while (reader.Read())
+                    {
+                        found.Add($"{reader.GetInt32(0)}:{(reader.GetBoolean(1) ? 1 : 0)}:{(reader.GetBoolean(2) ? 1 : 0)}");
+                    }
+                }
+                return found;
+            });
+        }
+
+        /// <summary>
+        /// The importer asks which of the messages it read again, and dropped as already saved, still lack content they
+        /// should have: content of a kind that is switched on, neither stored nor recorded as a gap, for a message created
+        /// since that kind was switched on, inside the retention period and after anything expiry deleted.
+        /// </summary>
+        [TestMethod]
+        public async Task FindUncapturedReturnsOnlyEligibleMessagesThatLackContentAndHaveNoGap()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
+VALUES (N'g4', 1, 1, N'r4', 1, DATEADD(SECOND, -60, GETUTCDATE())), (N'g5', 1, 1, N'r4', 2, DATEADD(SECOND, -50, GETUTCDATE())),
+       (N'g6', 1, 1, N'r6', 2, DATEADD(SECOND, -40, GETUTCDATE())), (N'g7', 1, 1, N'r7', 1, DATEADD(DAY, -40, GETUTCDATE())),
+       (N'g8', 1, 1, N'r8', 1, DATEADD(SECOND, -30, GETUTCDATE())), (N'g9', 1, 1, N'r8', 2, DATEADD(SECOND, -20, GETUTCDATE()));
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 2, 1, 16, COMPRESS(N'Contoso response') FROM dbo.copilot_interactions WHERE id IN (6, 9);
+INSERT conversation_content.capture_gaps (content_kind, reason, items, oldest_created_utc, newest_created_utc)
+SELECT CASE id WHEN 8 THEN 1 ELSE 2 END, 1, 1, created_utc, created_utc FROM dbo.copilot_interactions WHERE id IN (8, 9);");
+
+                CollectionAssert.AreEqual(new[] { "4:1:0", "5:1:1", "6:0:1" }, Uncaptured(db),
+                    "1 and 7 were created before the epoch, 2 and 3 are kept, and 8 and 9 have gaps of the missing kind.");
+
+                db.Execute("UPDATE conversation_content.capture_state SET full_capture_since_utc = DATEADD(DAY, -60, SYSUTCDATETIME()), " +
+                    "summaries_since_utc = DATEADD(DAY, -60, SYSUTCDATETIME());");
+                CollectionAssert.AreEqual(new[] { "1:1:0", "4:1:0", "5:1:1", "6:0:1" }, Uncaptured(db),
+                    "7 is past the retention period.");
+
+                var viaStore = await ConversationContentStore.FindUncapturedAsync(db.ConnectionString, new[]
+                {
+                    new InteractionProbeRow { InteractionId = 5, CreatedUtc = DateTime.UtcNow.AddSeconds(-50) },
+                    new InteractionProbeRow { InteractionId = 3, CreatedUtc = DateTime.UtcNow.AddMinutes(-2) },
+                });
+                Assert.AreEqual("5:True:True", string.Join(",", viaStore.Select(u => $"{u.InteractionId}:{u.MissingBody}:{u.MissingSummary}")));
+
+                AsUser(db, "u_service", connection => Execute(connection,
+                    "EXEC conversation_content.record_capture_state @full_capture_enabled = 1, @summaries_enabled = 0, @retention_days = 30;"));
+                CollectionAssert.AreEqual(new[] { "1:1:0", "4:1:0", "5:1:0" }, Uncaptured(db), "Summaries are off.");
+
+                db.Execute("UPDATE conversation_content.capture_state SET content_lost_before_utc = SYSUTCDATETIME();");
+                CollectionAssert.AreEqual(new string[0], Uncaptured(db), "Expiry deleted everything before now.");
+
+                var refused = Refused(db, "u_writer",
+                    "DECLARE @i conversation_content.interaction_id_list; EXEC conversation_content.find_uncaptured @ids = @i;");
+                Assert.AreEqual(51105, refused.Number, refused.Message);
+
+                db.Execute("REVOKE EXECUTE ON OBJECT::conversation_content.find_uncaptured FROM conversation_content_service; " +
+                    "REVOKE EXECUTE ON TYPE::conversation_content.interaction_id_list FROM conversation_content_service;");
+                var broken = Assert.ThrowsException<SqlException>(() => db.Execute("EXEC conversation_content.validate_install;"));
+                Assert.AreEqual(51190, broken.Number, broken.Message);
+                StringAssert.Contains(broken.Message, "EXECUTE on conversation_content.find_uncaptured to conversation_content_service");
+                db.Execute("GRANT EXECUTE ON OBJECT::conversation_content.find_uncaptured TO conversation_content_service;");
+                var type = Assert.ThrowsException<SqlException>(() => db.Execute("EXEC conversation_content.validate_install;"));
+                StringAssert.Contains(type.Message, "EXECUTE on conversation_content.interaction_id_list to conversation_content_service");
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+                db.Execute("EXEC conversation_content.validate_install;");
             }
         }
 
