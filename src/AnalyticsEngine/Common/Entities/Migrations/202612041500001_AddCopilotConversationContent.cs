@@ -408,16 +408,20 @@ END;
         public const string CaptureSummaries_Sql = @"
 CREATE OR ALTER PROCEDURE conversation_content.capture_response_summaries
  @summaries conversation_content.response_summary_list READONLY,
- @captured int = NULL OUTPUT
+ @captured int = NULL OUTPUT,
+ @summaries_since_utc datetime2(7) = NULL OUTPUT
 AS
 BEGIN
  -- Stores model-written summaries of Copilot responses: outcome 1 a summary, 2 nothing to summarise, 3 refused by the
  -- model's content filter. Independent of full capture: an organisation can keep summaries without keeping full
  -- text. Read under the same commit boundary as capture_interaction_bodies, for aiResponse messages created since
  -- summaries were switched on (compared on graph_created_utc, as there) and still inside the retention period.
+ -- @summaries_since_utc returns the epoch it stored under, read under the same lock. The importer asks with an empty
+ -- batch before each chunk's model calls, and sends no response created before that epoch to a model.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @captured = 0;
+ SET @summaries_since_utc = NULL;
  IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51103, N'capture_response_summaries: only the analytics service identity (conversation_content_service) can store conversation content.', 1;
  DECLARE @since datetime2(7), @retention_days int;
@@ -430,6 +434,7 @@ BEGIN
   ROLLBACK;
   THROW 51104, N'capture_response_summaries: response summaries are not switched on in conversation_content.capture_state, so nothing was stored.', 1;
  END;
+ SET @summaries_since_utc = @since;
  DECLARE @from datetime2(7) = DATEADD(DAY, -@retention_days, SYSUTCDATETIME());
  IF @from < @since SET @from = @since;
  INSERT conversation_content.response_summaries (interaction_id, created_utc, outcome, summary, model_deployment)

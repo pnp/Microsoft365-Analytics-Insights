@@ -1041,21 +1041,23 @@ SELECT @d;";
         }
 
         /// <summary>
-        /// Before each chunk's model calls the capture asks whether summaries are still on, with a summary batch that holds
-        /// nothing: the procedure answers from the check it stores under, and writes nothing.
+        /// Before each chunk's model calls the capture asks when summaries were switched on, with a summary batch that holds
+        /// nothing: the procedure answers with the epoch it stores under, read under the same lock, and writes nothing.
         /// </summary>
         [TestMethod]
-        public async Task AnEmptySummaryBatchSaysWhetherSummariesAreOn_AndStoresNothing()
+        public async Task AnEmptySummaryBatchSaysWhenSummariesWereSwitchedOn_AndStoresNothing()
         {
             using (var db = UpgradedDatabaseWithContent())
             {
                 var stored = Count(db, "SELECT COUNT(*) FROM conversation_content.response_summaries");
-                Assert.IsTrue(await ConversationContentStore.SummariesSwitchedOnAsync(db.ConnectionString));
+                var recorded = (DateTime)db.Scalar("SELECT summaries_since_utc FROM conversation_content.capture_state WHERE singleton = 1;");
+                Assert.AreEqual(recorded, await ConversationContentStore.SummariesSwitchedOnSinceAsync(db.ConnectionString),
+                    "The epoch the procedure stores under, at full precision.");
 
                 AsUser(db, "u_service", connection => Execute(connection,
                     "EXEC conversation_content.record_capture_state @full_capture_enabled = 1, @summaries_enabled = 0, @retention_days = 30;"));
 
-                Assert.IsFalse(await ConversationContentStore.SummariesSwitchedOnAsync(db.ConnectionString));
+                Assert.IsNull(await ConversationContentStore.SummariesSwitchedOnSinceAsync(db.ConnectionString));
                 Assert.AreEqual(stored, Count(db, "SELECT COUNT(*) FROM conversation_content.response_summaries"));
             }
         }

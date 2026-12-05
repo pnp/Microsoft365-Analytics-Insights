@@ -358,7 +358,32 @@ namespace Common.Entities.ConversationContent
 
         /// <summary>One <c>capture_response_summaries</c> call of at most <see cref="SummaryBatchRows"/> rows.</summary>
         public static async Task<int> CaptureSummariesAsync(string connectionString, IReadOnlyList<ResponseSummaryRow> batch,
+            CancellationToken cancellationToken = default(CancellationToken)) =>
+            (await CaptureSummariesCoreAsync(connectionString, batch, cancellationToken)).Captured;
+
+        /// <summary>
+        /// When the database records response summaries as switched on since, or null when it records them as off. Asks
+        /// <c>capture_response_summaries</c> with nothing to store, so the answer comes from the check that decides whether
+        /// a summary is stored, under the same lock, and nothing is written. Any other failure throws, so a caller that
+        /// cannot ask calls no model.
+        /// </summary>
+        public static async Task<DateTime?> SummariesSwitchedOnSinceAsync(string connectionString,
             CancellationToken cancellationToken = default(CancellationToken))
+        {
+            try
+            {
+                var since = (await CaptureSummariesCoreAsync(connectionString, new ResponseSummaryRow[0], cancellationToken)).SinceUtc;
+                if (since == null) throw new InvalidOperationException("capture_response_summaries did not return the summaries epoch.");
+                return since;
+            }
+            catch (Exception ex) when (SqlErrorNumber(ex) == SummariesOff)
+            {
+                return null;
+            }
+        }
+
+        private static async Task<(int Captured, DateTime? SinceUtc)> CaptureSummariesCoreAsync(string connectionString,
+            IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken)
         {
             var table = new DataTable();
             table.Columns.Add("interaction_id", typeof(int));
@@ -380,28 +405,11 @@ namespace Common.Entities.ConversationContent
                 command.Parameters.Add(new SqlParameter("@summaries", SqlDbType.Structured)
                 { TypeName = "conversation_content.response_summary_list", Value = table });
                 var output = Output(command, "@captured", SqlDbType.Int);
+                var since = Output(command, "@summaries_since_utc", SqlDbType.DateTime2);
+                since.Scale = 7;
                 await command.ExecuteNonQueryAsync(cancellationToken);
-                return output.Value is int n ? n : 0;
-            }
-        }
-
-        /// <summary>
-        /// Whether the database records response summaries as switched on now. Asks <c>capture_response_summaries</c> with
-        /// nothing to store, so the answer comes from the check that decides whether a summary is stored, under the same
-        /// lock, and nothing is written. False when the procedure refuses because summaries are off; any other failure
-        /// throws.
-        /// </summary>
-        public static async Task<bool> SummariesSwitchedOnAsync(string connectionString,
-            CancellationToken cancellationToken = default(CancellationToken))
-        {
-            try
-            {
-                await CaptureSummariesAsync(connectionString, new ResponseSummaryRow[0], cancellationToken);
-                return true;
-            }
-            catch (Exception ex) when (SqlErrorNumber(ex) == SummariesOff)
-            {
-                return false;
+                return (output.Value is int n ? n : 0,
+                    since.Value is DateTime s ? DateTime.SpecifyKind(s, DateTimeKind.Utc) : (DateTime?)null);
             }
         }
 

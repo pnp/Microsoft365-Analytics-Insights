@@ -19,7 +19,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         Task<ConversationContentStatus> GetStatusAsync(CancellationToken cancellationToken);
         Task<int> CaptureBodiesAsync(IReadOnlyList<InteractionBodyRow> batch, CancellationToken cancellationToken);
         Task<int> CaptureSummariesAsync(IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken);
-        Task<bool> SummariesSwitchedOnAsync(CancellationToken cancellationToken);
+        /// <summary>When the database records response summaries as switched on since, or null when it records them as off.</summary>
+        Task<DateTime?> SummariesSwitchedOnSinceAsync(CancellationToken cancellationToken);
         Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
             DateTime newestCreatedUtc, CancellationToken cancellationToken);
         Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
@@ -41,8 +42,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public Task<int> CaptureSummariesAsync(IReadOnlyList<ResponseSummaryRow> batch, CancellationToken cancellationToken) =>
             ConversationContentStore.CaptureSummariesAsync(_connectionString, batch, cancellationToken);
 
-        public Task<bool> SummariesSwitchedOnAsync(CancellationToken cancellationToken) =>
-            ConversationContentStore.SummariesSwitchedOnAsync(_connectionString, cancellationToken);
+        public Task<DateTime?> SummariesSwitchedOnSinceAsync(CancellationToken cancellationToken) =>
+            ConversationContentStore.SummariesSwitchedOnSinceAsync(_connectionString, cancellationToken);
 
         public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
             DateTime newestCreatedUtc, CancellationToken cancellationToken) =>
@@ -334,7 +335,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     : "full text not kept") + "; " +
                 (SummariesFromUtc != null
                     ? $"summaries: {c.Summarised} written, {c.NothingToSummarise} with nothing to summarise, {c.Refused} refused by the content filter, " +
-                      $"{c.SummariesFailed} failed, {c.SummariesCapped} not attempted (cap {_summaryCap} a cycle, {_summaryBudget.TotalSeconds:N0}s budget)"
+                      $"{c.SummariesFailed} failed, {c.SummariesCapped} not attempted (cap {_summaryCap} a cycle, {_summaryBudget.TotalSeconds:N0}s budget), " +
+                      $"{c.SummariesBeforeSwitchOn} created before summaries were last switched on"
                     : "responses not summarised") +
                 $"; {c.ChunksEndedEarly} chunk(s) ended early at the {_chunkBudgetBytes / 1048576} MB memory cap; " +
                 $"{_storeTime.Elapsed.TotalSeconds:N1}s storing, {_summaryTime.Elapsed.TotalSeconds:N1}s summarising." +
@@ -408,20 +410,31 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             if (candidates.Count == 0) return;
 
             // Asked before each chunk's model calls, so a switch-off recorded during the cycle stops the next chunk's calls;
-            // the summaries of calls already made are refused when stored. No model is called unless the database confirms.
-            var switchedOn = await SummariesSwitchedOnAsync();
-            if (switchedOn == false)
+            // the summaries of calls already made are refused when stored. No model is called unless the database confirms,
+            // and none for a response created before the epoch it confirms: summaries switched off and on again during the
+            // cycle move the epoch past responses this cycle collected under the old one.
+            var policy = await SummariesSwitchedOnSinceAsync();
+            if (policy.Asked && policy.SinceUtc == null)
             {
                 _summariesStopped = true;
                 _passIncomplete = true;
                 _logger.LogInformation("Copilot conversation content: response summaries were switched off during this cycle, so no more responses are summarised.");
                 return;
             }
-            if (switchedOn == null)
+            if (!policy.Asked)
             {
                 Counters.SummariesCapped += candidates.Count;
                 await RecordGapAsync(CaptureGapKind.Summaries, CaptureGapReason.NotAttempted, candidates.Select(c => c.Value.CreatedUtc).ToList());
                 return;
+            }
+            var epoch = policy.SinceUtc.Value;
+            var beforeEpoch = candidates.Count(c => c.Value.CreatedUtc < epoch);
+            if (beforeEpoch > 0)
+            {
+                // Outside the summaries' coverage by definition, so neither summarised nor a gap.
+                Counters.SummariesBeforeSwitchOn += beforeEpoch;
+                candidates = candidates.Where(c => c.Value.CreatedUtc >= epoch).ToList();
+                if (candidates.Count == 0) return;
             }
 
             var results = new ConcurrentBag<ResponseSummaryRow>();
@@ -552,13 +565,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 CreatedUtc = pending.CreatedUtc
             };
 
-        /// <summary>Whether the database still records summaries as on, or null when it could not be asked. Never throws.</summary>
-        private async Task<bool?> SummariesSwitchedOnAsync()
+        /// <summary>When the database records summaries as on since (null when off), or Asked false when it could not be
+        /// asked. Never throws.</summary>
+        private async Task<(bool Asked, DateTime? SinceUtc)> SummariesSwitchedOnSinceAsync()
         {
             try
             {
                 using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
-                    return await _sink.SummariesSwitchedOnAsync(timeout.Token);
+                    return (true, await _sink.SummariesSwitchedOnSinceAsync(timeout.Token));
             }
             catch (Exception ex)
             {
@@ -567,7 +581,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 if (Interlocked.Increment(ref _summaryPolicyFailures) == 1)
                     _logger.LogWarning($"Copilot conversation content: could not confirm that response summaries are still switched on ({reason}), " +
                         "so no model is called for that chunk's responses and they are recorded as a capture gap. Each later chunk asks again.");
-                return null;
+                return (false, null);
             }
         }
 
@@ -630,6 +644,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public int SummariesFailed;
         public int SummariesCapped;
         public int SummariesStored;
+        /// <summary>Responses collected under the cycle's summaries epoch but created before the one the database confirmed
+        /// before the model calls: summaries were switched off and on again during the cycle. No model sees them.</summary>
+        public int SummariesBeforeSwitchOn;
         public int ChunksEndedEarly;
         public volatile string LastFailure;
 

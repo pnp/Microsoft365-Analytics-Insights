@@ -656,6 +656,40 @@ namespace Tests.UnitTests
             Assert.IsTrue(capture.PassIncomplete);
         }
 
+        /// <summary>
+        /// Summaries switched off and on again after a chunk was collected: the epoch the database confirms before the model
+        /// calls has moved past a response collected under the cycle's old one. That response never reaches the model, and
+        /// is neither stored nor a gap, because it is outside the period summaries cover. A later response still is.
+        /// </summary>
+        [TestMethod]
+        public async Task Capture_SendsNoResponseCreatedBeforeTheEpochTheDatabaseConfirms_WhenSummariesWereSwitchedOffAndOnAgain()
+        {
+            var sink = new FakeSink { SummariesSince = Epoch };
+            var model = new FakeSummariser();
+            var log = new RecordingLogger();
+            var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, logger: log);
+            var chunk = new[]
+            {
+                Response("r1", Epoch.AddMinutes(1), "Contoso synthetic answer created while summaries were off"),
+                Response("r2", Epoch.AddMinutes(10), "Contoso synthetic answer created after they were switched on again")
+            };
+            var stats = InteractionStatsExtractor.Extract(chunk);
+            capture.Collect(chunk, stats);
+            var saved = Save(capture, stats, firstId: 700);
+
+            sink.SummariesSince = Epoch.AddMinutes(5);
+            await capture.FlushChunkAsync();
+
+            Assert.AreEqual(1, model.Inputs.Count, "Only the response created after the new epoch is sent.");
+            Assert.IsTrue(model.Inputs.Single().Contains("after they were switched on again"));
+            Assert.AreEqual(saved.Single(s => s.Key.GraphInteractionId == "r2").Value.ID, sink.Summaries.Single().InteractionId);
+            Assert.AreEqual(0, sink.Gaps.Count, "Outside the coverage window by definition, so not a gap.");
+            Assert.AreEqual(1, capture.Counters.SummariesBeforeSwitchOn);
+            Assert.IsFalse(capture.PassIncomplete);
+            capture.LogCycle();
+            Assert.IsTrue(log.Lines.Any(l => l.Contains("1 created before summaries were last switched on")));
+        }
+
         /// <summary>Fail closed: when the database can't be asked, no model is called, the chunk's responses are recorded
         /// as a gap, and the next chunk asks again.</summary>
         [TestMethod]
@@ -1171,14 +1205,15 @@ namespace Tests.UnitTests
             }
 
             public bool SummariesOn = true;
+            public DateTime SummariesSince = DateTime.MinValue;
             public Func<Exception> PolicyFailure;
             public int PolicyChecks;
 
-            public Task<bool> SummariesSwitchedOnAsync(CancellationToken cancellationToken)
+            public Task<DateTime?> SummariesSwitchedOnSinceAsync(CancellationToken cancellationToken)
             {
                 PolicyChecks++;
                 if (PolicyFailure != null) throw PolicyFailure();
-                return Task.FromResult(SummariesOn);
+                return Task.FromResult(SummariesOn ? SummariesSince : (DateTime?)null);
             }
 
             public Task RecordCaptureGapAsync(CaptureGapKind kind, CaptureGapReason reason, int items, DateTime oldestCreatedUtc,
