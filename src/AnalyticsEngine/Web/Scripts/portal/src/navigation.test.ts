@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ALL_GRANTED_PORTAL_ACCESS, type PortalAccessValue } from './access';
-import { ROUTES, WORKLOADS, groupedRoutesForArea, missingPermission, visibleAreas, visibleRoutesForArea } from './navigation';
+import { ROUTES, WORKLOADS, groupedRoutesForArea, missingPermission, navRoutesForArea, visibleAreas, visibleRoutesForArea } from './navigation';
 import { REPORT_PAGES, reportPageEnabled, reportMonths } from './reportNavigation';
 import type { ReportAreas } from './types/reports';
 
@@ -120,5 +120,19 @@ describe('portal access navigation helpers', () => {
     expect(activity.labelKey).toBe('app.route.activityAnalysis');
     expect(missingPermission(activity, restricted)).toBeNull();
     expect(visibleRoutesForArea('insights', restricted).map((route) => route.path)).toContain('/insights/activity-analysis');
+  });
+
+  it('routes the agent profile under Agents for every reader, but lists it in no nav: it is opened from a list that names the agent', () => {
+    const profile = ROUTES.find((route) => route.path === '/insights/agent-profile')!;
+    expect(profile).toBeDefined();
+    expect(profile.workload).toBe('agents');
+    expect(profile.labelKey).toBe('app.route.agentProfile');
+    expect(missingPermission(profile, restricted)).toBeNull();
+    expect(visibleRoutesForArea('insights', restricted)).toContain(profile);
+    for (const access of [restricted, ALL_GRANTED_PORTAL_ACCESS]) {
+      const nav = navRoutesForArea('insights', access);
+      expect(nav).not.toContain(profile);
+      expect(nav.map((route) => route.path)).toContain('/insights/agent-costs');
+    }
   });
 });

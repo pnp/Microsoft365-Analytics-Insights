@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Input,
+  Link,
   MessageBar,
   MessageBarBody,
   Select,
@@ -19,6 +20,7 @@ import {
 import { ArrowClockwise16Regular, ArrowDownload16Regular } from '@fluentui/react-icons';
 
 import { plural, useT, type TFunction, type TranslationKey } from '../i18n';
+import { agentProfileHref } from '../api/agentProfileApi';
 import {
   AgentCostsApiError,
   fetchAllDetailRows,
@@ -953,7 +955,13 @@ export default function AgentCostsPage() {
                             </tr>
                           ) : (
                             <tr key={r.key ?? NOT_REPORTED}>
-                              <td className={`${styles.td} ${r.key ? '' : styles.tdMuted}`}>{labelFor(dimension, r.label ?? r.key, t)}</td>
+                              <td className={`${styles.td} ${r.key ? '' : styles.tdMuted}`}>
+                                {dimension === 'agent' && r.key ? (
+                                  <Link href={agentProfileHref(r.key, days)}>{labelFor(dimension, r.label ?? r.key, t)}</Link>
+                                ) : (
+                                  labelFor(dimension, r.label ?? r.key, t)
+                                )}
+                              </td>
                               <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCredits(r.billedCredits)}</td>
                               <td className={`${styles.td} ${styles.tdNumeric}`}>
                                 {shareTotal > 0 && r.billedCredits !== null ? formatShare(r.billedCredits / shareTotal) : DASH}

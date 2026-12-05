@@ -32,7 +32,8 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/insights/web-activity` | **Web activity** | What people do on the SharePoint intranet: visits and visitors, page views, where visitors arrive and give up (entry/exit pages, bounce, page-to-page journeys), geography, search terms and the terms that lead nowhere, and browser/device/load-time technology. Replaces the Power BI web-traffic report. A reader without See PII sees no search terms and no searches by site, and no page, entry/exit/bounce page, step, flow, clicked element, engagement segment, site, place, browser, device or technology row of fewer than five people: each list leaves those out with its smallest row shown, so no total less the rows shown gives one back, and each card says how many rows it left out. Lists that share a figure leave out the same pages, and the Pages tab's tables show this reader no unique page views, entries, exits or bounces. |
 | `#/insights/licence-activity` | **Licence activity** | Whether assigned licences are being used. One sortable table compares every licence - people assigned, a 0-100 adoption score (the share of measured holder-weeks that were active, over the services with a known band) and per-service activity - against the all-licences baseline, with empty and unassigned licences hidden by default. Choosing a licence, or **All licences**, shows each service's activity bands next to the baseline and its rank among the licences, the most and least active people (See PII only, and available for all licences as well as one), and a department and country breakdown. Explanatory notes can be hidden and stay hidden. |
 | `#/insights/activity-analysis` | **Activity analysis** | Microsoft 365 activity week by week from the profiling runbooks' weekly roll-up (`profiling.ActivitiesWeeklyColumns`): a metric slicer over the 58 Teams, Outlook, OneDrive, SharePoint, Copilot and Viva Engage metrics, active people by company and department, metrics by week, and a department results matrix (Sum and Unique per metric) with a pinned total. Filters narrow the people by directory attributes, licences held and min/max ranges on each person's totals - all See PII only, because any condition can be differenced against the unfiltered report to single one person out; durations are entered and shown in hours. A department expands to its people, and a Top people list ranks the champions - both See PII only. Replaces the Power BI "Activity Analysis" and "Filter Settings" views. |
-| `#/insights/agent-costs` | **Agent costs** | What Microsoft charged for Copilot Studio agents, broken down as far as the billing data allows - by agent, environment, harness and billing feature - plus Azure spend for the subscriptions the deployment imports. A breakdown appears only once Microsoft reports the dimension behind it. Figures come from Microsoft's Copilot Credit usage reports, which have no per-person view; neither does Azure spend. |
+| `#/insights/agent-costs` | **Agent costs** | What Microsoft charged for Copilot Studio agents, broken down as far as the billing data allows - by agent, environment, harness and billing feature - plus Azure spend for the subscriptions the deployment imports. A breakdown appears only once Microsoft reports the dimension behind it. Figures come from Microsoft's Copilot Credit usage reports, which have no per-person view; neither does Azure spend. Each agent row of the breakdown opens that agent's profile. |
+| `#/insights/agent-profile?agentKey=…&days=7\|28\|90\|180` | **Agent profile** | One agent over a rolling window (28 days by default): counted turns, people, active days, a daily trend and the departments of the people who used it; the people who used it most (See PII only); and the Copilot Studio credits billed under its key. Not in the left nav - opened from the agent list on **Copilot Adoption** and the agent breakdown on **Agent costs**. See [Agent profile](#agent-profile). |
 | `#/insights/dlp` | **DLP impact** | Where Microsoft Purview Data Loss Prevention policies stopped Microsoft 365 Copilot from using content: which agents and people are most affected, and which policies are responsible. The most-affected people need See PII. |
 
 **Administration** — running the service, for an IT operator.
@@ -325,6 +326,57 @@ There is no SQL migration, installer configuration schema change or new app sett
 live delegated authorization must be performed by the deployment administrator after upgrade; tests use
 synthetic identity-provider/API responses and do not prove access for a particular deployment.
 
+## Agent profile
+
+`#/insights/agent-profile` (`src/pages/AgentProfilePage.tsx`) describes one agent over a rolling window, from
+`api/AgentProfile` (`AgentProfileAPIController`). It is not in the left nav: the agent list on **Copilot Adoption** and
+the agent breakdown on **Agent costs** link to it.
+
+- **One agent is its stable key.** The route takes `agentKey`, the `copilot_agents.agent_id` that Copilot interaction
+  records carry, never a display name: a name can change, and two agents can share one. The page shows the latest
+  name imported and lists any other names stored against the key by builds before #699. A key no interaction has
+  carried answers `404 agentNotFound`, and the page says so and links to the two lists that open profiles. Agent
+  costs links by the ledger's agent ID, which is not proven to equal the interaction key for every agent, so a profile
+  opened from there can show the agent as not found while still showing its credits.
+- **The period** is a rolling window of 7, 28, 90 or 180 days ending today, 28 by default, kept in the URL as `days`.
+  A link from a page with another period opens the nearest window, the shorter on a tie (Agent costs' 30 days opens
+  28). Changing the window replaces the history entry.
+- **Usage** (`/summary`) is counted the way every agent report counts it: one counted turn per Copilot turn, without
+  a turn's extra records or maker testing in the Copilot Studio test pane (#699). It shows counted turns, people,
+  active days, the first and last active dates, a daily trend over the whole window and the departments of the people
+  who used the agent. The administrator's global filter applies. Turns that can't be matched to a person are
+  counted, but name no one.
+- **The privacy floor (#844).** For a reader without See PII, every usage figure is withheld (never shown as zero)
+  when one to four people used the agent; a trend date or department of one to four people is withheld, together
+  with the smallest one still shown beside it, so a total less the rows shown never gives a small group back. The
+  most active people (`/people`: up to 50, with department, job title, counted turns, active days and last active date) name
+  people, so the server refuses them without See PII and the page never asks for them, showing the shared
+  `PiiHiddenNote` instead.
+- **Costs** (`/costs`) load separately from usage, so a failure in one costs only that card:
+  - **Copilot Studio credits billed** are the ledger lines whose `ResourceID` is exactly the agent key. Nothing is
+    matched by name. The card says when the period has ledger lines but none carries this key, and when no line was
+    imported for the period at all. Lines are held to the same floor as on Agent costs.
+  - **Azure spend** is always shown as not attributable: Azure bills resources, and no imported Azure cost row names
+    an agent.
+  - **No cost per person, anywhere.** Microsoft bills Copilot Studio per agent, environment and feature and Azure per
+    resource, and no supported API gives Copilot Studio credits per person, so dividing an agent's bill among its
+    people would invent a figure.
+
+### Conversation content (next)
+
+The profile does not show prompts, responses or summaries yet, and has no placeholder for them. They will come only
+through milestone 27's governed capture and its `Portal.ConversationContent` role, in a section that loads on its
+own, independent of usage and costs. When that section has no content to show, it must say which of these is the
+case and never present one as another:
+
+| State | Meaning |
+| --- | --- |
+| `captureOff` | Content capture is switched off for this deployment. |
+| `roleMissing` | The reader doesn't hold `Portal.ConversationContent`. |
+| `sourceExcludesCopilotStudio` | The agent is a Copilot Studio agent, and Graph's interaction history (`getAllEnterpriseInteractions`) excludes those. The opt-in Dataverse transcript source is follow-up #954. |
+| `cannotAttributeFromSource` | The source's records can't be tied to this agent's key without guessing. `copilot_interactions` has no agent column; its only route to an agent is its session's `session_ref` (`copilot_interaction_sessions`), which the importer documents as the audit feed's `copilot_chats.thread_id`, and a thread is not yet proven to involve only one agent. |
+| `noActivity` | Content is available for this agent, but it had no counted turns in the window. Only this state means "no activity". |
+
 ## Permissions
 
 The portal reads `GET /api/PortalAccess` once at startup through `PortalAccessProvider`.
@@ -457,6 +509,7 @@ auth cookie, so a token in the request body would be ignored.
 | _(none - origin-relative)_ | `api/Health` | Service health, one independently cached endpoint per section: `/summary` (also plain `GET api/Health`), `/data`, `/liveness`, `/exceptions`, `/components` and `/config`. |
 | _(none - origin-relative)_ | `api/UpdateCheck` | Whether a newer release than the running build exists, for the Service configuration page. Asked on demand, never polled in the background. |
 | _(none - origin-relative)_ | `api/AgentCosts` | Agent costs: `/availability`, `/summary`, `/trend`, `/breakdown`, `/detail`, `/azure` and `/filters` for every reader (Copilot Studio figures held to the privacy floor). |
+| _(none - origin-relative)_ | `api/AgentProfile` | One agent's profile, by `agentKey` and `days` (7, 28, 90 or 180; anything else snaps to the nearest): `/summary` and `/costs` for every reader, `/people` See PII only. `/summary` and `/people` answer 404 `agentNotFound` for a key no Copilot interaction has carried. See [Agent profile](#agent-profile). |
 | _(none - origin-relative)_ | `api/CopilotSpend` | Copilot spend: `/summary`, `/trend` and `/export/workbook`; `/people` and `/person/{userId}` need See PII. |
 | _(none - origin-relative)_ | `api/CopilotCostHealth` | The state of both Copilot cost sources, behind the warnings on the Copilot investment and Copilot spend pages. |
 | _(none - origin-relative)_ | `api/LicenceActivity` | Licence activity: `/availability`, `/overview` and `/export`; `/users` needs See PII. For a reader without See PII, `/overview` withholds a licence's activity (`withheld`, with `withheldReason`) when fewer than five people hold it (`fewHolders`), or when, set against "Everyone holding a licence" and the other licences, its figures would give back fewer than five people's activity (`revealsFewPeople`); `/export` says the same. |
