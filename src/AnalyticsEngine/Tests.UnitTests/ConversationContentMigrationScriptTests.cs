@@ -651,6 +651,63 @@ SELECT @captured;")));
         }
 
         [TestMethod]
+        public void AReadWhoseAuditCannotBeWrittenReturnsNoContent()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute("CREATE TRIGGER conversation_content.synthetic_audit_insert_failure ON conversation_content.read_audit " +
+                    "INSTEAD OF INSERT AS THROW 50001, N'synthetic audit insert failure', 1;");
+                var (insertFailure, readBeforeInsertFailed) = ReadAsReaderCatching(db);
+                Assert.IsNotNull(insertFailure, "A read whose audit row cannot be inserted must fail.");
+                StringAssert.Contains(insertFailure.Message, "synthetic audit insert failure");
+                Assert.AreEqual(0, readBeforeInsertFailed.Count, "No content may be returned without its audit row.");
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+                db.Execute("DROP TRIGGER conversation_content.synthetic_audit_insert_failure;");
+
+                db.Execute("CREATE TRIGGER conversation_content.synthetic_audit_completion_failure ON conversation_content.read_audit " +
+                    "INSTEAD OF UPDATE AS THROW 50002, N'synthetic audit completion failure', 1;");
+                var (completionFailure, readBeforeCompletionFailed) = ReadAsReaderCatching(db);
+                Assert.IsNotNull(completionFailure, "A read whose audit row cannot be completed must fail.");
+                StringAssert.Contains(completionFailure.Message, "synthetic audit completion failure");
+                Assert.AreEqual(0, readBeforeCompletionFailed.Count, "No content may leave before the audit records what was read.");
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE materialized_utc IS NULL"),
+                    "The attempt stays in the audit, committed before anything was read.");
+                db.Execute("DROP TRIGGER conversation_content.synthetic_audit_completion_failure;");
+
+                var (noFailure, read) = ReadAsReaderCatching(db);
+                Assert.IsNull(noFailure, noFailure?.Message);
+                CollectionAssert.AreEqual(new[] { "Contoso synthetic prompt", "Contoso synthetic response" }, read,
+                    "Once the audit can be written, the same read returns the content.");
+            }
+        }
+
+        /// <summary>Reads as u_reader, keeping every row that arrived before a failure.</summary>
+        private static (SqlException Failure, List<string> Bodies) ReadAsReaderCatching(ScratchDatabase db)
+        {
+            var bodies = new List<string>();
+            var failure = AsUser(db, "u_reader", connection =>
+            {
+                try
+                {
+                    using (var command = new SqlCommand(ReadAsReader, connection))
+                    using (var reader = command.ExecuteReader())
+                    {
+                        do
+                        {
+                            while (reader.Read()) bodies.Add(Convert.ToString(reader["body_text"], CultureInfo.InvariantCulture));
+                        } while (reader.NextResult());
+                    }
+                    return null;
+                }
+                catch (SqlException ex)
+                {
+                    return ex;
+                }
+            });
+            return (failure, bodies);
+        }
+
+        [TestMethod]
         public void PagesFollowTheCursorAndEachPageIsAuditedWithItsBoundaries()
         {
             using (var db = UpgradedDatabaseWithContent())
