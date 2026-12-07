@@ -284,6 +284,16 @@ namespace Common.Entities.ConversationContent
         /// bound, and delete content, between the two.
         /// </summary>
         public DateTime? RetainedFromUtc { get; set; }
+
+        /// <summary>
+        /// The key the next page resumes after: the last message this page kept, which is the last row returned unless
+        /// expiry or a purge deleted that message's content while the page was read. Page from it whenever
+        /// <see cref="MoreAvailable"/> is true, even when <see cref="Rows"/> is empty. Null when the page kept nothing.
+        /// </summary>
+        public DateTime? ResumeAfterCreatedUtc { get; set; }
+
+        /// <inheritdoc cref="ResumeAfterCreatedUtc"/>
+        public int? ResumeAfterInteractionId { get; set; }
         public List<ConversationContentRow> Rows { get; set; } = new List<ConversationContentRow>();
     }
 
@@ -736,6 +746,8 @@ namespace Common.Entities.ConversationContent
                 var more = Output(command, "@more_available", SqlDbType.Bit);
                 var retainedFrom = Output(command, "@retained_from_utc", SqlDbType.DateTime2);
                 retainedFrom.Scale = 7;
+                var resumeCreated = Output(command, "@resume_after_created_utc", SqlDbType.DateTime);
+                var resumeId = Output(command, "@resume_after_interaction_id", SqlDbType.Int);
                 var result = new ConversationReadResult();
                 using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 {
@@ -761,6 +773,8 @@ namespace Common.Entities.ConversationContent
                 result.AuditId = auditId.Value is long id ? id : (long?)null;
                 result.MoreAvailable = more.Value is bool m && m;
                 result.RetainedFromUtc = retainedFrom.Value is DateTime floor ? DateTime.SpecifyKind(floor, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterCreatedUtc = resumeCreated.Value is DateTime resumeUtc ? DateTime.SpecifyKind(resumeUtc, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterInteractionId = resumeId.Value is int resumeAfter ? resumeAfter : (int?)null;
                 return result;
             }
         }

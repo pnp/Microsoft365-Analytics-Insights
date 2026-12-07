@@ -477,7 +477,75 @@ CREATE TABLE dbo.__MigrationHistory (
 
             StringAssert.Contains(preflight, "SET NOEXEC ON;");
             StringAssert.Contains(preflight, PredecessorId);
+            StringAssert.Contains(preflight, "SET IMPLICIT_TRANSACTIONS OFF;");
             Assert.IsTrue(script.TrimEnd().EndsWith("SET NOEXEC OFF;", StringComparison.Ordinal), "The script must end by restoring the session.");
+        }
+
+        /// <summary>
+        /// Each index build commits on its own, so inside a caller's open transaction - an explicit one, or one SSMS opened
+        /// because IMPLICIT_TRANSACTIONS is on - the builds would hold their locks until it ended and roll back with it. The
+        /// script must refuse to start, change nothing and leave the transaction to its owner, as the next script does (B-F2).
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_InsideAnOpenTransactionChangesNothingAndLeavesTheTransactionToItsOwner()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxOpenTran"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                foreach (var opening in new[] { "BEGIN TRANSACTION;", "SET IMPLICIT_TRANSACTIONS ON; SELECT COUNT(*) FROM dbo.copilot_chats;" })
+                {
+                    // Without MARS, like SSMS and sqlcmd: under MARS the server rolls back a transaction that a batch opened
+                    // when that batch ends, so the caller's transaction would be gone before the script ran.
+                    var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false };
+                    using (var connection = new SqlConnection(unpooled.ConnectionString))
+                    {
+                        connection.Open();
+                        Execute(connection, opening);
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")), opening);
+
+                        var run = RunLikeSqlcmd(connection, ManualScript());
+
+                        StringAssert.Contains(run.Errors, "run this script outside a transaction", opening);
+                        StringAssert.Contains(run.Errors, "NOT stamped", opening);
+                        Assert.IsTrue(run.LaterStatementRan, opening + ": the script's last SET NOEXEC OFF must restore the session.");
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")),
+                            opening + ": the caller's transaction is still open, for the caller to end.");
+                        // On the caller's connection: another would wait for the caller's locks.
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, AgentIndexKeyColumnsSql)), opening + ": nothing may be changed inside the caller's transaction.");
+                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection,
+                            "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo." + Ledger + "') AND name = N'" + LedgerAgentIndex + "';")), opening);
+                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection,
+                            "SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';")), opening);
+                        Execute(connection, "ROLLBACK;");
+                    }
+
+                    Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), opening);
+                    Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex), opening);
+                    Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"), opening);
+                }
+            }
+        }
+
+        private const string AgentIndexKeyColumnsSql =
+            "SELECT COUNT(*) FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id "
+            + "WHERE i.object_id = OBJECT_ID(N'dbo." + Chats + "') AND i.name = N'" + AgentIndex + "' AND ic.is_included_column = 0;";
+
+        private static void Execute(SqlConnection connection, string sql)
+        {
+            using (var command = new SqlCommand(sql, connection))
+            {
+                command.ExecuteNonQuery();
+            }
+        }
+
+        private static object Scalar(SqlConnection connection, string sql)
+        {
+            using (var command = new SqlCommand(sql, connection))
+            {
+                return command.ExecuteScalar();
+            }
         }
 
         private static string RunCapturingMessages(ScratchDatabase db, string sql)
@@ -502,35 +570,42 @@ CREATE TABLE dbo.__MigrationHistory (
         /// </summary>
         private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(ScratchDatabase db, string script)
         {
-            var errors = new StringBuilder();
             using (var connection = new SqlConnection(db.ConnectionString))
             {
                 connection.Open();
-                using (var session = new SqlCommand("SET QUOTED_IDENTIFIER OFF;", connection))
-                {
-                    session.ExecuteNonQuery();
-                }
+                return RunLikeSqlcmd(connection, script);
+            }
+        }
 
-                foreach (var batch in Regex.Split(script, @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
-                {
-                    if (string.IsNullOrWhiteSpace(batch)) continue;
-                    try
-                    {
-                        using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
-                        {
-                            command.ExecuteNonQuery();
-                        }
-                    }
-                    catch (SqlException e)
-                    {
-                        errors.AppendLine(e.Message);
-                    }
-                }
+        /// <summary><see cref="RunLikeSqlcmd(ScratchDatabase, string)"/> on a connection the caller opened, in whatever
+        /// state the caller left it.</summary>
+        private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(SqlConnection connection, string script)
+        {
+            var errors = new StringBuilder();
+            using (var session = new SqlCommand("SET QUOTED_IDENTIFIER OFF;", connection))
+            {
+                session.ExecuteNonQuery();
+            }
 
-                using (var later = new SqlCommand("SELECT 42;", connection))
+            foreach (var batch in Regex.Split(script, @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(batch)) continue;
+                try
                 {
-                    return (errors.ToString(), Equals(later.ExecuteScalar(), 42));
+                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
+                    {
+                        command.ExecuteNonQuery();
+                    }
                 }
+                catch (SqlException e)
+                {
+                    errors.AppendLine(e.Message);
+                }
+            }
+
+            using (var later = new SqlCommand("SELECT 42;", connection))
+            {
+                return (errors.ToString(), Equals(later.ExecuteScalar(), 42));
             }
         }
 

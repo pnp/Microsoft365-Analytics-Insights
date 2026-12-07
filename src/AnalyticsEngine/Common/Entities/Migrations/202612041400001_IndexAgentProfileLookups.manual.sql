@@ -14,6 +14,13 @@
      __MigrationHistory. Without it this script changes nothing and stops with "NOT stamped", even
      where this migration's own row is already there.
 
+   RUN IT OUTSIDE A TRANSACTION
+     Each index build commits on its own. Started inside a transaction (including one SSMS opened for you
+     because SET IMPLICIT_TRANSACTIONS is on), the builds would hold their locks on dbo.copilot_chats and
+     dbo.copilot_studio_credit_daily until that transaction ended, and roll back with it, so the script
+     changes nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows
+     it). The script turns IMPLICIT_TRANSACTIONS off for its session.
+
    WHAT IT DOES
      Indexes the agent profile's two single-agent reads:
 
@@ -87,6 +94,7 @@
    ===================================================================================================== */
 
 SET NOCOUNT ON;
+SET IMPLICIT_TRANSACTIONS OFF;
 SET QUOTED_IDENTIFIER ON;
 
 /* =====================================================================================================
@@ -97,6 +105,12 @@ SET QUOTED_IDENTIFIER ON;
    the failure real: every following batch is compiled but not executed, and the SET NOEXEC OFF at the
    very end of the script restores the session.
    ===================================================================================================== */
+IF @@TRANCOUNT > 0
+BEGIN
+    RAISERROR('IndexAgentProfileLookups: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and the index builds would hold their locks on dbo.copilot_chats and dbo.copilot_studio_credit_daily until it ends, and roll back with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+
 IF OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - dbo.__MigrationHistory does not exist, so this does not look like an Analytics database. Nothing has been changed.', 16, 1) WITH NOWAIT;

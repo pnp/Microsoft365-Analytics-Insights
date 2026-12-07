@@ -147,11 +147,17 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <para>Content expiry can delete rows between the status read and the audited read, so a read is classified
     /// against the later of the status's floor and the floor the read reports
     /// (<see cref="ConversationReadResult.RetainedFromUtc"/>), never the status's alone.</para>
+    /// <para>A purge can revoke a person's read record while their page is read, so a person's read is classified
+    /// against the part of their period that the records before and after it both vouch for
+    /// (<see cref="TryIntersectReadRecords"/>).</para>
     /// </remarks>
     internal static class ConversationContentCoverage
     {
+        /// <param name="personStatusAfterRead">For one person: the status read again after the audited read, whose read
+        /// record is intersected with <paramref name="status"/>'s. One without a record - a failed read is passed as an
+        /// empty status - leaves the person unread. Null when there was no second read.</param>
         internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc,
-            bool forPerson = false, DateTime? readRetainedFromUtc = null)
+            bool forPerson = false, DateTime? readRetainedFromUtc = null, ConversationContentStatus personStatusAfterRead = null)
         {
             if (status == null || !status.Installed) return NotCoveredAtAll(ConversationCoverageReasons.NotInstalled);
             if (!status.CallerIsService) return NotCoveredAtAll(ConversationCoverageReasons.ServiceRoleMissing);
@@ -162,7 +168,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                 ?? (status.RetentionDays.HasValue ? nowUtc.AddDays(-status.RetentionDays.Value) : nowUtc);
             if (readRetainedFromUtc.HasValue && readRetainedFromUtc.Value > retainedFrom) retainedFrom = readRetainedFromUtc.Value;
             var read = forPerson
-                ? new ReadRecord(status.UserReadFromUtc, status.UserReadToUtc, ConversationCoverageReasons.PersonNotRead)
+                ? PersonReadRecord(status, personStatusAfterRead)
                 : new ReadRecord(status.CoveredFromUtc, status.LastCycleUtc, ConversationCoverageReasons.PendingImport);
 
             var textReasons = new List<string>();
@@ -191,6 +197,36 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         {
             if (rows > 0) return ConversationResultStates.Content;
             return coverage?.Text == ConversationCoverageStates.Covered ? ConversationResultStates.NoActivity : ConversationResultStates.Unavailable;
+        }
+
+        /// <summary>
+        /// The part of a person's period that two read records both vouch for: the later start and the earlier end. False
+        /// when either record is absent or they do not overlap - a record a purge revoked, or one that restarted after the
+        /// other ended.
+        /// </summary>
+        internal static bool TryIntersectReadRecords(DateTime? firstFromUtc, DateTime? firstToUtc, DateTime? secondFromUtc, DateTime? secondToUtc,
+            out DateTime fromUtc, out DateTime toUtc)
+        {
+            fromUtc = default(DateTime);
+            toUtc = default(DateTime);
+            if (!firstFromUtc.HasValue || !firstToUtc.HasValue || !secondFromUtc.HasValue || !secondToUtc.HasValue) return false;
+
+            var from = firstFromUtc.Value > secondFromUtc.Value ? firstFromUtc.Value : secondFromUtc.Value;
+            var to = firstToUtc.Value < secondToUtc.Value ? firstToUtc.Value : secondToUtc.Value;
+            if (to <= from) return false;
+
+            fromUtc = from;
+            toUtc = to;
+            return true;
+        }
+
+        private static ReadRecord PersonReadRecord(ConversationContentStatus status, ConversationContentStatus afterRead)
+        {
+            if (afterRead == null) return new ReadRecord(status.UserReadFromUtc, status.UserReadToUtc, ConversationCoverageReasons.PersonNotRead);
+            return TryIntersectReadRecords(status.UserReadFromUtc, status.UserReadToUtc, afterRead.UserReadFromUtc, afterRead.UserReadToUtc,
+                    out var fromUtc, out var toUtc)
+                ? new ReadRecord(fromUtc, toUtc, ConversationCoverageReasons.PersonNotRead)
+                : new ReadRecord(null, null, ConversationCoverageReasons.PersonNotRead);
         }
 
         private static string Window(DateTime from, DateTime end, DateTime since, DateTime retainedFrom, ReadRecord read, long? gapItems,
@@ -295,7 +331,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         }
     }
 
-    /// <summary>Page boundary: the last row's <c>created_utc</c> ticks and interaction id.</summary>
+    /// <summary>Page boundary: the <c>created_utc</c> ticks and interaction id of the last message a page kept
+    /// (<see cref="ConversationReadResult.ResumeAfterCreatedUtc"/>).</summary>
     internal static class ConversationCursor
     {
         /// <summary>SQL Server <c>datetime</c> starts in 1753; an earlier cursor could never have come from a page.</summary>

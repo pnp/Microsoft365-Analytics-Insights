@@ -353,6 +353,37 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
         }
 
+        /// <summary>
+        /// Stamped without its predecessor - a state only a hand edit of <c>__MigrationHistory</c> makes - the script must
+        /// still stop before it changes anything, as the predecessor's own script does, and, run as sqlcmd runs it, leave the
+        /// session usable (B-F1).
+        /// </summary>
+        [TestMethod]
+        public void StampedWithoutItsPredecessorTheScriptStillChangesNothing()
+        {
+            using (var db = NewDatabase(stampPredecessor: false))
+            {
+                db.Execute("INSERT INTO dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion) VALUES ("
+                    + $"N'{MigrationId}', N'Common.Entities.Migrations.Configuration', 0x1F8B0800AABBCCDD, N'6.5.2');");
+
+                List<string> errors;
+                bool laterStatementRan;
+                using (var connection = new SqlConnection(db.ConnectionString))
+                {
+                    connection.Open();
+                    errors = RunLikeSqlcmd(connection, Script());
+                    laterStatementRan = Equals(Scalar(connection, "SELECT 42;"), 42);
+                }
+
+                Assert.IsTrue(errors.Count > 0 && errors[0].Contains(PredecessorId) && errors[0].Contains("NOT stamped"),
+                    string.Join(Environment.NewLine, errors));
+                Assert.IsTrue(laterStatementRan, "The script's last SET NOEXEC OFF must restore the session, so a later statement runs.");
+                Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), "Nothing may be created before the predecessor is stamped.");
+                Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"));
+                Assert.AreEqual(1, StampCount(db), "Only the hand-made row.");
+            }
+        }
+
         [TestMethod]
         public void AnIdentityWithoutControlOnTheDatabaseChangesNothing()
         {
@@ -974,6 +1005,89 @@ SELECT @captured;")));
                     "AND cursor_out_interaction_id = 2 AND rows_materialized = 1"));
                 Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE cursor_in_interaction_id = 2 " +
                     "AND cursor_out_interaction_id = 3 AND rows_materialized = 1"));
+            }
+        }
+
+        /// <summary>
+        /// Expiry or a purge can delete a message's content between the statement that picks a page's keys and the one
+        /// that reads its rows. That race cannot be staged here, so the statement that reads the rows is pinned to drop a
+        /// message with no content left, and the page is pinned to hand out the last key it kept, which moves the next page
+        /// on even when every row it picked went. Content deleted before a read is never picked, and the cursor passes it.
+        /// </summary>
+        [TestMethod]
+        public void APageHandsOutTheLastKeyItKeptAndOnlyMessagesThatStillHoldContent()
+        {
+            var procedure = AddCopilotConversationContent.ReadConversations_Sql.Replace("\r\n", "\n");
+            StringAssert.Contains(procedure, " @resume_after_created_utc datetime = NULL OUTPUT,\n @resume_after_interaction_id int = NULL OUTPUT\nAS\n",
+                "The resume key must be two OUTPUT parameters with NULL defaults at the end, so existing callers keep working.");
+            var materialise = procedure.IndexOf("INSERT @result", StringComparison.Ordinal);
+            var audited = procedure.IndexOf("UPDATE conversation_content.read_audit", materialise, StringComparison.Ordinal);
+            StringAssert.Contains(procedure.Substring(materialise, audited - materialise), "WHERE b.interaction_id IS NOT NULL OR r.interaction_id IS NOT NULL",
+                "The rows read must still hold content of a requested kind.");
+            var trimmed = procedure.IndexOf("DELETE FROM ranked", StringComparison.Ordinal);
+            var resume = procedure.IndexOf("SELECT TOP (1) @resume_after_created_utc = created_utc, @resume_after_interaction_id = interaction_id\n FROM @page\n" +
+                " ORDER BY created_utc DESC, interaction_id DESC;", StringComparison.Ordinal);
+            Assert.IsTrue(trimmed > 0 && resume > trimmed && resume < materialise, "The resume key must be the last key the page kept, after the trim.");
+            StringAssert.Contains(procedure.Substring(audited), "cursor_out_created_utc = @resume_after_created_utc,\n     cursor_out_interaction_id = @resume_after_interaction_id\n");
+
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                var first = AsUser(db, "u_reader", connection => ReadPage(connection, 3, ""));
+                CollectionAssert.AreEqual(new[] { 2 }, first.Ids);
+                Assert.IsTrue(first.More);
+                Assert.AreEqual(2, first.ResumeId);
+                Assert.AreEqual(Convert.ToString(db.Scalar("SELECT CONVERT(nvarchar(30), created_utc, 126) FROM dbo.copilot_interactions WHERE id = 2;")),
+                    first.ResumeCreated);
+
+                var second = AsUser(db, "u_reader", connection => ReadPage(connection, 3,
+                    $", @after_created_utc = '{first.ResumeCreated}', @after_interaction_id = {first.ResumeId}"));
+                CollectionAssert.AreEqual(new[] { 3 }, second.Ids);
+                Assert.IsFalse(second.More);
+                Assert.AreEqual(3, second.ResumeId);
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE cursor_in_interaction_id = 2 " +
+                    "AND cursor_out_interaction_id = 3 AND rows_materialized = 1"));
+
+                // The prompt's content goes: the first page skips it and hands out the response's key.
+                db.Execute("DELETE FROM conversation_content.interaction_bodies WHERE interaction_id = 2;");
+                var afterExpiry = AsUser(db, "u_reader", connection => ReadPage(connection, 3, ""));
+                CollectionAssert.AreEqual(new[] { 3 }, afterExpiry.Ids);
+                Assert.AreEqual(0, afterExpiry.WithoutContent);
+                Assert.IsFalse(afterExpiry.More);
+                Assert.AreEqual(3, afterExpiry.ResumeId);
+
+                // Nothing of a requested kind is left: no rows, nothing more, and no key to hand out.
+                db.Execute("DELETE FROM conversation_content.interaction_bodies WHERE interaction_id = 3;");
+                var empty = AsUser(db, "u_reader", connection => ReadPage(connection, 3, ""));
+                Assert.AreEqual(0, empty.Ids.Count);
+                Assert.IsFalse(empty.More);
+                Assert.IsNull(empty.ResumeId);
+                Assert.IsNull(empty.ResumeCreated);
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE cursor_in_interaction_id IS NULL " +
+                    "AND cursor_out_interaction_id IS NULL AND cursor_out_created_utc IS NULL AND rows_materialized = 0"));
+            }
+        }
+
+        /// <summary>A page of at most one message as the reader: its ids, how many hold no content, and its outputs.</summary>
+        private static (List<int> Ids, int WithoutContent, bool More, string ResumeCreated, int? ResumeId) ReadPage(
+            SqlConnection connection, int kinds, string after)
+        {
+            var sql = Window + "DECLARE @m bit, @rc datetime, @ri int;\r\n" +
+                $"EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to, @kinds = {kinds}, @max_rows = 1{after}, " +
+                "@more_available = @m OUTPUT, @resume_after_created_utc = @rc OUTPUT, @resume_after_interaction_id = @ri OUTPUT;\r\n" +
+                "SELECT CAST(@m AS int), CONVERT(nvarchar(30), @rc, 126), @ri;";
+            var ids = new List<int>();
+            var withoutContent = 0;
+            using (var command = new SqlCommand(sql, connection))
+            using (var reader = command.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    ids.Add(Convert.ToInt32(reader["interaction_id"]));
+                    if (reader["body_text"] is DBNull && reader["summary_text"] is DBNull) withoutContent++;
+                }
+                Assert.IsTrue(reader.NextResult() && reader.Read(), "The outputs were not returned.");
+                return (ids, withoutContent, reader.GetInt32(0) == 1, reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? (int?)null : reader.GetInt32(2));
             }
         }
 

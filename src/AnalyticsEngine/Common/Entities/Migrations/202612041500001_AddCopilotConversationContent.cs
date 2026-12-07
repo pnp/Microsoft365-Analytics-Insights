@@ -699,13 +699,18 @@ CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @portal_user_object_id uniqueidentifier = NULL,
  @audit_id bigint = NULL OUTPUT,
  @more_available bit = NULL OUTPUT,
- @retained_from_utc datetime2(7) = NULL OUTPUT
+ @retained_from_utc datetime2(7) = NULL OUTPUT,
+ @resume_after_created_utc datetime = NULL OUTPUT,
+ @resume_after_interaction_id int = NULL OUTPUT
 AS
 BEGIN
  -- The only way to read conversation content. Pages over messages that hold content of a requested kind, in
- -- (created_utc, interaction_id) order, so a page can end between a prompt and its response: pass the last row's
- -- created_utc and interaction_id as @after_created_utc and @after_interaction_id for the next page. Content older
- -- than the retention period recorded in capture_state is never returned, even before expiry has deleted it.
+ -- (created_utc, interaction_id) order, so a page can end between a prompt and its response: while @more_available
+ -- is 1, pass @resume_after_created_utc and @resume_after_interaction_id as @after_created_utc and
+ -- @after_interaction_id for the next page. They are the last key the page kept, which is the last row returned
+ -- unless expiry or a purge deleted that row's content while the page was read: a page can even come back empty
+ -- with more to read. Content older than the retention period recorded in capture_state is never returned, even
+ -- before expiry has deleted it.
  -- The access-audit row is committed before anything is read, and completed with what was materialised before the
  -- rows leave. The audit records a reason code and an optional case reference, never message text.
  -- @kinds adds up what to return: 1 prompts, 2 responses, 4 response summaries.
@@ -718,6 +723,8 @@ BEGIN
  SET @audit_id = NULL;
  SET @more_available = 0;
  SET @retained_from_utc = NULL;
+ SET @resume_after_created_utc = NULL;
+ SET @resume_after_interaction_id = NULL;
  IF @@TRANCOUNT > 0
  BEGIN
   -- RAISERROR rather than THROW, before XACT_ABORT: the caller is refused but its transaction is left as it was.
@@ -745,7 +752,7 @@ BEGIN
   THROW 51116, N'read_conversations: @max_rows must be between 1 and 1000.', 1;
  IF (@after_created_utc IS NULL AND @after_interaction_id IS NOT NULL)
     OR (@after_created_utc IS NOT NULL AND @after_interaction_id IS NULL)
-  THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id from the last row of the previous one.', 1;
+  THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id: the @resume_after_created_utc and @resume_after_interaction_id the previous page returned.', 1;
 
  INSERT conversation_content.read_audit (access_path, original_login, database_user, asserted_user_upn,
   asserted_user_object_id, client_app, client_host, reason_code, case_reference, scope_user_id,
@@ -816,6 +823,12 @@ BEGIN
   DELETE FROM ranked WHERE n > ISNULL(@keep, 0);
  END;
 
+ -- The next page resumes after the last key this page kept, even when the content behind it is gone by the time the
+ -- rows are read below: a page that expiry or a purge emptied still moves the cursor on. NULL when nothing was kept.
+ SELECT TOP (1) @resume_after_created_utc = created_utc, @resume_after_interaction_id = interaction_id
+ FROM @page
+ ORDER BY created_utc DESC, interaction_id DESC;
+
  DECLARE @result TABLE (
   interaction_id int NOT NULL PRIMARY KEY,
   created_utc datetime NOT NULL,
@@ -842,6 +855,8 @@ BEGIN
  LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = p.interaction_id
   AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2))
  LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = p.interaction_id AND (@kinds & 4) = 4
+ -- Only messages that still hold content of a requested kind: expiry can delete it after the keys were chosen.
+ WHERE b.interaction_id IS NOT NULL OR r.interaction_id IS NOT NULL
  OPTION (RECOMPILE);
 
  UPDATE conversation_content.read_audit
@@ -849,8 +864,8 @@ BEGIN
      rows_materialized = (SELECT COUNT(*) FROM @result),
      content_items_materialized = (SELECT ISNULL(SUM(CASE WHEN body_text IS NULL THEN 0 ELSE 1 END
                                               + CASE WHEN summary_text IS NULL THEN 0 ELSE 1 END), 0) FROM @result),
-     cursor_out_created_utc = (SELECT TOP (1) created_utc FROM @result ORDER BY created_utc DESC, interaction_id DESC),
-     cursor_out_interaction_id = (SELECT TOP (1) interaction_id FROM @result ORDER BY created_utc DESC, interaction_id DESC)
+     cursor_out_created_utc = @resume_after_created_utc,
+     cursor_out_interaction_id = @resume_after_interaction_id
  WHERE id = @audit_id;
 
  -- The content floor in force once the rows were read. This procedure runs outside any transaction (51110), and
