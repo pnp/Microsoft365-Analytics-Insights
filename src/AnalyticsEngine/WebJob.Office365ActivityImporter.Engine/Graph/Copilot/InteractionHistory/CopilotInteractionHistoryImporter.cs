@@ -129,9 +129,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <summary>Test seam: whether a user scope purge may have run at or after the given time. Production asks the purge's
         /// fence in durable state (<see cref="Common.Entities.State.UsageReportCoverageStore.ScopePurgeMayOverlapAsync"/>).</summary>
         internal Func<DateTime, System.Threading.CancellationToken, Task<bool>> ScopePurgeMayOverlap { get; set; }
+        /// <summary>Test seam: how long one check of the purge's fence may take before it counts as failed.</summary>
+        internal TimeSpan ScopePurgeFenceTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
         private Common.Entities.State.UsageReportCoverageStore _scopePurgeFence;
-        private bool _scopePurgeFenceWarned;
+        private bool _scopePurgeFenceFailed;
 
         public CopilotInteractionHistoryImporter(
             AnalyticsLogger logger,
@@ -186,7 +188,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
             _usersTruncated = 0;
             _usersUnavailable = 0;
-            _scopePurgeFenceWarned = false;
+            _scopePurgeFenceFailed = false;
             _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
             _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend,
@@ -834,13 +836,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// read records that exist. A purge deletes a person's watermark, and their read record with it, before it deletes their
         /// conversations; a record this chunk started in between would vouch for conversations the purge then deletes. The
         /// database assumes this by itself while the purge holds its SQL lock; this covers the rest of its run, such as a
-        /// reconnect, a pause, or a purge that ended after the chunk started. When it can't be checked, the purge may have run.
+        /// reconnect, a pause, or a purge that ended after the chunk started. When it can't be checked, the purge may have run,
+        /// and the rest of the cycle assumes so without asking again, so a fence that doesn't answer holds up one chunk, not
+        /// every chunk. A clear answer is never reused: each chunk asks about its own start.
         /// </summary>
         private async Task<bool> ScopePurgeMayHaveRunAsync(DateTime chunkStartedUtc)
         {
+            if (_scopePurgeFenceFailed) return true;
             try
             {
-                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                using (var timeout = new System.Threading.CancellationTokenSource(ScopePurgeFenceTimeout))
                 {
                     Task<bool> check;
                     if (ScopePurgeMayOverlap != null) check = ScopePurgeMayOverlap(chunkStartedUtc, timeout.Token);
@@ -861,13 +866,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
             catch (Exception ex)
             {
-                if (!_scopePurgeFenceWarned)
-                {
-                    _scopePurgeFenceWarned = true;
-                    _logger.LogWarning($"Copilot conversation content: could not check whether a user scope purge is running " +
-                        $"({ex.GetType().Name}), so this cycle's read records only extend records that already exist. People without " +
-                        "one are recorded by a later cycle that can check.");
-                }
+                _scopePurgeFenceFailed = true;
+                _logger.LogWarning($"Copilot conversation content: could not check whether a user scope purge is running " +
+                    $"({ex.GetType().Name}), so for the rest of this cycle read records are only extended, without checking again. " +
+                    "The next cycle checks again.");
                 return true;
             }
         }

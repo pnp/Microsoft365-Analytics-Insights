@@ -380,7 +380,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     _extendOnlyExplained = true;
                     _logger.LogInformation("Copilot conversation content: a user scope purge may have run while this cycle was reading, " +
                         "so the database only extended read records that already existed. People without one, or whose record would " +
-                        "have to start again, are recorded by a later cycle.");
+                        "have to start again, have no record for this cycle's window: a later read can start their record from its own " +
+                        "window, but searches for them report this cycle's window as not read.");
                 }
                 if (recorded < people)
                 {

@@ -866,8 +866,11 @@ namespace Tests.UnitTests
                 Assert.IsNull(sink.RecordOf(2).To);
                 Assert.IsTrue(capture.PassIncomplete);
                 Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
-                Assert.AreEqual(1, log.Lines.Count(l => l.Contains("a user scope purge may have run while this cycle was reading")),
-                    string.Join(Environment.NewLine, log.Lines));
+                var explained = log.Lines.Where(l => l.Contains("a user scope purge may have run while this cycle was reading")).ToList();
+                Assert.AreEqual(1, explained.Count, string.Join(Environment.NewLine, log.Lines));
+                StringAssert.Contains(explained[0], "People without one, or whose record would have to start again, have no record for " +
+                    "this cycle's window: a later read can start their record from its own window, but searches for them report this " +
+                    "cycle's window as not read.");
             }
         }
 
@@ -1844,8 +1847,8 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, extending.Passes.Count, "Everyone's record was extended, so the second cycle records its pass too.");
         }
 
-        /// <summary>A fence that can't be read means a purge may have run: every chunk only extends records, and the cycle
-        /// warns once, naming the failure's type but not its message.</summary>
+        /// <summary>A fence that can't be read means a purge may have run: the cycle asks no more, every chunk only extends
+        /// records, and the cycle warns once, naming the failure's type but not its message.</summary>
         [TestMethod]
         public async Task Import_WhenTheScopePurgeFenceCannotBeRead_ReadsOnlyExtendRecords_AndWarnsOnce()
         {
@@ -1854,20 +1857,118 @@ namespace Tests.UnitTests
             using (var captured = new CapturedAnalyticsLogger())
             {
                 var sink = new FakeSink();
+                var checks = 0;
                 var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, source: upns => new WindowSource(), userChunkSize: 1,
                     logger: captured.Logger,
-                    scopePurgeMayOverlap: (since, token) => throw new InvalidOperationException("Contoso synthetic storage failure"));
+                    scopePurgeMayOverlap: (since, token) =>
+                    {
+                        Interlocked.Increment(ref checks);
+                        throw new InvalidOperationException("Contoso synthetic storage failure");
+                    });
 
                 Assert.IsNull(result.Error, "A fence that can't be read never fails the import.");
+                Assert.AreEqual(1, checks, "The second chunk doesn't ask again.");
                 Assert.AreEqual(2, sink.ReadCalls.Count);
                 Assert.IsTrue(sink.ReadCalls.All(c => c.ExtendOnly));
                 Assert.AreEqual(0, sink.Passes.Count);
                 var warnings = captured.Messages(Microsoft.ApplicationInsights.DataContracts.SeverityLevel.Warning)
                     .Where(m => m.Contains("could not check whether a user scope purge is running")).ToList();
                 Assert.AreEqual(1, warnings.Count, string.Join(Environment.NewLine, warnings));
-                StringAssert.Contains(warnings[0], "(InvalidOperationException)");
+                StringAssert.Contains(warnings[0], "(InvalidOperationException), so for the rest of this cycle read records are only " +
+                    "extended, without checking again. The next cycle checks again.");
                 Assert.IsFalse(warnings[0].Contains("Contoso"), warnings[0]);
             }
+        }
+
+        /// <summary>
+        /// A fence that doesn't answer holds up one chunk a cycle, not every chunk: once a check has timed out, the cycle's
+        /// later chunks only extend records without asking, and the next cycle asks again.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_WhenTheScopePurgeFenceDoesNotAnswer_AsksOnceACycle_AndOnlyExtends()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                var sink = new FakeSink();
+                var checks = 0;
+                var checksByCycle = new List<int>();
+                var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, source: upns => new WindowSource(), userChunkSize: 1,
+                    laterCycles: new[] { now.AddMinutes(30) }, clock: new SettableClock(), logger: captured.Logger,
+                    scopePurgeFenceTimeout: TimeSpan.FromMilliseconds(200),
+                    scopePurgeMayOverlap: (since, token) =>
+                    {
+                        Interlocked.Increment(ref checks);
+                        return new TaskCompletionSource<bool>().Task;
+                    },
+                    afterCycle: (cycle, userIds) => { checksByCycle.Add(Volatile.Read(ref checks)); return Task.CompletedTask; });
+
+                Assert.IsNull(result.Error);
+                CollectionAssert.AreEqual(new[] { 1, 2 }, checksByCycle, "One check a cycle, and the next cycle asks again.");
+                Assert.AreEqual(4, sink.ReadCalls.Count, "Two chunks a cycle.");
+                Assert.IsTrue(sink.ReadCalls.All(c => c.ExtendOnly), "The chunk that wasn't checked only extends records too.");
+                var warnings = captured.Messages(Microsoft.ApplicationInsights.DataContracts.SeverityLevel.Warning)
+                    .Where(m => m.Contains("could not check whether a user scope purge is running")).ToList();
+                Assert.AreEqual(2, warnings.Count, string.Join(Environment.NewLine, warnings));
+                foreach (var warning in warnings)
+                    StringAssert.Contains(warning, "(TimeoutException), so for the rest of this cycle read records are only extended, " +
+                        "without checking again. The next cycle checks again.");
+            }
+        }
+
+        /// <summary>
+        /// The fence is asked about the time the chunk started, not the time its reads are recorded. A purge revokes one
+        /// person's read record and ends while the chunk is still reading Graph, so it ended after the chunk started but more
+        /// than the clocks' allowance before the reads are recorded. The chunk still only extends records: the other person's
+        /// record is extended, the revoked one is not started again, and no pass is recorded.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_WhenAUserScopePurgeEndsWhileTheChunkReads_AsksAboutTheChunkStart_AndOnlyExtends()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var next = now.AddMinutes(30);
+            var purgeEnded = next.AddMinutes(1);
+            var recorded = purgeEnded + global::Common.Entities.State.UsageReportCoverageStore.ScopePurgeClockSkew + TimeSpan.FromMinutes(1);
+            var clock = new SettableClock();
+            var fence = new global::Common.Entities.State.UsageReportCoverageStore(
+                new global::Common.Entities.State.InMemoryKeyValueStore(), durable: true);
+            var sink = new FakeSink();
+            var asked = new List<DateTime>();
+            var cycleNow = -1;
+            var loads = 0;
+            var revoked = 0;
+            var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, laterCycles: new[] { next }, clock: clock, graphLoadParallelism: 1,
+                source: upns => new AfterLoadSource(new WindowSource(), async () =>
+                {
+                    // Both people's windows are taken by now; the purge runs and ends before the chunk records its reads.
+                    if (cycleNow != 1 || Interlocked.Increment(ref loads) != 2) return;
+                    await fence.StartScopePurgeAsync("contoso-synthetic-purge", () => Task.CompletedTask);
+                    sink.Revoke(revoked);
+                    await fence.EndScopePurgeAsync("contoso-synthetic-purge", purgeEnded);
+                    clock.UtcNow = recorded;
+                }),
+                beforeCycle: (cycle, userIds) => { cycleNow = cycle; revoked = userIds[1]; return Task.CompletedTask; },
+                scopePurgeMayOverlap: (since, token) =>
+                {
+                    lock (asked) asked.Add(since);
+                    return fence.ScopePurgeMayOverlapAsync(since, token);
+                });
+
+            Assert.IsNull(result.Error);
+            Assert.AreEqual(2, loads, "The purge ran during the second cycle's load.");
+            CollectionAssert.AreEqual(new[] { false, true }, sink.ReadCalls.Select(c => c.ExtendOnly).ToList(),
+                "A purge that ended after the chunk started means the chunk only extends records.");
+            var kept = result.UserIds[0];
+            var firstRead = sink.ReadCalls[0].Reads.Single(r => r.UserId == kept);
+            var secondRead = sink.ReadCalls[1].Reads.Single(r => r.UserId == kept);
+            Assert.AreEqual(next.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), secondRead.ReadToUtc);
+            Assert.AreEqual(((DateTime?)firstRead.WindowFromUtc, (DateTime?)secondRead.ReadToUtc), sink.RecordOf(kept),
+                "The other person's record is extended.");
+            Assert.IsNull(sink.RecordOf(revoked).To, "The revoked record is not started again.");
+            Assert.AreEqual(1, sink.Passes.Count, "Only the first cycle records a pass.");
+            CollectionAssert.AreEqual(new[] { now, next }, asked, "Each chunk asks about the time it started.");
         }
 
         /// <summary>
@@ -1918,15 +2019,18 @@ namespace Tests.UnitTests
         /// <paramref name="beforeCycle"/> runs before each cycle with its index (0 first) and the users' ids, and
         /// <paramref name="afterCycle"/> after it, while the users' rows are still there. <paramref name="enricher"/>,
         /// <paramref name="configure"/>, <paramref name="graphLoadParallelism"/>, <paramref name="contentChunkBudgetBytes"/>,
-        /// <paramref name="logger"/> and <paramref name="scopePurgeMayOverlap"/> replace the importer's defaults: no scoring, the
-        /// settings above, the default parallelism and memory cap, a console-only log, and no user scope purge.</summary>
+        /// <paramref name="logger"/>, <paramref name="scopePurgeMayOverlap"/> and <paramref name="scopePurgeFenceTimeout"/> replace
+        /// the importer's defaults: no scoring, the settings above, the default parallelism and memory cap, a console-only log,
+        /// no user scope purge and the 30-second limit on checking for one. With <paramref name="clock"/>, one importer runs
+        /// every cycle, and the clock is set to each cycle's time before it starts; the test may move it on during a cycle.</summary>
         private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run, int[] UserIds)> ImportTwoUsersAsync(DateTime now, int cap,
             Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null,
             int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null, DateTime?[] watermarks = null, DateTime[] laterCycles = null,
             IResponseSummaryBackend summariser = null, Func<int, int[], Task> beforeCycle = null, Func<int, int[], Task> afterCycle = null,
             IInteractionCognitiveEnricher enricher = null, Action<AppConfig> configure = null, int graphLoadParallelism = 0,
             long contentChunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes, AnalyticsLogger logger = null,
-            Func<DateTime, CancellationToken, Task<bool>> scopePurgeMayOverlap = null)
+            Func<DateTime, CancellationToken, Task<bool>> scopePurgeMayOverlap = null, SettableClock clock = null,
+            TimeSpan? scopePurgeFenceTimeout = null)
         {
             sink = sink ?? new FakeSink();
             sink.Status = new ConversationContentStatus
@@ -1967,22 +2071,28 @@ namespace Tests.UnitTests
                 var loader = source?.Invoke(upns)
                     ?? new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
                 CopilotInteractionImportLog run = null;
+                CopilotInteractionHistoryImporter importer = null;
                 var cycleIndex = 0;
                 foreach (var cycle in new[] { now }.Concat(laterCycles ?? Array.Empty<DateTime>()))
                 {
+                    if (clock != null) clock.UtcNow = cycle;
                     if (beforeCycle != null) await beforeCycle(cycleIndex, userIds.ToArray());
                     cycleIndex++;
-                    var importer = new CopilotInteractionHistoryImporter(logger ?? AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
-                        enricher ?? new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
-                        dbContextFactory: dbContextFactory, userChunkSize: userChunkSize, graphLoadParallelism: graphLoadParallelism,
-                        clock: new FixedClock(cycle), promptClassifier: new PromptCategoryClassifier(null, null),
-                        promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
+                    if (importer == null || clock == null)
                     {
-                        ConversationContentSink = sink,
-                        ResponseSummaryBackend = summariser,
-                        ConversationContentChunkBudgetBytes = contentChunkBudgetBytes,
-                        ScopePurgeMayOverlap = scopePurgeMayOverlap ?? NoScopePurge
-                    };
+                        importer = new CopilotInteractionHistoryImporter(logger ?? AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
+                            enricher ?? new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                            dbContextFactory: dbContextFactory, userChunkSize: userChunkSize, graphLoadParallelism: graphLoadParallelism,
+                            clock: (IClock)clock ?? new FixedClock(cycle), promptClassifier: new PromptCategoryClassifier(null, null),
+                            promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
+                        {
+                            ConversationContentSink = sink,
+                            ResponseSummaryBackend = summariser,
+                            ConversationContentChunkBudgetBytes = contentChunkBudgetBytes,
+                            ScopePurgeMayOverlap = scopePurgeMayOverlap ?? NoScopePurge
+                        };
+                        if (scopePurgeFenceTimeout != null) importer.ScopePurgeFenceTimeout = scopePurgeFenceTimeout.Value;
+                    }
                     run = await importer.ImportAsync();
                     runIds.Add(run.ID);
                     if (afterCycle != null) await afterCycle(cycleIndex - 1, userIds.ToArray());
@@ -2260,13 +2370,22 @@ namespace Tests.UnitTests
                 return record.To != null && read.WindowFromUtc <= read.ReadToUtc && read.WindowFromUtc <= record.To;
             }
 
+            private readonly Dictionary<int, int> _revokedBefore = new Dictionary<int, int>();
+
+            /// <summary>Deletes a person's read record, as a user scope purge does: calls made so far no longer count for them.</summary>
+            public void Revoke(int userId)
+            {
+                lock (ReadCalls) _revokedBefore[userId] = ReadCalls.Count;
+            }
+
             /// <summary>A person's read record as <c>record_user_reads</c> builds it from the calls so far made with the
-            /// database's switches: a read whose window starts after the record's end starts it again, unless the call was
-            /// extend-only, which never starts or restarts one.</summary>
+            /// database's switches since it was last revoked: a read whose window starts after the record's end starts it
+            /// again, unless the call was extend-only, which never starts or restarts one.</summary>
             public (DateTime? From, DateTime? To) RecordOf(int userId)
             {
                 DateTime? readFrom = null, readTo = null;
-                foreach (var call in ReadCalls.Where(c => c.FullCapture == Status.FullCaptureEnabled && c.Summaries == Status.SummariesEnabled))
+                var since = _revokedBefore.TryGetValue(userId, out var revokedAt) ? revokedAt : 0;
+                foreach (var call in ReadCalls.Skip(since).Where(c => c.FullCapture == Status.FullCaptureEnabled && c.Summaries == Status.SummariesEnabled))
                     foreach (var read in call.Reads.Where(r => r.UserId == userId && r.WindowFromUtc <= r.ReadToUtc))
                     {
                         if (readTo == null || read.WindowFromUtc > readTo)
@@ -2391,6 +2510,16 @@ namespace Tests.UnitTests
             public DateTime UtcNow { get; }
         }
 
+        private sealed class SettableClock : IClock
+        {
+            private long _ticks;
+            public DateTime UtcNow
+            {
+                get => new DateTime(Interlocked.Read(ref _ticks), DateTimeKind.Utc);
+                set => Interlocked.Exchange(ref _ticks, value.Ticks);
+            }
+        }
+
         private sealed class DisabledCognitiveEnricher : IInteractionCognitiveEnricher
         {
             public bool IsEnabled => false;
@@ -2451,6 +2580,22 @@ namespace Tests.UnitTests
                 {
                     Interactions = _items.Where(i => i.CreatedDateTime >= fromUtc && i.CreatedDateTime < toUtc).ToArray()
                 });
+        }
+
+        /// <summary>Passes each load on, then runs <c>afterLoad</c> before the importer sees the result: what happens while
+        /// Graph is being read.</summary>
+        private sealed class AfterLoadSource : IAiInteractionSourceLoader
+        {
+            private readonly IAiInteractionSourceLoader _inner;
+            private readonly Func<Task> _afterLoad;
+            public AfterLoadSource(IAiInteractionSourceLoader inner, Func<Task> afterLoad) { _inner = inner; _afterLoad = afterLoad; }
+            public Task<bool> HasInteractionReadAccessAsync() => _inner.HasInteractionReadAccessAsync();
+            public async Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc)
+            {
+                var result = await _inner.LoadInteractionsForUserAsync(user, fromUtc, toUtc);
+                await _afterLoad();
+                return result;
+            }
         }
 
         /// <summary>Passes each load on, recording whose it was and where its window started, in the order they came.</summary>
