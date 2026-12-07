@@ -151,7 +151,7 @@
             this.cmbSubscriptions.FormattingEnabled = true;
             this.cmbSubscriptions.Location = new System.Drawing.Point(187, 246);
             this.cmbSubscriptions.Name = "cmbSubscriptions";
-            this.cmbSubscriptions.Size = new System.Drawing.Size(258, 21);
+            this.cmbSubscriptions.Size = new System.Drawing.Size(326, 21);
             this.cmbSubscriptions.TabIndex = 119;
             this.cmbSubscriptions.SelectedValueChanged += new System.EventHandler(this.cmbSubscriptions_SelectedValueChanged);
             // 
@@ -427,7 +427,7 @@
             // btnRefreshSubs
             // 
             this.btnRefreshSubs.Image = global::App.ControlPanel.Properties.Resources.Refresh_grey_16xMD;
-            this.btnRefreshSubs.Location = new System.Drawing.Point(451, 246);
+            this.btnRefreshSubs.Location = new System.Drawing.Point(519, 246);
             this.btnRefreshSubs.Name = "btnRefreshSubs";
             this.btnRefreshSubs.Size = new System.Drawing.Size(31, 21);
             this.btnRefreshSubs.TabIndex = 120;
@@ -499,7 +499,7 @@
             this.Controls.Add(this.pictureBox10);
             this.Controls.Add(this.pictureBox1);
             this.Name = "AzureBaseConfigControl";
-            this.Size = new System.Drawing.Size(524, 521);
+            this.Size = new System.Drawing.Size(580, 521);
             this.Load += new System.EventHandler(this.AzureBaseConfigControl_Load);
             this.grpSubDetails.ResumeLayout(false);
             this.grpSubDetails.PerformLayout();

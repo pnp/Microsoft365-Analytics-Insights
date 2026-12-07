@@ -153,8 +153,11 @@ namespace App.ControlPanel.Frames.InstallWizard
                 Tuple.Create("SharePoint sites", $"{config.SharePointConfig.TargetSites.Count} configured"),
                 Tuple.Create("Usage reporting", config.AllowTelemetry ? "Allowed" : "Disabled"),
                 Tuple.Create("Default health alerts", config.HealthMonitoring?.Enabled == true
-                    ? $"Enabled - up to 7 billable rules; email {Value(config.HealthMonitoring.NotificationEmail)}, heartbeat missing for {config.HealthMonitoring.MissingHeartbeatMinutes} minutes; details in Hosting & services"
-                    : "Disabled - owned rules and active checks will be disabled; basic telemetry remains")
+                    ? $"Enabled - up to 7 billable rules; heartbeat missing for {config.HealthMonitoring.MissingHeartbeatMinutes} minutes"
+                    : "Disabled - owned rules and active checks will be disabled; basic telemetry remains"),
+                // The address has its own row: added to the line above, it made the value too wide for the column.
+                Tuple.Create("Health alert email", config.HealthMonitoring?.Enabled == true
+                    ? Value(config.HealthMonitoring.NotificationEmail) : "Not applicable")
             };
         }
 

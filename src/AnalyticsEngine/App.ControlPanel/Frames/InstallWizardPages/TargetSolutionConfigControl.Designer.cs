@@ -568,13 +568,7 @@
             this.grpProductCfgInsights.Dock = System.Windows.Forms.DockStyle.Top;
             this.grpProductCfgInsights.AutoSize = true;
             this.grpProductCfgInsights.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
-            this.grpProductCfgInsights.Padding = new System.Windows.Forms.Padding(12);
-            var columns = new System.Windows.Forms.TableLayoutPanel
-            {
-                Dock = System.Windows.Forms.DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1
-            };
-            columns.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 42F));
-            columns.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 58F));
+            this.grpProductCfgInsights.Padding = new System.Windows.Forms.Padding(15);
             var left = DecisionSection(new System.Windows.Forms.Control[] {
                 label1, chkTeams, chkCalls, label2, chkUsageReports, chkUserMetadata, chkSentEmails, chkPowerPlatform,
                 label3, chkWeb, chkAuditLog });
@@ -583,15 +577,15 @@
                 lnkInteractionHistoryHelp, lblCopilotDesc, chkDlp, lnkDlpHelp,
                 chkCopilotStudioCredits, lnkStudioCreditsHelp, chkAzureCostManagement, lnkAzureCostsHelp,
                 chkAgent365Catalog, lnkAgent365CatalogHelp, chkCopilotCostManagement, lnkCopilotCostHelp });
-            columns.Controls.Add(left, 0, 0);
-            columns.Controls.Add(right, 1, 0);
-            this.grpProductCfgInsights.ColumnCount = 1;
+            this.grpProductCfgInsights.ColumnCount = 2;
             this.grpProductCfgInsights.ColumnStyles.Clear();
-            this.grpProductCfgInsights.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 100F));
+            this.grpProductCfgInsights.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 42F));
+            this.grpProductCfgInsights.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 58F));
             this.grpProductCfgInsights.RowCount = 1;
             this.grpProductCfgInsights.RowStyles.Clear();
             this.grpProductCfgInsights.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.AutoSize));
-            this.grpProductCfgInsights.Controls.Add(columns, 0, 0);
+            this.grpProductCfgInsights.Controls.Add(left, 0, 0);
+            this.grpProductCfgInsights.Controls.Add(right, 1, 0);
         }
 
         private System.Windows.Forms.TableLayoutPanel DecisionSection(System.Windows.Forms.Control[] fields)
