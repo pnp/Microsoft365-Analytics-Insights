@@ -144,7 +144,8 @@ namespace Common.Entities.AgentProfile
         /// <summary>
         /// True when the date's figures are withheld from a reader without See PII: fewer than
         /// <see cref="AgentProfileSummary.MinPeople"/> people are behind its turns (turns no person was found for count as one
-        /// person), or it is the smallest date shown beside such a date (<see cref="AgentProfileFloor.WithoutSmallGroups"/>).
+        /// person), or it protects such a date: of the dates of at least the minimum, it has the fewest people in that date's
+        /// Monday-based week, or else in the period (<see cref="AgentProfileFloor.WithoutSmallGroups"/>).
         /// </summary>
         [JsonProperty("withheld")]
         public bool Withheld { get; set; }
