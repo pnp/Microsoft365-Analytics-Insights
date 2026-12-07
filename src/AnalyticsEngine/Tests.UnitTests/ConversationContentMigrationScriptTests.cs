@@ -1713,7 +1713,8 @@ IF @captured <> 1 THROW 50000, N'expected the ten-day-old prompt to be captured'
         /// <summary>
         /// The importer asks which of the messages it read again, and dropped as already saved, still lack content they
         /// should have: content of a kind that is switched on, neither stored nor recorded as a gap, for a message created
-        /// since that kind was switched on, inside the retention period and after anything expiry deleted.
+        /// since that kind was switched on, inside the retention period and not before the content-loss bound, the point
+        /// before which content may already have been deleted.
         /// </summary>
         [TestMethod]
         public async Task FindUncapturedReturnsOnlyEligibleMessagesThatLackContentAndHaveNoGap()

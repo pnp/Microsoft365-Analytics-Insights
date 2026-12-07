@@ -200,7 +200,8 @@ IF OBJECT_ID(N'conversation_content.capture_state', N'U') IS NULL
   CONSTRAINT CK_conversation_content_capture_state_retention CHECK (retention_days BETWEEN 1 AND 3650),
   CONSTRAINT CK_conversation_content_capture_state_audit_retention
    CHECK (audit_retention_days IS NULL OR audit_retention_days = 0 OR audit_retention_days BETWEEN 30 AND 3650));
--- A capture_state of the earlier shape, without the bound below which expire_content has deleted content, gets it.
+-- A capture_state of the earlier shape, without the content-loss bound (the point before which content may already
+-- have been deleted), gets it.
 IF COL_LENGTH(N'conversation_content.capture_state', N'content_lost_before_utc') IS NULL
  ALTER TABLE conversation_content.capture_state ADD content_lost_before_utc datetime2(7) NULL;
 IF OBJECT_ID(N'conversation_content.interaction_bodies', N'U') IS NULL
@@ -1080,7 +1081,8 @@ BEGIN
  -- passed out of its retention period; up to one importer cycle is normal. With @user_id it also returns the
  -- period over which the importer has read that person's conversations while capture was on (user_reads), or NULLs
  -- when it has not: the person is outside its scope, was purged, or has not been reached yet. retained_from_utc is
- -- the later of the retention cutoff and content_lost_before_utc, below which expiry has deleted content.
+ -- the later of the retention cutoff and content_lost_before_utc, the content-loss bound: the point before which
+ -- content may already have been deleted. Expiry raises the bound first and then deletes in batches.
  SET NOCOUNT ON;
  DECLARE @is_reader bit = CASE WHEN ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) = 1
                                  OR DATABASE_PRINCIPAL_ID() = 1 THEN 1 ELSE 0 END;

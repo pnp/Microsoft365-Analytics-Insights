@@ -278,9 +278,10 @@ namespace Common.Entities.ConversationContent
         public bool MoreAvailable { get; set; }
 
         /// <summary>
-        /// The content floor in force once the rows were read: the later of the retention cutoff and the point below which
-        /// expiry has deleted content. Classify the page against it, never against a status read before the read alone:
-        /// expiry can delete content between the two.
+        /// The content floor in force once the rows were read: the later of the retention cutoff and the content-loss bound,
+        /// the point before which content may already have been deleted (expiry raises the bound first, then deletes in
+        /// batches). Classify the page against it, never against a status read before the read alone: expiry can raise the
+        /// bound, and delete content, between the two.
         /// </summary>
         public DateTime? RetainedFromUtc { get; set; }
         public List<ConversationContentRow> Rows { get; set; } = new List<ConversationContentRow>();
