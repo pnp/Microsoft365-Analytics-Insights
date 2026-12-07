@@ -665,7 +665,7 @@ import records how far each of them has now been read:
   this cycle (past the per-cycle cap, backed off or deferred). Their record stays as it was.
 * Nothing is recorded for a whole chunk if anything in it went unaccounted for (a message neither stored nor recorded
   as a gap), and nothing for any chunk once a switch has been turned off during the cycle. Those people's records
-  start again at their next read. A chunk that falls short doesn't hold back the chunks after it.
+  start again at their next recorded read. A chunk that falls short doesn't hold back the chunks after it.
 * **Messages read again are checked first.** The window overlaps the previous one, so the import reads some messages
   it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database which
   of those duplicates lack content they should have: their text while full capture is on, or a summary while
@@ -750,8 +750,8 @@ Two gaps aren't recorded:
 * If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
   identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
   says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either, so the records
-  of the people read that cycle start again at their next read, and no later pass covers that period. Only the
-  messages the next cycle's 5-minute overlap reads again get their content back.
+  of the people read that cycle start again at their next recorded read, and no later pass covers that period.
+  Only the messages the next cycle's 5-minute overlap reads again get their content back.
 
 ### Scale and sizing
 
