@@ -67,7 +67,7 @@ export const agentProfile = {
   'agentProfile.trend.captionShown.one': 'From {from} to {to}. The busiest day shown had {peak} counted turn.',
   'agentProfile.trend.captionShown.other': 'From {from} to {to}. The busiest day shown had {peak} counted turns.',
   'agentProfile.trend.withheldNote':
-    'Grey days are withheld: fewer than {count} people used the agent on them, or none could be matched to their turns, or they protect such a day, which the period’s total less the days shown would otherwise give back.',
+    'Grey days are withheld: fewer than {count} people used the agent on them, or none could be matched to their turns, or they protect such a day, which the period’s total, or its week’s total in the Copilot agents report, less the days shown would otherwise give back.',
 
   // Departments
   'agentProfile.departments.title': 'Top departments',

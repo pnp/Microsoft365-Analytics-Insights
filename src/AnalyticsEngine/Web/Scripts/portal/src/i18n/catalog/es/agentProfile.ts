@@ -69,7 +69,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.trend.captionShown.one': 'Del {from} al {to}. El día de más uso de los mostrados tuvo {peak} turno contabilizado.',
   'agentProfile.trend.captionShown.other': 'Del {from} al {to}. El día de más uso de los mostrados tuvo {peak} turnos contabilizados.',
   'agentProfile.trend.withheldNote':
-    'Los días en gris están ocultos: menos de {count} personas usaron el agente en ellos, o no se pudo asociar ninguna a sus turnos, o protegen un día así, que el total del periodo menos los días mostrados permitiría deducir.',
+    'Los días en gris están ocultos: menos de {count} personas usaron el agente en ellos, o no se pudo asociar ninguna a sus turnos, o protegen un día así, que el total del periodo, o el de su semana en el informe Agentes de Copilot, menos los días mostrados permitiría deducir.',
 
   // Departamentos
   'agentProfile.departments.title': 'Departamentos principales',
