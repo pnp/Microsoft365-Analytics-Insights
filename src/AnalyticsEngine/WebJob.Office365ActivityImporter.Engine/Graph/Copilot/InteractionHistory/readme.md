@@ -401,11 +401,14 @@ it returns a summary.
 An invalid value is logged as a warning, and its default is used instead.
 
 **The automatic expiry budget** is a tenth of the time since the previous cycle's expiry, at least 2 minutes (all the
-first cycle after a restart gets) and at most an hour: a 4-hour cycle gets 24 minutes. Expiry deleted about 3,400
-rows a second on the benchmark, so a tenth of every day is about 30 million rows a day. That is 2.5 to 3.7 times what
-200,000 users writing 20 prompts a day store. A fixed 2 minutes deletes about 400,000 rows a cycle, which falls behind
-once cycles are hours apart, so content would be kept past its retention period. Set the budget only to cap how long
-expiry may hold up a cycle, and watch for `stopped at its time budget with more to delete` if you do.
+first cycle after a restart gets) and at most an hour: a 4-hour cycle gets 24 minutes. Expiry deleted about 3,400 rows
+a second on the synthetic benchmark. Projected from that rate, a tenth of every day deletes about 30 million rows, 2.5
+to 3.7 times what 200,000 users writing 20 prompts a day store, and cycles up to 10 hours apart get at least that.
+Further apart, the hour cap limits it: one cycle a day deletes about 12 million rows, 1.0 to 1.6 times that volume, so
+on such a tenant watch the maintenance line's `Content overdue by`. These are projections, not measured daily
+throughput. A fixed 2 minutes deletes about 400,000 rows a cycle, which falls behind once cycles are hours apart, so
+content would be kept past its retention period. Set the budget only to cap how long expiry may hold up a cycle, and
+watch for `stopped at its time budget with more to delete` if you do.
 
 Summarising sends response text to that Azure OpenAI resource. Make sure it's one your organisation controls, in
 the region you need, with your content-filter and data-handling policy. Treat it as part of your data-protection

@@ -92,10 +92,11 @@ namespace Common.Entities.ConversationContent
         /// when there is no previous run) and at most <see cref="MaxExpiryBudgetSeconds"/>.
         /// </summary>
         /// <remarks>
-        /// A fixed two minutes a cycle deletes about 400,000 rows at the measured rate (about 3,400 a second). A large tenant
-        /// can write millions of rows a day, and with cycles hours apart a fixed budget falls further behind every day, so
-        /// content would be kept past the retention period the organisation set. A tenth of the elapsed time deletes about
-        /// 30 million rows a day.
+        /// A fixed two minutes a cycle deletes about 400,000 rows at the rate measured on the synthetic benchmark (about
+        /// 3,400 a second). A large tenant can write millions of rows a day, and with cycles hours apart a fixed budget falls
+        /// further behind every day, so content would be kept past the retention period the organisation set. Projected from
+        /// that rate, a tenth of the elapsed time deletes about 30 million rows a day, and cycles up to 10 hours apart get at
+        /// least that; further apart, the one-hour cap binds, and one cycle a day deletes about 12 million.
         /// </remarks>
         public static TimeSpan ExpiryBudget(int? configuredSeconds, TimeSpan? sincePreviousRun)
         {
