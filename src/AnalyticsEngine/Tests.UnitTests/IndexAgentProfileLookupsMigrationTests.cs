@@ -465,6 +465,28 @@ CREATE TABLE dbo.__MigrationHistory (
         }
 
         /// <summary>
+        /// The stamp batch checks the predecessor before it says "already stamped", so a stamp of this migration never hides
+        /// a missing predecessor, even when the batch runs on its own, without the pre-flight.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_StampBatch_RefusesAMissingPredecessor_BeforeSayingAlreadyStamped()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxStampOrder"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + MigrationId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                var error = Assert.ThrowsException<SqlException>(() => db.ExecuteScript(StampBatch(), quotedIdentifierOn: false));
+
+                StringAssert.Contains(error.Message, "NOT stamped");
+                StringAssert.Contains(error.Message, PredecessorId);
+                Assert.IsFalse(error.Message.Contains("already stamped"), error.Message);
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"), "Only the hand-made row.");
+            }
+        }
+
+        /// <summary>
         /// sqlcmd and SSMS carry on past a failed batch, so the pre-flight must turn <c>NOEXEC</c> on, and the script
         /// must turn it off again at the very end.
         /// </summary>

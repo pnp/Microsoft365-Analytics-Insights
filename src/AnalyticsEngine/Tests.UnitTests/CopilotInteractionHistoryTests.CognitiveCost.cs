@@ -684,6 +684,40 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>The unscoped warning mentions Azure AI Language only while prompt enrichment is on: an endpoint with every
+        /// analysis switched off sends no prompt, and neither does an import with no enricher.</summary>
+        [TestMethod]
+        public async Task DirectoryPathWarning_MentionsAzureAILanguage_OnlyWhileEnrichmentIsOn()
+        {
+            var allOff = new InteractionCognitiveOptions { SentimentEnabled = false, KeyPhrasesEnabled = false, LanguageDetectionEnabled = false };
+            var cases = new[]
+            {
+                Tuple.Create("enrichment on", (IInteractionCognitiveEnricher)NewCognitiveEnricher(new RecordingTextAnalyticsClient()), true),
+                Tuple.Create("an endpoint, every analysis off", (IInteractionCognitiveEnricher)NewCognitiveEnricher(new RecordingTextAnalyticsClient(), allOff), false),
+                Tuple.Create("no enricher", (IInteractionCognitiveEnricher)NullInteractionCognitiveEnricher.Instance, false),
+            };
+
+            using (var fixture = await CreateHistoryScopeFixtureAsync())
+            {
+                foreach (var c in cases)
+                {
+                    Assert.AreEqual(c.Item3, c.Item2.IsEnabled, c.Item1);
+                    using (var captured = new CapturedAnalyticsLogger())
+                    {
+                        await SelectDueUserIdsAsync(NewScopeImporter(fixture, new AppConfig(), new UserGroupsFilterModel(), null, null,
+                            captured.Logger, c.Item2));
+
+                        var warning = captured.Messages(SeverityLevel.Warning).Single(m => m.Contains("no UserGroupsFilter is configured"));
+                        if (c.Item3)
+                            StringAssert.Contains(warning, "eligible prompt text for those users can be sent to Azure AI Language", c.Item1);
+                        else
+                            Assert.IsFalse(warning.Contains("Azure AI Language"), c.Item1 + ": " + warning);
+                        StringAssert.Contains(warning, "Set UserGroupsFilter to the pilot group name(s) to narrow it.", c.Item1);
+                    }
+                }
+            }
+        }
+
         [TestMethod]
         public async Task HistoryGroupPath_TakesTheNeverRunFirst_ThenTheLeastRecentlyRun_UpToTheCap()
         {
@@ -1059,11 +1093,11 @@ CREATE TABLE dbo.license_types (id int IDENTITY PRIMARY KEY, name nvarchar(100) 
 
         private static CopilotInteractionHistoryImporter NewScopeImporter(UpnBatchLookupTests.Fixture fixture, AppConfig settings,
             UserGroupsFilterModel userGroupsFilter, IPilotGroupMemberResolver pilotResolver, IPilotGroupMemberResolver historyResolver,
-            AnalyticsLogger logger = null)
+            AnalyticsLogger logger = null, IInteractionCognitiveEnricher enricher = null)
         {
             return new CopilotInteractionHistoryImporter(
                 logger ?? AnalyticsLogger.ConsoleOnlyTracer(), settings, new FakeAiInteractionSourceLoader(),
-                NullInteractionCognitiveEnricher.Instance, pilotResolver, userGroupsFilter,
+                enricher ?? NullInteractionCognitiveEnricher.Instance, pilotResolver, userGroupsFilter,
                 new ScopedFixtureContextFactory(fixture.ConnectionString),
                 clock: new global::UnitTests.FakeLoaderClasses.FixedClock(CognitiveNow),
                 historyGroupResolver: historyResolver);

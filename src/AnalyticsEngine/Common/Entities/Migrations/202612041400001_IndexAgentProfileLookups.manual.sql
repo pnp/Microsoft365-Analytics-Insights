@@ -369,6 +369,8 @@ GO
 
    The model blob is copied from the predecessor's row, because this migration does not change the EF
    model: its .resx snapshot is byte-identical to the predecessor's.
+   The prerequisite is checked before "already stamped", so a stamp of this migration never hides a
+   missing predecessor: the pre-flight refuses that state too, and this batch can run on its own.
    ===================================================================================================== */
 IF EXISTS (
     SELECT 1
@@ -412,13 +414,13 @@ IF EXISTS (
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - an index this script builds is missing or does not have its new shape yet: IX_agent_id on dbo.copilot_chats, IX_copilot_studio_credit_daily_agent_id_usage_date or IX_usage_date_dimension_hash on dbo.copilot_studio_credit_daily. Read the messages above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script; every step is guarded.', 16, 1) WITH NOWAIT;
 END
-ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
-BEGIN
-    RAISERROR('IndexAgentProfileLookups: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
-END
 ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
+END
+ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
+BEGIN
+    RAISERROR('IndexAgentProfileLookups: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
 END
 ELSE
 BEGIN

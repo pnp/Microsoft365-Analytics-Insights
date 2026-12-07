@@ -421,7 +421,8 @@ CREATE OR ALTER PROCEDURE conversation_content.record_user_reads
  @reads conversation_content.user_read_list READONLY,
  @full_capture_enabled bit,
  @summaries_enabled bit,
- @recorded int = NULL OUTPUT
+ @recorded int = NULL OUTPUT,
+ @extend_only bit = 0
 AS
 BEGIN
  -- The interaction import calls this once it has saved the watermarks of a chunk of people, for those whose
@@ -432,7 +433,10 @@ BEGIN
  -- conversations from a person the importer has not read. @full_capture_enabled and @summaries_enabled are what the
  -- import captured: unless they match the recorded switches, and one of them is on, nothing is recorded. read_to_utc
  -- is never later than the present. A row needs the person's watermark, and deleting the watermark (a user purge,
- -- CleanDataByUser) deletes the interval with it.
+ -- CleanDataByUser) deletes the interval with it. With @extend_only, or while a user scope purge holds its lock, a read
+ -- only extends an interval whose end its window reaches: it never starts or restarts one, because a purge deletes the
+ -- watermark, and the interval with it, before it deletes the person's conversations, so an interval started in between
+ -- could vouch for conversations the purge then deletes. The import asks for it when a purge may have run while it read.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @recorded = 0;
@@ -449,6 +453,8 @@ BEGIN
   ROLLBACK;
   RETURN;
  END;
+ IF @extend_only IS NULL OR APPLOCK_TEST(N'public', N'AnalyticsInsights.UserScopePurge', N'Exclusive', N'Session') = 0
+  SET @extend_only = 1;
  UPDATE u
  SET read_from_utc = CASE WHEN r.window_from_utc <= u.read_to_utc THEN u.read_from_utc ELSE r.window_from_utc END,
      read_to_utc = CASE WHEN r.window_from_utc > u.read_to_utc OR r.read_to_utc > u.read_to_utc THEN r.read_to_utc
@@ -456,15 +462,19 @@ BEGIN
  FROM conversation_content.user_reads u WITH (UPDLOCK, HOLDLOCK)
  JOIN (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
        FROM @reads) r ON r.user_id = u.user_id
- WHERE r.window_from_utc <= r.read_to_utc;
- SET @recorded = @@ROWCOUNT;
- INSERT conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
- SELECT r.user_id, r.window_from_utc, r.read_to_utc
- FROM (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
-       FROM @reads) r
  WHERE r.window_from_utc <= r.read_to_utc
-  AND NOT EXISTS (SELECT 1 FROM conversation_content.user_reads x WITH (UPDLOCK, HOLDLOCK) WHERE x.user_id = r.user_id);
- SET @recorded += @@ROWCOUNT;
+  AND (@extend_only = 0 OR r.window_from_utc <= u.read_to_utc);
+ SET @recorded = @@ROWCOUNT;
+ IF @extend_only = 0
+ BEGIN
+  INSERT conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
+  SELECT r.user_id, r.window_from_utc, r.read_to_utc
+  FROM (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
+        FROM @reads) r
+  WHERE r.window_from_utc <= r.read_to_utc
+   AND NOT EXISTS (SELECT 1 FROM conversation_content.user_reads x WITH (UPDLOCK, HOLDLOCK) WHERE x.user_id = r.user_id);
+  SET @recorded += @@ROWCOUNT;
+ END;
  COMMIT;
 END;
 ";

@@ -649,7 +649,9 @@ the reader's identity and case reference, even when the reader is the purged per
 The record of how far a person has been read (`user_reads`) references their watermark
 (`dbo.copilot_interaction_user_watermarks`) with `ON DELETE CASCADE`, and the watermark references `dbo.users` the
 same way. The user-scope purge and `CleanDataByUser` both delete the watermark, so the record goes with it. A record
-can't outlive the person's watermark, so it never vouches for content a purge has deleted.
+can't outlive the person's watermark. The purge deletes the watermark before the conversations, so an import running
+meanwhile could start a new record in between that vouches for conversations the purge then deletes; while a purge
+may be running, the import only extends records that exist (see *How each person's record grows*, below).
 
 ### What stays outside the governed tables
 
@@ -709,6 +711,19 @@ import records how far each of them has now been read:
   no pass is recorded for everyone.
 * Nothing is recorded until the watermark that ends the read has been saved. If it can't be saved, the window is
   read again the next time that person is read.
+* **While a user scope purge may be running, records are only extended.** The purge deletes a person's watermark, and
+  their record with it, before it deletes their conversations, so a record started in between would vouch for
+  conversations the purge then deletes. So a chunk read while a purge may have run never starts or restarts a
+  record; it only extends records that exist and whose end its window reaches. The database does this by itself
+  while the purge holds its SQL lock (`AnalyticsInsights.UserScopePurge`). The import asks for it when the purge's
+  marker in Azure Table storage shows a purge running, or one that ended after the chunk started or up to 5 minutes
+  before (an allowance for the web app's and the importer's clocks differing), and when it can't read the marker or
+  doesn't recognise its value. It logs `a user scope purge may have run while this cycle was reading` once a cycle,
+  or the Warning `could not check whether a user scope purge is running` if it couldn't check. Anyone it leaves
+  unrecorded is counted as withheld, no pass is recorded for everyone that cycle, and a later cycle records them.
+  Without a Storage connection the purge keeps no marker, so only its SQL lock guards. A purge that starts, deletes
+  a record and releases its lock in the moment between the import's check and its write isn't caught; a purge is
+  dozens of steps, so that is very unlikely.
 * A read is recorded only if at least one capture switch (full capture or summaries) is on in the database, and both
   switches there match what the importer captured with. So an organisation that keeps summaries without full text
   still gets read records, and the same "not read" and "not imported yet" answers; but with full text off an empty

@@ -507,10 +507,12 @@ namespace Common.Entities.ConversationContent
         /// Records the periods over which the importer has read these people's conversations, for those it read completely
         /// with every message it could not keep recorded as a gap; each needs the person's watermark saved first. With the
         /// switches it captured with: the procedure records nothing unless they match the recorded ones and one is on.
-        /// Returns how many people's records it wrote.
+        /// With <paramref name="extendOnly"/>, which the procedure also assumes while a user scope purge holds its lock, it
+        /// only extends records that exist and whose end the read's window reaches. Returns how many people's records it wrote.
         /// </summary>
         public static async Task<int> RecordUserReadsAsync(string connectionString, IReadOnlyList<UserReadRow> reads,
-            bool fullCaptureEnabled, bool summariesEnabled, CancellationToken cancellationToken = default(CancellationToken))
+            bool fullCaptureEnabled, bool summariesEnabled, bool extendOnly = false,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             var table = new DataTable();
             table.Columns.Add("user_id", typeof(int));
@@ -529,6 +531,7 @@ namespace Common.Entities.ConversationContent
                 { TypeName = "conversation_content.user_read_list", Value = table });
                 Add(command, "@full_capture_enabled", SqlDbType.Bit, fullCaptureEnabled);
                 Add(command, "@summaries_enabled", SqlDbType.Bit, summariesEnabled);
+                Add(command, "@extend_only", SqlDbType.Bit, extendOnly);
                 var recorded = Output(command, "@recorded", SqlDbType.Int);
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 return recorded.Value is int n ? n : 0;

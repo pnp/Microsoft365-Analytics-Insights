@@ -25,8 +25,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             DateTime newestCreatedUtc, CancellationToken cancellationToken);
         Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
             CancellationToken cancellationToken);
+        /// <summary>How many of these people's read records the database wrote. With <paramref name="extendOnly"/> it only
+        /// extends records that exist and whose end the read's window reaches.</summary>
         Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
-            CancellationToken cancellationToken);
+            bool extendOnly, CancellationToken cancellationToken);
         /// <summary>Of messages read again and dropped as already saved, those whose content of a kind that is switched on
         /// is neither stored nor recorded as a gap. Ids and flags only.</summary>
         Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken);
@@ -59,8 +61,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             ConversationContentStore.RecordCapturePassAsync(_connectionString, coveredToUtc, fullCaptureEnabled, summariesEnabled, cancellationToken);
 
         public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
-            CancellationToken cancellationToken) =>
-            ConversationContentStore.RecordUserReadsAsync(_connectionString, reads, fullCaptureEnabled, summariesEnabled, cancellationToken);
+            bool extendOnly, CancellationToken cancellationToken) =>
+            ConversationContentStore.RecordUserReadsAsync(_connectionString, reads, fullCaptureEnabled, summariesEnabled, extendOnly,
+                cancellationToken);
 
         public Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken) =>
             ConversationContentStore.FindUncapturedAsync(_connectionString, rows, cancellationToken);
@@ -123,6 +126,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private volatile bool _passIncomplete;
         private volatile bool _chunkIncomplete;
         private bool _chunkReadsVouched;
+        private bool _extendOnlyExplained;
         private int _summaryRequests;
         private int _summaryPolicyFailures;
 
@@ -349,10 +353,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// for one person can tell "no conversations" from "not read". Only when nothing in the chunk just flushed went
         /// unaccounted for and no kind of content stopped being kept this cycle: a chunk that falls short leaves its people's
         /// records where they were. A person's next recorded read then starts their record again if its window begins after
-        /// the record's end, and otherwise extends it. Never throws; a failure, or a record the database does not take,
-        /// means no pass is recorded this cycle.
+        /// the record's end, and otherwise extends it. With <paramref name="extendOnly"/>, which the importer asks for when a
+        /// user scope purge may have run while the chunk was read, the database only extends records that exist and whose end
+        /// the window reaches; it assumes the same while a purge holds its lock. Never throws; a failure, or a record the
+        /// database does not take, means no pass is recorded this cycle.
         /// </summary>
-        public async Task RecordReadsAsync(IReadOnlyList<UserReadRow> reads)
+        public async Task RecordReadsAsync(IReadOnlyList<UserReadRow> reads, bool extendOnly = false)
         {
             var vouched = _chunkReadsVouched;
             _chunkReadsVouched = false;
@@ -367,14 +373,22 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             {
                 int recorded;
                 using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
-                    recorded = await _sink.RecordUserReadsAsync(reads, BodiesFromUtc != null, SummariesFromUtc != null, timeout.Token);
+                    recorded = await _sink.RecordUserReadsAsync(reads, BodiesFromUtc != null, SummariesFromUtc != null, extendOnly, timeout.Token);
                 Counters.ReadsRecorded += recorded;
+                if (extendOnly && !_extendOnlyExplained)
+                {
+                    _extendOnlyExplained = true;
+                    _logger.LogInformation("Copilot conversation content: a user scope purge may have run while this cycle was reading, " +
+                        "so the database only extended read records that already existed. People without one, or whose record would " +
+                        "have to start again, are recorded by a later cycle.");
+                }
                 if (recorded < people)
                 {
                     Counters.ReadsWithheld += people - recorded;
                     _passIncomplete = true;
                     _logger.LogInformation("Copilot conversation content: the database did not record how far some people have been read " +
-                        "(it records other switches than this cycle captured with), so no completed pass is recorded this cycle.");
+                        "(it records other switches than this cycle captured with, or a user scope purge may have run while it read them), " +
+                        "so no completed pass is recorded this cycle.");
                 }
             }
             catch (Exception ex)

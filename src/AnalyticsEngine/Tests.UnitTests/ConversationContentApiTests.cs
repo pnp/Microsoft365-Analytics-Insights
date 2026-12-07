@@ -5,6 +5,7 @@ using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities.ConversationContent;
+using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
@@ -241,6 +242,8 @@ namespace Tests.UnitTests
                 Assert.IsTrue((bool)empty["moreAvailable"]);
                 Assert.AreEqual(0, ((JArray)empty["messages"]).Count);
                 Assert.AreEqual(ConversationCursor.Format(Created(150), 150), (string)empty["nextCursor"], "An emptied page must still give the next page.");
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)empty["resultState"],
+                    "Covered, but with more to read: an empty page can't say the period had no activity.");
 
                 harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt));
                 harness.Source.Result.MoreAvailable = true;
@@ -258,6 +261,17 @@ namespace Tests.UnitTests
                 var last = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", cursor = (string)shortened["nextCursor"] }));
                 Assert.IsFalse((bool)last["moreAvailable"]);
                 Assert.IsNull((string)last["nextCursor"], "Nothing more to read, no next page.");
+
+                harness.Source.Result = Page();
+                var resumedEmpty = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", cursor = (string)shortened["nextCursor"] }));
+                Assert.IsFalse((bool)resumedEmpty["moreAvailable"]);
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)resumedEmpty["resultState"],
+                    "A page that resumes a read didn't read the start of the period, so it can't say the period had no activity.");
+
+                harness.Source.Result = Page();
+                var exhausted = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }));
+                Assert.AreEqual(ConversationResultStates.NoActivity, (string)exhausted["resultState"],
+                    "A first page with nothing more to read still certifies the covered period.");
             }
         }
 
@@ -400,15 +414,19 @@ namespace Tests.UnitTests
         /// <summary>
         /// A purge deletes a person's read record, then their content, and can do both while their page is read: an empty
         /// page then says nothing about their activity. The record is read again after the page, and coverage rests on
-        /// what both reads vouch for (A10). A second read that fails vouches for nothing.
+        /// what both reads vouch for (A10). A second read that fails vouches for nothing, and is logged, even when it is
+        /// the role refusal the first status read turns into an answer.
         /// </summary>
         [TestMethod]
         public async Task Read_ForAPersonWhoseReadRecordWasRevokedDuringTheRead_IsUnavailable_NotNoActivity()
         {
-            var cases = new (string Name, Action<FakeSource> Change)[]
+            var cases = new (string Name, Action<FakeSource> Change, string Report)[]
             {
-                ("revoked", s => s.StatusAfterRead = Ready()),
-                ("second status read failed", s => s.StatusAfterReadFailure = new InvalidOperationException("Synthetic status failure.")),
+                ("revoked", s => s.StatusAfterRead = Ready(), null),
+                ("second status read failed", s => s.StatusAfterReadFailure = new InvalidOperationException("Synthetic status failure."),
+                    "Conversation content read status after the read failed (unexpected)."),
+                ("second status read refused by the role guard", s => s.StatusAfterReadFailure = RealSqlError(ConversationContentStore.StatusNotAuthorised),
+                    "Conversation content read status after the read failed (no-content-role)."),
             };
 
             foreach (var c in cases)
@@ -423,6 +441,7 @@ namespace Tests.UnitTests
                 CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, json["coverage"]["reasons"].Select(r => (string)r).ToList(), c.Name);
                 Assert.AreEqual(2, harness.Source.StatusCalls, c.Name);
                 Assert.AreEqual(1, harness.Source.Reads, c.Name);
+                CollectionAssert.AreEqual(c.Report == null ? new string[0] : new[] { c.Report }, harness.Reports, c.Name);
             }
 
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
@@ -853,6 +872,28 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
         private static ConversationReadResult Page(params ConversationContentRow[] rows) =>
             new ConversationReadResult { AuditId = 42, Rows = rows.ToList() };
 
+        /// <summary>A real SQL error with this number (SqlException's constructor is internal), thrown by the test server.</summary>
+        private static SqlException RealSqlError(int number)
+        {
+            using (var connection = new SqlConnection(@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True"))
+            using (var command = connection.CreateCommand())
+            {
+                connection.Open();
+                command.CommandText = "THROW " + number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ", N'Synthetic refusal.', 1;";
+                try
+                {
+                    command.ExecuteNonQuery();
+                }
+                catch (SqlException ex)
+                {
+                    Assert.AreEqual(number, ConversationContentStore.SqlErrorNumber(ex));
+                    return ex;
+                }
+            }
+            Assert.Fail("THROW must fail.");
+            return null;
+        }
+
         private sealed class Harness : IDisposable
         {
             internal Harness(IPrincipal viewer, PortalAccessPolicy policy = null)
@@ -861,10 +902,13 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
                     new[] { typeof(ConversationContentAPIController) },
                     viewer,
                     policy ?? PortalAccessPolicy.Enforcing,
-                    _ => new ConversationContentAPIController(() => Source, () => Now));
+                    _ => new ConversationContentAPIController(() => Source, () => Now, (ex, context) => Reports.Add(ex.Message)));
             }
 
             internal FakeSource Source { get; } = new FakeSource();
+
+            /// <summary>What the controller sent to Application Insights.</summary>
+            internal List<string> Reports { get; } = new List<string>();
 
             internal PortalTestHost Host { get; }
 

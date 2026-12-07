@@ -8,6 +8,7 @@ import CopilotConversationsPage from './CopilotConversationsPage';
 import {
   fetchConversationStatus,
   readConversations,
+  type ConversationCoverage,
   type ConversationReadResult,
   type ConversationStatus,
 } from '../api/conversationContentApi';
@@ -224,6 +225,29 @@ describe('Copilot conversations page', () => {
     expect(second).toEqual({ ...first, cursor: 'cursor-1' });
     expect(await screen.findByText('Access audit reference: 41 and 42')).toBeTruthy();
     expect(screen.getByText('2 messages shown.')).toBeTruthy();
+  });
+
+  // Expiry or a purge can empty a page that still had keys, so an empty result says nothing until the read ends.
+  it('shows no result banner beside Load more while nothing has loaded, and the period result once the read ends', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    const covered: ConversationCoverage = { text: 'covered', summaries: 'covered', reasons: [] };
+    vi.mocked(readConversations)
+      .mockResolvedValueOnce(page({ resultState: 'unavailable', coverage: covered, moreAvailable: true, nextCursor: 'cursor-1', messages: [] }))
+      .mockResolvedValueOnce(page({ auditId: 42, resultState: 'unavailable', coverage: covered, messages: [] }));
+    const user = userEvent.setup();
+    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
+
+    await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
+    await user.click(screen.getByRole('button', { name: 'Show conversations' }));
+
+    const loadMore = await screen.findByRole('button', { name: 'Load more' });
+    expect(screen.queryByText(/No Copilot conversations were found/)).toBeNull();
+    expect(screen.queryByText(/That does not mean nobody used Copilot/)).toBeNull();
+
+    await user.click(loadMore);
+    expect(await screen.findByText(/That does not mean nobody used Copilot/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    expect(screen.queryByText(/No Copilot conversations were found/)).toBeNull();
   });
 
   // Last in this file: it switches the portal to Spanish.

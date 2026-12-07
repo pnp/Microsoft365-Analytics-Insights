@@ -126,6 +126,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         internal IConversationContentSink ConversationContentSink { get; set; }
         internal Common.Entities.ConversationContent.IResponseSummaryBackend ResponseSummaryBackend { get; set; }
         internal long ConversationContentChunkBudgetBytes { get; set; } = ConversationContentCapture.DefaultChunkBudgetBytes;
+        /// <summary>Test seam: whether a user scope purge may have run at or after the given time. Production asks the purge's
+        /// fence in durable state (<see cref="Common.Entities.State.UsageReportCoverageStore.ScopePurgeMayOverlapAsync"/>).</summary>
+        internal Func<DateTime, System.Threading.CancellationToken, Task<bool>> ScopePurgeMayOverlap { get; set; }
+
+        private Common.Entities.State.UsageReportCoverageStore _scopePurgeFence;
+        private bool _scopePurgeFenceWarned;
 
         public CopilotInteractionHistoryImporter(
             AnalyticsLogger logger,
@@ -180,6 +186,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
             _usersTruncated = 0;
             _usersUnavailable = 0;
+            _scopePurgeFenceWarned = false;
             _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
             _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend,
@@ -385,16 +392,19 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 //
                 // It is logged at warning level anyway, because the scope is materially wider than the narrowed
                 // case and nothing else says so at run time: every enabled user's prompt history is read (every
-                // Copilot seat holder's, with CopilotInteractionHistoryCopilotLicensedOnly), and
-                // where Cognitive Services is configured that prompt text is sent to Azure AI Language. An admin
+                // Copilot seat holder's, with CopilotInteractionHistoryCopilotLicensedOnly), and while prompt
+                // enrichment is on, eligible prompt text can be sent to Azure AI Language. An endpoint with every
+                // analysis switched off sends nothing, so the warning says so only when the enricher is on. An admin
                 // reading the log should be able to tell which of the two modes they are in without inspecting
                 // config.
                 _logger.LogWarning(
                     "Copilot interaction history: no UserGroupsFilter is configured, so "
                     + (_settings.CopilotInteractionHistoryCopilotLicensedOnly ? "no group narrows this import - " : "this import is tenant-wide - ")
-                    + EligibleUsersForLog + ", capped per cycle. Where Cognitive Services is configured, "
-                    + "prompt text for those users is sent to Azure AI Language for enrichment. Set UserGroupsFilter "
-                    + "to the pilot group name(s) to narrow it.");
+                    + EligibleUsersForLog + ", capped per cycle. "
+                    + (_cognitiveEnricher.IsEnabled
+                        ? "Prompt enrichment is on, so eligible prompt text for those users can be sent to Azure AI Language. "
+                        : string.Empty)
+                    + "Set UserGroupsFilter to the pilot group name(s) to narrow it.");
             }
 
             return await SelectDueUsersAcrossDirectoryAsync(runLog, now, cap);
@@ -777,6 +787,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// </remarks>
         private async Task<List<UserImportState>> ProcessUserChunkAsync(List<UserImportState> chunk, CopilotInteractionImportLog runLog)
         {
+            // Taken before anything is read: a user scope purge that ran since then may have deleted what this chunk finds held.
+            var chunkStartedUtc = _clock.UtcNow;
             var loaded = await LoadChunkInParallelAsync(chunk);
 
             var withData = loaded.Where(r => r.Stats.Count > 0).ToList();
@@ -810,10 +822,54 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             // A person's read is recorded only once the watermark that ends it is saved: the record needs that row, and
             // a save that fails leaves the window to be read again.
             var reads = await UpdateWatermarksAsync(loaded, runLog);
-            if (_content != null) await _content.RecordReadsAsync(reads);
+            if (_content != null)
+                await _content.RecordReadsAsync(reads, reads?.Count > 0 && await ScopePurgeMayHaveRunAsync(chunkStartedUtc));
 
             var loadedStates = new HashSet<UserImportState>(loaded.Select(r => r.State));
             return chunk.Where(state => !loadedStates.Contains(state)).ToList();
+        }
+
+        /// <summary>
+        /// Whether a user scope purge may have run since <paramref name="chunkStartedUtc"/>, so the chunk's reads may only extend
+        /// read records that exist. A purge deletes a person's watermark, and their read record with it, before it deletes their
+        /// conversations; a record this chunk started in between would vouch for conversations the purge then deletes. The
+        /// database assumes this by itself while the purge holds its SQL lock; this covers the rest of its run, such as a
+        /// reconnect, a pause, or a purge that ended after the chunk started. When it can't be checked, the purge may have run.
+        /// </summary>
+        private async Task<bool> ScopePurgeMayHaveRunAsync(DateTime chunkStartedUtc)
+        {
+            try
+            {
+                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                {
+                    Task<bool> check;
+                    if (ScopePurgeMayOverlap != null) check = ScopePurgeMayOverlap(chunkStartedUtc, timeout.Token);
+                    else
+                    {
+                        _scopePurgeFence = _scopePurgeFence ?? Common.Entities.State.UsageReportCoverageStore.Open(_settings, _logger);
+                        check = _scopePurgeFence.ScopePurgeMayOverlapAsync(chunkStartedUtc, timeout.Token);
+                    }
+                    // Don't wait on a transport that ignores the deadline, and observe whatever it ends with.
+                    if (await Task.WhenAny(check, Task.Delay(System.Threading.Timeout.Infinite, timeout.Token)) != check)
+                    {
+                        _ = check.ContinueWith(t => { _ = t.Exception; }, System.Threading.CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                        throw new TimeoutException();
+                    }
+                    return await check;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!_scopePurgeFenceWarned)
+                {
+                    _scopePurgeFenceWarned = true;
+                    _logger.LogWarning($"Copilot conversation content: could not check whether a user scope purge is running " +
+                        $"({ex.GetType().Name}), so this cycle's read records only extend records that already exist. People without " +
+                        "one are recorded by a later cycle that can check.");
+                }
+                return true;
+            }
         }
 
         /// <summary>

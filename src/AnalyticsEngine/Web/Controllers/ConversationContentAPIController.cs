@@ -50,14 +50,17 @@ namespace Web.AnalyticsWeb.Controllers
 
         private readonly Func<IConversationContentSource> _source;
         private readonly Func<DateTime> _utcNow;
+        private readonly Action<Exception, string> _report;
 
         public ConversationContentAPIController() : this(CreateSource) { }
 
         /// <summary>For tests.</summary>
-        internal ConversationContentAPIController(Func<IConversationContentSource> source, Func<DateTime> utcNow = null)
+        internal ConversationContentAPIController(Func<IConversationContentSource> source, Func<DateTime> utcNow = null,
+            Action<Exception, string> report = null)
         {
             _source = source ?? throw new ArgumentNullException(nameof(source));
             _utcNow = utcNow ?? (() => DateTime.UtcNow);
+            _report = report ?? WebExceptionTelemetry.Report;
         }
 
         /// <summary>
@@ -202,7 +205,8 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     AuditId = result.AuditId,
                     NamesVisible = namesVisible,
-                    ResultState = ConversationContentCoverage.ResultState(result.Rows.Count, coverage),
+                    ResultState = ConversationContentCoverage.ResultState(result.Rows.Count, coverage,
+                        readComplete: afterCreatedUtc == null && !result.MoreAvailable),
                     Coverage = coverage,
                     MoreAvailable = result.MoreAvailable,
                     // From the last key the page kept, not its last row: expiry or a purge can empty the end of a page, or
@@ -234,13 +238,14 @@ namespace Web.AnalyticsWeb.Controllers
         /// <summary>
         /// The person's status again, once their page has been read. A read that fails vouches for nothing: it is logged,
         /// and the person's read record is taken as absent rather than failing a page that was already read and audited.
+        /// A role refusal is logged too: unlike the first status read, nothing here turns it into an answer the caller sees.
         /// </summary>
         private async Task<ConversationContentStatus> ReadPersonStatusAfterReadAsync(DateTime fromUtc, DateTime toUtc, int userId,
             IConversationContentSource source, CancellationToken cancellationToken)
         {
             try
             {
-                return await ReadStatusAsync(fromUtc, toUtc, cancellationToken, source, userId);
+                return await source.GetStatusAsync(fromUtc, toUtc, userId, cancellationToken);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException))
             {
@@ -342,13 +347,13 @@ namespace Web.AnalyticsWeb.Controllers
             Reply(status, new ConversationContentError { Code = code, Message = message }, retry);
 
         /// <summary>Logs a failure and returns its classification.</summary>
-        private static string ReportFailure(string action, Exception ex)
+        private string ReportFailure(string action, Exception ex)
         {
             // A fixed classification, never the message: a SQL error can echo a parameter, and this one may be a user
             // principal name or a case reference.
             var classification = ConversationContentStore.Classify(ex);
             var number = classification == "sql-error" ? ConversationContentStore.SqlErrorNumber(ex) : null;
-            WebExceptionTelemetry.Report(new InvalidOperationException(
+            _report(new InvalidOperationException(
                 "Conversation content " + action + " failed (" + classification
                 + (number.HasValue ? ", SQL error " + number.Value.ToString(CultureInfo.InvariantCulture) : string.Empty) + ")."),
                 "ConversationContent");

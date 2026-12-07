@@ -384,6 +384,45 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
         }
 
+        /// <summary>
+        /// The stamp batch checks the predecessor before it says "already stamped", so a stamp of this migration never hides
+        /// a missing predecessor, even when the batch runs on its own, without the pre-flight. With the chain intact, the
+        /// same batch on its own is a no-op.
+        /// </summary>
+        [TestMethod]
+        public void TheStampBatchRefusesAMissingPredecessor_BeforeSayingAlreadyStamped()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+                var batches = Regex.Split(Script(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                var stampBatch = batches[batches.Length - 1];
+                StringAssert.Contains(stampBatch, "INSERT dbo.__MigrationHistory");
+                db.Execute($"DELETE dbo.__MigrationHistory WHERE MigrationId = N'{PredecessorId}';");
+
+                var messages = new List<string>();
+                SqlException error;
+                using (var connection = new SqlConnection(db.ConnectionString))
+                {
+                    connection.Open();
+                    connection.InfoMessage += (sender, e) => messages.Add(e.Message);
+                    Execute(connection, "SET QUOTED_IDENTIFIER OFF;");
+                    error = Assert.ThrowsException<SqlException>(() => Execute(connection, stampBatch));
+                }
+
+                StringAssert.Contains(error.Message, PredecessorId);
+                StringAssert.Contains(error.Message, "NOT stamped");
+                Assert.IsFalse(error.Message.Contains("already stamped") || messages.Any(m => m.Contains("already stamped")),
+                    error.Message + Environment.NewLine + string.Join(Environment.NewLine, messages));
+                Assert.AreEqual(1, StampCount(db), "The existing stamp is left as it is.");
+
+                db.Execute("INSERT INTO dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion) VALUES ("
+                    + $"N'{PredecessorId}', N'Common.Entities.Migrations.Configuration', {PredecessorModel}, N'6.5.2');");
+                db.ExecuteScript(stampBatch, quotedIdentifierOn: false);
+                Assert.AreEqual(1, StampCount(db), "With the chain intact, the batch on its own changes nothing.");
+            }
+        }
+
         [TestMethod]
         public void AnIdentityWithoutControlOnTheDatabaseChangesNothing()
         {
@@ -748,11 +787,20 @@ SELECT @captured;")));
 
         /// <summary>Records what the importer read, as the service, and returns how many people's records it wrote.</summary>
         private static int RecordReads(ScratchDatabase db, int full, int summaries, params string[] reads) =>
+            RecordReadsCore(db, full, summaries, null, reads);
+
+        /// <summary>As <see cref="RecordReads"/> with both switches on, passing <paramref name="extendOnly"/> as
+        /// <c>@extend_only</c>.</summary>
+        private static int RecordReadsWithExtendOnly(ScratchDatabase db, string extendOnly, params string[] reads) =>
+            RecordReadsCore(db, 1, 1, extendOnly, reads);
+
+        private static int RecordReadsCore(ScratchDatabase db, int full, int summaries, string extendOnly, string[] reads) =>
             AsUser(db, "u_service", connection => Convert.ToInt32(Scalar(connection,
                 "DECLARE @reads conversation_content.user_read_list; " +
                 (reads.Length == 0 ? "" : "INSERT @reads (user_id, window_from_utc, read_to_utc) VALUES " + string.Join(", ", reads) + "; ") +
                 $"DECLARE @recorded int; EXEC conversation_content.record_user_reads @reads = @reads, @full_capture_enabled = {full}, " +
-                $"@summaries_enabled = {summaries}, @recorded = @recorded OUTPUT; SELECT @recorded;")));
+                $"@summaries_enabled = {summaries}, @recorded = @recorded OUTPUT" +
+                (extendOnly == null ? "" : $", @extend_only = {extendOnly}") + "; SELECT @recorded;")));
 
         private static bool RecordPass(ScratchDatabase db, DateTime coveredTo) => AsUser(db, "u_service", connection => (bool)Scalar(connection,
             $"DECLARE @t datetime2(7) = {Literal(coveredTo)}; DECLARE @r bit; " +
@@ -840,6 +888,75 @@ SELECT @captured;")));
                 var noWatermark = Assert.ThrowsException<SqlException>(() => RecordReads(db, 0, 1, Read(2, t0, t0.AddHours(1))));
                 Assert.AreEqual(547, noWatermark.Number, noWatermark.Message);
                 Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"));
+            }
+        }
+
+        /// <summary>
+        /// A user scope purge deletes a person's watermark, and their read record with it, before it deletes their
+        /// conversations, and the import saves a watermark that is missing. A record started in between would vouch for
+        /// conversations the purge then deletes, so a read that may overlap a purge only extends a record that exists and
+        /// whose end its window reaches. NULL is taken as a read that may.
+        /// </summary>
+        [TestMethod]
+        public void AReadThatMayOverlapAUserScopePurgeOnlyExtendsARecordThatExists()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute("INSERT dbo.users (user_name) VALUES (N'sam@contoso.com'); " +
+                    "INSERT dbo.copilot_interaction_user_watermarks (user_id) VALUES (2);");
+                var t0 = DateTime.UtcNow.AddDays(-3);
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, t0, t0.AddDays(1))));
+
+                Assert.AreEqual(1, RecordReadsWithExtendOnly(db, "1", Read(1, t0.AddDays(1).AddMinutes(-5), t0.AddDays(2)), Read(2, t0, t0.AddDays(1))),
+                    "Only the record that exists is extended.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"), "Nobody's record is started.");
+
+                Assert.AreEqual(0, RecordReadsWithExtendOnly(db, "1", Read(1, t0.AddDays(2).AddTicks(1), t0.AddDays(2.5))),
+                    "A window that starts after the record's end would start it again.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+
+                Assert.AreEqual(0, RecordReadsWithExtendOnly(db, "NULL", Read(2, t0, t0.AddDays(1))));
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"));
+
+                Assert.AreEqual(1, RecordReadsWithExtendOnly(db, "0", Read(2, t0, t0.AddDays(1))), "A read that cannot overlap a purge starts one.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 2, "user_read_from_utc"));
+            }
+        }
+
+        /// <summary>
+        /// While a user scope purge holds its lock the procedure assumes a read may overlap it, whatever the import asked for,
+        /// and starts recording again once the purge lets go.
+        /// </summary>
+        [TestMethod]
+        public void WhileAUserScopePurgeHoldsItsLockAReadOnlyExtendsARecordThatExists()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute("INSERT dbo.users (user_name) VALUES (N'sam@contoso.com'); " +
+                    "INSERT dbo.copilot_interaction_user_watermarks (user_id) VALUES (2);");
+                var t0 = DateTime.UtcNow.AddDays(-3);
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, t0, t0.AddDays(1))));
+
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false };
+                using (var purge = new SqlConnection(unpooled.ConnectionString))
+                {
+                    purge.Open();
+                    Assert.IsTrue(Convert.ToInt32(Scalar(purge, "DECLARE @result int; EXEC @result = sp_getapplock @Resource = N'" +
+                        Common.Entities.UserScope.Purge.UserScopePurgeDatabase.LockResource +
+                        "', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; SELECT @result;")) >= 0);
+
+                    Assert.AreEqual(1, RecordReadsWithExtendOnly(db, "0", Read(1, t0.AddDays(1).AddMinutes(-5), t0.AddDays(2)), Read(2, t0, t0.AddDays(1))));
+                    Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+                    Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"));
+                    Assert.AreEqual(0, RecordReads(db, 1, 1, Read(1, t0.AddDays(2).AddTicks(1), t0.AddDays(2.5))));
+                    Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                }
+
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(2, t0, t0.AddDays(1))), "The purge's session has ended.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 2, "user_read_from_utc"));
             }
         }
 

@@ -192,11 +192,14 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         }
 
         /// <summary>The read's result: content when there is any, and "no activity" only when the text covered the whole
-        /// period with nothing failed, pending or expired.</summary>
-        internal static string ResultState(int rows, ConversationCoverageModel coverage)
+        /// period with nothing failed, pending or expired, and <paramref name="readComplete"/>: the read started at the
+        /// beginning of the period and nothing is left to read. An empty page with more to read, or one that resumes a
+        /// read, can't say the period had no activity, because expiry or a purge can empty a page that still had a key.</summary>
+        internal static string ResultState(int rows, ConversationCoverageModel coverage, bool readComplete = true)
         {
             if (rows > 0) return ConversationResultStates.Content;
-            return coverage?.Text == ConversationCoverageStates.Covered ? ConversationResultStates.NoActivity : ConversationResultStates.Unavailable;
+            return readComplete && coverage?.Text == ConversationCoverageStates.Covered
+                ? ConversationResultStates.NoActivity : ConversationResultStates.Unavailable;
         }
 
         /// <summary>

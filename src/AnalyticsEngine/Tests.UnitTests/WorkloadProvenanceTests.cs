@@ -7,6 +7,7 @@ using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -336,6 +337,46 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, probes);
             Assert.AreEqual(1, result.Single(c => c.Source == "teams").ScopeUnverifiedDays);
             Assert.AreEqual("empty", result.Single(c => c.Source == "outlook").Status);
+        }
+
+        /// <summary>
+        /// What the conversation content import asks before it records reads: whether a user scope purge may have run since
+        /// a chunk started. A running purge, one that ended within the clock skew before that time, and a fence this build
+        /// can't read all say it may have; no fence, one that ended earlier, and process-local state (which no purge fences)
+        /// say it did not.
+        /// </summary>
+        [TestMethod]
+        public async Task ScopePurgeMayOverlap_IsTrueWhileAPurgeRuns_AndUntilTheClockSkewAfterItEnds()
+        {
+            var since = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var skew = UsageReportCoverageStore.ScopePurgeClockSkew;
+            var values = new InMemoryKeyValueStore();
+            var store = new UsageReportCoverageStore(values, true);
+            Assert.IsFalse(await store.ScopePurgeMayOverlapAsync(since), "No purge has ever run.");
+
+            await store.StartScopePurgeAsync("synthetic", () => Task.CompletedTask);
+            Assert.IsTrue(await store.ScopePurgeMayOverlapAsync(since), "Running.");
+            await store.EndScopePurgeAsync("synthetic", since - skew);
+            Assert.IsTrue(await store.ScopePurgeMayOverlapAsync(since), "Ended exactly the clock skew before.");
+
+            var cases = new (string Fence, bool MayOverlap)[]
+            {
+                ((since - skew).AddTicks(-1).Ticks.ToString(CultureInfo.InvariantCulture), false),
+                (since.AddMinutes(-1).Ticks.ToString(CultureInfo.InvariantCulture), true),
+                (since.AddMinutes(1).Ticks.ToString(CultureInfo.InvariantCulture), true),
+                ("active:contoso", true),
+                ("0", true),
+                ("-5", true),
+                ("contoso", true),
+                ("", true),
+            };
+            foreach (var c in cases)
+            {
+                await values.SetStringAsync("v1:scopePurge", c.Fence);
+                Assert.AreEqual(c.MayOverlap, await store.ScopePurgeMayOverlapAsync(since), $"Fence '{c.Fence}'.");
+                Assert.IsFalse(await new UsageReportCoverageStore(values, false).ScopePurgeMayOverlapAsync(since),
+                    $"Process-local state never fences a purge: '{c.Fence}'.");
+            }
         }
 
         [TestMethod]

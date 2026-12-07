@@ -35,6 +35,9 @@ namespace Tests.UnitTests
     {
         private const string ZeroGuid = "00000000-0000-0000-0000-000000000000";
         private static readonly DateTime Epoch = new DateTime(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc);
+        /// <summary>The importer's user scope purge fence when no purge runs; without it the importer would read the test
+        /// configuration's durable state.</summary>
+        private static readonly Func<DateTime, CancellationToken, Task<bool>> NoScopePurge = (since, token) => Task.FromResult(false);
 
         #region The stored original and its plain text
 
@@ -838,6 +841,36 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// When a user scope purge may have run, the reads go to the database as extend-only: a person without a record stays
+        /// unrecorded, which is withheld and keeps the cycle from recording a pass, and a person with one is extended. The
+        /// reason is logged once a cycle, not once a chunk.
+        /// </summary>
+        [TestMethod]
+        public async Task RecordReads_ExtendOnly_RecordsOnlyPeopleWithARecord_AndExplainsWhyOnce()
+        {
+            var sink = new FakeSink { Status = new ConversationContentStatus { Installed = true, CallerIsService = true, FullCaptureEnabled = true } };
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+            {
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(1) });
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(1), ReadOf(2) }, extendOnly: true);
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(3) }, extendOnly: true);
+
+                CollectionAssert.AreEqual(new[] { false, true, true }, sink.ReadCalls.Select(c => c.ExtendOnly).ToList());
+                Assert.AreEqual(2, capture.Counters.ReadsRecorded, "Person 1 at first, then person 1 again, extended.");
+                Assert.AreEqual(2, capture.Counters.ReadsWithheld, "People 2 and 3 had no record to extend.");
+                Assert.IsNull(sink.RecordOf(2).To);
+                Assert.IsTrue(capture.PassIncomplete);
+                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual(1, log.Lines.Count(l => l.Contains("a user scope purge may have run while this cycle was reading")),
+                    string.Join(Environment.NewLine, log.Lines));
+            }
+        }
+
         [TestMethod]
         public async Task Capture_StopsWhenTheDatabaseSaysFullCaptureWasSwitchedOff()
         {
@@ -1217,7 +1250,8 @@ namespace Tests.UnitTests
                 var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, source,
                     new DisabledCognitiveEnricher(), new Pilot(upn), new UserGroupsFilterModel("Contoso synthetic pilot"))
                 {
-                    ResponseSummaryBackend = model
+                    ResponseSummaryBackend = model,
+                    ScopePurgeMayOverlap = NoScopePurge
                 };
                 var run = await importer.ImportAsync();
                 runId = run.ID;
@@ -1763,6 +1797,80 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// A user scope purge deletes a person's watermark, and their read record with it, before it deletes their
+        /// conversations, and the import saves a watermark that is missing. So when the purge's fence says one may have run
+        /// since a chunk started, the chunk's reads only extend records that exist: a person without one is left "not read",
+        /// never "no activity", and the cycle records no pass, while a record that exists is still extended.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_WhenAUserScopePurgeMayHaveRun_ReadsOnlyExtendRecordsThatExist()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var readTo = now.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds);
+
+            foreach (var purgeMayHaveRun in new[] { false, true })
+            {
+                var sink = new FakeSink();
+                var asked = new List<DateTime>();
+                var searches = new List<string>();
+                var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, source: upns => new WindowSource(),
+                    scopePurgeMayOverlap: (since, token) => { lock (asked) asked.Add(since); return Task.FromResult(purgeMayHaveRun); },
+                    afterCycle: async (cycle, userIds) =>
+                    {
+                        foreach (var id in userIds) searches.Add(await PersonSearchAsync(sink, id, readTo, now));
+                    });
+
+                Assert.IsNull(result.Error);
+                CollectionAssert.AreEqual(new[] { now }, asked, "Asked once for the chunk, about the time it started.");
+                Assert.AreEqual(purgeMayHaveRun, sink.ReadCalls.Single().ExtendOnly);
+                var expected = purgeMayHaveRun ? ResultStates.Unavailable : ResultStates.NoActivity;
+                CollectionAssert.AreEqual(new[] { expected, expected }, searches, string.Join(", ", searches));
+                Assert.AreEqual(purgeMayHaveRun ? 0 : 1, sink.Passes.Count, "People left unrecorded keep the cycle from recording a pass.");
+            }
+
+            var next = now.AddMinutes(30);
+            var extending = new FakeSink();
+            var purgeRunning = false;
+            var extended = await ImportTwoUsersAsync(now, cap: 2, sink: extending, source: upns => new WindowSource(), laterCycles: new[] { next },
+                beforeCycle: (cycle, userIds) => { purgeRunning = cycle == 1; return Task.CompletedTask; },
+                scopePurgeMayOverlap: (since, token) => Task.FromResult(purgeRunning));
+
+            Assert.IsNull(extended.Error);
+            CollectionAssert.AreEqual(new[] { false, true }, extending.ReadCalls.Select(c => c.ExtendOnly).ToList());
+            foreach (var id in extended.UserIds)
+                Assert.AreEqual(next.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), extending.RecordOf(id).To,
+                    "A record that exists is still extended.");
+            Assert.AreEqual(2, extending.Passes.Count, "Everyone's record was extended, so the second cycle records its pass too.");
+        }
+
+        /// <summary>A fence that can't be read means a purge may have run: every chunk only extends records, and the cycle
+        /// warns once, naming the failure's type but not its message.</summary>
+        [TestMethod]
+        public async Task Import_WhenTheScopePurgeFenceCannotBeRead_ReadsOnlyExtendRecords_AndWarnsOnce()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                var sink = new FakeSink();
+                var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, source: upns => new WindowSource(), userChunkSize: 1,
+                    logger: captured.Logger,
+                    scopePurgeMayOverlap: (since, token) => throw new InvalidOperationException("Contoso synthetic storage failure"));
+
+                Assert.IsNull(result.Error, "A fence that can't be read never fails the import.");
+                Assert.AreEqual(2, sink.ReadCalls.Count);
+                Assert.IsTrue(sink.ReadCalls.All(c => c.ExtendOnly));
+                Assert.AreEqual(0, sink.Passes.Count);
+                var warnings = captured.Messages(Microsoft.ApplicationInsights.DataContracts.SeverityLevel.Warning)
+                    .Where(m => m.Contains("could not check whether a user scope purge is running")).ToList();
+                Assert.AreEqual(1, warnings.Count, string.Join(Environment.NewLine, warnings));
+                StringAssert.Contains(warnings[0], "(InvalidOperationException)");
+                Assert.IsFalse(warnings[0].Contains("Contoso"), warnings[0]);
+            }
+        }
+
+        /// <summary>
         /// A1: the content memory cap leaves a user of the last chunk unloaded, and the prompt budget is reached before the
         /// chunk that would carry them. That user is still due, so the budget line and the finish line count them as deferred,
         /// and they are neither called nor given a watermark, which is what puts them first next run.
@@ -1809,15 +1917,16 @@ namespace Tests.UnitTests
         /// names, and <c>Run</c> is the last run. With <paramref name="summariser"/>, responses are summarised too, and
         /// <paramref name="beforeCycle"/> runs before each cycle with its index (0 first) and the users' ids, and
         /// <paramref name="afterCycle"/> after it, while the users' rows are still there. <paramref name="enricher"/>,
-        /// <paramref name="configure"/>, <paramref name="graphLoadParallelism"/>, <paramref name="contentChunkBudgetBytes"/> and
-        /// <paramref name="logger"/> replace the importer's defaults: no scoring, the settings above, the default parallelism and
-        /// memory cap, and a console-only log.</summary>
+        /// <paramref name="configure"/>, <paramref name="graphLoadParallelism"/>, <paramref name="contentChunkBudgetBytes"/>,
+        /// <paramref name="logger"/> and <paramref name="scopePurgeMayOverlap"/> replace the importer's defaults: no scoring, the
+        /// settings above, the default parallelism and memory cap, a console-only log, and no user scope purge.</summary>
         private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run, int[] UserIds)> ImportTwoUsersAsync(DateTime now, int cap,
             Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null,
             int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null, DateTime?[] watermarks = null, DateTime[] laterCycles = null,
             IResponseSummaryBackend summariser = null, Func<int, int[], Task> beforeCycle = null, Func<int, int[], Task> afterCycle = null,
             IInteractionCognitiveEnricher enricher = null, Action<AppConfig> configure = null, int graphLoadParallelism = 0,
-            long contentChunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes, AnalyticsLogger logger = null)
+            long contentChunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes, AnalyticsLogger logger = null,
+            Func<DateTime, CancellationToken, Task<bool>> scopePurgeMayOverlap = null)
         {
             sink = sink ?? new FakeSink();
             sink.Status = new ConversationContentStatus
@@ -1871,7 +1980,8 @@ namespace Tests.UnitTests
                     {
                         ConversationContentSink = sink,
                         ResponseSummaryBackend = summariser,
-                        ConversationContentChunkBudgetBytes = contentChunkBudgetBytes
+                        ConversationContentChunkBudgetBytes = contentChunkBudgetBytes,
+                        ScopePurgeMayOverlap = scopePurgeMayOverlap ?? NoScopePurge
                     };
                     run = await importer.ImportAsync();
                     runIds.Add(run.ID);
@@ -1914,13 +2024,7 @@ namespace Tests.UnitTests
             using (var db = new AnalyticsEntitiesContext())
                 ids = await db.Database.SqlQuery<int>("SELECT id FROM dbo.copilot_interactions WHERE user_id=@id", new SqlParameter("@id", userId)).ToListAsync();
 
-            DateTime? readFrom = null, readTo = null;
-            foreach (var call in sink.ReadCalls.Where(c => c.FullCapture == sink.Status.FullCaptureEnabled && c.Summaries == sink.Status.SummariesEnabled))
-                foreach (var read in call.Reads.Where(r => r.UserId == userId && r.WindowFromUtc <= r.ReadToUtc))
-                {
-                    if (readTo == null || read.WindowFromUtc > readTo) { readFrom = read.WindowFromUtc; readTo = read.ReadToUtc; }
-                    else if (read.ReadToUtc > readTo) readTo = read.ReadToUtc;
-                }
+            var (readFrom, readTo) = sink.RecordOf(userId);
 
             bool InPeriod(DateTime createdUtc) => createdUtc >= fromUtc && createdUtc < previousEnd;
             var status = new ConversationContentStatus
@@ -2126,20 +2230,54 @@ namespace Tests.UnitTests
                 return Task.FromResult(PassRecorded);
             }
 
-            public readonly List<(List<UserReadRow> Reads, bool FullCapture, bool Summaries)> ReadCalls = new List<(List<UserReadRow>, bool, bool)>();
+            public readonly List<(List<UserReadRow> Reads, bool FullCapture, bool Summaries, bool ExtendOnly)> ReadCalls =
+                new List<(List<UserReadRow>, bool, bool, bool)>();
             public Func<Exception> ReadsFailure;
-            /// <summary>How many people the database records, given those sent; by default all of them.</summary>
+            /// <summary>How many people the database records, given those sent; by default all of them, except that an
+            /// extend-only call records only the people whose record it extends.</summary>
             public Func<IReadOnlyList<UserReadRow>, int> ReadsTaken;
 
             public IEnumerable<UserReadRow> Reads => ReadCalls.SelectMany(c => c.Reads);
 
             public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
-                CancellationToken cancellationToken)
+                bool extendOnly, CancellationToken cancellationToken)
             {
                 if (ReadsFailure != null) throw ReadsFailure();
-                lock (ReadCalls) ReadCalls.Add((reads.ToList(), fullCaptureEnabled, summariesEnabled));
+                int taken;
+                lock (ReadCalls)
+                {
+                    taken = ReadsTaken?.Invoke(reads)
+                        ?? reads.Where(r => !extendOnly || Extends(r)).Select(r => r.UserId).Distinct().Count();
+                    ReadCalls.Add((reads.ToList(), fullCaptureEnabled, summariesEnabled, extendOnly));
+                }
                 lock (Calls) Calls.Add("reads");
-                return Task.FromResult(ReadsTaken?.Invoke(reads) ?? reads.Select(r => r.UserId).Distinct().Count());
+                return Task.FromResult(taken);
+            }
+
+            private bool Extends(UserReadRow read)
+            {
+                var record = RecordOf(read.UserId);
+                return record.To != null && read.WindowFromUtc <= read.ReadToUtc && read.WindowFromUtc <= record.To;
+            }
+
+            /// <summary>A person's read record as <c>record_user_reads</c> builds it from the calls so far made with the
+            /// database's switches: a read whose window starts after the record's end starts it again, unless the call was
+            /// extend-only, which never starts or restarts one.</summary>
+            public (DateTime? From, DateTime? To) RecordOf(int userId)
+            {
+                DateTime? readFrom = null, readTo = null;
+                foreach (var call in ReadCalls.Where(c => c.FullCapture == Status.FullCaptureEnabled && c.Summaries == Status.SummariesEnabled))
+                    foreach (var read in call.Reads.Where(r => r.UserId == userId && r.WindowFromUtc <= r.ReadToUtc))
+                    {
+                        if (readTo == null || read.WindowFromUtc > readTo)
+                        {
+                            if (call.ExtendOnly) continue;
+                            readFrom = read.WindowFromUtc;
+                            readTo = read.ReadToUtc;
+                        }
+                        else if (read.ReadToUtc > readTo) readTo = read.ReadToUtc;
+                    }
+                return (readFrom, readTo);
             }
 
             /// <summary>Every call that stores or records something, in order: bodies, summaries, gap, probe, reads.</summary>
