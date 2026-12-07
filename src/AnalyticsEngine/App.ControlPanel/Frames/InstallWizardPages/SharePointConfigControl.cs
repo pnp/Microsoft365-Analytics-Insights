@@ -10,6 +10,8 @@ namespace App.ControlPanel.Frames.InstallWizard
         public SharePointConfigControl()
         {
             InitializeComponent();
+            // A main window fitted to a short screen is shorter than this page's design, so the page scrolls.
+            AutoScroll = true;
         }
 
         public SharePointInstallConfig SharePointInstallConfig
