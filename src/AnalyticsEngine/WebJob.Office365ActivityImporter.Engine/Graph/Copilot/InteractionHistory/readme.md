@@ -349,9 +349,12 @@ responses and summaries are all conversation content: the same role, audit, rete
   response in, at most 200 tokens out, and at most `ConversationContentSummariesMaxPerCycle` responses within
   `ConversationContentSummariesBudgetSeconds` per cycle.
   * A response the model finds nothing to summarise in, or that the content filter refuses, is recorded as such
-    and never retried.
+    and not retried.
   * A response that wasn't attempted (the cap or the time budget) or failed isn't retried either. It is recorded as
     a gap (below).
+  * Only a response with neither a summary nor a recorded gap, for example because recording its gap failed too, is
+    offered again, and only if the import reads it again (*Messages read again are checked first*, below). There is
+    no backfill.
   * The summary is untrusted model output: it is stored and shown as text only.
 
 ### Switching it on
@@ -386,12 +389,14 @@ installer run:
 
 **Choose a model that accepts the request.** The importer sends Chat Completions requests (`api-version=2024-10-21`)
 with `temperature` 0 and `max_tokens` 200. Most reasoning models (the o-series and GPT-5) reject those parameters
-([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)); a rejected request is
-recorded as a gap, and that response is never summarised later. Prompt categorisation sends the same two parameters,
-so the models the installer recommends for it accept them: gpt-4o-mini 2024-07-18, gpt-4o 2024-08-06 or 2024-11-20,
-and gpt-4.1, gpt-4.1-mini or gpt-4.1-nano 2025-04-14. Before switching summaries on, send one request of that shape
-with synthetic text from the App Service, signed in as summaries will be (the key, or a token for the solution's app
-registration), and check that it returns a summary.
+([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)). A rejected request is
+recorded as a gap and isn't retried, so fixing the model later doesn't summarise those responses; only a response
+with neither a summary nor a recorded gap is offered again, and only if the import reads it again (*Messages read
+again are checked first*, below). Prompt categorisation sends the same two parameters, so the models the installer
+recommends for it accept them: gpt-4o-mini 2024-07-18, gpt-4o 2024-08-06 or 2024-11-20, and gpt-4.1, gpt-4.1-mini or
+gpt-4.1-nano 2025-04-14. Before switching summaries on, send one request of that shape with synthetic text from the
+App Service, signed in as summaries will be (the key, or a token for the solution's app registration), and check that
+it returns a summary.
 
 An invalid value is logged as a warning, and its default is used instead.
 
