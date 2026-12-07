@@ -348,8 +348,8 @@ responses and summaries are all conversation content: the same role, audit, rete
 * **Summaries are bounded.** Plain chat completion with no tools, temperature 0, the first 12,000 characters of the
   response in, at most 200 tokens out, and at most `ConversationContentSummariesMaxPerCycle` responses within
   `ConversationContentSummariesBudgetSeconds` per cycle.
-  * A response the model finds nothing to summarise in, or that the content filter refuses, is recorded as such
-    and not retried.
+  * A response the model finds nothing to summarise in, or that the summary deployment refuses (its content filter,
+    on the response or on the text sent, or the model declining), is recorded as such and not retried.
   * A response that wasn't attempted (the cap or the time budget) or failed isn't retried either. It is recorded as
     a gap (below).
   * Only a response with neither a summary nor a recorded gap, for example because recording its gap failed too, is
@@ -656,16 +656,18 @@ without a break, across the whole period.
 import records how far each of them has now been read:
 * From the start of the window it asked Graph for, to the end of that window less the 5-minute overlap the import
   keeps for messages Graph shows late. A read cut short by the page cap counts only up to the second before the
-  newest message it got, because the next cycle reads on from there. Nothing is recorded when that point is before
-  the window's start. Consecutive records chain: the next window starts the overlap and 4 ms before the watermark as
-  the database stores it (above), which is never after the point just recorded.
+  newest message it got, because that person's next read picks up from there. Nothing is recorded when that point
+  is before the window's start. Consecutive records chain: the next window starts the overlap and 4 ms before the
+  watermark as the database stores it (above), which is never after the point just recorded.
 * If the window starts inside the person's recorded period, the period is extended. If it starts after it, something
   in between was read without capture, or not read at all, so the period starts again from that window.
 * Nothing is recorded for a person whose read failed, who has no Copilot licence or wasn't found, or who wasn't read
   this cycle (past the per-cycle cap, backed off or deferred). Their record stays as it was.
 * Nothing is recorded for a whole chunk if anything in it went unaccounted for (a message neither stored nor recorded
-  as a gap), and nothing for any chunk once a switch has been turned off during the cycle. Those people's records
-  start again at their next recorded read. A chunk that falls short doesn't hold back the chunks after it.
+  as a gap), and nothing for any chunk once a switch has been turned off during the cycle. A person's next recorded
+  read then starts their record again if its window begins after the record's end, the usual case once their
+  watermark has moved on, and extends it if the window still reaches the record, as when a page-capped read left the
+  watermark where it was. A chunk that falls short doesn't hold back the chunks after it.
 * **Messages read again are checked first.** The window overlaps the previous one, so the import reads some messages
   it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database which
   of those duplicates lack content they should have: their text while full capture is on, or a summary while
@@ -684,7 +686,7 @@ import records how far each of them has now been read:
   cycle can't offer again, the chunk is treated as unaccounted for. Either way that chunk's reads aren't recorded, and
   no pass is recorded for everyone.
 * Nothing is recorded until the watermark that ends the read has been saved. If it can't be saved, the window is
-  read again next cycle.
+  read again the next time that person is read.
 * A read is recorded only if at least one capture switch (full capture or summaries) is on in the database, and both
   switches there match what the importer captured with. So an organisation that keeps summaries without full text
   gets the same answers.
@@ -694,7 +696,8 @@ import records how far each of them has now been read:
 
 **A search for one person** rests on that person's record alone:
 * With no record, the answer is "not read" (`personNotRead`), never no activity: the person is outside the import's
-  scope, has no Copilot licence, hasn't been reached yet, or has been purged.
+  scope, has no Copilot licence, hasn't been reached yet or has been purged, or no read of them has been recorded
+  (read only while capture was off, or withheld or not recorded, as above).
 * The part of the period before their record starts is "earlier than the importer has read" (`beforeRead`), and the
   part after it ends is "not imported yet" (`pendingImport`).
 * It doesn't wait for a pass that reads everyone, which a large tenant may rarely get (below).
@@ -745,13 +748,17 @@ activity" across everyone says nothing about them. A search for that person answ
 
 Two gaps aren't recorded:
 * If the importer stops between saving interactions and storing their bodies, those messages are imported without
-  content. The chunk's watermarks are saved only after its content, so the next cycle reads those messages again,
-  finds their content missing (above) and stores it before it records anyone as read.
+  content. The chunk's watermarks are saved only after its content, so those people's next read, whenever it comes,
+  reads those messages again if Graph still returns them, finds their content missing (above) and stores it before
+  it records anyone as read.
 * If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
   identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
-  says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either, so the records
-  of the people read that cycle start again at their next recorded read, and no later pass covers that period.
-  Only the messages the next cycle's 5-minute overlap reads again get their content back.
+  says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either. The next
+  recorded read of each person read that cycle starts their record again if its window begins after the record's
+  end, the usual case once their watermark has moved on, and then no later pass covers the period in between; it
+  extends the record if the window still reaches it. Only the messages that a later read of that person reads again
+  (the 5 minutes before their watermark) get their content back, whenever that person is next read, which isn't
+  necessarily the next cycle.
 
 ### Scale and sizing
 

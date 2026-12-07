@@ -336,8 +336,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// Records how far the importer has now read each of these people, once their watermarks are saved, so a search
         /// for one person can tell "no conversations" from "not read". Only when nothing in the chunk just flushed went
         /// unaccounted for and no kind of content stopped being kept this cycle: a chunk that falls short leaves its people's
-        /// records where they were, and their next read starts each record again. Never throws; a failure, or a record the
-        /// database does not take, means no pass is recorded this cycle.
+        /// records where they were. A person's next recorded read then starts their record again if its window begins after
+        /// the record's end, and otherwise extends it. Never throws; a failure, or a record the database does not take,
+        /// means no pass is recorded this cycle.
         /// </summary>
         public async Task RecordReadsAsync(IReadOnlyList<UserReadRow> reads)
         {
