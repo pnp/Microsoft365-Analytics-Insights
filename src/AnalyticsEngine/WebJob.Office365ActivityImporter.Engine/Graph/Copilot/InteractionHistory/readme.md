@@ -450,7 +450,7 @@ ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
 They read through the one procedure that audits, from SSMS or sqlcmd:
 
 ```sql
-DECLARE @audit_id bigint, @more bit, @retained_from datetime2(7);
+DECLARE @audit_id bigint, @more bit, @retained_from datetime2(7), @resume_created datetime, @resume_id int;
 EXEC conversation_content.read_conversations
     @reason_code = 1,                  -- 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other
     @case_reference = N'CASE-0000',    -- optional, at most 100 characters; never message text
@@ -459,12 +459,16 @@ EXEC conversation_content.read_conversations
     @kinds = 7,                        -- add up: 1 prompts, 2 responses, 4 summaries
     @max_rows = 200,                   -- 1-1000
     @audit_id = @audit_id OUTPUT, @more_available = @more OUTPUT,
-    @retained_from_utc = @retained_from OUTPUT;
+    @retained_from_utc = @retained_from OUTPUT,
+    @resume_after_created_utc = @resume_created OUTPUT, @resume_after_interaction_id = @resume_id OUTPUT;
 ```
 
-* **Paging.** Rows come oldest first, one per message. For the next page, pass the last row's `created_utc` and
-  `interaction_id` as `@after_created_utc` and `@after_interaction_id`. A page can end between a prompt and its
-  response, and stops early at about 16 MB of text.
+* **Paging.** Rows come oldest first, one per message. While `@more_available` is 1, pass the page's
+  `@resume_after_created_utc` and `@resume_after_interaction_id` as `@after_created_utc` and `@after_interaction_id`
+  for the next page. They are the last message the page kept, which is normally its last row. Expiry or a purge can
+  delete content while the page is read, and the page then comes back shorter, or even empty, with more still to
+  read, so page from these outputs, not from the last row. A page can end between a prompt and its response, and
+  stops early at about 16 MB of text.
 * **An empty page before `@retained_from_utc` proves nothing.** That output is the content floor in force once the
   rows were read: the later of the retention cutoff and the content-loss bound, the point before which content may
   already have been deleted (for example after retention was shortened, or set to 0 to clear all content). The bound
