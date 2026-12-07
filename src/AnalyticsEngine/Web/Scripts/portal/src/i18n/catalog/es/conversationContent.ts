@@ -2,7 +2,7 @@ import type { conversationContent as en } from '../en/conversationContent';
 
 const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.title': 'Conversaciones de Copilot',
-  'conversationContent.description': 'Las indicaciones que las personas enviaron a Copilot, sus respuestas y los resúmenes de esas respuestas, tal como se conservan en la base de datos de informes. Cada búsqueda, y cada página adicional, queda registrada en una auditoría de acceso: quién buscó, cuándo, el período, la persona, el motivo y cuántos mensajes se devolvieron. El texto en sí nunca se registra en la auditoría.',
+  'conversationContent.description': 'Las indicaciones que las personas enviaron a Copilot, sus respuestas y los resúmenes de esas respuestas, tal como se conservan en la base de datos de informes. Cada búsqueda, y cada página adicional, queda registrada en una auditoría de acceso: quién buscó, cuándo, el período, la persona, el motivo y cuántos mensajes se prepararon para la respuesta. El texto en sí nunca se registra en la auditoría.',
   'conversationContent.loadingStatus': 'Comprobando qué contenido de conversaciones conserva esta implementación...',
   'conversationContent.requestFailed': 'No se pudo leer el contenido de las conversaciones ({status}).',
   'conversationContent.unreachable': 'No se pudo contactar con el servidor del portal. Compruebe la conexión y vuelva a intentarlo.',

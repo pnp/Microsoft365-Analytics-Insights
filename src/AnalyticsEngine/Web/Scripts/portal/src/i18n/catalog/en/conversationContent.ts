@@ -1,6 +1,6 @@
 export const conversationContent = {
   'conversationContent.title': 'Copilot conversations',
-  'conversationContent.description': 'The prompts people sent to Copilot, its responses and the summaries of those responses, as kept in the reporting database. Every search, and every further page, is recorded in an access audit: who searched, when, the period, the person, the reason and how many messages were returned. The text itself is never recorded in the audit.',
+  'conversationContent.description': 'The prompts people sent to Copilot, its responses and the summaries of those responses, as kept in the reporting database. Every search, and every further page, is recorded in an access audit: who searched, when, the period, the person, the reason and how many messages were prepared for the reply. The text itself is never recorded in the audit.',
   'conversationContent.loadingStatus': 'Checking what conversation content this deployment keeps...',
   'conversationContent.requestFailed': "Couldn't read conversation content ({status}).",
   'conversationContent.unreachable': "Couldn't reach the portal's server. Check your connection and try again.",

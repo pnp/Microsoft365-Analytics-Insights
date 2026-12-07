@@ -421,10 +421,12 @@ server would refuse. So:
 - **A refusal is an error, not an empty result.** `apiFetch` turns the server's
   `403 { code: 'portalPermissionRequired' }` into a `PortalPermissionError` carrying a translated
   message, so a call the page should not have made fails loudly rather than rendering "no data".
-- **Tests default to all granted.** `renderWithProvider` wraps the tree in a `PortalAccessProvider`
-  holding both permissions, so existing tests see the whole portal; a test of a restricted view
-  passes `{ access: { administration: false, seePii: false } }`. Fields left out of `access` are
-  treated as not held.
+- **Tests default to the blanket grant.** `renderWithProvider` wraps the tree in a `PortalAccessProvider`
+  holding `ALL_GRANTED_PORTAL_ACCESS`: Administration and See PII, but, like the server's blanket grant, not
+  conversation content. So existing tests see the whole portal except the Copilot conversations page. A test
+  of that page passes `{ access: { ...ALL_GRANTED_PORTAL_ACCESS, conversationContent: true } }`, and a test of
+  a restricted view passes `{ access: { administration: false, seePii: false } }`. Fields left out of
+  `access` are treated as not held.
 
 ## Authentication
 
