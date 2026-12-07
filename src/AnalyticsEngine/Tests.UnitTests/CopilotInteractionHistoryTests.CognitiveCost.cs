@@ -651,6 +651,39 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>A3: with no group narrowing it, the directory path's warning says who is eligible: every enabled user, or
+        /// only the Copilot seat holders when CopilotInteractionHistoryCopilotLicensedOnly narrows it.</summary>
+        [DataTestMethod]
+        [DataRow(null)]
+        [DataRow("*")]
+        public async Task DirectoryPathWarning_StatesTheSeatScope_WhenLicensedOnlyNarrowsIt(string userGroupsFilter)
+        {
+            using (var fixture = await CreateHistoryScopeFixtureAsync())
+            {
+                foreach (var licensedOnly in new[] { false, true })
+                {
+                    using (var captured = new CapturedAnalyticsLogger())
+                    {
+                        var settings = new AppConfig { UserGroupsFilter = userGroupsFilter, CopilotInteractionHistoryCopilotLicensedOnly = licensedOnly };
+                        var filter = userGroupsFilter == null ? new UserGroupsFilterModel() : new UserGroupsFilterModel(userGroupsFilter);
+                        await SelectDueUserIdsAsync(NewScopeImporter(fixture, settings, filter, null, null, captured.Logger));
+
+                        var warning = captured.Messages(SeverityLevel.Warning).Single(m => m.Contains("UserGroupsFilter") && m.Contains("capped per cycle"));
+                        if (licensedOnly)
+                        {
+                            StringAssert.Contains(warning, "only enabled users with an imported Microsoft 365 Copilot seat assignment are eligible");
+                            StringAssert.Contains(warning, "nobody is if none has been imported");
+                            Assert.IsFalse(warning.Contains("every enabled user") || warning.Contains("tenant-wide"), warning);
+                        }
+                        else
+                        {
+                            StringAssert.Contains(warning, "every enabled user is eligible");
+                        }
+                    }
+                }
+            }
+        }
+
         [TestMethod]
         public async Task HistoryGroupPath_TakesTheNeverRunFirst_ThenTheLeastRecentlyRun_UpToTheCap()
         {

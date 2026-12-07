@@ -557,8 +557,8 @@ anything is read, then completed with what the call materialised. It never holds
 * **Who:** `original_login` and `database_user`, as SQL Server knows them. For a portal read, those are the
   service's identity, and the signed-in person's UPN and object ID are recorded as asserted by the service.
   `client_app` and `client_host` are recorded too, but the client sets them.
-* **When:** `requested_utc`, and `materialized_utc` once the rows were materialised. If the latter is empty, the
-  read failed part-way.
+* **When:** `requested_utc`, and `materialized_utc` once the rows were materialised. If the latter is empty,
+  materialisation has not been recorded: the read may still be running, or it failed before recording it.
 * **Why:** a reason code and an optional case reference.
 * **Scope:** the user, date range and kinds asked for, and the page boundary: the cursor in and out.
 * **How much:** `rows_materialized` and `content_items_materialized`.
@@ -567,7 +567,9 @@ anything is read, then completed with what the call materialised. It never holds
   `EXEC conversation_content.read_access_audit @from_utc = ..., @to_utc = ..., @max_rows = 1000;`. There is no
   portal viewer in this release (issue #963).
 * **Kept for** `ConversationContentAuditRetentionDays` (365 days by default, 0 for ever). A user purge keeps the
-  audit rows about that person: they identify the person only by a numeric user id.
+  audit rows about that person. They identify the person whose content was read only by a numeric user id, but
+  they also keep the reader's asserted UPN and object ID, `original_login`, `database_user`, `client_app`,
+  `client_host` and the case reference for the audit retention, including when the reader is the purged person.
 * **Leave `DELAYED_DURABILITY` at `DISABLED`.** `FORCED` makes every commit lazy, including the audit row's, so a
   server crash just after a read could lose the record of content that was already returned
   ([transaction durability](https://learn.microsoft.com/sql/relational-databases/logs/control-transaction-durability)).
@@ -637,7 +639,8 @@ anything is read, then completed with what the call materialised. It never holds
 Both content tables reference `dbo.copilot_interactions` with `ON DELETE CASCADE`. So everything that deletes a
 person's interactions deletes their conversation content too: the user-scope purge, `CleanDataByUser`, and
 `Clean Old Data Data.sql`. This works for the service identity even though it is denied the tables, because
-cascading deletes aren't permission-checked on the referencing table. Access-audit rows are kept, as above.
+cascading deletes aren't permission-checked on the referencing table. Access-audit rows are kept, as above, with
+the reader's identity and case reference, even when the reader is the purged person.
 
 The record of how far a person has been read (`user_reads`) references their watermark
 (`dbo.copilot_interaction_user_watermarks`) with `ON DELETE CASCADE`, and the watermark references `dbo.users` the

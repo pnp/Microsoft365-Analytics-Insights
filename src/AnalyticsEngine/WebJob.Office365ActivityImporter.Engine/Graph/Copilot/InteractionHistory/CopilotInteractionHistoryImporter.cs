@@ -121,9 +121,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private int _usersTruncated;
         private int _usersUnavailable;
 
-        /// <summary>Test seams for conversation-content capture; production uses SQL and the configured summary model.</summary>
+        /// <summary>Test seams for conversation-content capture; production uses SQL, the configured summary model and the
+        /// default memory cap per chunk.</summary>
         internal IConversationContentSink ConversationContentSink { get; set; }
         internal Common.Entities.ConversationContent.IResponseSummaryBackend ResponseSummaryBackend { get; set; }
+        internal long ConversationContentChunkBudgetBytes { get; set; } = ConversationContentCapture.DefaultChunkBudgetBytes;
 
         public CopilotInteractionHistoryImporter(
             AnalyticsLogger logger,
@@ -180,7 +182,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             _usersUnavailable = 0;
             _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
-            _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend);
+            _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend,
+                ConversationContentChunkBudgetBytes);
 
             var stoppedEarly = false;
             try
@@ -244,7 +247,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 var carried = new List<UserImportState>();
                 for (int i = 0; i < due.Count || carried.Count > 0;)
                 {
-                    if (CognitiveBudgetSpent(runLog, due.Count - i))
+                    // Users still waiting: those not yet taken, and those the last chunk carried over unloaded.
+                    if (CognitiveBudgetSpent(runLog, due.Count - i + carried.Count))
                     {
                         stoppedEarly = true;
                         break;
@@ -362,8 +366,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 {
                     _logger.LogWarning(
                         $"Copilot interaction history: UserGroupsFilter ('{_settings.UserGroupsFilter}') matches every " +
-                        "group, so it is not narrowing anything. Treating this cycle as unscoped - every enabled user " +
-                        "is eligible, capped per cycle as usual. Name the pilot group(s) to actually narrow the import, " +
+                        "group, so it is not narrowing anything. Treating this cycle as unscoped" +
+                        (_settings.CopilotInteractionHistoryCopilotLicensedOnly ? " by group - " : " - ") + EligibleUsersForLog +
+                        ", capped per cycle as usual. Name the pilot group(s) to actually narrow the import, " +
                         "or clear the filter to make the intent explicit.");
                 }
                 else
@@ -379,19 +384,29 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 // would make an admin who wants tenant-wide history opt in twice.
                 //
                 // It is logged at warning level anyway, because the scope is materially wider than the narrowed
-                // case and nothing else says so at run time: every enabled user's prompt history is read, and
+                // case and nothing else says so at run time: every enabled user's prompt history is read (every
+                // Copilot seat holder's, with CopilotInteractionHistoryCopilotLicensedOnly), and
                 // where Cognitive Services is configured that prompt text is sent to Azure AI Language. An admin
                 // reading the log should be able to tell which of the two modes they are in without inspecting
                 // config.
                 _logger.LogWarning(
-                    "Copilot interaction history: no UserGroupsFilter is configured, so this import is tenant-wide - "
-                    + "every enabled user is eligible, capped per cycle. Where Cognitive Services is configured, "
+                    "Copilot interaction history: no UserGroupsFilter is configured, so "
+                    + (_settings.CopilotInteractionHistoryCopilotLicensedOnly ? "no group narrows this import - " : "this import is tenant-wide - ")
+                    + EligibleUsersForLog + ", capped per cycle. Where Cognitive Services is configured, "
                     + "prompt text for those users is sent to Azure AI Language for enrichment. Set UserGroupsFilter "
                     + "to the pilot group name(s) to narrow it.");
             }
 
             return await SelectDueUsersAcrossDirectoryAsync(runLog, now, cap);
         }
+
+        /// <summary>Who the directory path takes, for its warnings: <c>CopilotInteractionHistoryCopilotLicensedOnly</c> is
+        /// the only thing that can still narrow it there.</summary>
+        private string EligibleUsersForLog =>
+            _settings.CopilotInteractionHistoryCopilotLicensedOnly
+                ? "only enabled users with an imported Microsoft 365 Copilot seat assignment are eligible " +
+                  "(CopilotInteractionHistoryCopilotLicensedOnly), and nobody is if none has been imported"
+                : "every enabled user is eligible";
 
         /// <summary>
         /// Narrowed path: resolve the group's members from Graph, then fetch just those users.
@@ -711,7 +726,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// True once this cycle has sent <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c> prompts to Azure AI
-        /// Language. The remaining due users are then left for this import's next run with their watermarks untouched,
+        /// Language. The remaining due users, including any a chunk carried over unloaded at the conversation-content
+        /// memory cap, are then left for this import's next run with their watermarks untouched,
         /// so they sort first then: users are taken least-recently-run first. That run is the next one the cadence gate
         /// lets through. The gate counts elapsed time from this import's last successful run, not WebJob loops, so that
         /// run is normally the first loop once <c>CopilotInteractionHistoryIntervalHours</c> (24 hours by default) has

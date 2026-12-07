@@ -321,15 +321,19 @@ namespace Tests.UnitTests.InstallTests
                     var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
                     var navigator = Find<TreeView>(wizard, "navigator");
                     var facts = Find<ListView>(wizard, "configurationFacts");
-                    foreach (var content in ConversationContentStates())
+                    foreach (var historyOn in new[] { true, false })
                     {
-                        var config = SolutionInstallConfig.NewConfig();
-                        config.ConversationContent = content;
-                        wizard.ConfigureUI(config);
-                        navigator.SelectedNode = navigator.Nodes.Find("tabTargets", true).Single();
-                        navigator.SelectedNode = navigator.Nodes.Find("tabOverview", true).Single();
-                        Application.DoEvents();
-                        AssertConversationRowsFit(facts, content, $"Overview at {width}x{height}");
+                        foreach (var content in ConversationContentStates())
+                        {
+                            var config = SolutionInstallConfig.NewConfig();
+                            config.ConversationContent = content;
+                            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = historyOn;
+                            wizard.ConfigureUI(config);
+                            navigator.SelectedNode = navigator.Nodes.Find("tabTargets", true).Single();
+                            navigator.SelectedNode = navigator.Nodes.Find("tabOverview", true).Single();
+                            Application.DoEvents();
+                            AssertConversationRowsFit(facts, content, historyOn, $"Overview at {width}x{height}");
+                        }
                     }
                 }
             });
@@ -340,21 +344,25 @@ namespace Tests.UnitTests.InstallTests
         {
             RunOnSta(() =>
             {
-                foreach (var content in ConversationContentStates())
+                foreach (var historyOn in new[] { true, false })
                 {
-                    var config = SolutionInstallConfig.NewConfig();
-                    config.ConversationContent = content;
-                    using (var review = new DeploymentReviewForm(config, new[] { "Web traffic" }))
+                    foreach (var content in ConversationContentStates())
                     {
-                        review.StartPosition = FormStartPosition.Manual;
-                        review.Location = new Point(-3000, -3000);
-                        review.Show();
-                        Application.DoEvents();
-                        var facts = Find<ListView>(review, "reviewFacts");
-                        AssertConversationRowsFit(facts, content, "Review dialog at its default size");
-                        review.Size = review.MinimumSize;
-                        Application.DoEvents();
-                        AssertConversationRowsFit(facts, content, "Review dialog at its minimum size");
+                        var config = SolutionInstallConfig.NewConfig();
+                        config.ConversationContent = content;
+                        config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = historyOn;
+                        using (var review = new DeploymentReviewForm(config, new[] { "Web traffic" }))
+                        {
+                            review.StartPosition = FormStartPosition.Manual;
+                            review.Location = new Point(-3000, -3000);
+                            review.Show();
+                            Application.DoEvents();
+                            var facts = Find<ListView>(review, "reviewFacts");
+                            AssertConversationRowsFit(facts, content, historyOn, "Review dialog at its default size");
+                            review.Size = review.MinimumSize;
+                            Application.DoEvents();
+                            AssertConversationRowsFit(facts, content, historyOn, "Review dialog at its minimum size");
+                        }
                     }
                 }
             });
@@ -373,10 +381,14 @@ namespace Tests.UnitTests.InstallTests
             };
         }
 
-        /// <summary>A Details-view cell wider than its column is drawn with an ellipsis. 12 px is the cell's own text margin.</summary>
-        private static void AssertConversationRowsFit(ListView facts, Common.Entities.Installer.ConversationContentInstallConfig content, string where)
+        /// <summary>A Details-view cell wider than its column is drawn with an ellipsis. 12 px is the cell's own text margin.
+        /// Capture runs only inside the interaction-history import, so with that workload deselected kept content is shown as
+        /// configured but not captured.</summary>
+        private static void AssertConversationRowsFit(ListView facts, Common.Entities.Installer.ConversationContentInstallConfig content,
+            bool historyOn, string where)
         {
-            where += content.FullCaptureEnabled ? content.SummariesEnabled ? " (both)" : " (full)" : content.SummariesEnabled ? " (summaries)" : " (off)";
+            where += content.FullCaptureEnabled ? content.SummariesEnabled ? " (both" : " (full" : content.SummariesEnabled ? " (summaries" : " (off";
+            where += historyOn ? ", history import on)" : ", history import off)";
             Assert.IsTrue(facts.ShowItemToolTips, where + ": rows must show their full text on hover.");
             foreach (ListViewItem item in facts.Items)
                 Assert.AreEqual(item.Text + ": " + item.SubItems[1].Text, item.ToolTipText, where + ": every row needs its tooltip.");
@@ -393,7 +405,8 @@ namespace Tests.UnitTests.InstallTests
             var kept = content.FullCaptureEnabled
                 ? content.SummariesEnabled ? "Full prompts and responses, and response summaries" : "Full prompts and responses"
                 : content.SummariesEnabled ? "Response summaries only" : null;
-            Assert.AreEqual(kept == null ? "New capture off (config file); earlier content readable until it expires" : $"{kept}; kept {content.RetentionDays} days",
+            Assert.AreEqual(kept == null ? "New capture off (config file); earlier content readable until it expires"
+                : !historyOn ? "Configured, but history import is off: no new capture" : $"{kept}; kept {content.RetentionDays} days",
                 rows[0].SubItems[1].Text, where);
             // Switching capture off deletes nothing and takes no access away, so the same roles read earlier content until it expires.
             Assert.AreEqual("Portal.ConversationContent or conversation_content_reader", rows[1].SubItems[1].Text, where);

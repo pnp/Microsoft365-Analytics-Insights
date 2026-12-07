@@ -473,6 +473,120 @@ namespace Tests.UnitTests.InstallTests
             }
         }
 
+        [TestMethod]
+        public void InteractionHistory_ExplainsItsLanguageAnalysisSwitches_OnlyWhenSelected()
+        {
+            const string id = "check-interaction-analysis";
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.GraphTeams = true;
+            Assert.IsFalse(DeploymentPrerequisites.Build(config).Requirements.Any(r => r.Id == id),
+                "Only the interaction-history import sends Copilot prompts to Azure AI Language.");
+
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            var row = DeploymentPrerequisites.Build(config).Requirements.Single(r => r.Id == id);
+            CollectionAssert.Contains(row.Workloads.ToArray(), "Copilot AI interaction history");
+            foreach (var setting in new[] { nameof(global::Common.Entities.Config.AppConfig.CopilotInteractionSentimentEnabled),
+                nameof(global::Common.Entities.Config.AppConfig.CopilotInteractionKeyPhrasesEnabled),
+                nameof(global::Common.Entities.Config.AppConfig.CopilotInteractionLanguageDetectionEnabled) })
+                StringAssert.Contains(row.Purpose, setting);
+            StringAssert.Contains(row.Purpose, "With all three off, no prompt is sent to Azure AI Language, even when an endpoint is configured");
+            foreach (var needed in new[] { "CognitiveEndpoint", "CognitiveKey", "Cognitive Services User" })
+                StringAssert.Contains(row.AdminAction, needed);
+            StringAssert.Contains(row.AdminAction, "No Microsoft Graph permission");
+
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = false;
+            Assert.IsFalse(DeploymentPrerequisites.Build(config).Requirements.Any(r => r.Id == id), "Deselected, the row goes.");
+        }
+
+        [TestMethod]
+        public void ConversationContent_TellsTheDbaWhatTheUpgradeNeeds_AndWhenTheServiceRoleIsAddedByHand()
+        {
+            const string upgradeId = "sql-conversation-content-upgrade", serviceId = "sql-conversation-content-service";
+            var config = MinimalConfig();
+            config.SqlAuthMode = SqlServerAuthMode.EntraId;
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            string[] Listed() => DeploymentPrerequisites.Build(config).Requirements.Select(r => r.Id)
+                .Where(i => i == upgradeId || i == serviceId).ToArray();
+            Assert.AreEqual(0, Listed().Length, "Both switches are off by default.");
+            config.ConversationContent.FullCaptureEnabled = true;
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = false;
+            Assert.AreEqual(0, Listed().Length, "Nothing is captured without the interaction-history import.");
+
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var upgrade = report.Requirements.Single(r => r.Id == upgradeId);
+            Assert.AreEqual(PrerequisiteCategory.DeploymentAccess, upgrade.Category);
+            StringAssert.Contains(upgrade.Name, "CONTROL");
+            StringAssert.Contains(upgrade.Purpose, "dbo or a member of db_owner");
+            StringAssert.Contains(upgrade.Purpose, "runs conversation_content.validate_install, and the upgrade is recorded only when that passes");
+            StringAssert.Contains(upgrade.AdminAction, ".manual.sql");
+            StringAssert.Contains(upgrade.AdminAction, "Never grant CONTROL or db_owner to the App Service identity");
+            var service = report.Requirements.Single(r => r.Id == serviceId);
+            Assert.AreEqual(PrerequisiteCategory.RuntimeAccess, service.Category);
+            StringAssert.Contains(service.Purpose, "A schema-only upgrade (File > Upgrade Database Schema, or the migration's .manual.sql script) creates the role but adds no one");
+            StringAssert.Contains(service.AdminAction, "ALTER ROLE conversation_content_service ADD MEMBER [<App Service name>];");
+            StringAssert.Contains(service.AdminAction, "IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>')");
+            StringAssert.Contains(service.AdminAction, "service-role-missing", "Name the importer log line an admin can search for.");
+            StringAssert.Contains(service.AdminAction, "not a member of conversation_content_service", "Name the portal's message too.");
+            StringAssert.Contains(service.AdminAction, "never grant it CONTROL or db_owner");
+            Assert.IsFalse(report.Requirements.Any(r => r.Category == PrerequisiteCategory.RuntimeAccess && r.Name.Contains("CONTROL")),
+                "The runtime identity never needs CONTROL.");
+
+            config.ConversationContent.FullCaptureEnabled = false;
+            config.ConversationContent.SummariesEnabled = true;
+            CollectionAssert.AreEquivalent(new[] { upgradeId, serviceId }, Listed(), "Summaries are kept in the same schema.");
+
+            config.SqlAuthMode = SqlServerAuthMode.SqlLogin;
+            CollectionAssert.AreEquivalent(new[] { upgradeId }, Listed(), "The legacy SQL login connects as dbo, so there is no role to add.");
+            var legacy = DeploymentPrerequisites.Build(config).Requirements.Single(r => r.Id == upgradeId);
+            StringAssert.Contains(legacy.AdminAction, "connects as the database's dbo, which the procedures accept, so no role change is needed");
+            StringAssert.Contains(legacy.AdminAction, "Never grant CONTROL or db_owner to the App Service identity");
+        }
+
+        [TestMethod]
+        public void ConversationContent_NamesTheConfigFileSettings_ButNeverTheValuesEntered()
+        {
+            const string id = "check-conversation-content-settings", sentinel = "contoso-sentinel";
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            config.ConversationContent.FullCaptureEnabled = true;
+            config.ConversationContent.SummariesEnabled = true;
+            config.ConversationContent.SummaryEndpoint = "https://contoso-summaries.openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = "contoso-summaries";
+            var withDefaults = DeploymentPrerequisites.Build(config).ToMarkdown();
+
+            config.ConversationContent.RetentionDays = 2917;
+            config.ConversationContent.AuditRetentionDays = 3163;
+            config.ConversationContent.SummariesMaxPerCycle = 87123;
+            config.ConversationContent.SummaryEndpoint = "https://" + sentinel + "-summaries.openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = sentinel + "-deployment";
+            Assert.AreEqual(0, config.ConversationContent.GetErrors().Count, "Every value entered must be one the config file accepts.");
+            var withEntered = DeploymentPrerequisites.Build(config);
+
+            var settings = withEntered.Requirements.Single(r => r.Id == id);
+            foreach (var field in new[] { nameof(ConversationContentInstallConfig.FullCaptureEnabled), nameof(ConversationContentInstallConfig.SummariesEnabled),
+                nameof(ConversationContentInstallConfig.RetentionDays), nameof(ConversationContentInstallConfig.AuditRetentionDays),
+                nameof(ConversationContentInstallConfig.SummaryEndpoint), nameof(ConversationContentInstallConfig.SummaryDeployment) })
+                StringAssert.Contains(settings.Purpose, nameof(BaseSolutionInstallConfig.ConversationContent) + "." + field);
+            StringAssert.Contains(settings.Purpose, "0 keeps it indefinitely");
+            StringAssert.Contains(settings.AdminAction, "a change made only on the App Service is undone at the next deployment");
+            foreach (var appServiceOnly in new[] { ConversationContentSettings.ExpiryBudgetSecondsName,
+                ConversationContentSettings.SummariesBudgetSecondsName, ConversationContentSettings.SummaryKeyName })
+                StringAssert.Contains(settings.AdminAction, appServiceOnly);
+            StringAssert.Contains(settings.AdminAction, "the DBA adds them to conversation_content_auditor");
+
+            var markdown = withEntered.ToMarkdown();
+            foreach (var entered in new[] { sentinel, "2917", "3163", "87123", "87,123" })
+                Assert.IsFalse(markdown.Contains(entered), "The report names the settings but never shows a value entered: " + entered);
+            Assert.AreEqual(withDefaults, markdown, "The values entered must not change the report.");
+
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = false;
+            Assert.IsFalse(DeploymentPrerequisites.Build(config).Requirements.Any(r => r.Id == id), "Nothing is captured without the interaction-history import.");
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            config.ConversationContent.FullCaptureEnabled = config.ConversationContent.SummariesEnabled = false;
+            Assert.IsFalse(DeploymentPrerequisites.Build(config).Requirements.Any(r => r.Id == id), "Both switches off: no conversation content.");
+        }
+
         [DataTestMethod]
         [DataRow(700, 640, 1.0f)]
         [DataRow(600, 500, 1.0f)]

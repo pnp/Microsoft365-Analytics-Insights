@@ -423,6 +423,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             AddSelectedInfrastructure(builder, config, settings);
             AddPlatformChecks(builder, config, settings);
             AddConversationContent(builder, config, settings);
+            AddInteractionAnalysis(builder, settings);
             var report = new DeploymentPrerequisiteReport
             {
                 Workloads = selected.Select(w => w.Name).ToArray(),
@@ -746,9 +747,10 @@ namespace App.ControlPanel.Engine.Prerequisites
         }
 
         /// <summary>Copilot conversation content is switched on in the installer's config file, not on a wizard page,
-        /// and is only captured by the interaction-history import. Reads only the interaction-history selection and the
-        /// two switches: never the summary model's endpoint or deployment, the retention entered, or the analytics
-        /// network setting, because the summary resource's network is its own.</summary>
+        /// and is only captured by the interaction-history import. Reads only the interaction-history selection, the
+        /// two switches and the SQL authentication selection: never the summary model's endpoint or deployment, the
+        /// retentions entered, or the analytics network setting, because the summary resource's network is its own.
+        /// The settings row names the config-file fields, never their values.</summary>
         private static void AddConversationContent(Builder b, SolutionInstallConfig config, ImportTaskSettings settings)
         {
             var content = config.ConversationContent;
@@ -768,6 +770,13 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "Add approved readers to the role, for example ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com]; rather than db_owner. Entra groups work, except the group that is the server's Microsoft Entra administrator. The reader runs EXEC conversation_content.get_content_status; to confirm caller_is_reader = 1.",
                 "https://learn.microsoft.com/sql/t-sql/statements/alter-role-transact-sql",
                 "DBA, after deployment and approval. The schema upgrade creates these roles; the installer adds no one to them.");
+            AddConversationContentDatabaseSteps(b, config.SqlAuthMode == SqlServerAuthMode.EntraId);
+            b.Check("conversation-content-settings", "Conversation-content settings in the installer's config file",
+                "Privacy / data-protection owner + solution administrator", "Installer config file -> App Service settings",
+                "Conversation content is set in the installer's config file, not on a wizard page. Review: ConversationContent.FullCaptureEnabled and ConversationContent.SummariesEnabled (the two switches); ConversationContent.RetentionDays (how long content is kept, default 30 days); ConversationContent.AuditRetentionDays (how long the access audit is kept, default 365 days; 0 keeps it indefinitely); ConversationContent.SummariesMaxPerCycle; and ConversationContent.SummaryEndpoint and ConversationContent.SummaryDeployment, which are required when summaries are on.",
+                "Change these in the config file, not on the App Service. Each deployment writes them to the App Service as ConversationContentFullCaptureEnabled, ConversationContentSummariesEnabled, ConversationContentRetentionDays, ConversationContentAuditRetentionDays, ConversationContentSummariesMaxPerCycle, FoundryResponseSummaryEndpoint and FoundryResponseSummaryDeployment (clearing the last two when summaries are off), so a change made only on the App Service is undone at the next deployment. Three settings are App Service-only, and a deployment keeps them: ConversationContentExpiryBudgetSeconds and ConversationContentSummariesBudgetSeconds, the per-cycle time budgets, and FoundryResponseSummaryKey, the summary model's optional API key. If anyone needs to read the access audit, the DBA adds them to conversation_content_auditor; the installer adds no one to it.",
+                ProjectReference,
+                "Privacy / data-protection owner decides the values; the solution administrator keeps them in the config file. The installer writes them on each deployment. This report names the settings but never shows the values entered.");
             if (!content.SummariesEnabled) return;
             b.Resource("conversation-summaries", "Azure OpenAI model deployment for response summaries", "Optional Copilot response summaries",
                 "Choose a chat-model deployment for this purpose: it never falls back to the prompt-categorisation model. It must accept the importer's request: Chat Completions, api-version 2024-10-21, with temperature 0 and max_tokens 200. Most reasoning models (o-series, GPT-5) reject those parameters; the models the installer recommends for prompt categorisation, such as gpt-4.1-mini, accept them. Response text is sent to it, so use a resource your organisation controls, in an approved region, with your content-filter and data-handling policy. Check its token-rate quota and cost for up to ConversationContentSummariesMaxPerCycle responses a cycle (default 1,000). It can be outside the solution resource group. Before switching summaries on, send one request of that shape with synthetic text from the App Service, signed in as summaries will be, and check that it returns a summary. A request rejected for its parameters is a failed call, like any other failure apart from a refusal: the importer tries to record a summary gap, and a response a recorded summary gap covers isn't retried, so fixing the model later doesn't summarise those responses. A refusal (the deployment's content filter, on the request or on the summary, or the model declining) isn't a failed call: the importer tries to store it as an outcome instead. A response is offered again only if the import reads it again, it has no stored summary row (a stored outcome, such as a refusal, counts as one) and no summary gap covers it.",
@@ -783,6 +792,43 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "The importer calls the summary deployment's data endpoint directly from the App Service.",
                 "Check the summary resource's own network settings, whatever the analytics network setting. With public network access, its firewall must admit the App Service's outbound traffic. With private endpoints only, the App Service must resolve its name to the private endpoint, through privatelink.openai.azure.com (or privatelink.cognitiveservices.azure.com for a cognitiveservices.azure.com endpoint), and route to it; the installer creates private endpoints and their DNS records only for resources it deploys. Test name resolution and TCP 443 from the App Service (for example with Kudu's nameresolver and tcpping), then the synthetic summary request.",
                 "https://learn.microsoft.com/azure/private-link/private-endpoint-dns");
+        }
+
+        /// <summary>What the DBA does for the conversation_content schema: the upgrade needs CONTROL, and on a Microsoft Entra
+        /// deployment a schema-only upgrade leaves the App Service identity out of conversation_content_service. The legacy
+        /// SQL login connects as dbo, which the procedures accept. Never advises CONTROL for the runtime identity.</summary>
+        private static void AddConversationContentDatabaseSteps(Builder b, bool entra)
+        {
+            b.Add("sql-conversation-content-upgrade", PrerequisiteCategory.DeploymentAccess, "CONTROL on the database for the conversation_content upgrade",
+                "Identity that applies the schema upgrade - the installer's SQL deployment identity, or a DBA running the manual script", "Analytics database only",
+                "The upgrade that adds conversation content creates a user without login, three roles and the conversation_content schema, so it needs CONTROL on the database: dbo or a member of db_owner. Without it, the upgrade refuses before changing anything. Its last step runs conversation_content.validate_install, and the upgrade is recorded only when that passes; until then the importer captures nothing.",
+                "Apply it as dbo or a db_owner member: the installer's deployment identity, or a DBA running the migration's .manual.sql script. If it stops, fix the cause and run it again; what it already created is kept. Error 51150 means an import or a long query held a lock: stop the Office 365 importer WebJob and let long queries finish first. Error 51190 comes from validate_install and lists what is wrong. "
+                + (entra ? "On a Microsoft Entra deployment, a schema-only upgrade also leaves the App Service identity out of conversation_content_service: see that row."
+                    : "With the legacy SQL login, the App Service connects as the database's dbo, which the procedures accept, so no role change is needed; if you replaced that connection with a less privileged login, add its database user to conversation_content_service.")
+                + " Never grant CONTROL or db_owner to the App Service identity for this.",
+                "https://learn.microsoft.com/sql/t-sql/statements/grant-database-permissions-transact-sql",
+                "DBA, or the deployment owner whose identity applies it. A deployment applies it with the database owner access described in the SQL deployment row; the installer grants CONTROL to no one.");
+            if (!entra) return;
+            b.Add("sql-conversation-content-service", PrerequisiteCategory.RuntimeAccess, "conversation_content_service after a schema-only upgrade",
+                "App Service system-assigned managed identity - SQL contained user", "Analytics database only",
+                "The importer and the portal store, expire and read conversation content as a member of conversation_content_service. Each installer deployment adds the App Service identity to it. A schema-only upgrade (File > Upgrade Database Schema, or the migration's .manual.sql script) creates the role but adds no one, so until the identity is added, nothing new is captured, content already kept is not expired, and the portal can't read content.",
+                "After a schema-only upgrade, re-run the installer's deployment, or have a DBA run ALTER ROLE conversation_content_service ADD MEMBER [<App Service name>]; (the identity's database user is named after the App Service). To confirm, SELECT IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>'); returns 1, the importer log no longer reports service-role-missing or no-content-role, and the Copilot conversations page no longer says that the portal's database identity is not a member of conversation_content_service. For conversation content the identity needs only this role: never grant it CONTROL or db_owner.",
+                "https://learn.microsoft.com/sql/t-sql/statements/alter-role-transact-sql",
+                "Installer adds the membership on every deployment. After a schema-only upgrade, the DBA adds it, or the deployment owner re-runs the deployment.");
+        }
+
+        /// <summary>The interaction-history import sends prompts to Azure AI Language only for the analyses its own App Service
+        /// settings switch on; the shared Language rows don't say which import needs them. Reads only the import selection.</summary>
+        private static void AddInteractionAnalysis(Builder b, ImportTaskSettings settings)
+        {
+            if (!settings.CopilotInteractionHistory) return;
+            b.Workload = Catalogue.Single(w => w.Property == nameof(ImportTaskSettings.CopilotInteractionHistory)).Name;
+            b.Check("interaction-analysis", "Prompt sentiment, key phrases and language detection", "Workload owner + Azure AI owner",
+                "App Service settings -> Azure AI Language",
+                "The import can send Copilot prompts to Azure AI Language for three analyses, each switched by its own App Service setting, all on by default: CopilotInteractionSentimentEnabled, CopilotInteractionKeyPhrasesEnabled and CopilotInteractionLanguageDetectionEnabled. With all three off, no prompt is sent to Azure AI Language, even when an endpoint is configured; interaction statistics still import.",
+                "Decide which analyses you want and set the three switches on the App Service; the installer doesn't write them, so a deployment keeps them. Any analysis that is on needs CognitiveEndpoint, and either CognitiveKey or Cognitive Services User for the runtime app on that Language resource, and HTTPS from the App Service to the endpoint; without them, prompts aren't analysed. The installer writes CognitiveEndpoint and CognitiveKey when Azure AI Language is selected, and clears them when it isn't, so a value set only on the App Service is lost at the next deployment. No Microsoft Graph permission is needed for this.",
+                ProjectReference,
+                "Workload owner decides which analyses run; the Azure AI owner provides the Language resource and its access.");
         }
 
         private sealed class Builder
