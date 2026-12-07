@@ -110,7 +110,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 $", retention {settings.RetentionDays} day(s), access audit kept {(settings.AuditRetentionDays == 0 ? "for ever" : settings.AuditRetentionDays + " day(s)")}; " +
                 $"expiry deleted {expiry.Bodies} bodies, {expiry.Summaries} summaries, {expiry.Gaps} gap record(s) and {expiry.Audit} audit row(s) " +
                 $"in {expiryElapsed.TotalSeconds:N1}s of a {deadline.TotalSeconds:N0}s {budgetKind} budget" +
-                (expiry.ContentRemaining || expiry.AuditRemaining ? " and stopped at its time budget with more to delete" : "") +
+                expiry.StopText +
                 (expiry.Failed ? ", then " + expiry.FailureText : "") + ".";
             if (status != null)
             {
@@ -134,6 +134,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// The deadline is checked after each batch, and the audit always gets one batch, even when content used the whole
         /// budget. So a run can overrun its budget by at most one content batch and one audit batch, each bounded by its
         /// command timeout (300 s).
+        /// The line reports the budget only when the deadline ended a loop; a failure is reported as the failure, and
+        /// cancellation as a shutdown.
         /// </remarks>
         internal static async Task<ExpiryOutcome> ExpireAsync(Func<CancellationToken, Task<ConversationContentExpiryBatch>> expireContent,
             Func<CancellationToken, Task<ConversationAuditExpiryBatch>> expireAudit, Stopwatch clock, TimeSpan deadline,
@@ -150,6 +152,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     outcome.Gaps += batch.GapsDeleted;
                     outcome.ContentRemaining = batch.MoreRemaining;
                 } while (outcome.ContentRemaining && clock.Elapsed < deadline && !cancellationToken.IsCancellationRequested);
+                if (outcome.ContentRemaining)
+                {
+                    if (cancellationToken.IsCancellationRequested) outcome.StoppedByShutdown = true;
+                    else outcome.ContentStoppedAtBudget = true;
+                }
             }
             catch (Exception ex)
             {
@@ -165,6 +172,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     outcome.Audit += batch.Deleted;
                     outcome.AuditRemaining = batch.MoreRemaining;
                 } while (outcome.AuditRemaining && clock.Elapsed < deadline && !cancellationToken.IsCancellationRequested);
+                if (outcome.AuditRemaining)
+                {
+                    if (cancellationToken.IsCancellationRequested) outcome.StoppedByShutdown = true;
+                    else outcome.AuditStoppedAtBudget = true;
+                }
             }
             catch (Exception ex)
             {
@@ -178,9 +190,19 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             public long Bodies, Summaries, Gaps, Audit;
             public bool ContentRemaining, AuditRemaining;
+            /// <summary>That part's loop ended because the deadline passed while it had more to delete: not after a failure or a shutdown.</summary>
+            public bool ContentStoppedAtBudget, AuditStoppedAtBudget;
+            /// <summary>Cancellation, which is the importer shutting down, ended a loop while that part had more to delete.</summary>
+            public bool StoppedByShutdown;
             public string ContentFailure, AuditFailure;
 
             public bool Failed => ContentFailure != null || AuditFailure != null;
+
+            /// <summary>The maintenance line's clause saying why expiry stopped with more to delete; empty when it didn't.</summary>
+            public string StopText =>
+                StoppedByShutdown ? " and stopped because the importer is shutting down, with more to delete"
+                : ContentStoppedAtBudget || AuditStoppedAtBudget ? " and stopped at its time budget with more to delete"
+                : "";
 
             public string FailureText =>
                 ContentFailure != null && AuditFailure != null

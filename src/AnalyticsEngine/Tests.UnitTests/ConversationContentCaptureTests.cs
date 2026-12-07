@@ -347,7 +347,64 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, contentBatches);
             Assert.AreEqual(3, outcome.Bodies);
             Assert.IsNull(outcome.ContentFailure);
+            Assert.IsFalse(outcome.ContentStoppedAtBudget, "Content finished, so its budget did not stop it.");
             Assert.AreEqual("access audit expiry failed (unexpected)", outcome.FailureText, "A classification, never the message.");
+        }
+
+        /// <summary>
+        /// A batch that leaves more to delete, then a failure well before the deadline: the line reports the failure, not a
+        /// time budget that was never reached, so an operator is not sent to raise a budget that did not stop anything.
+        /// </summary>
+        [TestMethod]
+        public async Task Expiry_AFailureAfterAFullBatch_IsReportedAsTheFailure_NotTheBudget()
+        {
+            int contentBatches = 0, auditBatches = 0;
+            var outcome = await ConversationContentMaintenance.ExpireAsync(
+                _ =>
+                {
+                    if (++contentBatches == 1) return Task.FromResult(new ConversationContentExpiryBatch { BodiesDeleted = 5, MoreRemaining = true });
+                    throw new TimeoutException();
+                },
+                _ =>
+                {
+                    if (++auditBatches == 1) return Task.FromResult(new ConversationAuditExpiryBatch { Deleted = 4, MoreRemaining = true });
+                    throw new InvalidOperationException("Contoso synthetic");
+                },
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.FromMinutes(2), CancellationToken.None);
+
+            Assert.AreEqual("timeout", outcome.ContentFailure);
+            Assert.AreEqual("unexpected", outcome.AuditFailure);
+            Assert.AreEqual(5, outcome.Bodies);
+            Assert.AreEqual(4, outcome.Audit);
+            Assert.IsFalse(outcome.ContentStoppedAtBudget || outcome.AuditStoppedAtBudget || outcome.StoppedByShutdown,
+                "Both loops ended through a failure, not the deadline or a shutdown.");
+            Assert.AreEqual("", outcome.StopText, "A failure is reported only as the failure, never as the time budget too.");
+            Assert.AreEqual("content expiry failed (timeout) and access audit expiry failed (unexpected)", outcome.FailureText);
+        }
+
+        /// <summary>The importer shutting down between batches is said to be a shutdown, not the time budget.</summary>
+        [TestMethod]
+        public async Task Expiry_AShutdownBetweenBatches_IsNotReportedAsTheBudget()
+        {
+            using (var shutdown = new CancellationTokenSource())
+            {
+                var contentBatches = 0;
+                var outcome = await ConversationContentMaintenance.ExpireAsync(
+                    _ =>
+                    {
+                        contentBatches++;
+                        shutdown.Cancel();
+                        return Task.FromResult(new ConversationContentExpiryBatch { BodiesDeleted = 3, MoreRemaining = true });
+                    },
+                    null, System.Diagnostics.Stopwatch.StartNew(), TimeSpan.FromMinutes(2), shutdown.Token);
+
+                Assert.AreEqual(1, contentBatches);
+                Assert.IsTrue(outcome.StoppedByShutdown);
+                Assert.IsFalse(outcome.ContentStoppedAtBudget, "The deadline was minutes away.");
+                Assert.IsFalse(outcome.Failed);
+                StringAssert.Contains(outcome.StopText, "shutting down");
+                Assert.IsFalse(outcome.StopText.Contains("time budget"), $"A shutdown is not the time budget: '{outcome.StopText}'.");
+            }
         }
 
         /// <summary>The audit gets one batch a cycle even when content used the whole budget; content stops at the deadline.</summary>
@@ -372,6 +429,9 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, auditBatches);
             Assert.IsTrue(outcome.ContentRemaining && outcome.AuditRemaining);
             Assert.IsFalse(outcome.Failed);
+            Assert.IsTrue(outcome.ContentStoppedAtBudget && outcome.AuditStoppedAtBudget, "The deadline ended both loops.");
+            Assert.IsFalse(outcome.StoppedByShutdown);
+            Assert.AreEqual(" and stopped at its time budget with more to delete", outcome.StopText);
         }
 
         /// <summary>
