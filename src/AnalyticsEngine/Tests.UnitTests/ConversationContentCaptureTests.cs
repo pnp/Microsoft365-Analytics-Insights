@@ -1185,6 +1185,31 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// An attachment's content that looks like a date is kept as the string Graph sent, so the original capture stores is
+        /// the text as written, in every time zone. The typed creation time is still read as a date.
+        /// </summary>
+        [TestMethod]
+        public async Task Loader_KeepsADateShapedAttachmentStringAsSent()
+        {
+            const string dateShaped = "2026-01-01T01:02:03.250+03:00";
+            var loader = new InteractionPages(Epoch) { AttachmentContent = dateShaped }.Loader();
+
+            var result = await loader.LoadInteractionsForUserAsync(new User { UserPrincipalName = "dates@contoso.com" }, Epoch.AddDays(-1), Epoch.AddHours(1));
+
+            Assert.IsFalse(result.Failed, result.Error);
+            var interaction = result.Interactions.Single();
+            var content = interaction.Attachments.Single()["content"];
+            Assert.AreEqual(JTokenType.String, content.Type, "A string that looks like a date is read as that string, not as a date.");
+            Assert.AreEqual(dateShaped, (string)content);
+            Assert.AreEqual((DateTime?)Epoch, interaction.CreatedDateTime, "The typed creation time is still read as a date.");
+
+            // The original capture stores, built as capture builds it.
+            var original = ConversationContentRendering.BuildOriginal(interaction.Body?.ContentType, interaction.Body?.Content, interaction.Attachments);
+            StringAssert.Contains(original.Text, dateShaped, "The stored original keeps the attachment's text exactly as sent.");
+            Assert.IsFalse(original.Text.Contains("2025-12-31"), "The stored original holds the text as sent, not a date converted to another time zone.");
+        }
+
+        /// <summary>
         /// A user whose second page answers "nothing for this user" is counted as failed, so the cycle records no pass, and a
         /// period that ended before this cycle's start, after the previous pass, is never reported as one with no activity.
         /// </summary>
@@ -1799,7 +1824,7 @@ namespace Tests.UnitTests
                     }
                 }
             };
-            return JsonConvert.DeserializeObject<AiInteraction>(json.ToString());
+            return JsonConvert.DeserializeObject<AiInteraction>(json.ToString(), GraphAiInteractionSourceLoader.GraphJsonSettings);
         }
 
         private static string LocalDbConnectionStringOrInconclusive()
@@ -2102,7 +2127,8 @@ namespace Tests.UnitTests
         /// Graph's interaction history, for the real loader: one synthetic prompt per user on one page. A user in
         /// <see cref="LaterPageGone"/> has a second page, which answers 404 <c>ResourceNotFound</c>; a user in
         /// <see cref="Unavailable"/> gets that answer on the first page, and one in <see cref="Forbidden"/> a 403. A user in
-        /// <see cref="Empty"/> gets one empty page.
+        /// <see cref="Empty"/> gets one empty page. With <see cref="AttachmentContent"/> set, the prompt has one inline
+        /// attachment whose content is that string.
         /// </summary>
         private sealed class InteractionPages : HttpMessageHandler
         {
@@ -2112,6 +2138,7 @@ namespace Tests.UnitTests
             public readonly HashSet<string> Unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> Forbidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly HashSet<string> Empty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public string AttachmentContent;
 
             public InteractionPages(DateTime created) { _created = created; }
 
@@ -2133,12 +2160,17 @@ namespace Tests.UnitTests
                         Content = new StringContent("{\"error\":{\"code\":\"Forbidden\",\"message\":\"Synthetic.\"}}", System.Text.Encoding.UTF8, "application/json")
                     });
 
-                var page = new JObject
+                var value = new JArray();
+                if (!Empty.Contains(user))
                 {
-                    ["value"] = Empty.Contains(user) ? new JArray() : new JArray(JObject.Parse(JsonConvert.SerializeObject(
+                    var prompt = JObject.Parse(JsonConvert.SerializeObject(
                         Prompt("p-" + Guid.NewGuid().ToString("N"), _created, "Contoso synthetic prompt"),
-                        new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore })))
-                };
+                        new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore }));
+                    if (AttachmentContent != null)
+                        prompt["attachments"] = new JArray(new JObject { ["attachmentId"] = ZeroGuid, ["contentType"] = "text", ["content"] = AttachmentContent });
+                    value.Add(prompt);
+                }
+                var page = new JObject { ["value"] = value };
                 if (LaterPageGone.Contains(user)) page["@odata.nextLink"] = "https://graph.microsoft.com" + NextPagePath + Uri.EscapeDataString(user);
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {

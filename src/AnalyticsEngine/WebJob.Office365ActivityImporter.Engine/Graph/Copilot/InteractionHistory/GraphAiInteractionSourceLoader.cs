@@ -68,6 +68,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             "NoCopilotLicense",
         };
 
+        /// <summary>
+        /// Reads Graph's interaction JSON as sent: a string that looks like a date stays that string, so an attachment's content is
+        /// kept as the original. Typed dates such as createdDateTime are still parsed.
+        /// </summary>
+        internal static readonly JsonSerializerSettings GraphJsonSettings = new JsonSerializerSettings { DateParseHandling = DateParseHandling.None };
+
         private readonly ManualGraphCallClient _httpClient;
         private readonly ImportAppIndentityOAuthContext _appIdentity;
         private readonly ILogger _logger;
@@ -233,7 +239,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     PageableGraphResponse<AiInteraction> pageResult;
                     try
                     {
-                        pageResult = JsonConvert.DeserializeObject<PageableGraphResponse<AiInteraction>>(body);
+                        pageResult = JsonConvert.DeserializeObject<PageableGraphResponse<AiInteraction>>(body, GraphJsonSettings);
                     }
                     catch (JsonException)
                     {
