@@ -39,12 +39,16 @@ export const LOADING_PORTAL_ACCESS: PortalAccessValue = {
   status: 'loading',
 };
 
+/**
+ * Every permission a blanket grant gives. Like the server's, it never includes conversation content,
+ * which only its app role grants.
+ */
 export const ALL_GRANTED_PORTAL_ACCESS: PortalAccessValue = {
   status: 'ready',
   enforced: true,
   administration: true,
   seePii: true,
-  conversationContent: true,
+  conversationContent: false,
   roles: DEFAULT_PORTAL_ACCESS_ROLES,
   applicationId: null,
 };

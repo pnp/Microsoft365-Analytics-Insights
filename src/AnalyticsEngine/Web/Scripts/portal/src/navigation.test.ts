@@ -135,4 +135,18 @@ describe('portal access navigation helpers', () => {
       expect(nav.map((route) => route.path)).toContain('/insights/agent-costs');
     }
   });
+
+  it('never opens Copilot conversations through a blanket grant: only the conversation-content role does', () => {
+    const conversations = ROUTES.find((route) => route.path === '/insights/copilot-conversations')!;
+    expect(conversations).toBeDefined();
+    expect(ALL_GRANTED_PORTAL_ACCESS.conversationContent).toBe(false);
+    expect(navRoutesForArea('insights', ALL_GRANTED_PORTAL_ACCESS)).not.toContain(conversations);
+    expect(visibleRoutesForArea('insights', ALL_GRANTED_PORTAL_ACCESS)).not.toContain(conversations);
+    expect(missingPermission(conversations, ALL_GRANTED_PORTAL_ACCESS)).toBe('conversationContent');
+
+    const contentReader: PortalAccessValue = { ...ALL_GRANTED_PORTAL_ACCESS, conversationContent: true };
+    expect(navRoutesForArea('insights', contentReader)).toContain(conversations);
+    expect(visibleRoutesForArea('insights', contentReader)).toContain(conversations);
+    expect(missingPermission(conversations, contentReader)).toBeNull();
+  });
 });

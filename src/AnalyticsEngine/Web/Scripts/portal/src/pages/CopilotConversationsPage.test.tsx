@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../test/renderWithProvider';
+import { ALL_GRANTED_PORTAL_ACCESS, type PortalAccessValue } from '../access';
 import { LanguageSwitcher, loadCatalog } from '../i18n';
 import CopilotConversationsPage from './CopilotConversationsPage';
 import {
@@ -18,6 +19,9 @@ vi.mock('../api/conversationContentApi', async (importOriginal) => ({
 }));
 
 vi.setConfig({ testTimeout: 30000 });
+
+/** A reader who holds the conversation-content app role, which a blanket grant never includes. */
+const CONTENT_READER: PortalAccessValue = { ...ALL_GRANTED_PORTAL_ACCESS, conversationContent: true };
 
 const READY: ConversationStatus = {
   entitled: true,
@@ -101,7 +105,7 @@ describe('Copilot conversations page', () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
     vi.mocked(readConversations).mockResolvedValue(page());
     const user = userEvent.setup();
-    const { container } = renderWithProvider(<CopilotConversationsPage />);
+    const { container } = renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
 
     const submit = await screen.findByRole('button', { name: 'Show conversations' });
     expect(screen.queryByLabelText('Person (user principal name)')).toBeNull();
@@ -136,7 +140,7 @@ describe('Copilot conversations page', () => {
       page({ resultState: 'unavailable', messages: [], coverage: { text: 'notCovered', summaries: 'notCovered', reasons: ['expired'] } }),
     );
     const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />);
+    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
 
     await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
     await user.click(screen.getByRole('button', { name: 'Show conversations' }));
@@ -156,7 +160,7 @@ describe('Copilot conversations page', () => {
       page({ resultState: 'unavailable', messages: [], coverage: { text: 'notCovered', summaries: 'notCovered', reasons: ['expired'] } }),
     );
     const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />, { language: 'es' });
+    renderWithProvider(<CopilotConversationsPage />, { language: 'es', access: CONTENT_READER });
 
     await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
     await user.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
@@ -178,7 +182,7 @@ describe('Copilot conversations page', () => {
       page({ resultState: 'noActivity', messages: [], coverage: { text: 'covered', summaries: 'covered', reasons: [] } }),
     );
     const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />);
+    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
 
     expect(
       await screen.findByText(
@@ -207,7 +211,7 @@ describe('Copilot conversations page', () => {
       .mockResolvedValueOnce(page({ moreAvailable: true, nextCursor: 'cursor-1', messages: page().messages.slice(0, 1) }))
       .mockResolvedValueOnce(page({ auditId: 42, messages: page().messages.slice(1, 2) }));
     const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />);
+    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
 
     await user.type(await screen.findByLabelText('Person (user principal name)'), 'megan@contoso.com');
     await user.selectOptions(screen.getByRole('combobox'), 'userRequest');
@@ -232,6 +236,7 @@ describe('Copilot conversations page', () => {
         <LanguageSwitcher />
         <CopilotConversationsPage />
       </>,
+      { access: CONTENT_READER },
     );
 
     expect(await screen.findByText("Couldn't reach the portal's server. Check your connection and try again.")).toBeTruthy();
