@@ -334,8 +334,8 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// The importer has never read a person outside its scope, so an empty search for them says so instead of "no
-        /// activity", however complete the passes over everyone it does read.
+        /// A person the importer has no read record for gets "not read" from an empty search instead of "no activity",
+        /// however complete the passes over everyone it does read.
         /// </summary>
         [TestMethod]
         public async Task Read_ForAPersonTheImporterHasNotRead_IsUnavailable_WithPersonNotRead()

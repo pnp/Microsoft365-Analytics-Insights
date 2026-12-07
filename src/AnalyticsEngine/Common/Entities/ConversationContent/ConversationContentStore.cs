@@ -470,8 +470,8 @@ namespace Common.Entities.ConversationContent
         /// Records that everyone in scope has been read up to <paramref name="coveredToUtc"/>, with every message the pass
         /// could not keep recorded as a gap; a reader still reports a kind of content as partial for a period with a gap of
         /// that kind recorded. Only for a pass that read everyone in scope, with the switches it captured with: the
-        /// procedure records nothing unless they match the recorded ones and the pass ends later than the recorded one, so
-        /// it never moves the time back. Returns whether it moved.
+        /// procedure records nothing unless they match the recorded ones and the pass is the first one recorded or ends
+        /// later than the recorded one, so it never moves the time back. Returns whether it moved.
         /// </summary>
         public static async Task<bool> RecordCapturePassAsync(string connectionString, DateTime coveredToUtc, bool fullCaptureEnabled,
             bool summariesEnabled, CancellationToken cancellationToken = default(CancellationToken))

@@ -765,7 +765,8 @@ namespace Tests.UnitTests
                 Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
                 Assert.AreEqual((Epoch.AddDays(1), true, false), sink.Passes.Single(), "The store is asked.");
                 Assert.IsTrue(log.Lines.Any(l => l.Contains("the database did not record this pass. It records a pass only when its " +
-                    "switches match the ones this cycle captured with and the pass ends later than the one already recorded.")),
+                    "switches match the ones this cycle captured with, and the pass is the first one recorded or ends later than " +
+                    "the one already recorded.")),
                     "The line says the pass wasn't recorded and what the database requires.");
                 Assert.IsFalse(log.Lines.Any(l => l.Contains("or a later pass")), "No cause the database's answer can't tell apart.");
                 Assert.IsFalse(log.Lines.Any(l => l.Contains("everyone in scope has been read")), "No success line.");

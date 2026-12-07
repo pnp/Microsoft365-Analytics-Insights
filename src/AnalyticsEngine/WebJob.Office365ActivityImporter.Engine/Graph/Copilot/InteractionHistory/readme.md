@@ -691,7 +691,8 @@ import records how far each of them has now been read:
   read again the next time that person is read.
 * A read is recorded only if at least one capture switch (full capture or summaries) is on in the database, and both
   switches there match what the importer captured with. So an organisation that keeps summaries without full text
-  gets the same answers.
+  still gets read records, and the same "not read" and "not imported yet" answers; but with full text off an empty
+  search never says no activity, because only the captured text decides it (above).
 * The cycle's content line counts them (`read records: ... people recorded, ... withheld`). If the database can't
   or won't record them, the import logs `how far ... people have been read could not be recorded` or `the database
   did not record how far some people have been read`, and no pass is recorded for everyone that cycle (below).

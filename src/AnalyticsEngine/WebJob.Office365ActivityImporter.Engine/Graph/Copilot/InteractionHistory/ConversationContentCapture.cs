@@ -381,7 +381,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// says a period without content had no activity only when no gap in the captured text is recorded in it; a summary
         /// gap makes only the summaries partial. The importer calls it only after a pass that read everyone in scope, and
         /// not when <see cref="PassIncomplete"/>; the database records the pass only when its switches match the ones this
-        /// cycle captured with and the pass ends later than the one it already records. Never throws.
+        /// cycle captured with, and the pass is the first one it records or ends later than the one it already records.
+        /// Never throws.
         /// </summary>
         public async Task<bool> RecordPassAsync(DateTime coveredToUtc)
         {
@@ -394,7 +395,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 _logger.LogInformation(recorded
                     ? $"Copilot conversation content: everyone in scope has been read up to messages created before {coveredToUtc:u}, and the pass is recorded."
                     : "Copilot conversation content: the database did not record this pass. It records a pass only when its switches " +
-                      "match the ones this cycle captured with and the pass ends later than the one already recorded.");
+                      "match the ones this cycle captured with, and the pass is the first one recorded or ends later than the one " +
+                      "already recorded.");
                 return recorded;
             }
             catch (Exception ex)
