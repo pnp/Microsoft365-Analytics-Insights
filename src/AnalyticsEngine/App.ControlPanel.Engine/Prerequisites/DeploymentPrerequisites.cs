@@ -745,8 +745,9 @@ namespace App.ControlPanel.Engine.Prerequisites
         }
 
         /// <summary>Copilot conversation content is switched on in the installer's config file, not on a wizard page,
-        /// and is only captured by the interaction-history import. Reads the two switches only, never the summary
-        /// model's endpoint, deployment or the retention entered.</summary>
+        /// and is only captured by the interaction-history import. Reads only the interaction-history selection and the
+        /// two switches: never the summary model's endpoint or deployment, the retention entered, or the analytics
+        /// network setting, because the summary resource's network is its own.</summary>
         private static void AddConversationContent(Builder b, SolutionInstallConfig config, ImportTaskSettings settings)
         {
             var content = config.ConversationContent;
@@ -756,8 +757,8 @@ namespace App.ControlPanel.Engine.Prerequisites
                 : content.FullCaptureEnabled ? "Full prompts and responses, and model-written response summaries, are" : "Model-written response summaries are";
             b.Check("conversation-content", "Approval to keep Copilot conversation content", "Privacy / data-protection owner + DBA",
                 "Analytics database - conversation_content schema",
-                kept + " kept in the analytics database for ConversationContentRetentionDays (default 30), for the people in the import's user scope. Every read is audited, without its text.",
-                "Approve this in your data-protection impact assessment first: the installer applies the config file's switches but does not decide them. Size the database and its log for the text: about 1.3 GB per million interactions with both kinds kept. Give Portal.ConversationContent and the SQL reader role only to approved readers. Database administrators (db_owner, db_ddladmin, which includes the App Service identity) can lift these controls, so enable Azure SQL auditing where that matters.",
+                kept + " kept in the analytics database for ConversationContentRetentionDays (default 30), for the people in the import's user scope. Reads through the portal or the read procedure are audited, without their text; database administrators can read outside that audit.",
+                "Approve this in your data-protection impact assessment first: the installer applies the config file's switches but does not decide them. Size the database and its log for the text: about 1.3 GB per million interactions with both kinds kept. Give Portal.ConversationContent and the SQL reader role only to approved readers. dbo (the server's SQL and Microsoft Entra admins, and the solution's own login with SQL authentication) and members of db_owner, db_securityadmin and db_ddladmin (which includes the App Service identity) can read outside the audit or lift these controls, so enable Azure SQL auditing where that matters.",
                 ProjectReference,
                 "Privacy / data-protection owner approves before the switch is turned on; the DBA sizes the database. The installer writes the switches from its config file; it does not make this decision.");
             b.Add("sql-conversation-content-readers", PrerequisiteCategory.RuntimeAccess, "conversation_content_reader (+ conversation_content_auditor)",
@@ -768,21 +769,18 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "DBA, after deployment and approval. The schema upgrade creates these roles; the installer adds no one to them.");
             if (!content.SummariesEnabled) return;
             b.Resource("conversation-summaries", "Azure OpenAI model deployment for response summaries", "Optional Copilot response summaries",
-                "Choose a chat-model deployment for this purpose: it never falls back to the prompt-categorisation model. Response text is sent to it, so use a resource your organisation controls, in an approved region, with your content-filter and data-handling policy. Check its token-rate quota and cost for up to ConversationContentSummariesMaxPerCycle responses a cycle (default 1,000). It can be outside the solution resource group.",
-                "Azure AI owner provides the resource and deployment, and approves their quota and cost. The installer only writes the endpoint and deployment settings from its config file; it does not create or change the resource.");
+                "Choose a chat-model deployment for this purpose: it never falls back to the prompt-categorisation model. It must accept the importer's request: Chat Completions, api-version 2024-10-21, with temperature 0 and max_tokens 200. Most reasoning models (o-series, GPT-5) reject those parameters; the models the installer recommends for prompt categorisation, such as gpt-4.1-mini, accept them. Response text is sent to it, so use a resource your organisation controls, in an approved region, with your content-filter and data-handling policy. Check its token-rate quota and cost for up to ConversationContentSummariesMaxPerCycle responses a cycle (default 1,000). It can be outside the solution resource group. Before switching summaries on, send one request of that shape with synthetic text from the App Service, signed in as summaries will be, and check that it returns a summary: a rejected request is recorded as a gap, and that response is never summarised later.",
+                "Azure AI owner provides the resource and deployment, and approves their quota and cost. The installer only writes the endpoint and deployment settings from its config file; it creates and changes nothing for summaries.");
             b.Add("access-conversation-summaries", PrerequisiteCategory.RuntimeAccess, "Cognitive Services OpenAI User",
                 "Runtime app - Azure RBAC", "Response-summary Azure OpenAI resource only",
-                "Summary calls sign in as the runtime app unless a working API key is set in the FoundryResponseSummaryKey app setting. This role makes inference calls with Microsoft Entra ID; it cannot read keys or change deployments.",
-                "Assign it on that resource only. It is not needed with an API key, which is set on the App Service by hand (the installer never writes it), or when the resource is the solution's own Azure OpenAI resource, which the installer already grants. No resource-management role is needed for inference.",
+                "Summary calls sign in as the runtime app with Microsoft Entra ID unless a working API key is set in the FoundryResponseSummaryKey app setting; if the key is refused or malformed, they fall back to the runtime app. This role allows inference calls only; it cannot read keys or change deployments.",
+                "Assign it on that resource only, unless the runtime app already holds it there. The installer assigns it only on the Azure OpenAI resource it deploys for prompt categorisation, when that is selected, so a summary deployment on that same resource needs no new assignment; on any other resource, assign it yourself. Summaries don't use it while a working API key is set (by hand on the App Service; the installer never writes the key). No resource-management role is needed for inference.",
                 RbacReference,
-                "Someone who can assign roles on that resource (Owner or Role Based Access Control Administrator) assigns it. The installer does not: it does not manage that resource.");
+                "Someone who can assign roles on that resource (Owner or Role Based Access Control Administrator). The installer makes no assignment for summaries.");
             b.Check("conversation-summaries-network", "Response-summary model endpoint", "Network / Azure AI owner",
                 "App Service / importer -> {summary-account}.openai.azure.com or {summary-account}.cognitiveservices.azure.com / TCP 443",
-                "The importer calls the summary deployment's data endpoint directly.",
-                (config.NetworkConfig?.Enabled == true
-                    ? "Resolve its private DNS name from App Service and route through its private endpoint: zone privatelink.openai.azure.com, or privatelink.cognitiveservices.azure.com for a cognitiveservices.azure.com endpoint. The installer creates neither for a resource it does not manage. "
-                    : "Confirm its public-network/firewall settings admit the runtime path. ")
-                + "Verify the endpoint and the runtime identity together before relying on summaries.",
+                "The importer calls the summary deployment's data endpoint directly from the App Service.",
+                "Check the summary resource's own network settings, whatever the analytics network setting. With public network access, its firewall must admit the App Service's outbound traffic. With private endpoints only, the App Service must resolve its name to the private endpoint, through privatelink.openai.azure.com (or privatelink.cognitiveservices.azure.com for a cognitiveservices.azure.com endpoint), and route to it; the installer creates private endpoints and their DNS records only for resources it deploys. Test name resolution and TCP 443 from the App Service (for example with Kudu's nameresolver and tcpping), then the synthetic summary request.",
                 "https://learn.microsoft.com/azure/private-link/private-endpoint-dns");
         }
 

@@ -299,10 +299,12 @@ table is something SQL Server rejects outright.
 ## Conversation content
 
 Everything above keeps statistics only. **Conversation content** is the opt-in exception: the full text of prompts
-and responses, and a short model-written summary of each response, kept in the reporting database in a schema of
-its own (`conversation_content`). Reading it needs a role of its own, in the portal and in SQL. Every read is
-recorded without its text, and everything is deleted after a retention period, 30 days by default. The two kinds
-are switched on separately, and **both are off by default**:
+and responses, and a short model-written summary of each response, kept in the reporting database in a schema of its
+own (`conversation_content`). Reading it needs a role of its own, in the portal and in SQL. Reads through the portal
+or the read procedure are recorded without their text; database administrators are trusted and can read around that
+(see [How the database enforces it](#how-the-database-enforces-it)). Content can no longer be read after a retention
+period, 30 days by default, and is then deleted in batches. The two kinds are switched on separately, and
+**both are off by default**:
 
 | Kind | Switch | What is kept |
 |---|---|---|
@@ -378,9 +380,18 @@ installer run:
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `FoundryResponseSummaryKey` | none | Optional. Without it, the importer signs in as the solution's app registration, which then needs **Cognitive Services OpenAI User** on that resource. The installer doesn't grant it. |
+| `FoundryResponseSummaryKey` | none | Optional. Without a working key (none set, or one the resource refuses), the importer signs in as the solution's app registration, which then needs **Cognitive Services OpenAI User** on that resource. The installer assigns that role only on the Azure OpenAI resource it deploys for prompt categorisation, when that is selected; on any other resource, assign it yourself. |
 | `ConversationContentSummariesBudgetSeconds` | `600` | 30-7200. Time budget for summarising, per cycle |
 | `ConversationContentExpiryBudgetSeconds` | automatic | 10-3600. A fixed time budget for deleting expired content, per cycle. Leave it unset for the automatic budget (below) |
+
+**Choose a model that accepts the request.** The importer sends Chat Completions requests (`api-version=2024-10-21`)
+with `temperature` 0 and `max_tokens` 200. Most reasoning models (the o-series and GPT-5) reject those parameters
+([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)); a rejected request is
+recorded as a gap, and that response is never summarised later. Prompt categorisation sends the same two parameters,
+so the models the installer recommends for it accept them: gpt-4o-mini 2024-07-18, gpt-4o 2024-08-06 or 2024-11-20,
+and gpt-4.1, gpt-4.1-mini or gpt-4.1-nano 2025-04-14. Before switching summaries on, send one request of that shape
+with synthetic text from the App Service, signed in as summaries will be (the key, or a token for the solution's app
+registration), and check that it returns a summary.
 
 An invalid value is logged as a warning, and its default is used instead.
 
@@ -499,7 +510,7 @@ content. `db_datawriter` is not enough.
 * **Proven on LocalDB** with synthetic principals. Tests pin it:
   * `db_datareader`, report readers, `db_ddladmin`, `db_securityadmin`, the auditor role and `db_owner` members
     are all refused a direct `SELECT` on every content table;
-  * readers read only through the procedure, and every read is audited;
+  * readers read only through the procedure, and each of their reads is audited;
   * a `db_datawriter`-only identity can't store, expire or read for the portal;
   * a read inside a transaction is refused;
   * cascading deletes still work for an identity that is denied the tables.

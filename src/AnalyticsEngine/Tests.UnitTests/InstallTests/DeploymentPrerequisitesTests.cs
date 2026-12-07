@@ -366,8 +366,11 @@ namespace Tests.UnitTests.InstallTests
             var readers = report.Requirements.Single(r => r.Id == "sql-conversation-content-readers");
             StringAssert.Contains(readers.Name, "conversation_content_reader");
             StringAssert.Contains(readers.Responsibility, "adds no one");
-            CollectionAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-content").Workloads.ToArray(),
-                "Copilot AI interaction history");
+            var approval = report.Requirements.Single(r => r.Id == "check-conversation-content");
+            CollectionAssert.Contains(approval.Workloads.ToArray(), "Copilot AI interaction history");
+            StringAssert.Contains(approval.Purpose, "Reads through the portal or the read procedure are audited",
+                "Only reads through the portal or the procedure are audited; administrators can read around that.");
+            StringAssert.Contains(approval.AdminAction, "db_securityadmin");
 
             const string sentinel = "contoso-sensitive-synthetic-sentinel";
             config.ConversationContent.FullCaptureEnabled = false;
@@ -379,10 +382,44 @@ namespace Tests.UnitTests.InstallTests
             CollectionAssert.AreEquivalent(ids, Listed(config), "Summaries are conversation content too, so they need approval and readers.");
             var access = report.Requirements.Single(r => r.Id == "access-conversation-summaries");
             Assert.AreEqual("Cognitive Services OpenAI User", access.Name);
-            StringAssert.Contains(access.Responsibility, "The installer does not");
-            StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-conversation-summaries").Responsibility, "does not create");
+            StringAssert.Contains(access.Responsibility, "no assignment for summaries");
+            StringAssert.Contains(access.AdminAction, "prompt categorisation",
+                "The installer does assign the role on the prompt-categorisation resource it deploys.");
+            StringAssert.Contains(access.AdminAction, "unless the runtime app already holds it");
+            var resource = report.Requirements.Single(r => r.Id == "resource-conversation-summaries");
+            StringAssert.Contains(resource.Responsibility, "creates and changes nothing for summaries");
+            StringAssert.Contains(resource.AdminAction, "max_tokens", "A model that rejects the importer's request parameters never summarises.");
+            StringAssert.Contains(resource.AdminAction, "synthetic text");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, "privatelink.openai.azure.com");
             Assert.IsFalse(report.ToMarkdown().Contains(sentinel), "The summary model's endpoint and deployment are entered values.");
+        }
+
+        [TestMethod]
+        public void ConversationContent_SummaryNetworkAdviceDoesNotDependOnTheAnalyticsNetwork()
+        {
+            const string sentinel = "contoso-sensitive-synthetic-sentinel";
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            config.ConversationContent.SummariesEnabled = true;
+            config.ConversationContent.SummaryEndpoint = "https://" + sentinel + ".openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = sentinel;
+            (string action, string markdown) Advice(bool analyticsNetwork)
+            {
+                config.NetworkConfig.Enabled = analyticsNetwork;
+                var report = DeploymentPrerequisites.Build(config);
+                return (report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, report.ToMarkdown());
+            }
+            var withAnalyticsNetwork = Advice(true);
+            var withoutAnalyticsNetwork = Advice(false);
+
+            Assert.AreEqual(withAnalyticsNetwork.action, withoutAnalyticsNetwork.action,
+                "The summary resource's network is its own, so the analytics network setting must not change the advice.");
+            foreach (var advice in new[] { withAnalyticsNetwork, withoutAnalyticsNetwork })
+            {
+                StringAssert.Contains(advice.action, "firewall", "A summary resource with public network access has its own firewall.");
+                StringAssert.Contains(advice.action, "privatelink.openai.azure.com", "A summary resource with private endpoints only needs its private DNS name.");
+                Assert.IsFalse(advice.markdown.Contains(sentinel), "The summary model's endpoint and deployment are entered values.");
+            }
         }
 
         [DataTestMethod]
