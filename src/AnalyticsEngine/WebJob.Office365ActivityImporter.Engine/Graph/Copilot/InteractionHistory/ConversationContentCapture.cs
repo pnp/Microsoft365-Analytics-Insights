@@ -391,8 +391,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
                     recorded = await _sink.RecordCapturePassAsync(coveredToUtc, BodiesFromUtc != null, SummariesFromUtc != null, timeout.Token);
                 _logger.LogInformation(recorded
-                    ? $"Copilot conversation content: everyone in scope has been read, so content is complete for messages created before {coveredToUtc:u}."
-                    : "Copilot conversation content: the database records other switches than this cycle captured with, or a later pass, so the period known to be complete is unchanged.");
+                    ? $"Copilot conversation content: everyone in scope has been read up to messages created before {coveredToUtc:u}, and the pass is recorded."
+                    : "Copilot conversation content: the database records other switches than this cycle captured with, or a later pass, so this pass is not recorded.");
                 return recorded;
             }
             catch (Exception ex)

@@ -672,7 +672,7 @@ SELECT @captured;")));
         }
 
         /// <summary>
-        /// How far content is complete moves only when the importer records a pass that read everyone in scope. Recording
+        /// How far everyone has been read moves only when the importer records a pass that read everyone in scope. Recording
         /// the switches never moves it, a pass made with other switches than the recorded ones is refused, and it never
         /// moves back or past the present.
         /// </summary>

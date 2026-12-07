@@ -16,8 +16,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
     /// <remarks>
     /// Runs outside every import gate, so content still expires, and a switch-off is still recorded, when the Copilot
     /// interaction import is disabled or failing. Never throws, and never logs content or a SQL error message.
-    /// It never says how far content is complete: it runs before the import has read anything, so only a completed capture
-    /// pass does (<see cref="ConversationContentCapture.RecordPassAsync"/>).
+    /// It never records how far everyone in scope has been read: it runs before the import has read anything, so only a
+    /// completed capture pass does (<see cref="ConversationContentCapture.RecordPassAsync"/>).
     /// </remarks>
     public static class ConversationContentMaintenance
     {

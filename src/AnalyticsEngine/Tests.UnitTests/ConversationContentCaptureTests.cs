@@ -721,10 +721,12 @@ namespace Tests.UnitTests
         public async Task RecordPass_SendsTheSwitchesItCapturedWith_AndNothingOnceContentWasLetGoWithoutAGap()
         {
             var sink = new FakeSink();
-            using (var capture = NewCapture(sink, bodiesFrom: Epoch))
+            var recordedLog = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: recordedLog))
             {
                 Assert.IsTrue(await capture.RecordPassAsync(Epoch.AddDays(1)));
                 Assert.AreEqual((Epoch.AddDays(1), true, false), sink.Passes.Single());
+                Assert.IsTrue(recordedLog.Lines.Any(l => l.Contains("everyone in scope has been read up to messages created before")));
             }
 
             sink = new FakeSink
@@ -744,7 +746,7 @@ namespace Tests.UnitTests
                 Assert.IsTrue(capture.PassIncomplete);
                 Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
                 Assert.AreEqual(0, sink.Passes.Count, "The store is not asked.");
-                Assert.IsFalse(log.Lines.Any(l => l.Contains("complete for messages created before")));
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("everyone in scope has been read")));
             }
         }
 
@@ -1069,7 +1071,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual("Contoso summarise me", model.Inputs.Single(), "The model is given the card's text, never the envelope or markup.");
                 Assert.AreEqual(run.RunStartedUtc.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
                     (await ConversationContentStore.GetStatusAsync(connection)).LastCycleUtc.Value,
-                    "A cycle that read everyone in scope records how far content is complete: its start, less the overlap kept for late arrivals.");
+                    "A cycle that read everyone in scope records how far everyone has been read: its start, less the overlap kept for late arrivals.");
                 var person = await ConversationContentStore.GetStatusAsync(connection, userId: userId);
                 Assert.IsTrue(person.UserReadFromUtc < run.RunStartedUtc,
                     "A first-time person's read is recorded, once the watermark that ends it is saved, from where their window started.");
@@ -1131,7 +1133,7 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// The importer tells the store how far content is complete only after a cycle that read everyone in scope, and as
+        /// The importer records a pass only after a cycle that read everyone in scope, and as
         /// of the cycle's start less the overlap kept for late arrivals. A cycle that left someone for a later cycle, failed
         /// someone, stopped at the page cap or let content go without a gap records nothing, so the portal never reads a
         /// period it hasn't finished as one with no activity.
