@@ -528,6 +528,8 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(service.AdminAction, "IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>')");
             StringAssert.Contains(service.AdminAction, "service-role-missing", "Name the importer log line an admin can search for.");
             StringAssert.Contains(service.AdminAction, "not a member of conversation_content_service", "Name the portal's message too.");
+            StringAssert.Contains(service.AdminAction, "next cycle logs its capture start line",
+                "Confirm with what appears once the role works, not with lines that stop appearing.");
             StringAssert.Contains(service.AdminAction, "never grant it CONTROL or db_owner");
             Assert.IsFalse(report.Requirements.Any(r => r.Category == PrerequisiteCategory.RuntimeAccess && r.Name.Contains("CONTROL")),
                 "The runtime identity never needs CONTROL.");

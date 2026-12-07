@@ -243,6 +243,10 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
         });
 
+        /// <summary>The store's status read, as <paramref name="user"/>.</summary>
+        private static ConversationContentStatus StatusThroughTheStore(ScratchDatabase db, string user) => AsUser(db, user, connection =>
+            ConversationContentStore.ReadStatusAsync(connection, null, null, null, CancellationToken.None).GetAwaiter().GetResult());
+
         private static SqlException Refused(ScratchDatabase db, string user, string sql) =>
             Assert.ThrowsException<SqlException>(() => AsUser(db, user, connection => Execute(connection, sql)), $"{user}: {sql}");
 
@@ -537,6 +541,38 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
                 Assert.AreEqual(2, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies"));
                 Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+            }
+        }
+
+        /// <summary>
+        /// SQL Server refuses an identity without EXECUTE on the database, and in none of the content roles, before
+        /// get_content_status runs (229), so the procedure's own refusal (51161) never comes. The store's status read
+        /// reports it as a missing content role all the same, so the importer gives its ALTER ROLE advice and the portal
+        /// its 412. Once the identity is in conversation_content_service, the same read reports it as the service. Any
+        /// other refusal is still a SQL error, and a missing procedure still means the store is not installed.
+        /// </summary>
+        [TestMethod]
+        public void AStatusReadByAnIdentityWithoutExecuteOrAContentRoleIsReportedAsAMissingRole()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+
+                var refused = Assert.ThrowsException<SqlException>(() => StatusThroughTheStore(db, "u_datareader"));
+                Assert.AreEqual("no-content-role", ConversationContentStore.Classify(refused), refused.Message);
+
+                db.Execute("ALTER ROLE conversation_content_service ADD MEMBER u_datareader;");
+                var status = StatusThroughTheStore(db, "u_datareader");
+                Assert.IsTrue(status.Installed && status.CallerIsService, "A member of conversation_content_service reads the status.");
+
+                db.Execute("DENY SELECT ON OBJECT::dbo.__MigrationHistory TO u_writer;");
+                var unreadable = Assert.ThrowsException<SqlException>(() => StatusThroughTheStore(db, "u_writer"));
+                Assert.AreEqual(229, unreadable.Number, unreadable.Message);
+                Assert.AreEqual("sql-error", ConversationContentStore.Classify(unreadable), "Any other refusal is still a SQL error.");
+
+                db.Execute("ALTER ROLE conversation_content_service DROP MEMBER u_datareader; DROP PROCEDURE conversation_content.get_content_status;");
+                Assert.IsFalse(StatusThroughTheStore(db, "u_datareader").Installed,
+                    "A missing procedure is still not installed, although HAS_PERMS_BY_NAME is 0 for it as well.");
             }
         }
 
