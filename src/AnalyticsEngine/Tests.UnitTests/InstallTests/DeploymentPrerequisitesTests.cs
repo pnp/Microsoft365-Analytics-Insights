@@ -347,6 +347,44 @@ namespace Tests.UnitTests.InstallTests
             }
         }
 
+        [TestMethod]
+        public void ConversationContent_ListsApprovalReadersAndSummaryModelOnlyWhenContentIsKept()
+        {
+            var ids = new[] { "check-conversation-content", "sql-conversation-content-readers", "resource-conversation-summaries",
+                "access-conversation-summaries", "check-conversation-summaries-network" };
+            string[] Listed(SolutionInstallConfig c) => DeploymentPrerequisites.Build(c).Requirements.Select(r => r.Id).Where(id => ids.Contains(id)).ToArray();
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            Assert.AreEqual(0, Listed(config).Length, "Both switches are off by default.");
+            config.ConversationContent.FullCaptureEnabled = true;
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = false;
+            Assert.AreEqual(0, Listed(config).Length, "Nothing is captured without the interaction-history import.");
+
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            var report = DeploymentPrerequisites.Build(config);
+            CollectionAssert.AreEquivalent(ids.Take(2).ToArray(), Listed(config));
+            var readers = report.Requirements.Single(r => r.Id == "sql-conversation-content-readers");
+            StringAssert.Contains(readers.Name, "conversation_content_reader");
+            StringAssert.Contains(readers.Responsibility, "adds no one");
+            CollectionAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-content").Workloads.ToArray(),
+                "Copilot AI interaction history");
+
+            const string sentinel = "contoso-sensitive-synthetic-sentinel";
+            config.ConversationContent.FullCaptureEnabled = false;
+            config.ConversationContent.SummariesEnabled = true;
+            config.ConversationContent.SummaryEndpoint = "https://" + sentinel + ".openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = sentinel;
+            config.NetworkConfig.Enabled = true;
+            report = DeploymentPrerequisites.Build(config);
+            CollectionAssert.AreEquivalent(ids, Listed(config), "Summaries are conversation content too, so they need approval and readers.");
+            var access = report.Requirements.Single(r => r.Id == "access-conversation-summaries");
+            Assert.AreEqual("Cognitive Services OpenAI User", access.Name);
+            StringAssert.Contains(access.Responsibility, "The installer does not");
+            StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-conversation-summaries").Responsibility, "does not create");
+            StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, "privatelink.openai.azure.com");
+            Assert.IsFalse(report.ToMarkdown().Contains(sentinel), "The summary model's endpoint and deployment are entered values.");
+        }
+
         [DataTestMethod]
         [DataRow(700, 640, 1.0f)]
         [DataRow(600, 500, 1.0f)]

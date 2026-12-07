@@ -421,6 +421,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             builder.CoverGroupReadPermissions();
             AddSelectedInfrastructure(builder, config, settings);
             AddPlatformChecks(builder, config, settings);
+            AddConversationContent(builder, config, settings);
             var report = new DeploymentPrerequisiteReport
             {
                 Workloads = selected.Select(w => w.Name).ToArray(),
@@ -741,6 +742,48 @@ namespace App.ControlPanel.Engine.Prerequisites
                     + "Selected zone names: " + string.Join(", ", zones) + ". Resolve each resource FQDN from the installer host and the App Service console, and confirm the private IP and allowed route/port. Include separate web-app and SCM records, and both Blob and Table services. Verify VNet integration and NSG/UDR rules rather than assuming a private endpoint gives App Service outbound connectivity. For private Automation data access, use the connected Hybrid Worker described under Azure resources.",
                     "https://learn.microsoft.com/azure/private-link/private-endpoint-dns");
             }
+        }
+
+        /// <summary>Copilot conversation content is switched on in the installer's config file, not on a wizard page,
+        /// and is only captured by the interaction-history import. Reads the two switches only, never the summary
+        /// model's endpoint, deployment or the retention entered.</summary>
+        private static void AddConversationContent(Builder b, SolutionInstallConfig config, ImportTaskSettings settings)
+        {
+            var content = config.ConversationContent;
+            if (!settings.CopilotInteractionHistory || content == null || !(content.FullCaptureEnabled || content.SummariesEnabled)) return;
+            b.Workload = Catalogue.Single(w => w.Property == nameof(ImportTaskSettings.CopilotInteractionHistory)).Name;
+            var kept = !content.SummariesEnabled ? "Full prompts and responses are"
+                : content.FullCaptureEnabled ? "Full prompts and responses, and model-written response summaries, are" : "Model-written response summaries are";
+            b.Check("conversation-content", "Approval to keep Copilot conversation content", "Privacy / data-protection owner + DBA",
+                "Analytics database - conversation_content schema",
+                kept + " kept in the analytics database for ConversationContentRetentionDays (default 30), for the people in the import's user scope. Every read is audited, without its text.",
+                "Approve this in your data-protection impact assessment first: the installer applies the config file's switches but does not decide them. Size the database and its log for the text: about 1.3 GB per million interactions with both kinds kept. Give Portal.ConversationContent and the SQL reader role only to approved readers. Database administrators (db_owner, db_ddladmin, which includes the App Service identity) can lift these controls, so enable Azure SQL auditing where that matters.",
+                ProjectReference,
+                "Privacy / data-protection owner approves before the switch is turned on; the DBA sizes the database. The installer writes the switches from its config file; it does not make this decision.");
+            b.Add("sql-conversation-content-readers", PrerequisiteCategory.RuntimeAccess, "conversation_content_reader (+ conversation_content_auditor)",
+                "Approved people or groups - SQL contained users", "Analytics database only",
+                "Reading conversation content directly in SQL needs conversation_content_reader, which reads content only through the audited read procedure: direct SELECT on the content tables is denied, including to db_datareader. conversation_content_auditor reads the access audit, not content. Portal readers need Portal.ConversationContent instead.",
+                "Add approved readers to the role, for example ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com]; rather than db_owner. Entra groups work, except the group that is the server's Microsoft Entra administrator. The reader runs EXEC conversation_content.get_content_status; to confirm caller_is_reader = 1.",
+                "https://learn.microsoft.com/sql/t-sql/statements/alter-role-transact-sql",
+                "DBA, after deployment and approval. The schema upgrade creates these roles; the installer adds no one to them.");
+            if (!content.SummariesEnabled) return;
+            b.Resource("conversation-summaries", "Azure OpenAI model deployment for response summaries", "Optional Copilot response summaries",
+                "Choose a chat-model deployment for this purpose: it never falls back to the prompt-categorisation model. Response text is sent to it, so use a resource your organisation controls, in an approved region, with your content-filter and data-handling policy. Check its token-rate quota and cost for up to ConversationContentSummariesMaxPerCycle responses a cycle (default 1,000). It can be outside the solution resource group.",
+                "Azure AI owner provides the resource and deployment, and approves their quota and cost. The installer only writes the endpoint and deployment settings from its config file; it does not create or change the resource.");
+            b.Add("access-conversation-summaries", PrerequisiteCategory.RuntimeAccess, "Cognitive Services OpenAI User",
+                "Runtime app - Azure RBAC", "Response-summary Azure OpenAI resource only",
+                "Summary calls sign in as the runtime app unless a working API key is set in the FoundryResponseSummaryKey app setting. This role makes inference calls with Microsoft Entra ID; it cannot read keys or change deployments.",
+                "Assign it on that resource only. It is not needed with an API key, which is set on the App Service by hand (the installer never writes it), or when the resource is the solution's own Azure OpenAI resource, which the installer already grants. No resource-management role is needed for inference.",
+                RbacReference,
+                "Someone who can assign roles on that resource (Owner or Role Based Access Control Administrator) assigns it. The installer does not: it does not manage that resource.");
+            b.Check("conversation-summaries-network", "Response-summary model endpoint", "Network / Azure AI owner",
+                "App Service / importer -> {summary-account}.openai.azure.com or {summary-account}.cognitiveservices.azure.com / TCP 443",
+                "The importer calls the summary deployment's data endpoint directly.",
+                (config.NetworkConfig?.Enabled == true
+                    ? "Resolve its private DNS name from App Service and route through its private endpoint: zone privatelink.openai.azure.com, or privatelink.cognitiveservices.azure.com for a cognitiveservices.azure.com endpoint. The installer creates neither for a resource it does not manage. "
+                    : "Confirm its public-network/firewall settings admit the runtime path. ")
+                + "Verify the endpoint and the runtime identity together before relying on summaries.",
+                "https://learn.microsoft.com/azure/private-link/private-endpoint-dns");
         }
 
         private sealed class Builder
