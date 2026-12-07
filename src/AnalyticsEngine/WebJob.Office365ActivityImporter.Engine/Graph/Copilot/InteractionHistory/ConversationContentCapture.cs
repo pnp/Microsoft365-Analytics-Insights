@@ -82,8 +82,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
     /// a chunk's read records never vouch for content that is neither held nor recorded as a gap.</para>
     /// <para>Forward-only: only messages created at or after the database's epoch for each switch, and inside the
     /// retention period, are taken. The capture procedures apply the same rule, and they decide.</para>
-    /// <para>Never fatal: a failure is counted, recorded as a capture gap (dates and a count) and logged as a fixed
-    /// classification. No text from a message, a model or an exception message is ever logged.</para>
+    /// <para>Never fatal: a failure is counted and logged as a fixed classification, and content it leaves unkept is
+    /// recorded as a capture gap (dates and a count) if that can be done. If it can't, or it is unclear what was kept,
+    /// the chunk's read records are withheld and the cycle records no pass. No text from a message, a model or an
+    /// exception message is ever logged.</para>
     /// </remarks>
     public sealed class ConversationContentCapture : IDisposable
     {
@@ -736,7 +738,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 Counters.LastFailure = "summary-policy-" + reason;
                 if (Interlocked.Increment(ref _summaryPolicyFailures) == 1)
                     _logger.LogWarning($"Copilot conversation content: could not confirm that response summaries are still switched on ({reason}), " +
-                        "so no model is called for that chunk's responses and they are recorded as a capture gap. Each later chunk asks again.");
+                        "so no model is called for that chunk's responses, and the importer tries to record them as a capture gap. Each later chunk asks again.");
                 return (false, null);
             }
         }

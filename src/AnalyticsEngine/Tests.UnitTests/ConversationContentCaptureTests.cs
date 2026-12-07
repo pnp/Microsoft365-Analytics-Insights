@@ -968,6 +968,41 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, sink.Summaries.Count);
         }
 
+        /// <summary>When the gap can't be recorded either, the policy Warning has promised no gap: it says one is tried for,
+        /// the gap write's own Warning follows it, and the chunk's read is withheld.</summary>
+        [TestMethod]
+        public async Task Capture_CannotConfirmSummariesAreOn_NorRecordTheGap_PromisesNoGap_AndWithholdsTheRead()
+        {
+            var sink = new FakeSink
+            {
+                PolicyFailure = () => new InvalidOperationException("Contoso synthetic policy failure"),
+                GapFailure = () => new InvalidOperationException("Contoso synthetic gap failure")
+            };
+            var model = new FakeSummariser();
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, logger: log))
+            {
+                var first = new[] { Response("r1", Epoch.AddMinutes(1), "Contoso synthetic one") };
+                var stats = InteractionStatsExtractor.Extract(first);
+                capture.Collect(first, stats);
+                Save(capture, stats, firstId: 720);
+                await capture.FlushChunkAsync();
+                await capture.RecordReadsAsync(new[] { ReadOf(1) });
+
+                Assert.AreEqual(0, model.Inputs.Count, "No model call without the database's confirmation.");
+                Assert.AreEqual(0, sink.Gaps.Count);
+                var policy = log.Lines.FindIndex(l => l.Contains("could not confirm that response summaries are still switched on (unexpected)"));
+                var gap = log.Lines.FindIndex(l => l.Contains("a capture gap of 1 item(s) could not be recorded (unexpected)"));
+                Assert.IsTrue(policy >= 0 && gap > policy, "The policy Warning, then the gap write's own.");
+                StringAssert.Contains(log.Lines[policy], "so no model is called for that chunk's responses, and the importer tries to record them as a capture gap.");
+                Assert.IsFalse(log.Lines[policy].Contains("they are recorded as a capture gap"), "It doesn't promise a gap it may not get.");
+                Assert.IsTrue(capture.PassIncomplete, "Responses with neither a summary nor a gap keep the cycle from recording a pass.");
+                Assert.AreEqual(0, sink.ReadCalls.Count, "The chunk's read is withheld.");
+                Assert.AreEqual(1, capture.Counters.ReadsWithheld);
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("Contoso")), "Neither content nor an exception message is logged.");
+            }
+        }
+
         [TestMethod]
         public async Task Capture_ChunkMemoryCap_IsReachedByCompressedBytes_AndResetByTheFlush()
         {

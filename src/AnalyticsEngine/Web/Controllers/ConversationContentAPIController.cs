@@ -32,8 +32,9 @@ namespace Web.AnalyticsWeb.Controllers
     /// logged as a fixed classification (<see cref="ConversationContentStore.Classify"/>), never an exception message,
     /// which for a SQL error can echo a parameter.</para>
     /// <para><b>No activity versus nothing kept.</b> A read with no rows says "no activity" only when full capture covered
-    /// the whole period with no failure recorded for it and nothing expired or still to import
-    /// (<see cref="ConversationContentCoverage"/>); otherwise it says why content cannot speak for the period.</para>
+    /// the whole period with no gap in the captured text recorded for it and nothing expired or still to import
+    /// (<see cref="ConversationContentCoverage"/>); otherwise it says why content cannot speak for the period. A gap in
+    /// the response summaries marks only the summaries as incomplete.</para>
     /// </remarks>
     [Authorize]
     [RoutePrefix("api/ConversationContent")]

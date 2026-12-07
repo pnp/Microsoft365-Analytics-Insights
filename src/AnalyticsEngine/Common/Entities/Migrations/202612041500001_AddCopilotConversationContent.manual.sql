@@ -661,10 +661,11 @@ CREATE OR ALTER PROCEDURE conversation_content.record_capture_gap
  @newest_created_utc datetime
 AS
 BEGIN
- -- Records messages whose content should have been captured but was not, so a reader is never told a period with
- -- no content had no conversations. @content_kind: 1 prompts and responses, 2 response summaries. @reason: 1 storing
- -- failed, 2 not attempted (the per-cycle cap or time budget was reached), 3 the summary model failed. Holds dates
- -- and a count only, never content.
+ -- Records messages whose content should have been captured but was not. @content_kind: 1 prompts and responses,
+ -- 2 response summaries. A kind 1 gap means a reader is never told a period it overlaps had no conversations; a
+ -- kind 2 gap marks only that period's summaries as incomplete. @reason: 1 storing failed, 2 not attempted (the
+ -- per-cycle cap or time budget was reached, or the summaries switch could not be confirmed), 3 the summary model
+ -- failed. Holds dates and a count only, never content.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1

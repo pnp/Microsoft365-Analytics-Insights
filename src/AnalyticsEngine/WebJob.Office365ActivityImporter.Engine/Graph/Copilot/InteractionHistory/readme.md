@@ -588,7 +588,8 @@ anything is read, then completed with what the call materialised. It never holds
   expires. The portal says so, rather than implying that nothing is left to read.
 * **Switching summaries off stops model calls from the next chunk.** Before each chunk's summary calls (a chunk is up
   to 25 people), the importer asks the database whether summaries are still on, and calls no model unless it says
-  so. If the database can't be asked, that chunk's responses are recorded as a gap and the next chunk asks again.
+  so. If the database can't be asked, the importer tries to record that chunk's responses as a gap, and the next
+  chunk asks again.
   A chunk that has already asked makes the rest of its calls, and their summaries are refused when stored.
   The database also answers with the time summaries were last switched on. If they were switched off and on again
   during the cycle, no response created before that time is sent to the model, even one the cycle had already read:
