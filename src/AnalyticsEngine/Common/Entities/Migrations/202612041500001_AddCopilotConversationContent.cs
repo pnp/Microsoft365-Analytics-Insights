@@ -382,9 +382,11 @@ AS
 BEGIN
  -- The interaction import calls this only after a pass that read everyone in scope: nobody past the per-cycle cap,
  -- backed off, deferred, failed or cut short by a page cap, and every message it could not keep recorded as a gap.
- -- last_cycle_utc then says that every message created before it has been read. A reader treats a period up to it
- -- as covered and anything later as not imported yet. Nothing else moves it, so a pass that falls short leaves it
- -- where it was, and a period nobody has read is never reported as having no activity.
+ -- last_cycle_utc then says that every message created between covered_from_utc (below) and it has been read. A
+ -- reader treats a period between the two as covered, anything before covered_from_utc as earlier than the importer
+ -- has read and anything later as not imported yet, unless its other checks rule the period out first. Nothing
+ -- else moves last_cycle_utc, so a pass that falls short leaves it where it was, and a period nobody has read is
+ -- never reported as having no activity.
  -- @full_capture_enabled and @summaries_enabled are what the pass captured. Unless they match the recorded switches
  -- nothing is recorded: a pass that ran with a switch off cannot vouch for a period while it was on. The value
  -- only moves forward, and never past the present. covered_from_utc moves with it, to the latest start of the read
