@@ -376,8 +376,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         }
 
         /// <summary>
-        /// Records that every message created before <paramref name="coveredToUtc"/> has been read, and its content kept or
-        /// recorded as a gap, so the portal can say a period without content had no activity. The importer calls it only
+        /// Records that everyone in scope has been read up to <paramref name="coveredToUtc"/>, with every message this pass
+        /// could not keep recorded as a gap. That makes the period read, not complete: among its other checks, the portal
+        /// says a period without content had no activity only when no gap is recorded in it. The importer calls it only
         /// after a pass that read everyone in scope; nothing is recorded when <see cref="PassIncomplete"/>, or when the
         /// database's switches differ from the ones this cycle captured with. Never throws.
         /// </summary>

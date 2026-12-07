@@ -467,9 +467,10 @@ namespace Common.Entities.ConversationContent
         }
 
         /// <summary>
-        /// Records that every message created before <paramref name="coveredToUtc"/> has been read, and its content kept or
-        /// recorded as a gap. Only for a pass that read everyone in scope, with the switches it captured with: the procedure
-        /// records nothing unless they match the recorded ones, and never moves the time back. Returns whether it moved.
+        /// Records that everyone in scope has been read up to <paramref name="coveredToUtc"/>, with every message the pass
+        /// could not keep recorded as a gap; a reader still reports a period with a recorded gap as partial. Only for a pass
+        /// that read everyone in scope, with the switches it captured with: the procedure records nothing unless they match
+        /// the recorded ones, and never moves the time back. Returns whether it moved.
         /// </summary>
         public static async Task<bool> RecordCapturePassAsync(string connectionString, DateTime coveredToUtc, bool fullCaptureEnabled,
             bool summariesEnabled, CancellationToken cancellationToken = default(CancellationToken))

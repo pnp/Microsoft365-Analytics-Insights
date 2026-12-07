@@ -643,8 +643,9 @@ phrases like that.
 Before the portal says a period had no activity, it checks that the period was fully covered: capture was on, the
 period is inside retention, no gaps were recorded, and everyone the answer is about was read, with capture on and
 without a break, across the whole period.
-* `capture_state` records the switches and when they changed, and the period over which content is known to be
-  complete for everyone in scope (`covered_from_utc` to `last_cycle_utc`).
+* `capture_state` records the switches and when they changed, and the period over which everyone in scope is known
+  to have been read (`covered_from_utc` to `last_cycle_utc`). That alone doesn't make the period complete: a gap
+  recorded in it (`capture_gaps`, next) makes an answer about it partial.
 * `user_reads` records, for each person, the period over which the importer has read their conversations while
   capture was on (`read_from_utc` to `read_to_utc`): one row per person, with no text and no message times.
 * `capture_gaps` records, by time range and without any text, the messages that couldn't be stored, and the
@@ -701,7 +702,9 @@ switches and the dates searched, it can also give other reasons, instead of thes
   scope, has no Copilot licence, hasn't been reached yet or has been purged while the database still knows them, or
   no read of them has been recorded (read only while capture was off, or withheld or not recorded, as above). A
   person the database no longer knows, for example because a purge deleted their user row too (below), isn't
-  searched at all: the portal answers that it can't find them (`conversationUserNotFound`).
+  searched at all: once the store is installed and the portal's identity has the service role, the portal answers
+  that it can't find them (`conversationUserNotFound`); until then it gives the store's or the role's refusal
+  instead (`conversationContentNotInstalled` or `conversationServiceRoleMissing`).
 * The part of the period before their record starts is "earlier than the importer has read" (`beforeRead`), and the
   part after it ends is "not imported yet" (`pendingImport`).
 * It doesn't wait for a pass that reads everyone, which a large tenant may rarely get (below).
@@ -735,10 +738,12 @@ haven't used Copilot lately, no single pass reads everyone, so recent periods st
 scope yet". Content that was kept is still shown. Only the "no activity" answer is held back, because it would be a
 claim about people nobody has read yet. A search for one person isn't held back this way.
 
-The same goes for a tenant whose scope includes people Graph has no history for, typically people without a
-Copilot licence when `CopilotInteractionHistoryCopilotLicensedOnly` is off. Each cycle either asks Graph for them and
-gets "not available", or skips them while they are backed off, and either way no pass is recorded for everyone. That
-fails safe, and a search for one person who was read still gets its own answer.
+The same goes for a tenant whose scope includes people Graph answers "not available" for, typically people without
+a Copilot licence when `CopilotInteractionHistoryCopilotLicensedOnly` is off, or people an access policy blocks.
+Each cycle either asks Graph for them and gets that answer, or skips them while they are backed off, and either way
+no pass is recorded for everyone. That fails safe, and a search for one person who was read still gets its own
+answer. Having no history isn't what blocks a pass: a successful read that finds nothing is recorded like any other,
+though repeated empty reads back a person off, as above.
 
 **"Everyone" means everyone the import reads.** A person outside its scope (`UserGroupsFilter`,
 `CopilotInteractionHistoryGroupsFilter`, `CopilotInteractionHistoryCopilotLicensedOnly`) is never read, so "no
@@ -752,7 +757,7 @@ the scope doesn't delete a record they already have; a user purge or `CleanDataB
   activity: it answers "not read" unless something rules the period out first, as above. `CleanDataByUser` also
   deletes their user row, and so does the user-scope purge unless something still refers to it, such as an audit
   event. A search for a person the database no longer knows is refused as not found (`conversationUserNotFound`)
-  instead.
+  instead, once the store and role checks pass (above).
 * `Clean Old Data Data.sql` deletes interactions, and their content with them, but leaves watermarks and records
   alone. If its horizon is shorter than `ConversationContentRetentionDays`, a period it emptied can read as no
   activity. Keep its horizon at least as long as the retention. Its default, one calendar month, can be as short
