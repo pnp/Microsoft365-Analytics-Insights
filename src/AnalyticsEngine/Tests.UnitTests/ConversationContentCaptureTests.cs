@@ -22,6 +22,7 @@ using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
 using Coverage = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationContentCoverage;
 using CoverageReasons = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationCoverageReasons;
 using ResultStates = AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent.ConversationResultStates;
+using static Tests.UnitTests.LocalDbTestSql;
 
 namespace Tests.UnitTests
 {
@@ -2239,39 +2240,6 @@ namespace Tests.UnitTests
                 }
             };
             return JsonConvert.DeserializeObject<AiInteraction>(json.ToString(), GraphAiInteractionSourceLoader.GraphJsonSettings);
-        }
-
-        private static string LocalDbConnectionStringOrInconclusive()
-        {
-            var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
-            if (connection == null || new SqlConnectionStringBuilder(connection).DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
-                Assert.Inconclusive("An isolated synthetic LocalDB test database is required.");
-            return connection;
-        }
-
-        /// <summary>
-        /// A real SqlException with <paramref name="number"/>: it has no public constructor. It is raised in master, so it
-        /// never depends on the test catalogue existing yet, and any other error, such as 4060 for a catalogue not created
-        /// yet or a LocalDB instance still starting, fails here instead of standing in for the one asked for.
-        /// </summary>
-        private static async Task<SqlException> SqlErrorAsync(int number)
-        {
-            var connection = new SqlConnectionStringBuilder(LocalDbConnectionStringOrInconclusive()) { InitialCatalog = "master" };
-            if (connection.ConnectTimeout < 60) connection.ConnectTimeout = 60;
-            try
-            {
-                using (var sql = new SqlConnection(connection.ConnectionString))
-                using (var command = new SqlCommand($"THROW {number}, N'synthetic', 1;", sql))
-                {
-                    await sql.OpenAsync();
-                    await command.ExecuteNonQueryAsync();
-                }
-            }
-            catch (SqlException ex) when (ex.Number == number)
-            {
-                return ex;
-            }
-            throw new AssertFailedException("THROW did not throw.");
         }
 
         private sealed class FakeSink : IConversationContentSink

@@ -5,7 +5,6 @@ using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities.ConversationContent;
-using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
@@ -414,35 +413,15 @@ namespace Tests.UnitTests
         /// <summary>
         /// A purge deletes a person's read record, then their content, and can do both while their page is read: an empty
         /// page then says nothing about their activity. The record is read again after the page, and coverage rests on
-        /// what both reads vouch for (A10). A second read that fails vouches for nothing, and is logged, even when it is
-        /// the role refusal the first status read turns into an answer.
+        /// what both reads vouch for (A10). A second read that fails vouches for nothing, and is logged.
         /// </summary>
         [TestMethod]
         public async Task Read_ForAPersonWhoseReadRecordWasRevokedDuringTheRead_IsUnavailable_NotNoActivity()
         {
-            var cases = new (string Name, Action<FakeSource> Change, string Report)[]
-            {
-                ("revoked", s => s.StatusAfterRead = Ready(), null),
-                ("second status read failed", s => s.StatusAfterReadFailure = new InvalidOperationException("Synthetic status failure."),
-                    "Conversation content read status after the read failed (unexpected)."),
-                ("second status read refused by the role guard", s => s.StatusAfterReadFailure = RealSqlError(ConversationContentStore.StatusNotAuthorised),
-                    "Conversation content read status after the read failed (no-content-role)."),
-            };
-
-            foreach (var c in cases)
-            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
-            {
-                harness.Source.Status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-                harness.Source.Status.UserReadToUtc = Now.AddHours(-1);
-                c.Change(harness.Source);
-                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
-
-                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"], c.Name);
-                CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, json["coverage"]["reasons"].Select(r => (string)r).ToList(), c.Name);
-                Assert.AreEqual(2, harness.Source.StatusCalls, c.Name);
-                Assert.AreEqual(1, harness.Source.Reads, c.Name);
-                CollectionAssert.AreEqual(c.Report == null ? new string[0] : new[] { c.Report }, harness.Reports, c.Name);
-            }
+            await AssertTheSecondStatusReadVouchesForNothing("revoked", s => s.StatusAfterRead = Ready(), null);
+            await AssertTheSecondStatusReadVouchesForNothing("second status read failed",
+                s => s.StatusAfterReadFailure = new InvalidOperationException("Synthetic status failure."),
+                "Conversation content read status after the read failed (unexpected).");
 
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
             {
@@ -450,6 +429,37 @@ namespace Tests.UnitTests
                 harness.Source.Status.UserReadToUtc = Now.AddHours(-1);
                 var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
                 Assert.AreEqual(ConversationResultStates.NoActivity, (string)json["resultState"], "A record that stood throughout still vouches for the period.");
+            }
+        }
+
+        /// <summary>
+        /// The second read vouches for nothing even when it fails with the role refusal that the first status read turns
+        /// into an answer. A real SQL error, raised by the configured LocalDB test database.
+        /// </summary>
+        [TestMethod]
+        public async Task Read_WhenTheRoleGuardRefusesTheSecondStatusRead_IsUnavailable_AndLogged()
+        {
+            var refusal = await LocalDbTestSql.SqlErrorAsync(ConversationContentStore.StatusNotAuthorised);
+            await AssertTheSecondStatusReadVouchesForNothing("second status read refused by the role guard",
+                s => s.StatusAfterReadFailure = refusal, "Conversation content read status after the read failed (no-content-role).");
+        }
+
+        /// <summary>One read of person1's page, with <paramref name="change"/> made to the source first: the period is
+        /// unavailable, the status is read twice, and <paramref name="report"/> is the only thing logged.</summary>
+        private static async Task AssertTheSecondStatusReadVouchesForNothing(string name, Action<FakeSource> change, string report)
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                harness.Source.Status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                harness.Source.Status.UserReadToUtc = Now.AddHours(-1);
+                change(harness.Source);
+                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
+
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"], name);
+                CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, json["coverage"]["reasons"].Select(r => (string)r).ToList(), name);
+                Assert.AreEqual(2, harness.Source.StatusCalls, name);
+                Assert.AreEqual(1, harness.Source.Reads, name);
+                CollectionAssert.AreEqual(report == null ? new string[0] : new[] { report }, harness.Reports, name);
             }
         }
 
@@ -871,28 +881,6 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
 
         private static ConversationReadResult Page(params ConversationContentRow[] rows) =>
             new ConversationReadResult { AuditId = 42, Rows = rows.ToList() };
-
-        /// <summary>A real SQL error with this number (SqlException's constructor is internal), thrown by the test server.</summary>
-        private static SqlException RealSqlError(int number)
-        {
-            using (var connection = new SqlConnection(@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True"))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = "THROW " + number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ", N'Synthetic refusal.', 1;";
-                try
-                {
-                    command.ExecuteNonQuery();
-                }
-                catch (SqlException ex)
-                {
-                    Assert.AreEqual(number, ConversationContentStore.SqlErrorNumber(ex));
-                    return ex;
-                }
-            }
-            Assert.Fail("THROW must fail.");
-            return null;
-        }
 
         private sealed class Harness : IDisposable
         {
