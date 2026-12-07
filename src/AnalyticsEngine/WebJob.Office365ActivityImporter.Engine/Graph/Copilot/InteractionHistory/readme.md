@@ -721,8 +721,10 @@ Nothing else moves them:
   in settings with no summary model configured.
 
 A period before `covered_from_utc` is "earlier than the importer has read" (`beforeRead`). Anything after
-`last_cycle_utc` is reported as "not imported for everyone in scope yet" (`pendingImport`), never as no activity,
-and so is every period until the first such pass.
+`last_cycle_utc`, and every period until the first such pass, is never reported as no activity. It is "not imported
+for everyone in scope yet" (`pendingImport`) unless something rules it out first, as for one person: the store, the
+portal's role or the recorded switches, or a period that ends before its kind was switched on or before the content
+floor (`retained_from_utc`) (`ConversationContentCoverage.Evaluate`).
 
 In a large tenant that can be most of the time. With more people in scope than
 `CopilotInteractionHistoryMaxUsersPerCycle` (500 by default), or with people the import backs off because they
@@ -737,11 +739,13 @@ fails safe, and a search for one person who was read still gets its own answer.
 
 **"Everyone" means everyone the import reads.** A person outside its scope (`UserGroupsFilter`,
 `CopilotInteractionHistoryGroupsFilter`, `CopilotInteractionHistoryCopilotLicensedOnly`) is never read, so "no
-activity" across everyone says nothing about them. A search for that person answers "not read".
+activity" across everyone says nothing about them. A search for that person never answers no activity: it answers
+"not read" unless something rules the period out first, as above.
 
 **Deleting interactions outside expiry.**
 * A user purge and `CleanDataByUser` delete the person's watermark, and their record goes with it (see
-  [User purge](#user-purge)), so a search for them answers "not read".
+  [User purge](#user-purge)), so a search for them never answers no activity: it answers "not read" unless
+  something rules the period out first, as above.
 * `Clean Old Data Data.sql` deletes interactions, and their content with them, but leaves watermarks and records
   alone. If its horizon is shorter than `ConversationContentRetentionDays`, a period it emptied can read as no
   activity. Keep its horizon at least as long as the retention. Its default, one calendar month, can be as short
@@ -756,11 +760,12 @@ Two gaps aren't recorded:
   anyone as read. The normal switches, caps and failures apply, so this is not a guarantee.
 * If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
   identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
-  says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either. A person's
-  next read starts at their watermark less the 5-minute overlap, and the messages in it that were saved before are
-  checked in the same way. If that window begins after the end of their read record, the usual case once their
-  watermark has moved on, the record starts again and the period in between is never reported as complete;
-  otherwise the read extends the record.
+  says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either, though the
+  watermark still moves on. The record changes only at a later read of the person that is recorded, in a cycle
+  where capture starts; until then it stays as it was. That read starts at their watermark less the 5-minute
+  overlap, and the messages in it that were saved before are checked in the same way. If its window begins after
+  the end of their read record, the usual case once their watermark has moved on, the record starts again and the
+  period in between is never reported as complete; otherwise the read extends the record.
 
 ### Scale and sizing
 

@@ -599,7 +599,8 @@ BEGIN
  -- the retention period, and also not before content_lost_before_utc. Capture itself does not apply that floor, but
  -- content below it is not expected: get_content_status never reports it as retained. Returns ids and two flags, never
  -- content. The importer re-offers what it returns through the normal capture paths before it records
- -- that it read the person, so a message saved by a run that stopped before storing its content is not lost.
+ -- that it read the person, so a message saved by a run that stopped before storing its content can still get it,
+ -- if a later read returns that message again and its capture succeeds. Nothing guarantees that.
  -- Held content is the steady state, so its cost must not grow with the gap history: the messages that lack content
  -- are found first, by primary key, and capture_gaps is read only for those. When every message's content is held, no
  -- gap row is read. Otherwise, for each kind, the gaps that could cover one of them are read once, in one range seek
