@@ -917,7 +917,7 @@ namespace Tests.UnitTests.InstallTests
                     form.Location = new Point(-3000, -2800);
                     form.Show();
                     var designed = form.Size;
-                    // Where centring on the screen puts it: the top edge above the working area, the bottom edge below it.
+                    // Centred on the working area with no edge kept inside it: the top edge above it, the bottom edge below it.
                     form.Location = new Point(area.X + (area.Width - form.Width) / 2, area.Y + (area.Height - form.Height) / 2);
                     FitToWorkingArea(form, area);
                     Application.DoEvents();
@@ -1293,10 +1293,13 @@ namespace Tests.UnitTests.InstallTests
         }
 
         /// <summary>The deployment review dialog (836x739) is taller than a 1366x768 laptop's working area, and it and the database
-        /// upgrade dialog (656x679) are taller than a 1080p screen's at 150 % scaling. Centring a dialog keeps only its top edge on
-        /// the screen, and neither can be maximised, so the acknowledgement and the Deploy now and Upgrade buttons were below the
-        /// screen. Each dialog is fitted to the working area of its screen when it loads, wherever that screen is, and its actions
-        /// stay in view (release audit F16).</summary>
+        /// upgrade dialog (656x679) are taller than a 1080p screen's at 150 % scaling. Neither can be maximised, and centring a
+        /// dialog on its owner, when it is taller than the working area, keeps only its top or its bottom edge inside it,
+        /// depending on where the owner's centre is. Calculated, not observed: with its top edge kept on a 1280x672 working
+        /// area, all but the top 5 px of the review dialog's Deploy now and Back to configuration buttons would have been below
+        /// it; and the upgrade dialog, which shrank itself to the working area's height but didn't move, would have had the top
+        /// 7 px of its title bar above the working area when centring kept its bottom edge. Each dialog is fitted to the working
+        /// area of its screen when it loads, wherever that screen is, and its actions stay in view (release audit F16).</summary>
         [DataTestMethod]
         [DataRow(nameof(DeploymentReviewForm))]
         [DataRow(nameof(DatabaseUpgradeForm))]
@@ -1328,7 +1331,7 @@ namespace Tests.UnitTests.InstallTests
                         form.Location = new Point(-3000, -3000);
                         form.ShowInTaskbar = false;
                         form.Show();
-                        // Lower on the screen than centring on a main window at its top would put it: the bottom edge well below the screen.
+                        // Lower than centring on a main window at the top would put it: its bottom half is below the working area.
                         form.Location = new Point(area.X + (area.Width - form.Width) / 2, area.Bottom - form.Height / 2);
                         FitToWorkingArea(form, area);
                         form.PerformLayout();
@@ -1342,11 +1345,12 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
-        /// <summary>A dialog is fitted to the screen it is centred on, its owner window's. Form centres a modal dialog on its native
-        /// owner window. ShowDialog(form) also sets Form.Owner while the dialog is open, but ShowDialog() without an owner (the
-        /// active window becomes the owner) and an owner that is not a Control set the owner window only, so the screen is chosen
-        /// from the window, not from Form.Owner. A window with no owner, such as the main window, keeps its own screen (review of
-        /// release audit F16). Both owners are read while the dialog is open: WinForms puts Form.Owner back when it closes.</summary>
+        /// <summary>A dialog is fitted to the screen of the owner window it is centred on: with StartPosition = CenterParent, Form
+        /// centres a modal dialog on its native owner window. ShowDialog(form) also sets Form.Owner while the dialog is open, but
+        /// ShowDialog() without an owner (the active window becomes the owner) and an owner that is not a Control set the owner
+        /// window only, so the screen is chosen from the window, not from Form.Owner. A window with no owner, such as the main
+        /// window, keeps its own screen (review of release audit F16). Both owners are read while the dialog is open: WinForms
+        /// puts Form.Owner back when it closes.</summary>
         [TestMethod]
         public void Dialogs_AreFittedToTheScreenOfTheirOwnerWindow()
         {
@@ -1390,8 +1394,8 @@ namespace Tests.UnitTests.InstallTests
             public IntPtr Handle { get; }
         }
 
-        /// <summary>The database upgrade dialog is opened with the main window as its owner, so it is centred on, and fitted to, the
-        /// main window's screen even when another window is active (review of release audit F16).</summary>
+        /// <summary>The database upgrade dialog is opened with the main window as its owner, so it is centred on the main window and
+        /// fitted to the main window's screen, even when another window is active (review of release audit F16).</summary>
         [TestMethod]
         public void DatabaseUpgrade_IsOwnedByTheMainWindow()
         {
