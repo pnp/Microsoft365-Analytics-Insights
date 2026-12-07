@@ -1750,20 +1750,25 @@ namespace Tests.UnitTests
             return connection;
         }
 
-        /// <summary>A real SqlException with <paramref name="number"/>: it has no public constructor.</summary>
+        /// <summary>
+        /// A real SqlException with <paramref name="number"/>: it has no public constructor. It is raised in master, so it
+        /// never depends on the test catalogue existing yet, and any other error, such as 4060 for a catalogue not created
+        /// yet or a LocalDB instance still starting, fails here instead of standing in for the one asked for.
+        /// </summary>
         private static async Task<SqlException> SqlErrorAsync(int number)
         {
-            var connection = LocalDbConnectionStringOrInconclusive();
+            var connection = new SqlConnectionStringBuilder(LocalDbConnectionStringOrInconclusive()) { InitialCatalog = "master" };
+            if (connection.ConnectTimeout < 60) connection.ConnectTimeout = 60;
             try
             {
-                using (var sql = new SqlConnection(connection))
+                using (var sql = new SqlConnection(connection.ConnectionString))
                 using (var command = new SqlCommand($"THROW {number}, N'synthetic', 1;", sql))
                 {
                     await sql.OpenAsync();
                     await command.ExecuteNonQueryAsync();
                 }
             }
-            catch (SqlException ex)
+            catch (SqlException ex) when (ex.Number == number)
             {
                 return ex;
             }
