@@ -4,10 +4,12 @@ using App.ControlPanel.Engine.Prerequisites;
 using App.ControlPanel.Frames;
 using App.ControlPanel.Frames.InstallWizard;
 using Common.Entities;
+using Common.Entities.ConversationContent;
 using Common.Entities.Installer;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -403,6 +405,34 @@ namespace Tests.UnitTests.InstallTests
                 "Only a response whose gap was recorded stays unsummarised.");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, "privatelink.openai.azure.com");
             Assert.IsFalse(report.ToMarkdown().Contains(sentinel), "The summary model's endpoint and deployment are entered values.");
+
+            config.ConversationContent.FullCaptureEnabled = true;
+            report = DeploymentPrerequisites.Build(config);
+            CollectionAssert.AreEquivalent(ids, Listed(config), "With both switches on, every conversation-content row is listed.");
+            StringAssert.StartsWith(report.Requirements.Single(r => r.Id == "check-conversation-content").Purpose,
+                "Full prompts and responses, and model-written response summaries, are", "The approval names both kinds of content kept.");
+        }
+
+        [TestMethod]
+        public void ConversationContent_RetentionEnteredNeverReachesTheReport()
+        {
+            const int enteredRetentionDays = 2917;
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            config.ConversationContent.FullCaptureEnabled = true;
+            config.ConversationContent.SummariesEnabled = true;
+            config.ConversationContent.SummaryEndpoint = "https://contoso-summaries.openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = "contoso-summaries";
+            Assert.AreEqual(ConversationContentSettings.DefaultRetentionDays, config.ConversationContent.RetentionDays);
+            var withDefaultRetention = DeploymentPrerequisites.Build(config).ToMarkdown();
+
+            config.ConversationContent.RetentionDays = enteredRetentionDays;
+            Assert.AreEqual(0, config.ConversationContent.GetErrors().Count, "The retention entered must be one the config file accepts.");
+            var withEnteredRetention = DeploymentPrerequisites.Build(config).ToMarkdown();
+
+            Assert.IsFalse(withEnteredRetention.Contains(enteredRetentionDays.ToString(CultureInfo.InvariantCulture)),
+                "The report reads only the import selection and the two switches, never the retention entered.");
+            Assert.AreEqual(withDefaultRetention, withEnteredRetention, "The retention entered must not change the report.");
         }
 
         [TestMethod]
