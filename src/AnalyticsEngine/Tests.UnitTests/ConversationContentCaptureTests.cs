@@ -1205,8 +1205,8 @@ namespace Tests.UnitTests
 
             // The original capture stores, built as capture builds it.
             var original = ConversationContentRendering.BuildOriginal(interaction.Body?.ContentType, interaction.Body?.Content, interaction.Attachments);
-            StringAssert.Contains(original.Text, dateShaped, "The stored original keeps the attachment's text exactly as sent.");
-            Assert.IsFalse(original.Text.Contains("2025-12-31"), "The stored original holds the text as sent, not a date converted to another time zone.");
+            StringAssert.Contains(original.Text, dateShaped, "The original capture stores keeps the attachment's text exactly as sent.");
+            Assert.IsFalse(original.Text.Contains("2025-12-31"), "The original capture stores holds the text as sent, not a date converted to another time zone.");
         }
 
         /// <summary>

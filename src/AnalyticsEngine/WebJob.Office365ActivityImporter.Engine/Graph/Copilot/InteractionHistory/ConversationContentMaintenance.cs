@@ -134,8 +134,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// The deadline is checked after each batch, and the audit always gets one batch, even when content used the whole
         /// budget. So a run can overrun its budget by at most one content batch and one audit batch, each bounded by its
         /// command timeout (300 s).
-        /// The line reports the budget only when the deadline ended a loop; a failure is reported as the failure, and
-        /// cancellation as a shutdown.
+        /// The line reports the budget only when the deadline ended a loop, and a failure as the failure. A shutdown noticed
+        /// between batches, with more to delete, is reported as a shutdown; a batch the shutdown cancels is reported as that
+        /// part's failure.
         /// </remarks>
         internal static async Task<ExpiryOutcome> ExpireAsync(Func<CancellationToken, Task<ConversationContentExpiryBatch>> expireContent,
             Func<CancellationToken, Task<ConversationAuditExpiryBatch>> expireAudit, Stopwatch clock, TimeSpan deadline,
@@ -192,7 +193,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             public bool ContentRemaining, AuditRemaining;
             /// <summary>That part's loop ended because the deadline passed while it had more to delete: not after a failure or a shutdown.</summary>
             public bool ContentStoppedAtBudget, AuditStoppedAtBudget;
-            /// <summary>Cancellation, which is the importer shutting down, ended a loop while that part had more to delete.</summary>
+            /// <summary>Cancellation, which is the importer shutting down, was noticed between batches while that part had more to
+            /// delete. A batch it cancels is that part's failure instead.</summary>
             public bool StoppedByShutdown;
             public string ContentFailure, AuditFailure;
 
