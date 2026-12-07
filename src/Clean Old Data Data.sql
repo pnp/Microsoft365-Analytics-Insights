@@ -1,10 +1,10 @@
 ﻿declare @archiveDateMax datetime
 
---Archive date: one month before "now". All records will use this value to delete from
 -- With Copilot conversation content switched on, one calendar month (28 to 31 days) can be shorter than
 -- ConversationContentRetentionDays (30 days by default), and deleting an interaction deletes its content
 -- too, so this script can delete content that is still within its retention: see the Copilot AI
 -- interaction history section below.
+--Archive date: one month before "now". All records will use this value to delete from
 set @archiveDateMax = dateadd(month, -1, GETDATE())
 
 --IMPORTANT: strongly recommend you run this in a transaction first and rollback to test

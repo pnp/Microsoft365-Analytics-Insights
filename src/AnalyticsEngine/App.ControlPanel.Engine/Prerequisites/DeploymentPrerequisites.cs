@@ -807,7 +807,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                     : "With the legacy SQL login, the App Service connects as the database's dbo, which the procedures accept, so no role change is needed; if you replaced that connection with a less privileged login, add its database user to conversation_content_service.")
                 + " Never grant CONTROL or db_owner to the App Service identity for this.",
                 "https://learn.microsoft.com/sql/t-sql/statements/grant-database-permissions-transact-sql",
-                "DBA, or the deployment owner whose identity applies it. A deployment applies it with the database owner access described in the SQL deployment row; the installer grants CONTROL to no one.");
+                "DBA, or the deployment owner whose identity applies it. A deployment applies it with the database owner access described in the \"Database owner for schema/configuration tasks\" row; the installer grants CONTROL to no one.");
             if (!entra) return;
             b.Add("sql-conversation-content-service", PrerequisiteCategory.RuntimeAccess, "conversation_content_service after a schema-only upgrade",
                 "App Service system-assigned managed identity - SQL contained user", "Analytics database only",
