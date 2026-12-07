@@ -820,7 +820,10 @@ namespace Tests.UnitTests
             }
         }
 
-        /// <summary>A read record the database refuses or does not take never fails the import, but no pass is recorded.</summary>
+        /// <summary>
+        /// A read record the database refuses or does not take never fails the import, but no pass is recorded. A failure's
+        /// Warning says the records stay as they were, and doesn't promise that a later cycle records this cycle's window.
+        /// </summary>
         [TestMethod]
         public async Task RecordReads_AFailureOrARecordNotTaken_NeverThrows_AndKeepsTheCycleFromRecordingAPass()
         {
@@ -830,15 +833,24 @@ namespace Tests.UnitTests
                 new FakeSink { ReadsTaken = _ => 1 },
             };
             foreach (var sink in sinks)
-            using (var capture = NewCapture(sink, bodiesFrom: Epoch))
             {
-                await capture.FlushChunkAsync();
-                await capture.RecordReadsAsync(new[] { ReadOf(1), ReadOf(2) });
+                var log = new RecordingLogger();
+                using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+                {
+                    await capture.FlushChunkAsync();
+                    await capture.RecordReadsAsync(new[] { ReadOf(1), ReadOf(2) });
 
-                Assert.IsTrue(capture.PassIncomplete);
-                Assert.AreEqual(sink.ReadsFailure != null ? 2 : 1, capture.Counters.ReadsWithheld);
-                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
-                Assert.AreEqual(0, sink.Passes.Count);
+                    Assert.IsTrue(capture.PassIncomplete);
+                    Assert.AreEqual(sink.ReadsFailure != null ? 2 : 1, capture.Counters.ReadsWithheld);
+                    Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                    Assert.AreEqual(0, sink.Passes.Count);
+                    var notRecorded = log.Lines.Where(l => l.Contains("how far 2 people have been read could not be recorded")).ToList();
+                    Assert.AreEqual(sink.ReadsFailure != null ? 1 : 0, notRecorded.Count, string.Join(Environment.NewLine, log.Lines));
+                    if (sink.ReadsFailure != null)
+                        StringAssert.Contains(notRecorded[0], "), so their read records stay as they were: a later read records only its own " +
+                            "window, and searches for them report this cycle's window as not read unless that read reaches back to where " +
+                            "their record ends.");
+                }
             }
         }
 

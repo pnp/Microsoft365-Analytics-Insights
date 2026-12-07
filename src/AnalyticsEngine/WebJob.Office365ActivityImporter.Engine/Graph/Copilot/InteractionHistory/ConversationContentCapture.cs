@@ -397,8 +397,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 Counters.ReadsWithheld += people;
                 _passIncomplete = true;
                 _logger.LogWarning($"Copilot conversation content: how far {people} people have been read could not be recorded " +
-                    $"({ConversationContentStore.Classify(ex)}), so searches for them report their recent conversations as not read yet " +
-                    "until a later cycle records it.");
+                    $"({ConversationContentStore.Classify(ex)}), so their read records stay as they were: a later read records only " +
+                    "its own window, and searches for them report this cycle's window as not read unless that read reaches back to " +
+                    "where their record ends.");
             }
         }
 
