@@ -1605,6 +1605,41 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, sink.Passes.Count, "Nor a pass.");
         }
 
+        /// <summary>
+        /// A1: the content memory cap leaves a user of the last chunk unloaded, and the prompt budget is reached before the
+        /// chunk that would carry them. That user is still due, so the budget line and the finish line count them as deferred,
+        /// and they are neither called nor given a watermark, which is what puts them first next run.
+        /// </summary>
+        [TestMethod]
+        public async Task Import_BudgetReachedWhileAUserIsCarriedOver_CountsThatUserAsDeferred()
+        {
+            LocalDbConnectionStringOrInconclusive();
+            var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            RecordingSource source = null;
+            var watermarked = -1;
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                var result = await ImportTwoUsersAsync(now, cap: 2,
+                    source: upns => source = new RecordingSource(upns, new PerUserSource(now.AddMinutes(-10), null)),
+                    enricher: new CountingCognitiveEnricher(), configure: s => s.CopilotInteractionCognitiveMaxPromptsPerCycle = 1,
+                    graphLoadParallelism: 1, contentChunkBudgetBytes: 1, logger: captured.Logger,
+                    afterCycle: async (cycle, userIds) =>
+                    {
+                        using (var db = new AnalyticsEntitiesContext())
+                            watermarked = await db.CopilotInteractionUserWatermarks.CountAsync(w => userIds.Contains(w.UserId));
+                    });
+
+                Assert.IsNull(result.Error);
+                Assert.AreEqual(1, source.Loads.Count, "The first user filled the 1-byte cap, so the second was carried over, then the budget stopped the import.");
+                Assert.AreEqual(1, watermarked, "The carried user's watermark is left alone.");
+                var information = captured.Messages(Microsoft.ApplicationInsights.DataContracts.SeverityLevel.Information);
+                StringAssert.Contains(information.Single(m => m.Contains("reached CopilotInteractionCognitiveMaxPromptsPerCycle")),
+                    "the remaining 1 due user(s) are deferred");
+                StringAssert.Contains(information.Single(m => m.Contains("Copilot interaction history import finished")),
+                    "budget reached; 1 due user(s) deferred");
+            }
+        }
+
         #endregion
 
         #region Helpers
@@ -1616,11 +1651,16 @@ namespace Tests.UnitTests
         /// users, their rows and the runs are removed afterwards; <c>UserIds</c> are the users' ids, in the order of their
         /// names, and <c>Run</c> is the last run. With <paramref name="summariser"/>, responses are summarised too, and
         /// <paramref name="beforeCycle"/> runs before each cycle with its index (0 first) and the users' ids, and
-        /// <paramref name="afterCycle"/> after it, while the users' rows are still there.</summary>
+        /// <paramref name="afterCycle"/> after it, while the users' rows are still there. <paramref name="enricher"/>,
+        /// <paramref name="configure"/>, <paramref name="graphLoadParallelism"/>, <paramref name="contentChunkBudgetBytes"/> and
+        /// <paramref name="logger"/> replace the importer's defaults: no scoring, the settings above, the default parallelism and
+        /// memory cap, and a console-only log.</summary>
         private static async Task<(string Error, FakeSink Sink, CopilotInteractionImportLog Run, int[] UserIds)> ImportTwoUsersAsync(DateTime now, int cap,
             Action<AiInteractionLoadResult> shapeSecond = null, FakeSink sink = null, Func<string[], IAiInteractionSourceLoader> source = null,
             int userChunkSize = 0, IAnalyticsDbContextFactory dbContextFactory = null, DateTime?[] watermarks = null, DateTime[] laterCycles = null,
-            IResponseSummaryBackend summariser = null, Func<int, int[], Task> beforeCycle = null, Func<int, int[], Task> afterCycle = null)
+            IResponseSummaryBackend summariser = null, Func<int, int[], Task> beforeCycle = null, Func<int, int[], Task> afterCycle = null,
+            IInteractionCognitiveEnricher enricher = null, Action<AppConfig> configure = null, int graphLoadParallelism = 0,
+            long contentChunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes, AnalyticsLogger logger = null)
         {
             sink = sink ?? new FakeSink();
             sink.Status = new ConversationContentStatus
@@ -1657,6 +1697,7 @@ namespace Tests.UnitTests
                         name == ConversationContentSettings.FullCaptureEnabledName
                         || (summariser != null && name == ConversationContentSettings.SummariesEnabledName) ? "true" : null)
                 };
+                configure?.Invoke(settings);
                 var loader = source?.Invoke(upns)
                     ?? new PerUserSource(now.AddMinutes(-10), (upn, result) => { if (upn == upns[1]) shapeSecond?.Invoke(result); });
                 CopilotInteractionImportLog run = null;
@@ -1665,14 +1706,15 @@ namespace Tests.UnitTests
                 {
                     if (beforeCycle != null) await beforeCycle(cycleIndex, userIds.ToArray());
                     cycleIndex++;
-                    var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
-                        new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
-                        dbContextFactory: dbContextFactory, userChunkSize: userChunkSize,
+                    var importer = new CopilotInteractionHistoryImporter(logger ?? AnalyticsLogger.ConsoleOnlyTracer(), settings, loader,
+                        enricher ?? new DisabledCognitiveEnricher(), new Pilot(upns), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                        dbContextFactory: dbContextFactory, userChunkSize: userChunkSize, graphLoadParallelism: graphLoadParallelism,
                         clock: new FixedClock(cycle), promptClassifier: new PromptCategoryClassifier(null, null),
                         promptRunStore: new global::Common.Entities.PromptCategories.PromptCategoryRunStore(new global::Common.Entities.State.InMemoryKeyValueStore()))
                     {
                         ConversationContentSink = sink,
-                        ResponseSummaryBackend = summariser
+                        ResponseSummaryBackend = summariser,
+                        ConversationContentChunkBudgetBytes = contentChunkBudgetBytes
                     };
                     run = await importer.ImportAsync();
                     runIds.Add(run.ID);
@@ -2033,6 +2075,13 @@ namespace Tests.UnitTests
         {
             public bool IsEnabled => false;
             public Task<int> EnrichAsync(IReadOnlyList<InteractionStats> stats, IReadOnlyList<string> bodies) => Task.FromResult(0);
+        }
+
+        /// <summary>Scores nothing, but reports every interaction it is given as a prompt sent, so the per-cycle budget fills.</summary>
+        private sealed class CountingCognitiveEnricher : IInteractionCognitiveEnricher
+        {
+            public bool IsEnabled => true;
+            public Task<int> EnrichAsync(IReadOnlyList<InteractionStats> stats, IReadOnlyList<string> bodies) => Task.FromResult(stats.Count);
         }
 
         private sealed class Pilot : IPilotGroupMemberResolver

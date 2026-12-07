@@ -157,7 +157,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// database not yet recording a switch as on.
         /// </summary>
         public static async Task<ConversationContentCapture> StartAsync(AppConfig appConfig, ILogger logger, IClock clock,
-            IConversationContentSink sink = null, IResponseSummaryBackend summariser = null)
+            IConversationContentSink sink = null, IResponseSummaryBackend summariser = null, long chunkBudgetBytes = DefaultChunkBudgetBytes)
         {
             var settings = appConfig?.ConversationContent;
             if (settings == null || (!settings.FullCaptureEnabled && !settings.SummariesEnabled)) return null;
@@ -229,7 +229,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
 
             var capture = new ConversationContentCapture(logger, sink, bodiesFrom, summariesFrom, summariser, ownsSummariser,
-                settings.SummaryDeployment, settings.SummariesMaxPerCycle, TimeSpan.FromSeconds(settings.SummariesBudgetSeconds));
+                settings.SummaryDeployment, settings.SummariesMaxPerCycle, TimeSpan.FromSeconds(settings.SummariesBudgetSeconds), chunkBudgetBytes);
             logger.LogInformation("Copilot conversation content: " +
                 (bodiesFrom != null ? $"keeping the full text of prompts and responses created since {bodiesFrom:u}" : "full text is not kept") + "; " +
                 (summariesFrom != null ? $"summarising responses created since {summariesFrom:u} (at most {settings.SummariesMaxPerCycle} a cycle)" : "responses are not summarised") + ".");
