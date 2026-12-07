@@ -751,6 +751,28 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// R16-3: the database declines a pass whose switches differ from its own, one that ends no later than the pass it
+        /// already records, or any pass when it records no state, and its answer doesn't say which. The line says the pass
+        /// wasn't recorded and what the database requires, without naming a cause.
+        /// </summary>
+        [TestMethod]
+        public async Task RecordPass_WhenTheDatabaseDeclinesIt_SaysItWasNotRecordedWithoutNamingACause()
+        {
+            var sink = new FakeSink { PassRecorded = false };
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+            {
+                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+                Assert.AreEqual((Epoch.AddDays(1), true, false), sink.Passes.Single(), "The store is asked.");
+                Assert.IsTrue(log.Lines.Any(l => l.Contains("the database did not record this pass. It records a pass only when its " +
+                    "switches match the ones this cycle captured with and the pass ends later than the one already recorded.")),
+                    "The line says the pass wasn't recorded and what the database requires.");
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("or a later pass")), "No cause the database's answer can't tell apart.");
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("everyone in scope has been read")), "No success line.");
+            }
+        }
+
+        /// <summary>
         /// Read records are decided per chunk: a chunk that let content go without a gap leaves its people's records alone,
         /// and the next chunk's people are still recorded. The pass as a whole can't vouch for the cycle.
         /// </summary>
@@ -1918,12 +1940,14 @@ namespace Tests.UnitTests
 
             public readonly List<(DateTime CoveredTo, bool FullCapture, bool Summaries)> Passes = new List<(DateTime, bool, bool)>();
             public Func<Exception> GapFailure;
+            /// <summary>What the database answers when asked to record a pass; by default that it recorded it.</summary>
+            public bool PassRecorded = true;
 
             public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
                 CancellationToken cancellationToken)
             {
                 Passes.Add((coveredToUtc, fullCaptureEnabled, summariesEnabled));
-                return Task.FromResult(true);
+                return Task.FromResult(PassRecorded);
             }
 
             public readonly List<(List<UserReadRow> Reads, bool FullCapture, bool Summaries)> ReadCalls = new List<(List<UserReadRow>, bool, bool)>();

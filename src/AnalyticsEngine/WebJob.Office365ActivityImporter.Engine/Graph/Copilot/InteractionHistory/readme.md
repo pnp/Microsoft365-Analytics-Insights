@@ -640,12 +640,13 @@ phrases like that.
 
 ### Telling "not captured" from "no activity"
 
-Before the portal says a period had no activity, it checks that the period was fully covered: capture was on, the
-period is inside retention, no gaps were recorded, and everyone the answer is about was read, with capture on and
-without a break, across the whole period.
+Before the portal says a period had no activity, it checks that the period's text was fully covered: full-text
+capture was on, the period is inside retention, no gap in the captured text was recorded, and everyone the answer is
+about was read, with capture on and without a break, across the whole period. Response summaries don't decide it: a
+summary gap makes only the summaries partial.
 * `capture_state` records the switches and when they changed, and the period over which everyone in scope is known
   to have been read (`covered_from_utc` to `last_cycle_utc`). That alone doesn't make the period complete: a gap
-  recorded in it (`capture_gaps`, next) makes an answer about it partial.
+  recorded in it (`capture_gaps`, next) makes that kind of content partial for it.
 * `user_reads` records, for each person, the period over which the importer has read their conversations while
   capture was on (`read_from_utc` to `read_to_utc`): one row per person, with no text and no message times.
 * `capture_gaps` records, by time range and without any text, the messages that couldn't be stored, and the
