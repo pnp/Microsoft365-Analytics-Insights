@@ -257,6 +257,7 @@ namespace App.ControlPanel.Engine.Prerequisites
         private const string GraphScope = "Runtime app / tenant";
         private const string GraphReference = "https://learn.microsoft.com/graph/permissions-reference";
         private const string RbacReference = "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles";
+        private const string OpenAIUserRoleReference = "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/ai-machine-learning#cognitive-services-openai-user";
         private const string AuditReference = "https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-reference";
         private const string ProjectReference = "https://github.com/pnp/Microsoft365-Analytics-Insights/wiki";
         private const string Shared = "Shared solution infrastructure";
@@ -773,9 +774,9 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "Azure AI owner provides the resource and deployment, and approves their quota and cost. The installer only writes the endpoint and deployment settings from its config file; it creates and changes nothing for summaries.");
             b.Add("access-conversation-summaries", PrerequisiteCategory.RuntimeAccess, "Cognitive Services OpenAI User",
                 "Runtime app - Azure RBAC", "Response-summary Azure OpenAI resource only",
-                "Summary calls sign in as the runtime app with Microsoft Entra ID unless a working API key is set in the FoundryResponseSummaryKey app setting; if the key is refused or malformed, they fall back to the runtime app. This role allows inference calls only; it cannot read keys or change deployments.",
+                "Summary calls sign in as the runtime app with Microsoft Entra ID unless a working API key is set in the FoundryResponseSummaryKey app setting; if the key is refused or malformed, they fall back to the runtime app. Besides inference, this role can read the resource's settings and deployments and use its other data-plane features, such as assistants; it cannot read the resource's keys or create, change or delete deployments.",
                 "Assign it on that resource only, unless the runtime app already holds it there. The installer assigns it only on the Azure OpenAI resource it deploys for prompt categorisation, when that is selected, so a summary deployment on that same resource needs no new assignment; on any other resource, assign it yourself. Summaries don't use it while a working API key is set (by hand on the App Service; the installer never writes the key). No resource-management role is needed for inference.",
-                RbacReference,
+                OpenAIUserRoleReference,
                 "Someone who can assign roles on that resource (Owner or Role Based Access Control Administrator). The installer makes no assignment for summaries.");
             b.Check("conversation-summaries-network", "Response-summary model endpoint", "Network / Azure AI owner",
                 "App Service / importer -> {summary-account}.openai.azure.com or {summary-account}.cognitiveservices.azure.com / TCP 443",

@@ -382,6 +382,11 @@ namespace Tests.UnitTests.InstallTests
             CollectionAssert.AreEquivalent(ids, Listed(config), "Summaries are conversation content too, so they need approval and readers.");
             var access = report.Requirements.Single(r => r.Id == "access-conversation-summaries");
             Assert.AreEqual("Cognitive Services OpenAI User", access.Name);
+            StringAssert.Contains(access.Purpose, "other data-plane features",
+                "The role grants more than inference: it reads the resource's settings and deployments and uses features such as assistants.");
+            StringAssert.Contains(access.Purpose, "cannot read the resource's keys");
+            Assert.IsFalse(access.Purpose.Contains("inference calls only"), "The role is not limited to inference calls.");
+            StringAssert.EndsWith(access.Reference, "#cognitive-services-openai-user", "Link the role's own definition, which lists everything it grants.");
             StringAssert.Contains(access.Responsibility, "no assignment for summaries");
             StringAssert.Contains(access.AdminAction, "prompt categorisation",
                 "The installer does assign the role on the prompt-categorisation resource it deploys.");
