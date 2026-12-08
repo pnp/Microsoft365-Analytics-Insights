@@ -40,7 +40,10 @@
      sqlcmd without -b), the check after the step then reports "NOT stamped" and nothing after it runs,
      unless all three links exist by then (another session can finish adding them): the run then
      carries on and stamps. A run that finished ends with "stamped __MigrationHistory." or
-     "__MigrationHistory is already stamped; nothing to do.". If those errors show
+     "__MigrationHistory is already stamped; nothing to do.", in output that shows informational
+     messages: both are severity 0, which sqlcmd -m 1 or higher hides. Where they are hidden, look for
+     this migration's row in __MigrationHistory, but judge a re-run by its errors and exit code: a row
+     that an earlier run wrote stays after a failed one. If SQL Server's errors show
      lock contention ("Lock request time out period exceeded", or a deadlock), stop the Office 365
      importer WebJob, let long queries finish and run the script again (everything already created is
      kept). If they show anything else, such as 1785 (a key that would cause cycles or multiple cascade
@@ -53,15 +56,17 @@
      (including one SSMS opened for you because SET IMPLICIT_TRANSACTIONS is on), the script changes
      nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows it). Run
      to its end in the same session (SSMS, or sqlcmd without -b), it leaves that transaction open, with
-     your work in it, whether XACT_ABORT is on or off. A client that disconnects at the error, such as
-     sqlcmd -b, ends the session, and SQL Server rolls the transaction back. One that stops at the error
-     but keeps the session (SSMS's :on error exit) leaves NOEXEC on: run the script's last batch in that
-     session before you end the transaction. For a command-line run, use a new connection with no
-     transaction open. The script turns IMPLICIT_TRANSACTIONS off for its session. The step that links
-     the new tables sets its own lock time-outs and puts the default, -1 (wait for ever), back when it
-     ends, whatever the session had before - unless its first check stops with a plain 1222, which keeps
-     the session's own, or a client ends the step, which can leave 0 or 1000 and its transaction open
-     (the check after the step rolls that back).
+     your work in it, whether XACT_ABORT is on or off, in a session whose lock time-out is -1 (the
+     default) or 0. A positive one is left as it is, and SQL Server can still end a deadlock by rolling
+     the transaction back: run it from a new session at the default. A client that disconnects at the
+     error, such as sqlcmd -b, ends the session, and SQL Server rolls the transaction back. One that
+     stops at the error but keeps the session (SSMS's :on error exit) leaves NOEXEC on: run the script's
+     last batch in that session before you end the transaction. For a command-line run, use a new
+     connection with no transaction open. The script turns IMPLICIT_TRANSACTIONS off for its session.
+     The step that links the new tables sets its own lock time-outs and puts the default, -1 (wait for
+     ever), back when it ends, whatever the session had before - unless its first check stops with a
+     plain 1222, which keeps the session's own, or a client ends the step, which can leave 0 or 1000 and
+     its transaction open (the check after the step rolls that back).
 
    RUN ORDER
      Run every manual script in migration-id order. The prerequisite is
@@ -162,10 +167,18 @@ SET QUOTED_IDENTIFIER ON;
    the refusal leaves to its owner. Waiting for such a lock could deadlock with a session that waits for
    the caller, and SQL Server can end a deadlock by rolling back the caller's transaction. With a time-out
    of 0 the compile fails at once instead, with "Lock request time out period exceeded", which changes
-   nothing. What to put back is kept in the session context. If it is too full for that, the check says
-   what to run when the script ends. A client that stops at the refusal and keeps the session (SSMS's
-   :on error exit, for example) leaves NOEXEC on, and these settings changed: the refusal says to run the
-   last batch, and a later run of the script in that session puts them back too.
+   nothing. A positive time-out is left as it is (SET LOCK_TIMEOUT takes only a constant, so only -1 can
+   be put back), and a deadlock can still end a wait in it. What to put back is kept in the session
+   context. If it is too full for that, the check says what to run when the script ends. The last batch,
+   and the next run's first batch, put -1 back over any time-out of 0, one the session set after the
+   refusal included: set a 0 of your own only after the last batch has run.
+
+   A client that stops at the refusal and keeps the session (SSMS's :on error exit, for example) leaves
+   NOEXEC on, and these settings changed: the refusal says to run the last batch, which puts them back.
+   Until NOEXEC is off, SQL Server skips almost everything the session sends, even a COMMIT (SET NOEXEC
+   OFF and a few other SET options, such as QUOTED_IDENTIFIER, still take effect), so a new run of the
+   whole script there runs only its last batch, and changes and stamps nothing. Once NOEXEC is off, the
+   next run's first batch puts back what the refusal changed before it does anything else.
 
    Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
    Under READ UNCOMMITTED, another session's unfinished stamp of the prerequisite would pass for one, and
@@ -197,7 +210,7 @@ BEGIN
             RAISERROR('AddCopilotConversationContent: this session''s settings could not be recorded for the script''s last batch to put back (%s). When the script ends, run this in the same session: %s', 16, 1, @why, @restore) WITH NOWAIT;
         END CATCH;
     END
-    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then nothing you run in it executes, not even a COMMIT.', 16, 1) WITH NOWAIT;
+    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then SQL Server skips almost everything you run in it, even a COMMIT, and running this script again there changes nothing.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
@@ -1629,7 +1642,9 @@ ELSE
 BEGIN
     -- Says "stamped" only once the row is written: with XACT_ABORT off, a failed INSERT (a DENY, say) would
     -- otherwise be followed by the message as if it had worked. An error compiling this batch (a renamed history
-    -- column, say) stops it before it runs, so it prints neither: a run that ends without "stamped" did not stamp.
+    -- column, say) stops it before it runs, so it prints neither: in output that shows informational messages, a
+    -- run that ends without "stamped" or "already stamped" did not stamp. Both are severity 0, which sqlcmd -m 1 or
+    -- higher hides; then look for the row itself, though a row an earlier run wrote stays after a failed re-run.
     DECLARE @stamped int = 0;
     BEGIN TRY
         INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)

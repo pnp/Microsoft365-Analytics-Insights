@@ -680,8 +680,9 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <summary>
         /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with the
         /// refusal's XACT_ABORT and lock time-out. The refusal says to run the script's last batch, which puts them back,
-        /// though not over a lock time-out that the session has set since. Where only NOEXEC was turned off by hand, the
-        /// script's next run in that session puts them back first.
+        /// though not over a nonzero lock time-out that the session has set since (a 0 looks like the refusal's own, and
+        /// becomes -1 too). Where only NOEXEC was turned off by hand, the script's next run in that session puts them back
+        /// first.
         /// </summary>
         [TestMethod]
         public void WhenTheClientStopsAtTheRefusalTheLastBatchOrTheNextRunPutsTheSessionBack()
@@ -722,7 +723,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
                     Assert.AreEqual(16384, Scalar(connection, "SELECT @@OPTIONS & 16384;"), recovery + ": XACT_ABORT is put back.");
                     Assert.AreEqual(recovery == "own lock time-out" ? 5000 : -1, Scalar(connection, "SELECT @@LOCK_TIMEOUT;"),
-                        recovery + ": the lock time-out is put back, unless the session has set its own since.");
+                        recovery + ": the lock time-out is put back, unless the session has set a nonzero one of its own since.");
                     Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"), recovery);
                 }
             }

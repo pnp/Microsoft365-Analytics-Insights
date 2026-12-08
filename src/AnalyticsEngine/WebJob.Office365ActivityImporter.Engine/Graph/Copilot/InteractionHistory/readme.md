@@ -678,7 +678,9 @@ anything is read, then completed with what the call materialised. It never holds
   after it runs, unless all three keys exist by then (another session can finish adding them): the run then carries
   on and stamps. After a plain 1222 or a client's time-out, later batches can repeat the error, although none of them
   runs. Judge a manual run by its first error and its exit code: a run that finished ends with `stamped
-  __MigrationHistory.` or `__MigrationHistory is already stamped; nothing to do.` Until the upgrade
+  __MigrationHistory.` or `__MigrationHistory is already stamped; nothing to do.`, in output that shows
+  informational messages (both are severity 0, which `sqlcmd -m 1` or higher hides; then look for the migration's
+  row in `__MigrationHistory`, though a row an earlier run wrote stays after a failed re-run). Until the upgrade
   is recorded in `__MigrationHistory`, the importer records, captures and expires nothing (it logs `... has not been
   upgraded to a version with the conversation_content schema, or that upgrade has not finished ...` when a switch is
   on) and the portal reports the store as not installed. After a schema-only upgrade of a deployment that uses
