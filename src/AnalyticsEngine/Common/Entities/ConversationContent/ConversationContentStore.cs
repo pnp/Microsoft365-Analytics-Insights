@@ -33,14 +33,18 @@ namespace Common.Entities.ConversationContent
         Response = 2
     }
 
+    /// <summary>What a stored summary row records. Once a row is stored, whatever its outcome, the response isn't offered
+    /// for a summary again, as when a summary gap covers it.</summary>
     public enum ResponseSummaryOutcome : byte
     {
         Summary = 1,
 
-        /// <summary>The model found nothing to summarise. Recorded so the response is not sent again.</summary>
+        /// <summary>No summary: the response's text was empty, so no model was called, or the model returned none or
+        /// answered that there was nothing to summarise.</summary>
         NothingToSummarise = 2,
 
-        /// <summary>The model's content filter declined the response. Recorded so it is not sent again.</summary>
+        /// <summary>The summary deployment refused the response: its content filter blocked the text sent or the summary
+        /// written from it, or the model declined.</summary>
         Refused = 3
     }
 

@@ -57,7 +57,7 @@ export const conversationContent = {
   'conversationContent.message.summary': 'Summary',
   'conversationContent.message.summaryNote': 'Written by a model. Check it against the response.',
   'conversationContent.message.summaryNothing': 'This response had nothing to summarise.',
-  'conversationContent.message.summaryRefused': "The summarising model's content filter refused this response, so it has no summary.",
+  'conversationContent.message.summaryRefused': 'The summarising model refused this response, so it has no summary.',
   'conversationContent.message.summaryUnknown': 'The summary of this response is in a form this portal does not recognise.',
 
   'conversationContent.coverage.notInstalled': 'This database has not been upgraded to a version that can keep conversation content.',

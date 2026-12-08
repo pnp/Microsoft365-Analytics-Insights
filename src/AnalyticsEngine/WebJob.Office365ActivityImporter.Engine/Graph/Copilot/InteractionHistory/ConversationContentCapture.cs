@@ -420,7 +420,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                       $"{c.BytesAfterCompression / 1048576.0:N1} MB after), {c.BodiesFailed} failed"
                     : "full text not kept") + "; " +
                 (SummariesFromUtc != null
-                    ? $"summaries: {c.Summarised} written, {c.NothingToSummarise} with nothing to summarise, {c.Refused} refused by the content filter, " +
+                    ? $"summaries: {c.Summarised} written, {c.NothingToSummarise} with nothing to summarise, {c.Refused} refused by the summary model, " +
                       $"{c.SummariesFailed} failed, {c.SummariesCapped} not attempted (cap {_summaryCap} a cycle, {_summaryBudget.TotalSeconds:N0}s budget), " +
                       $"{c.SummariesBeforeSwitchOn} created before summaries were last switched on"
                     : "responses not summarised") +
@@ -608,7 +608,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     foreach (var candidate in candidates)
                     {
                         await throttle.WaitAsync();
-                        if (_summariesStopped || budget.IsCancellationRequested || _summaryRequests >= _summaryCap)
+                        // The elapsed time is checked as well as the token: on .NET Framework a source created with no time
+                        // left cancels later, on a timer thread, so a set started after the budget was spent would still call.
+                        if (_summariesStopped || budget.IsCancellationRequested || _summaryTime.Elapsed >= _summaryBudget ||
+                            _summaryRequests >= _summaryCap)
                         {
                             throttle.Release();
                             capped.Add(candidate.Pending.CreatedUtc);

@@ -401,8 +401,10 @@ namespace Tests.UnitTests.InstallTests
                 "A response whose gap was recorded isn't retried, so fixing the model later doesn't summarise it.");
             Assert.IsFalse(resource.AdminAction.Contains("is recorded as a gap"),
                 "Recording a gap can fail too; only a response whose gap was recorded stays unsummarised.");
-            StringAssert.Contains(resource.AdminAction, "neither a summary nor a recorded gap",
-                "A response whose gap couldn't be recorded is offered again if the import reads it again.");
+            StringAssert.Contains(resource.AdminAction, "no summary gap covers it",
+                "A response whose gap couldn't be recorded is offered again if the import reads it again and no other summary gap covers it.");
+            StringAssert.Contains(resource.AdminAction, "a stored outcome, such as a refusal, counts",
+                "A response with a stored outcome isn't offered again either.");
             Assert.IsFalse(resource.AdminAction.Contains("never summarised later"),
                 "Only a response whose gap was recorded stays unsummarised.");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, "privatelink.openai.azure.com");

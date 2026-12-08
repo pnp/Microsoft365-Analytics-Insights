@@ -615,7 +615,7 @@ CREATE OR ALTER PROCEDURE conversation_content.capture_response_summaries
 AS
 BEGIN
  -- Stores model-written summaries of Copilot responses: outcome 1 a summary, 2 nothing to summarise, 3 refused by the
- -- model's content filter. Independent of full capture: an organisation can keep summaries without keeping full
+ -- summary deployment. Independent of full capture: an organisation can keep summaries without keeping full
  -- text. Read under the same commit boundary as capture_interaction_bodies, for aiResponse messages created since
  -- summaries were switched on (compared on graph_created_utc, as there) and still inside the retention period.
  -- @summaries_since_utc returns the epoch it stored under, read under the same lock. The importer asks with an empty

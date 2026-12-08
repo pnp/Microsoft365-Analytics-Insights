@@ -897,6 +897,49 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// A set of summary calls started after the time budget was spent calls no model, though the request cap has room,
+        /// and its responses are recorded as not attempted. On .NET Framework a cancellation source created with no time
+        /// left cancels later, on a timer thread, so the set must check the time itself (#968 round 23).
+        /// </summary>
+        [TestMethod]
+        public async Task Capture_ASetStartedAfterTheTimeBudgetIsSpent_CallsNoModel_AndRecordsItsResponsesAsNotAttempted()
+        {
+            var sink = new FakeSink();
+            var model = new SlowSummariser(TimeSpan.FromMilliseconds(300));
+            using (var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, summaryBudget: TimeSpan.FromMilliseconds(100)))
+            {
+                var first = new[] { Response("r1", Epoch.AddMinutes(1), "Contoso synthetic answer one") };
+                var stats = InteractionStatsExtractor.Extract(first);
+                capture.Collect(first, stats);
+                Save(capture, stats, firstId: 670);
+                await capture.FlushChunkAsync();
+                Assert.AreEqual(1, model.Calls, "The first set starts inside the budget, and its one call outlasts it.");
+                Assert.AreEqual(1, sink.Summaries.Count);
+
+                var later = new[]
+                {
+                    Response("r2", Epoch.AddMinutes(2), "Contoso synthetic answer two"),
+                    Response("r3", Epoch.AddMinutes(3), "Contoso synthetic answer three")
+                };
+                stats = InteractionStatsExtractor.Extract(later);
+                capture.Collect(later, stats);
+                Save(capture, stats, firstId: 680);
+                await capture.FlushChunkAsync();
+
+                Assert.AreEqual(1, model.Calls, "No model is called once the budget is spent, though the cap of 1,000 has room.");
+                Assert.AreEqual(1, sink.Summaries.Count);
+                Assert.AreEqual(2, capture.Counters.SummariesCapped);
+                var gap = sink.Gaps.Single();
+                Assert.AreEqual(CaptureGapKind.Summaries, gap.Kind);
+                Assert.AreEqual(CaptureGapReason.NotAttempted, gap.Reason);
+                Assert.AreEqual(2, gap.Items);
+                Assert.AreEqual(Epoch.AddMinutes(2), gap.Oldest);
+                Assert.AreEqual(Epoch.AddMinutes(3), gap.Newest);
+                Assert.IsFalse(capture.PassIncomplete, "The gap accounts for both responses.");
+            }
+        }
+
+        /// <summary>
         /// Summaries switched off and on again after a chunk was collected: the epoch the database confirms before the model
         /// calls has moved past a response collected under the cycle's old one. That response never reaches the model, and
         /// is neither stored nor a gap, because it is outside the period summaries cover. A later response still is.
@@ -1848,9 +1891,9 @@ namespace Tests.UnitTests
 
         private static ConversationContentCapture NewCapture(FakeSink sink, DateTime? bodiesFrom = null, DateTime? summariesFrom = null,
             IResponseSummaryBackend summariser = null, int summaryCap = 1000, long chunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes,
-            Microsoft.Extensions.Logging.ILogger logger = null) =>
+            Microsoft.Extensions.Logging.ILogger logger = null, TimeSpan? summaryBudget = null) =>
             new ConversationContentCapture(logger ?? new RecordingLogger(), sink, bodiesFrom, summariesFrom, summariser, false, "contoso-summary",
-                summaryCap, TimeSpan.FromMinutes(5), chunkBudgetBytes);
+                summaryCap, summaryBudget ?? TimeSpan.FromMinutes(5), chunkBudgetBytes);
 
         /// <summary>What the importer does between Collect and the flush: one entity per stats row, tracked before the save
         /// and given its id by it.</summary>
@@ -2101,6 +2144,23 @@ namespace Tests.UnitTests
                 if (response.Contains("refuse")) return Task.FromResult(new ResponseSummaryResult { Failure = "refused" });
                 if (response.Contains("fail")) return Task.FromResult(new ResponseSummaryResult { Failure = "service-failure" });
                 return Task.FromResult(new ResponseSummaryResult { Summary = "Contoso synthetic summary." });
+            }
+        }
+
+        /// <summary>Returns a summary after a fixed delay, whatever its token says, so a test can spend the time budget
+        /// without depending on when a timer fires.</summary>
+        private sealed class SlowSummariser : IResponseSummaryBackend
+        {
+            private readonly TimeSpan _delay;
+            public int Calls;
+
+            public SlowSummariser(TimeSpan delay) { _delay = delay; }
+
+            public async Task<ResponseSummaryResult> SummariseAsync(string response, CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref Calls);
+                await Task.Delay(_delay);
+                return new ResponseSummaryResult { Summary = "Contoso synthetic summary." };
             }
         }
 

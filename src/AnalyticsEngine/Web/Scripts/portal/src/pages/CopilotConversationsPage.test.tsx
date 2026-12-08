@@ -129,7 +129,7 @@ describe('Copilot conversations page', () => {
     expect(screen.getByText('Launch timing for Contoso.')).toBeTruthy();
     expect(screen.getByText('Shown as plain text: the original was formatted.')).toBeTruthy();
     expect(screen.getByText('The full text of this message is not kept.')).toBeTruthy();
-    expect(screen.getByText(/content filter refused this response/)).toBeTruthy();
+    expect(screen.getByText(/summarising model refused this response/)).toBeTruthy();
     expect(screen.getByText(/before full prompts and responses were last switched on, so text from then may be missing/)).toBeTruthy();
     expect(screen.getByText('Access audit reference: 41')).toBeTruthy();
   });

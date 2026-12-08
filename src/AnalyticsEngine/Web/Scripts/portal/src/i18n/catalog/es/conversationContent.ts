@@ -59,7 +59,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.message.summary': 'Resumen',
   'conversationContent.message.summaryNote': 'Escrito por un modelo. Compárelo con la respuesta.',
   'conversationContent.message.summaryNothing': 'Esta respuesta no tenía nada que resumir.',
-  'conversationContent.message.summaryRefused': 'El filtro de contenido del modelo de resumen rechazó esta respuesta, así que no tiene resumen.',
+  'conversationContent.message.summaryRefused': 'El modelo de resumen rechazó esta respuesta, así que no tiene resumen.',
   'conversationContent.message.summaryUnknown': 'El resumen de esta respuesta tiene un formato que este portal no reconoce.',
 
   'conversationContent.coverage.notInstalled': 'Esta base de datos no se ha actualizado a una versión que pueda conservar contenido de conversaciones.',

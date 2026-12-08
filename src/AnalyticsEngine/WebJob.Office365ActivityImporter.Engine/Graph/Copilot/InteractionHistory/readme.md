@@ -349,9 +349,9 @@ responses and summaries are all conversation content: the same role, audit, rete
   response in, at most 200 tokens out, and at most `ConversationContentSummariesMaxPerCycle` responses within
   `ConversationContentSummariesBudgetSeconds` per cycle.
   * For a response with nothing to summarise (its text is empty, so no model is called, or the model finds nothing
-    to summarise in it), or that the summary deployment refuses (its content filter, on the response or on the text
-    sent, or the model declining), the importer tries to store an outcome saying so: a summary row without text.
-    Once that row is stored, the response isn't offered again for a summary.
+    to summarise in it), or that the summary deployment refuses (its content filter, on the text sent or on the
+    summary written from it, or the model declining), the importer tries to store an outcome saying so: a summary
+    row without text. Once that row is stored, the response isn't offered again for a summary.
   * For a response that wasn't attempted (the cap, the time budget, or a summaries switch the importer couldn't
     confirm was still on), or whose summary failed or couldn't be stored, the importer tries to record a summary gap
     (below), and a response with a recorded summary gap isn't offered again for a summary either.
@@ -680,7 +680,7 @@ import records how far each of them has now been read:
   as a gap), and nothing for any chunk once a switch has been turned off during the cycle. A person's next recorded
   read then starts their record again if its window begins after the record's end, the usual case once their
   watermark has moved on, and extends it if the window still reaches the record, as when a page-capped read left the
-  watermark where it was. A chunk that falls short doesn't hold back the chunks after it.
+  watermark where it was. A chunk that falls short for any other reason doesn't hold back the chunks after it.
 * **Messages read again are checked first.** The window overlaps the previous one, so the import reads some messages
   it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database which
   of those duplicates lack content they should have: their text while full capture is on, or a summary while
@@ -780,9 +780,10 @@ the scope doesn't delete a record they already have; a user purge or `CleanDataB
 Three cases leave no gap record:
 * If the importer stops between saving interactions and storing their bodies, those messages are imported without
   content. The chunk's watermarks are saved only after its content, so those people's next read, whenever it comes,
-  reads those messages again if Graph still returns them, and the import offers again the content of those that
-  are still eligible and have no gap recorded (*Messages read again are checked first*, above) before it records
-  anyone as read. The normal switches, caps and failures apply, so this is not a guarantee.
+  reads those messages again if Graph still returns them, and before it records anyone as read the import offers
+  again each kind of content they lack, where they are still eligible for it and no gap of that kind covers them
+  (*Messages read again are checked first*, above). The normal switches, caps and failures apply, so this is not a
+  guarantee.
 * If capture is on but can't start for a cycle, because the content store couldn't be read or the importer's
   identity has lost `conversation_content_service`, that cycle's messages are imported without content. The log
   says so (`nothing is captured this cycle`). No gap row is written, but no read is recorded either, though
