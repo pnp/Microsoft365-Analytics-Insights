@@ -8,8 +8,10 @@ namespace App.ControlPanel.Engine
     /// <remarks>
     /// The conversation-content upgrade (<c>202612041500001_AddCopilotConversationContent</c>) has to take a brief
     /// schema lock on <c>dbo.copilot_interactions</c> and on <c>dbo.copilot_interaction_user_watermarks</c> to link its
-    /// tables to them. Rather than queue every reader behind either, it retries a lock time-out, a deadlock or error 1750
-    /// for 30 seconds, then raises a message containing <see cref="InteractionsLockTimeoutMarker"/>, followed by SQL
+    /// tables to them. Each of its lock requests waits at most a second (none at all in the first 10 seconds); other
+    /// queries on that table queue behind a request while it waits and, once it has the lock, until the step commits. It
+    /// retries a lock time-out, a deadlock or error 1750, and its 30-second budget is checked only after one of those:
+    /// past it, it raises a message containing <see cref="InteractionsLockTimeoutMarker"/>, followed by SQL
     /// Server's own errors. Those say why: usually a lock time-out (1222 with 1750), but a key that cannot be created
     /// (for example 1785 with 1750) ends the same way, so the advice tells the reader to check them rather than assume a
     /// lock. RAISERROR with text reports error number 50000, so the marker in the message is the only reliable signal:

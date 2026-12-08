@@ -60,7 +60,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.kpi.lastUsed.withheld': 'Oculto',
   'agentProfile.kpi.lastUsed.what': 'La última fecha del periodo en la que alguien usó el agente.',
   'agentProfile.kpi.lastUsed.how':
-    'Solo se lee el periodo, así que la primera fecha que se muestra es la primera del periodo, no la primera de todas. Una fecha de una semana en la que todos los días en que se usó el agente tuvieron demasiado pocas personas también se oculta aquí; el gráfico muestra esa semana entera en gris.',
+    'Solo se lee el periodo, así que la primera fecha que se muestra es la primera del periodo, no la primera de todas. Para un lector sin el permiso See PII, una fecha de una semana en la que todos los días en que se usó el agente tuvieron demasiado pocas personas también se oculta aquí; el gráfico muestra en gris los días de esa semana dentro del periodo.',
 
   'agentProfile.trend.title': 'Turnos contabilizados por día',
   'agentProfile.trend.bar': '{day}: turnos contabilizados: {turns}; personas: {users}',

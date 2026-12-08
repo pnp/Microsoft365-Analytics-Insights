@@ -8,6 +8,7 @@ using Common.Entities.ConversationContent;
 using Common.Entities.Installer;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -533,9 +534,15 @@ namespace Tests.UnitTests.InstallTests
                 "Summaries alone with no valid model never start capture, so no start line appears however the role is granted.");
             StringAssert.Contains(service.AdminAction, "once CopilotInteractionHistoryIntervalHours (24 hours by default) has passed since its last successful run",
                 "The import's own interval decides when, and an import that stops before capture (no Graph consent, say) shows nothing.");
-            StringAssert.Contains(service.AdminAction, "runs only when an importer cycle reaches it and finds it due: on its first run, on every cycle while " +
+            StringAssert.Contains(service.AdminAction, "runs only when an importer cycle reaches it and finds it due: whenever the time of its last successful run " +
+                "can't be read (before its first success, or while the runtime state store can't be read), on every cycle while " +
                 "CopilotInteractionHistoryIntervalHours is 0 or ForceGraphMetadataImport is true",
-                "The interval is checked when a cycle reaches the import, and the first run, a zero interval and the force switch don't wait for it.");
+                "The interval is checked when a cycle reaches the import. No readable stamp (the store fails open), a zero interval and the force switch don't wait for it.");
+            Assert.IsFalse(service.AdminAction.Contains("due: on its first run"), "An unreadable stamp also makes the import due, not only a first run.");
+            StringAssert.Contains(service.AdminAction, "each Copilot interaction history import whose capture gets as far as checking the content store also logs a Warning",
+                "Summaries alone with an invalid model stop before the content store is checked, so no no-content-role line appears then.");
+            Assert.IsFalse(service.AdminAction.Contains("import that reaches capture also logs"),
+                "Reaching capture isn't enough: capture logs no-content-role only once it checks the content store.");
             Assert.IsFalse(service.AdminAction.Contains("runs again once"), "The interval makes the import due; a later cycle runs it.");
             Assert.IsFalse(service.AdminAction.Contains("up to a day"), "The interval can be set longer than a day, so never promise one.");
             Assert.IsFalse(service.AdminAction.Contains("importer's next cycle logs its capture start line"),
@@ -571,12 +578,38 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(markdown, @"ADD MEMBER [\<App Service name>];",
                 "Markdown reads an unescaped <App Service name> as an HTML tag and drops it, leaving ADD MEMBER [].");
             StringAssert.Contains(markdown, @"N'\<App Service name>'");
-            var unescaped = Regex.Matches(markdown, @"(?<!\\)<(?!br>)").Cast<Match>().Select(m =>
-                markdown.Substring(Math.Max(0, m.Index - 40), Math.Min(80, markdown.Length - Math.Max(0, m.Index - 40)))).ToList();
+            var unescaped = UnescapedAngleBrackets(markdown);
             Assert.AreEqual(0, unescaped.Count, "Every < in the export is escaped except a table cell's <br>: " + string.Join(" | ", unescaped));
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "sql-conversation-content-service").AdminAction,
                 "ADD MEMBER [<App Service name>];", "The installer shows the raw text, which needs no escaping.");
         }
+
+        [TestMethod]
+        public void Markdown_DoublesBackslashesBeforeWhatItEscapes_SoTheyStayLiteral()
+        {
+            var report = DeploymentPrerequisites.Build(MinimalConfig());
+            var synthetic = new DeploymentRequirement
+            {
+                Id = "synthetic-backslashes", Category = PrerequisiteCategory.RuntimeAccess, Name = @"Contoso a\|b",
+                Identity = @"C:\\<share>", Scope = "Contoso\\\r\nshare", Purpose = @"Copy it to C:\<folder>.", AdminAction = "None.",
+                Responsibility = "Contoso", Reference = "https://contoso.example"
+            };
+            report.Requirements = report.Requirements.Concat(new[] { synthetic }).ToArray();
+            var markdown = report.ToMarkdown();
+
+            StringAssert.Contains(markdown, @"Copy it to C:\\\<folder>.",
+                @"The backslash before < is doubled and the < escaped, which renders C:\<folder>. Escaping only the < gives C:\\<folder>, which renders C:\ and drops <folder> as a tag.");
+            StringAssert.Contains(markdown, @"| C:\\\\\<share> |", "Each backslash of a run before < is doubled.");
+            StringAssert.Contains(markdown, @"| Contoso a\\\|b |", @"In a table cell a backslash before | is doubled too: a\\|b renders a|b, dropping it.");
+            StringAssert.Contains(markdown, @"| Contoso\\<br>share |", @"A backslash before a line break in a cell is doubled: Contoso\<br>share shows <br> as text.");
+            var unescaped = UnescapedAngleBrackets(markdown);
+            Assert.AreEqual(0, unescaped.Count, "Every < in the export is escaped except a table cell's <br>: " + string.Join(" | ", unescaped));
+        }
+
+        // A < after an even number of backslashes (none included) is unescaped: each pair is one literal backslash.
+        private static List<string> UnescapedAngleBrackets(string markdown) =>
+            Regex.Matches(markdown, @"(?<!\\)(?:\\\\)*<(?!br>)").Cast<Match>().Select(m =>
+                markdown.Substring(Math.Max(0, m.Index - 40), Math.Min(80, markdown.Length - Math.Max(0, m.Index - 40)))).ToList();
 
         [TestMethod]
         public void ConversationContent_WithNothingCaptured_StillHandsTheDbaTheUpgradeAndTheServiceRole_SoContentAlreadyKeptExpires()

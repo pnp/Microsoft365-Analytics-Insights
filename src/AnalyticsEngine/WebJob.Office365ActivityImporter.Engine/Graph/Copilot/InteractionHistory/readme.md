@@ -644,8 +644,10 @@ anything is read, then completed with what the call materialised. It never holds
   stops expiring content, so use the command above if you roll back.
 * **The upgrade needs a brief schema lock** on `dbo.copilot_interactions` and on
   `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. For the first 10 seconds it takes a lock
-  only if it is free, retrying every 100 ms; after that it waits at most a second per attempt, with a second's pause
-  between attempts. That limits each of the step's own lock requests, not how long other queries wait: while a request
+  only if it is free, retrying every 100 ms; after that each lock request waits at most a second, with a second's pause
+  between attempts. An attempt can wait more than once: it adds the keys in up to two transactions, first the two to
+  `copilot_interactions`, then the one to the watermarks, and each waits for its own locks. That limits each of the
+  step's own lock requests, not how long other queries wait: while a request
   waits, later queries on that table queue behind it, and once it has the lock they wait until it commits, normally a
   moment, because the new tables are empty. It never holds the lock on one table while it waits for the other.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an

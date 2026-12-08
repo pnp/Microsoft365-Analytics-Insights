@@ -58,7 +58,7 @@ export const agentProfile = {
   'agentProfile.kpi.lastUsed.withheld': 'Withheld',
   'agentProfile.kpi.lastUsed.what': 'The latest date in the period on which anyone used the agent.',
   'agentProfile.kpi.lastUsed.how':
-    'Only the period is read, so the first date shown is the first in the period, not the first ever. A date in a week where every day the agent was used on had too few people is withheld here too; the chart greys that whole week.',
+    'Only the period is read, so the first date shown is the first in the period, not the first ever. For a reader without the See PII permission, a date in a week where every day the agent was used on had too few people is withheld here too; the chart greys that week’s days in the period.',
 
   'agentProfile.trend.title': 'Counted turns per day',
   'agentProfile.trend.bar': '{day} - counted turns: {turns}; people: {users}',
