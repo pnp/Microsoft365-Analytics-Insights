@@ -521,7 +521,8 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                         Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
                         Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(connection, "SELECT @@OPTIONS & 16384;"),
                             "XACT_ABORT is left as the caller set it. " + all);
-                        Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.xact_abort');"),
+                        Assert.AreEqual(-1, Scalar(connection, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
+                        Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
                             "The script clears what it recorded. " + all);
                         Execute(connection, "ROLLBACK;");
                     }
@@ -579,7 +580,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                         "Nothing may be created inside the caller's transaction. " + all);
                     Assert.AreEqual(250, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The session's lock time-out is left as the caller set it. " + all);
                     Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
-                    Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.xact_abort');"),
+                    Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
                         "The script clears what it recorded. " + all);
                     Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction") && errors[0].Contains("NOT stamped"), all);
                     Execute(upgrade, "ROLLBACK;");
@@ -593,6 +594,157 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
                 Assert.AreEqual(1, StampCount(db), "Outside a transaction, with the history free, the script runs. " + xactAbort);
                 db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// The batches a refusal skips are still compiled, and compiling one waits for a lock on each table it names. Waiting
+        /// for one that another session holds, while that session waits for the caller's transaction, is a deadlock, which
+        /// SQL Server can end by rolling the caller's transaction back. The refusal sets a lock time-out of 0, so those
+        /// batches fail to compile at once instead, and the last batch puts the caller's -1 back.
+        /// </summary>
+        [TestMethod]
+        public void InsideAnOpenTransactionTheScriptDoesNotDeadlockWithASessionThatWaitsForTheCaller()
+        {
+            foreach (var xactAbort in new[] { "OFF", "ON" })
+            using (var db = NewDatabase())
+            {
+                using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+                using (var holder = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    upgrade.Open();
+                    holder.Open();
+                    var upgradeSession = Convert.ToInt32(Scalar(upgrade, "SELECT @@SPID;"));
+                    var holderSession = Convert.ToInt32(Scalar(holder, "SELECT @@SPID;"));
+                    Execute(upgrade, $"SET XACT_ABORT {xactAbort}; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
+                    // The other session changes the history, then waits for the caller's row. Its deadlock priority makes the
+                    // caller the session SQL Server would roll back.
+                    Execute(holder, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;");
+                    var waiting = Task.Run(() => Scalar(holder, "SELECT COUNT(*) FROM dbo.users WITH (READCOMMITTEDLOCK);"));
+                    Assert.IsTrue(WaitsFor(db, holderSession, upgradeSession, waiting), "The other session must be waiting for the caller. " + xactAbort);
+
+                    // The time-out is a safety net only: no batch of the script should wait at all.
+                    var errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 30);
+
+                    var all = $"XACT_ABORT {xactAbort}" + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                    Assert.IsFalse(errors.Any(e => e.Contains("deadlock")), "The caller must not become a deadlock victim. " + all);
+                    Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction"), all);
+                    Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                    Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
+                    Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                        "The caller's own change is still pending in it. " + all);
+                    Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
+                    Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
+                    Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
+                        "The script clears what it recorded. " + all);
+                    Assert.IsFalse(waiting.IsCompleted, "The other session still waits for the caller. " + all);
+
+                    Execute(upgrade, "ROLLBACK;");
+                    waiting.GetAwaiter().GetResult();
+                    Execute(holder, "ROLLBACK;");
+                }
+
+                Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), xactAbort);
+                Assert.AreEqual(0, StampCount(db), xactAbort);
+            }
+        }
+
+        /// <summary>
+        /// The refusal records in the session context what the last batch must put back. Where the session context is too
+        /// full for that, the refusal still leaves the caller's transaction able to commit, and says what to run instead.
+        /// </summary>
+        [TestMethod]
+        public void InsideAnOpenTransactionWithTheSessionContextFullTheScriptSaysWhatToPutBack()
+        {
+            using (var db = NewDatabase())
+            using (var connection = new SqlConnection(LikeSqlcmd(db)))
+            {
+                connection.Open();
+                FillSessionContext(connection);
+                Execute(connection, "SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
+
+                var errors = RunLikeSqlcmd(connection, Script());
+
+                var all = string.Join(Environment.NewLine, errors);
+                StringAssert.Contains(all, "could not be recorded", all);
+                StringAssert.Contains(all, "When the script ends, run this in the same session: SET XACT_ABORT ON; SET LOCK_TIMEOUT -1;", all);
+                StringAssert.Contains(all, "run this script outside a transaction", all);
+                Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT XACT_STATE();")), "The caller's transaction is still open, and can commit. " + all);
+                Assert.AreEqual(1, Scalar(connection, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"), all);
+                Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"), all);
+                Execute(connection, "ROLLBACK;");
+            }
+        }
+
+        /// <summary>
+        /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with the
+        /// refusal's XACT_ABORT and lock time-out. The refusal says to run the script's last batch, which puts them back,
+        /// though not over a lock time-out that the session has set since. Where only NOEXEC was turned off by hand, the
+        /// script's next run in that session puts them back first.
+        /// </summary>
+        [TestMethod]
+        public void WhenTheClientStopsAtTheRefusalTheLastBatchOrTheNextRunPutsTheSessionBack()
+        {
+            using (var db = NewDatabase())
+            {
+                var batches = Regex.Split(Script(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                    .Where(batch => !string.IsNullOrWhiteSpace(batch)).ToList();
+                foreach (var recovery in new[] { "last batch", "own lock time-out", "next run" })
+                using (var connection = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    connection.Open();
+                    Execute(connection, "SET QUOTED_IDENTIFIER OFF; SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
+
+                    var refusal = Assert.ThrowsException<SqlException>(() => Execute(connection, batches.First()), recovery);
+                    StringAssert.Contains(refusal.Message, "first run the script's last batch", recovery);
+                    Assert.IsNull(Scalar(connection, "SELECT 42;"), recovery + ": NOEXEC is still on, so nothing runs.");
+
+                    if (recovery != "next run")
+                    {
+                        if (recovery == "own lock time-out")
+                        {
+                            Execute(connection, "SET NOEXEC OFF; SET LOCK_TIMEOUT 5000;");
+                        }
+
+                        Execute(connection, batches.Last());
+                        Assert.AreEqual(1, Scalar(connection, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                            recovery + ": the caller's transaction is still open, with its change.");
+                        Execute(connection, "ROLLBACK;");
+                    }
+                    else
+                    {
+                        Execute(connection, "SET NOEXEC OFF; ROLLBACK;");
+                        Assert.AreEqual(0, Scalar(connection, "SELECT @@OPTIONS & 16384;"), recovery + ": as the refusal left it.");
+                        Assert.AreEqual(0, Scalar(connection, "SELECT @@LOCK_TIMEOUT;"), recovery + ": as the refusal left it.");
+                        Execute(connection, batches.First());
+                    }
+
+                    Assert.AreEqual(16384, Scalar(connection, "SELECT @@OPTIONS & 16384;"), recovery + ": XACT_ABORT is put back.");
+                    Assert.AreEqual(recovery == "own lock time-out" ? 5000 : -1, Scalar(connection, "SELECT @@LOCK_TIMEOUT;"),
+                        recovery + ": the lock time-out is put back, unless the session has set its own since.");
+                    Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"), recovery);
+                }
+            }
+        }
+
+        /// <summary>Fills this session's context until not even a one-byte value fits.</summary>
+        private static void FillSessionContext(SqlConnection connection)
+        {
+            var key = 0;
+            foreach (var size in new[] { 8000, 1000, 100, 10, 1 })
+            {
+                while (true)
+                {
+                    try
+                    {
+                        Execute(connection, $"DECLARE @v varchar(8000) = REPLICATE('x', {size}); EXEC sys.sp_set_session_context @key = N'filler{key++}', @value = @v;");
+                    }
+                    catch (SqlException e) when (e.Number == 15665)
+                    {
+                        break;
+                    }
+                }
             }
         }
 

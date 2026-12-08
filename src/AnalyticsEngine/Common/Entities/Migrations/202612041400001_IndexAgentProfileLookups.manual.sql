@@ -19,8 +19,12 @@
      because SET IMPLICIT_TRANSACTIONS is on), the builds would hold their locks on dbo.copilot_chats and
      dbo.copilot_studio_credit_daily until that transaction ended, and roll back with it, so the script
      changes nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows
-     it). It leaves that transaction open, with your work in it, whether XACT_ABORT is on or off. The
-     script turns IMPLICIT_TRANSACTIONS off for its session.
+     it). Run to its end in the same session (SSMS, or sqlcmd without -b), it leaves that transaction
+     open, with your work in it, whether XACT_ABORT is on or off. A client that disconnects at the error,
+     such as sqlcmd -b, ends the session, and SQL Server rolls the transaction back. One that stops at the
+     error but keeps the session (SSMS's :on error exit) leaves NOEXEC on: run the script's last batch in
+     that session before you end the transaction. For a command-line run, use a new connection with no
+     transaction open. The script turns IMPLICIT_TRANSACTIONS off for its session.
 
    WHAT IT DOES
      Indexes the agent profile's two single-agent reads:
@@ -112,24 +116,49 @@ SET QUOTED_IDENTIFIER ON;
    before any of its checks runs. Had this check been in it, the index builds would have run inside the
    caller's transaction.
 
-   When it refuses, this check also turns XACT_ABORT off, if it is on, until the script's last batch turns
-   it on again. The batches it skips are still compiled, and with XACT_ABORT on, an error compiling one
-   (such as that lock time-out) would make SQL Server roll back the caller's transaction, which the refusal
-   leaves to its owner.
+   When it refuses, this check also turns XACT_ABORT off, if it is on, and a lock time-out of -1 (wait for
+   ever, the default) into 0, until the script's last batch puts them back. The batches it skips are still
+   compiled, and compiling one locks the tables it names. With XACT_ABORT on, an error compiling one (such
+   as that lock time-out) would make SQL Server roll back the caller's transaction, which the refusal
+   leaves to its owner. Waiting for such a lock could deadlock with a session that waits for the caller,
+   and SQL Server can end a deadlock by rolling back the caller's transaction. With a time-out of 0 the
+   compile fails at once instead, with "Lock request time out period exceeded", which changes nothing.
+   What to put back is kept in the session context. If it is too full for that, the check says what to
+   run when the script ends. A client that stops at the refusal and keeps the session (SSMS's
+   :on error exit, for example) leaves NOEXEC on, and these settings changed: the refusal says to run the
+   last batch, and a later run of the script in that session puts them back too.
 
    Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
    Under READ UNCOMMITTED, another session's unfinished stamp of the prerequisite would pass for one, and
    the stamp at the end would copy it: if that session then rolled back, this migration would be recorded
    without its prerequisite. The hint makes the read wait for that session instead.
    ===================================================================================================== */
+DECLARE @restore nvarchar(40) = CONVERT(nvarchar(40), SESSION_CONTEXT(N'IndexAgentProfileLookups.restore'));
+IF @restore IS NOT NULL
+BEGIN
+    -- An earlier run refused a transaction in this session, and its client stopped before the last batch.
+    EXEC sys.sp_set_session_context @key = N'IndexAgentProfileLookups.restore', @value = NULL;
+    IF @restore LIKE N'%XACT_ABORT ON%' SET XACT_ABORT ON;
+    IF @restore LIKE N'%LOCK_TIMEOUT -1%' AND @@LOCK_TIMEOUT = 0 SET LOCK_TIMEOUT -1;
+END
+
 IF @@TRANCOUNT > 0
 BEGIN
-    IF (@@OPTIONS & 16384) = 16384
+    SET @restore = CONCAT(CASE WHEN (@@OPTIONS & 16384) = 16384 THEN N'SET XACT_ABORT ON; ' END,
+                          CASE WHEN @@LOCK_TIMEOUT = -1 THEN N'SET LOCK_TIMEOUT -1;' END);
+    SET XACT_ABORT OFF;
+    IF @@LOCK_TIMEOUT = -1 SET LOCK_TIMEOUT 0;
+    IF @restore <> N''
     BEGIN
-        SET XACT_ABORT OFF;
-        EXEC sys.sp_set_session_context @key = N'IndexAgentProfileLookups.xact_abort', @value = N'on';
+        BEGIN TRY
+            EXEC sys.sp_set_session_context @key = N'IndexAgentProfileLookups.restore', @value = @restore;
+        END TRY
+        BEGIN CATCH
+            DECLARE @why nvarchar(2048) = ERROR_MESSAGE();
+            RAISERROR('IndexAgentProfileLookups: this session''s settings could not be recorded for the script''s last batch to put back (%s). When the script ends, run this in the same session: %s', 16, 1, @why, @restore) WITH NOWAIT;
+        END CATCH;
     END
-    RAISERROR('IndexAgentProfileLookups: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and the index builds would hold their locks on dbo.copilot_chats and dbo.copilot_studio_credit_daily until it ends, and roll back with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    RAISERROR('IndexAgentProfileLookups: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and the index builds would hold their locks on dbo.copilot_chats and dbo.copilot_studio_credit_daily until it ends, and roll back with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then nothing you run in it executes, not even a COMMIT.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
@@ -449,7 +478,8 @@ END
 ELSE
 BEGIN
     -- Says "stamped" only once the row is written: with XACT_ABORT off, a failed INSERT (a DENY, say) would
-    -- otherwise be followed by the message as if it had worked.
+    -- otherwise be followed by the message as if it had worked. An error compiling this batch (a renamed history
+    -- column, say) stops it before it runs, so it prints neither: a run that ends without "stamped" did not stamp.
     DECLARE @stamped int = 0;
     BEGIN TRY
         INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
@@ -458,7 +488,7 @@ BEGIN
         SET @stamped = @@ROWCOUNT;
     END TRY
     BEGIN CATCH
-        RAISERROR('IndexAgentProfileLookups: NOT stamped - the indexes are in place, but recording the upgrade in __MigrationHistory failed with the error that follows. Act on that error, then run the script again: it skips every index that already has its shape, and records the upgrade.', 16, 1) WITH NOWAIT;
+        RAISERROR('IndexAgentProfileLookups: NOT stamped - the indexes are in place, but this run could not record the upgrade in __MigrationHistory, for the reason in the error that follows. If that is a duplicate key, another run recorded it at the same time, and running the script again confirms it ("already stamped"). Otherwise act on that error, then run the script again: it skips every index that already has its shape, and records the upgrade.', 16, 1) WITH NOWAIT;
         THROW;
     END CATCH;
     IF @stamped > 0
@@ -471,10 +501,12 @@ GO
 -- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
 -- pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this batch runs too.
 -- It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch above cannot
--- skip it. Then it turns XACT_ABORT on again if the first batch turned it off to refuse a caller's transaction.
+-- skip it. Then it puts back the XACT_ABORT and lock time-out that the first batch changed to refuse a caller's transaction.
 SET NOEXEC OFF;
-IF SESSION_CONTEXT(N'IndexAgentProfileLookups.xact_abort') IS NOT NULL
+DECLARE @restore nvarchar(40) = CONVERT(nvarchar(40), SESSION_CONTEXT(N'IndexAgentProfileLookups.restore'));
+IF @restore IS NOT NULL
 BEGIN
-    EXEC sys.sp_set_session_context @key = N'IndexAgentProfileLookups.xact_abort', @value = NULL;
-    SET XACT_ABORT ON;
+    EXEC sys.sp_set_session_context @key = N'IndexAgentProfileLookups.restore', @value = NULL;
+    IF @restore LIKE N'%XACT_ABORT ON%' SET XACT_ABORT ON;
+    IF @restore LIKE N'%LOCK_TIMEOUT -1%' AND @@LOCK_TIMEOUT = 0 SET LOCK_TIMEOUT -1;
 END
