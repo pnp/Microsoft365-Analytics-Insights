@@ -405,6 +405,12 @@ namespace Tests.UnitTests.InstallTests
                 "A response whose gap couldn't be recorded is offered again if the import reads it again and no other summary gap covers it.");
             StringAssert.Contains(resource.AdminAction, "a stored outcome, such as a refusal, counts",
                 "A response with a stored outcome isn't offered again either.");
+            StringAssert.Contains(resource.AdminAction, "A request rejected for its parameters is a failed call",
+                "The gap advice is for failed calls, such as a request the model rejects for its parameters.");
+            StringAssert.Contains(resource.AdminAction, "the importer tries to store it as an outcome instead",
+                "A refusal, including the content filter's 400 on the request, is stored as an outcome, not recorded as a gap.");
+            Assert.IsFalse(resource.AdminAction.Contains("For a rejected request"),
+                "A request the content filter rejects is a refusal, with no gap.");
             Assert.IsFalse(resource.AdminAction.Contains("never summarised later"),
                 "Only a response whose gap was recorded stays unsummarised.");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, "privatelink.openai.azure.com");

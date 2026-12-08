@@ -899,21 +899,28 @@ namespace Tests.UnitTests
         /// <summary>
         /// A set of summary calls started after the time budget was spent calls no model, though the request cap has room,
         /// and its responses are recorded as not attempted. On .NET Framework a cancellation source created with no time
-        /// left cancels later, on a timer thread, so the set must check the time itself (#968 round 23).
+        /// left cancels later, on a timer thread, so the set must check the time itself (#968 round 23). The test controls
+        /// the work time, which the first model call spends, and keeps every set's token live, so only that check can stop
+        /// the second set's calls, whatever the timing (#968 round 24).
         /// </summary>
         [TestMethod]
         public async Task Capture_ASetStartedAfterTheTimeBudgetIsSpent_CallsNoModel_AndRecordsItsResponsesAsNotAttempted()
         {
             var sink = new FakeSink();
-            var model = new SlowSummariser(TimeSpan.FromMilliseconds(300));
-            using (var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, summaryBudget: TimeSpan.FromMilliseconds(100)))
+            var budget = TimeSpan.FromMinutes(5);
+            var spent = TimeSpan.Zero;
+            var timeLeftGiven = new List<TimeSpan>();
+            var model = new CallbackSummariser(() => spent = budget + TimeSpan.FromSeconds(1));
+            using (var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, summaryBudget: budget,
+                summaryElapsed: () => spent,
+                newSummaryBudget: left => { timeLeftGiven.Add(left); return new CancellationTokenSource(); }))
             {
                 var first = new[] { Response("r1", Epoch.AddMinutes(1), "Contoso synthetic answer one") };
                 var stats = InteractionStatsExtractor.Extract(first);
                 capture.Collect(first, stats);
                 Save(capture, stats, firstId: 670);
                 await capture.FlushChunkAsync();
-                Assert.AreEqual(1, model.Calls, "The first set starts inside the budget, and its one call outlasts it.");
+                Assert.AreEqual(1, model.Calls, "The first set starts inside the budget, and its one call spends it.");
                 Assert.AreEqual(1, sink.Summaries.Count);
 
                 var later = new[]
@@ -926,7 +933,9 @@ namespace Tests.UnitTests
                 Save(capture, stats, firstId: 680);
                 await capture.FlushChunkAsync();
 
-                Assert.AreEqual(1, model.Calls, "No model is called once the budget is spent, though the cap of 1,000 has room.");
+                CollectionAssert.AreEqual(new[] { budget, TimeSpan.Zero }, timeLeftGiven,
+                    "The second set starts with no time left; its token is kept live all the same.");
+                Assert.AreEqual(1, model.Calls, "No model is called once the budget is spent, though the cap of 1,000 has room and the token is live.");
                 Assert.AreEqual(1, sink.Summaries.Count);
                 Assert.AreEqual(2, capture.Counters.SummariesCapped);
                 var gap = sink.Gaps.Single();
@@ -1891,9 +1900,10 @@ namespace Tests.UnitTests
 
         private static ConversationContentCapture NewCapture(FakeSink sink, DateTime? bodiesFrom = null, DateTime? summariesFrom = null,
             IResponseSummaryBackend summariser = null, int summaryCap = 1000, long chunkBudgetBytes = ConversationContentCapture.DefaultChunkBudgetBytes,
-            Microsoft.Extensions.Logging.ILogger logger = null, TimeSpan? summaryBudget = null) =>
+            Microsoft.Extensions.Logging.ILogger logger = null, TimeSpan? summaryBudget = null, Func<TimeSpan> summaryElapsed = null,
+            Func<TimeSpan, CancellationTokenSource> newSummaryBudget = null) =>
             new ConversationContentCapture(logger ?? new RecordingLogger(), sink, bodiesFrom, summariesFrom, summariser, false, "contoso-summary",
-                summaryCap, summaryBudget ?? TimeSpan.FromMinutes(5), chunkBudgetBytes);
+                summaryCap, summaryBudget ?? TimeSpan.FromMinutes(5), chunkBudgetBytes, summaryElapsed, newSummaryBudget);
 
         /// <summary>What the importer does between Collect and the flush: one entity per stats row, tracked before the save
         /// and given its id by it.</summary>
@@ -2147,20 +2157,19 @@ namespace Tests.UnitTests
             }
         }
 
-        /// <summary>Returns a summary after a fixed delay, whatever its token says, so a test can spend the time budget
-        /// without depending on when a timer fires.</summary>
-        private sealed class SlowSummariser : IResponseSummaryBackend
+        /// <summary>Runs an action on each call, such as spending the summary time budget, then returns a summary.</summary>
+        private sealed class CallbackSummariser : IResponseSummaryBackend
         {
-            private readonly TimeSpan _delay;
+            private readonly Action _onCall;
             public int Calls;
 
-            public SlowSummariser(TimeSpan delay) { _delay = delay; }
+            public CallbackSummariser(Action onCall) { _onCall = onCall; }
 
-            public async Task<ResponseSummaryResult> SummariseAsync(string response, CancellationToken cancellationToken)
+            public Task<ResponseSummaryResult> SummariseAsync(string response, CancellationToken cancellationToken)
             {
                 Interlocked.Increment(ref Calls);
-                await Task.Delay(_delay);
-                return new ResponseSummaryResult { Summary = "Contoso synthetic summary." };
+                _onCall();
+                return Task.FromResult(new ResponseSummaryResult { Summary = "Contoso synthetic summary." });
             }
         }
 

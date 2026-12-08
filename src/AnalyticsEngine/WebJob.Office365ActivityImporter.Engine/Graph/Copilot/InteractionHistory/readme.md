@@ -396,10 +396,12 @@ installer run:
 
 **Choose a model that accepts the request.** The importer sends Chat Completions requests (`api-version=2024-10-21`)
 with `temperature` 0 and `max_tokens` 200. Most reasoning models (the o-series and GPT-5) reject those parameters
-([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)). For a rejected request the
-importer tries to record a summary gap, and a response with a recorded summary gap isn't retried, so fixing the
-model later doesn't summarise those responses; only a response with neither a summary row nor a recorded summary
-gap is offered again for a summary, and only if the import reads it again (*Messages read again are checked first*,
+([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)). A request rejected for its
+parameters is a failed call, like any other failure apart from a refusal: the importer tries to record a summary
+gap, and a response with a recorded summary gap isn't retried, so fixing the model later doesn't summarise those
+responses. A refusal (above), including a 400 from the content filter on the text sent, isn't a failed call: the
+importer tries to store its outcome instead. Only a response with neither a summary row nor a recorded summary gap
+is offered again for a summary, and only if the import reads it again (*Messages read again are checked first*,
 below).
 Prompt categorisation sends the same two parameters, so the models the installer
 recommends for it accept them: gpt-4o-mini 2024-07-18, gpt-4o 2024-08-06 or 2024-11-20, and gpt-4.1, gpt-4.1-mini or

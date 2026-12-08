@@ -114,6 +114,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private readonly List<KeyValuePair<CopilotInteraction, Pending>> _tracked = new List<KeyValuePair<CopilotInteraction, Pending>>();
         private readonly List<Item> _existing = new List<Item>();
         private readonly Stopwatch _summaryTime = new Stopwatch();
+        private readonly Func<TimeSpan> _summaryElapsed;
+        private readonly Func<TimeSpan, CancellationTokenSource> _newSummaryBudget;
         private readonly Stopwatch _storeTime = new Stopwatch();
         private long _chunkBytes;
         private volatile bool _bodiesStopped;
@@ -137,9 +139,15 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         public ConversationContentCounters Counters { get; } = new ConversationContentCounters();
 
+        /// <param name="summaryElapsed">The summary work time spent so far; by default, the time measured around each set
+        /// of summary calls. A test supplies its own to spend the budget without depending on real time.</param>
+        /// <param name="newSummaryBudget">Creates the cancellation source that ends a set's calls when the budget runs out,
+        /// from the time left; by default, one that cancels after that time. A test can keep the token live, to prove the
+        /// admission check doesn't depend on when a timer fires.</param>
         internal ConversationContentCapture(ILogger logger, IConversationContentSink sink, DateTime? bodiesFromUtc,
             DateTime? summariesFromUtc, IResponseSummaryBackend summariser, bool ownsSummariser, string summaryDeployment,
-            int summaryCap, TimeSpan summaryBudget, long chunkBudgetBytes = DefaultChunkBudgetBytes)
+            int summaryCap, TimeSpan summaryBudget, long chunkBudgetBytes = DefaultChunkBudgetBytes,
+            Func<TimeSpan> summaryElapsed = null, Func<TimeSpan, CancellationTokenSource> newSummaryBudget = null)
         {
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _sink = sink ?? throw new ArgumentNullException(nameof(sink));
@@ -151,6 +159,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             _summaryCap = summaryCap;
             _summaryBudget = summaryBudget;
             _chunkBudgetBytes = chunkBudgetBytes > 0 ? chunkBudgetBytes : DefaultChunkBudgetBytes;
+            _summaryElapsed = summaryElapsed ?? (() => _summaryTime.Elapsed);
+            _newSummaryBudget = newSummaryBudget ?? (left => new CancellationTokenSource(left));
         }
 
         /// <summary>
@@ -596,12 +606,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var results = new ConcurrentBag<ResponseSummaryRow>();
             var failed = new ConcurrentBag<DateTime>();
             var capped = new ConcurrentBag<DateTime>();
-            var remaining = _summaryBudget - _summaryTime.Elapsed;
+            var remaining = _summaryBudget - _summaryElapsed();
 
             _summaryTime.Start();
             try
             {
-                using (var budget = new CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                using (var budget = _newSummaryBudget(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
                 using (var throttle = new SemaphoreSlim(SummaryParallelism))
                 {
                     var calls = new List<Task>();
@@ -610,7 +620,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         await throttle.WaitAsync();
                         // The elapsed time is checked as well as the token: on .NET Framework a source created with no time
                         // left cancels later, on a timer thread, so a set started after the budget was spent would still call.
-                        if (_summariesStopped || budget.IsCancellationRequested || _summaryTime.Elapsed >= _summaryBudget ||
+                        if (_summariesStopped || budget.IsCancellationRequested || _summaryElapsed() >= _summaryBudget ||
                             _summaryRequests >= _summaryCap)
                         {
                             throttle.Release();

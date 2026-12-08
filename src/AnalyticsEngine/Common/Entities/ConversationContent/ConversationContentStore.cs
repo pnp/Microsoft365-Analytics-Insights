@@ -78,7 +78,8 @@ namespace Common.Entities.ConversationContent
     {
         StorageFailed = 1,
 
-        /// <summary>The per-cycle cap or time budget was reached first.</summary>
+        /// <summary>The per-cycle cap or time budget was reached first, or the database didn't confirm that response
+        /// summaries are still switched on.</summary>
         NotAttempted = 2,
         ModelFailed = 3
     }
