@@ -434,8 +434,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             {
                 db.ExecuteScript(Script(), quotedIdentifierOn: false);
                 var batches = Regex.Split(Script(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-                var stampBatch = batches[batches.Length - 1];
-                StringAssert.Contains(stampBatch, "INSERT dbo.__MigrationHistory");
+                var stampBatch = batches.Single(batch => batch.Contains("INSERT dbo.__MigrationHistory"));
                 db.Execute($"DELETE dbo.__MigrationHistory WHERE MigrationId = N'{PredecessorId}';");
 
                 var messages = new List<string>();
@@ -521,6 +520,59 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"), opening);
                     Assert.AreEqual(0, StampCount(db), opening);
                 }
+            }
+        }
+
+        /// <summary>
+        /// The check for an open transaction is the script's first batch, which names no table. A batch that names a table
+        /// has to lock it to compile, so in a session with a lock time-out, another session's unfinished schema change on
+        /// __MigrationHistory fails the pre-flight's next batch before any of its checks runs. Had the transaction check been
+        /// in that batch, the script would have carried on inside the caller's transaction, and the linking step, which rolls
+        /// back its own work while it waits for its lock, would have rolled the caller's back with it.
+        /// </summary>
+        [TestMethod]
+        public void InsideAnOpenTransactionWhileAnotherSessionChangesTheHistoryTheScriptStillChangesNothing()
+        {
+            using (var db = NewDatabase())
+            using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+            using (var holder = new SqlConnection(LikeSqlcmd(db)))
+            {
+                upgrade.Open();
+                Execute(upgrade, "BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com'); SET LOCK_TIMEOUT 250;");
+                holder.Open();
+                List<string> errors;
+                using (var change = holder.BeginTransaction())
+                {
+                    using (var alter = new SqlCommand("ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;", holder, change))
+                    {
+                        alter.ExecuteNonQuery();
+                    }
+
+                    // The time-out is a safety net only: no batch of the script should wait that long.
+                    errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 60);
+                    change.Rollback();
+                }
+
+                var all = string.Join(Environment.NewLine, errors);
+                // Read as objects: with NOEXEC still on, a SELECT returns nothing.
+                Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
+                Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                    "The caller's own change is still pending in it. " + all);
+                Assert.AreEqual(0, Scalar(upgrade, "SELECT COUNT(*) FROM sys.schemas WHERE name = N'conversation_content';"),
+                    "Nothing may be created inside the caller's transaction. " + all);
+                Assert.AreEqual(250, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The session's lock time-out is left as the caller set it. " + all);
+                Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction") && errors[0].Contains("NOT stamped"), all);
+                Execute(upgrade, "ROLLBACK;");
+
+                Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"));
+                Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"));
+                Assert.AreEqual(0, StampCount(db));
+
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+
+                Assert.AreEqual(1, StampCount(db), "Outside a transaction, with the history free, the script runs.");
+                db.Execute("EXEC conversation_content.validate_install;");
             }
         }
 
@@ -1836,6 +1888,42 @@ SELECT @d;";
                 Assert.AreEqual(3, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
                 db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// The decision after the link check carries on only on exactly what that check records when all three keys are
+        /// there. = ignores trailing spaces under any collation, and case under the database's, so a value the check did
+        /// not write must not pass for N'linked'.
+        /// </summary>
+        [TestMethod]
+        public void TheLinkDecisionCarriesOnOnlyOnExactlyLinked()
+        {
+            var script = Script();
+            var start = script.IndexOf("-- Manual script only: the decision.", LinkCheck(script), StringComparison.Ordinal);
+            Assert.IsTrue(start > 0, "The decision after the link check was not found in the script.");
+            var decision = Regex.Split(script.Substring(start), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase)[0];
+
+            using (var db = NewDatabase())
+            using (var connection = new SqlConnection(LikeSqlcmd(db)))
+            {
+                connection.Open();
+                foreach (var value in new[] { "N'linked '", "N'LINKED'", "N'Linked'" })
+                {
+                    Execute(connection, $"EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = {value};");
+                    var error = Assert.ThrowsException<SqlException>(() => Execute(connection, decision), value);
+                    StringAssert.Contains(error.Message, "NOT stamped - the check that conversation content is linked", value);
+                    StringAssert.Contains(error.Message, "did not finish", value);
+                    // Read as an object: with NOEXEC on, a SELECT returns nothing.
+                    Assert.IsNull(Scalar(connection, "SELECT 42;"), value + ": the decision must stop the script.");
+                    Execute(connection, "SET NOEXEC OFF;");
+                }
+
+                Execute(connection, "EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'linked';");
+                Execute(connection, decision);
+                Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "Exactly what the check records carries on.");
+                Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.links');"),
+                    "The decision clears the record once it has acted on it.");
             }
         }
 

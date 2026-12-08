@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -554,6 +555,67 @@ CREATE TABLE dbo.__MigrationHistory (
             "SELECT COUNT(*) FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id "
             + "WHERE i.object_id = OBJECT_ID(N'dbo." + Chats + "') AND i.name = N'" + AgentIndex + "' AND ic.is_included_column = 0;";
 
+        /// <summary>
+        /// The check for an open transaction is a batch of its own, which names no table. A batch that names a table has to
+        /// lock it to compile, so in a session with a lock time-out, another session's unfinished schema change on
+        /// <c>__MigrationHistory</c> fails the next batch before any of its checks runs. Had the transaction check been in
+        /// that batch, the index builds would have run inside the caller's transaction.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_InsideAnOpenTransaction_WhileAnotherSessionChangesTheHistory_StillChangesNothing()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxTranLocked"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                // Without MARS, like SSMS and sqlcmd, and unpooled, so that closing either connection ends its transaction.
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+                using (var connection = new SqlConnection(unpooled))
+                using (var holder = new SqlConnection(unpooled))
+                {
+                    connection.Open();
+                    Execute(connection, "BEGIN TRANSACTION; INSERT dbo.copilot_agents DEFAULT VALUES; SET LOCK_TIMEOUT 250;");
+                    holder.Open();
+                    (string Errors, bool LaterStatementRan) run;
+                    using (var change = holder.BeginTransaction())
+                    {
+                        using (var alter = new SqlCommand("ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;", holder, change))
+                        {
+                            alter.ExecuteNonQuery();
+                        }
+
+                        // The time-out is a safety net only: no batch of the script should wait that long.
+                        run = RunLikeSqlcmd(connection, ManualScript(), commandTimeout: 60);
+                        change.Rollback();
+                    }
+
+                    StringAssert.Contains(run.Errors, "run this script outside a transaction");
+                    StringAssert.Contains(run.Errors, "NOT stamped");
+                    Assert.IsTrue(run.LaterStatementRan, "The script's last SET NOEXEC OFF must restore the session. " + run.Errors);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")),
+                        "The caller's transaction is still open, for the caller to end. " + run.Errors);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM dbo.copilot_agents;")),
+                        "The caller's own change is still pending in it. " + run.Errors);
+                    // On the caller's connection: another would wait for the caller's locks.
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, AgentIndexKeyColumnsSql)),
+                        "Nothing may be changed inside the caller's transaction. " + run.Errors);
+                    Assert.AreEqual(0, Convert.ToInt32(Scalar(connection,
+                        "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo." + Ledger + "') AND name = N'" + LedgerAgentIndex + "';")), run.Errors);
+                    Execute(connection, "ROLLBACK;");
+                }
+
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex));
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"));
+
+                db.ExecuteScript(ManualScript(), quotedIdentifierOn: false);
+
+                Assert.AreEqual(4, db.IndexColumnCount(Chats, AgentIndex), "Outside a transaction, with the history free, the script runs.");
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"));
+            }
+        }
+
         private static void Execute(SqlConnection connection, string sql)
         {
             using (var command = new SqlCommand(sql, connection))
@@ -601,7 +663,12 @@ CREATE TABLE dbo.__MigrationHistory (
 
         /// <summary><see cref="RunLikeSqlcmd(ScratchDatabase, string)"/> on a connection the caller opened, in whatever
         /// state the caller left it.</summary>
-        private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(SqlConnection connection, string script)
+        private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(SqlConnection connection, string script) =>
+            RunLikeSqlcmd(connection, script, commandTimeout: 0);
+
+        /// <summary><see cref="RunLikeSqlcmd(SqlConnection, string)"/> with a command time-out of
+        /// <paramref name="commandTimeout"/> seconds for each batch (0 for none, as sqlcmd and SSMS have by default).</summary>
+        private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(SqlConnection connection, string script, int commandTimeout)
         {
             var errors = new StringBuilder();
             using (var session = new SqlCommand("SET QUOTED_IDENTIFIER OFF;", connection))
@@ -614,7 +681,7 @@ CREATE TABLE dbo.__MigrationHistory (
                 if (string.IsNullOrWhiteSpace(batch)) continue;
                 try
                 {
-                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
+                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = commandTimeout })
                     {
                         command.ExecuteNonQuery();
                     }
@@ -631,13 +698,11 @@ CREATE TABLE dbo.__MigrationHistory (
             }
         }
 
-        /// <summary>The manual script's last batch: the guarded <c>__MigrationHistory</c> stamp and <c>SET NOEXEC OFF</c>.</summary>
+        /// <summary>The manual script's batch with the guarded <c>__MigrationHistory</c> stamp.</summary>
         private static string StampBatch()
         {
             var batches = Regex.Split(ManualScript(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            var stamp = batches[batches.Length - 1];
-            StringAssert.Contains(stamp, "INSERT dbo.__MigrationHistory");
-            return stamp;
+            return batches.Single(batch => batch.Contains("INSERT dbo.__MigrationHistory"));
         }
 
         private static string ManualScript() =>

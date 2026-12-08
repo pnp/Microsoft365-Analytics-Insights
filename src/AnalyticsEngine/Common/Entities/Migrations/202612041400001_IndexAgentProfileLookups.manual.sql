@@ -104,12 +104,19 @@ SET QUOTED_IDENTIFIER ON;
    one. So a RAISERROR or THROW alone does not prevent an out-of-order run. SET NOEXEC ON is what makes
    the failure real: every following batch is compiled but not executed, and the SET NOEXEC OFF at the
    very end of the script restores the session.
+
+   The check for an open transaction is a batch of its own, with the SET statements above, because it
+   reads no table. A batch that names a table has to lock it to compile, so in a session with a
+   LOCK_TIMEOUT, another session's schema change on __MigrationHistory fails the whole of the next batch
+   before any of its checks runs. Had this check been in it, the index builds would have run inside the
+   caller's transaction.
    ===================================================================================================== */
 IF @@TRANCOUNT > 0
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and the index builds would hold their locks on dbo.copilot_chats and dbo.copilot_studio_credit_daily until it ends, and roll back with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
+GO
 
 IF OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
@@ -429,7 +436,9 @@ BEGIN
     FROM dbo.__MigrationHistory WHERE MigrationId='202610230900001_AddCopilotCostPreview';
     RAISERROR('IndexAgentProfileLookups: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
 END
+GO
 
 -- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
--- pre-flight above turned NOEXEC on and skipped everything in between.
+-- pre-flight above turned NOEXEC on and skipped everything in between. It is a batch of its own, which reads no
+-- table, so that a lock time-out compiling the stamp batch above cannot skip it.
 SET NOEXEC OFF;

@@ -24,8 +24,10 @@
      with no LOCK_TIMEOUT set (the default; SELECT @@LOCK_TIMEOUT returns -1): with one set, that first
      check can stop with a plain 1222 ("Lock request time out period exceeded") and no [51150] marker,
      and sqlcmd -b stops there. Run it with no command time-out too (sqlcmd and SSMS have none by
-     default): a client's time-out, or a cancel, ends a step that is waiting for a lock without an error
-     the script can catch. In a client that carries on after either, the check after the step stops the
+     default; don't pass sqlcmd -t, and leave SSMS's Execution time-out at 0): a client's time-out, or a
+     cancel, ends a step that is waiting for a lock without an error the script can catch, and sqlcmd -b
+     does not stop at its own time-out - it prints "Timeout expired", runs the next batch and can exit
+     with 0. In a client that carries on after either, the check after the step stops the
      script and stamps nothing unless all three links exist by then (another session can finish adding
      them). It says "NOT stamped - could not check that conversation content is linked" if the same
      lock time-out stops it too, and "NOT stamped - the check that conversation content is linked ...
@@ -33,9 +35,12 @@
      session once the other session's change has finished.
      30 seconds is a retry budget, checked each time an attempt fails in a way
      it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
-     marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why, and
-     creates no procedure. sqlcmd -b stops there, with exit code 1; a client that carries on past a
-     failed batch (SSMS, or sqlcmd without -b) then also reports "NOT stamped". If those errors show
+     marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why.
+     sqlcmd -b stops there, with exit code 1. In a client that carries on past a failed batch (SSMS, or
+     sqlcmd without -b), the check after the step then reports "NOT stamped" and nothing after it runs,
+     unless all three links exist by then (another session can finish adding them): the run then
+     carries on and stamps. A run that finished ends with "stamped __MigrationHistory." or
+     "__MigrationHistory is already stamped; nothing to do.". If those errors show
      lock contention ("Lock request time out period exceeded", or a deadlock), stop the Office 365
      importer WebJob, let long queries finish and run the script again (everything already created is
      kept). If they show anything else, such as 1785 (a key that would cause cycles or multiple cascade
@@ -137,12 +142,19 @@ SET QUOTED_IDENTIFIER ON;
    "@summaries", "@reads" or "@ids") after the first error. They come from compiling four procedures
    whose parameter types were never created.
    Nothing has been changed: act on the FIRST error, then run the script again.
+
+   The check for an open transaction is a batch of its own, with the SET statements above, because it
+   reads no table. A batch that names a table has to lock it to compile, so in a session with a
+   LOCK_TIMEOUT, another session's schema change on __MigrationHistory fails the whole of the next batch
+   before any of its checks runs. Had this check been in it, the script would have carried on inside
+   the caller's transaction.
    ===================================================================================================== */
 IF @@TRANCOUNT > 0
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
+GO
 
 IF OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
@@ -431,8 +443,9 @@ GO
    - With no lock time-out set, this one waits for that change instead, and a client's command time-out or a cancel
      ends it without running its CATCH. So the first thing it records is that the check has not finished.
    - A cancel can also end the step above inside its transaction, and this check would then see keys that are not
-     committed. So it rolls back an open transaction before it reads them: the pre-flight refuses to start inside
-     one, so only a cancelled step can have left it. */
+     committed. So it rolls back an open transaction before it reads them. Only that step can have left one: the
+     script's first batch, which reads no table and so cannot be held up by a lock, refuses to start inside a
+     transaction and turns IMPLICIT_TRANSACTIONS off. */
 EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'unchecked';
 IF @@TRANCOUNT > 0 ROLLBACK;
 DECLARE @links nvarchar(2048) = N'missing';
@@ -452,20 +465,22 @@ EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @
 GO
 
 -- Manual script only: the decision. It reads no table, so nothing can hold it up, and it clears the record first.
+-- It compares exactly: = ignores trailing spaces under any collation, and case under the database's, so a value the
+-- check above did not write, such as N'LINKED' or N'linked ', is never taken for one it did.
 DECLARE @links nvarchar(2048) = CONVERT(nvarchar(2048), SESSION_CONTEXT(N'AddCopilotConversationContent.links'));
 EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
-IF @links = N'missing'
+IF DATALENGTH(@links) = DATALENGTH(N'missing') AND @links = N'missing' COLLATE Latin1_General_BIN2
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - conversation content is not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks, because the step that links it failed (its error is above). Nothing after that step has been created, so nothing can be stored that deleting its interaction or purging its person would leave behind. Act on that error, then run the script again; everything already created is kept.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
-ELSE IF @links LIKE N'failed: %'
+ELSE IF @links LIKE N'failed: %' COLLATE Latin1_General_BIN2
 BEGIN
     SET @links = STUFF(@links, 1, 8, N'');
     RAISERROR('AddCopilotConversationContent: NOT stamped - could not check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks (%s), so nothing after the step that links it has been created. "Lock request time out period exceeded" means this session has a lock time-out and another session is changing one of those tables: run the script again in a session without one (SELECT @@LOCK_TIMEOUT returns -1). Everything already created is kept.', 16, 1, @links) WITH NOWAIT;
     SET NOEXEC ON;
 END
-ELSE IF @links IS NULL OR @links <> N'linked'
+ELSE IF @links IS NULL OR DATALENGTH(@links) <> DATALENGTH(N'linked') OR @links <> N'linked' COLLATE Latin1_General_BIN2
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - the check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks did not finish, so nothing after the step that links it has been created. A client''s command time-out, or a cancel, ends that check without an error, and it waits while another session is changing one of those tables. Once that change has finished, run the script again in a new session with no command time-out (sqlcmd and SSMS have none by default). Everything already created is kept.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
@@ -1565,7 +1580,9 @@ BEGIN
     FROM dbo.__MigrationHistory WHERE MigrationId='202612041400001_IndexAgentProfileLookups';
     RAISERROR('AddCopilotConversationContent: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
 END
+GO
 
 -- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
--- pre-flight above turned NOEXEC on and skipped everything in between.
+-- pre-flight above turned NOEXEC on and skipped everything in between. It is a batch of its own, which reads no
+-- table, so that a lock time-out compiling the stamp batch above cannot skip it.
 SET NOEXEC OFF;

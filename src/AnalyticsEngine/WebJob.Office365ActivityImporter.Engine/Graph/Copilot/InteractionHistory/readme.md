@@ -657,11 +657,11 @@ anything is read, then completed with what the call materialised. It never holds
   three keys exist by the time the check after that step runs (another session can finish adding them), that check
   then stops the script with `NOT stamped`, saying that it `could not check that conversation content is linked` when
   the session's lock time-out stops it too: run the script again in a session without one (`SELECT @@LOCK_TIMEOUT`
-  returns -1). Run the manual script with no command time-out either (`sqlcmd` and SSMS have none by default): a
-  client's time-out, or a cancel, ends a step that is waiting for a lock without an error the script can catch. If the
-  client ends the check after the step too, the script stops with `NOT stamped - the check that conversation content
-  is linked ... did not finish`. After either message, run the script again in a new session once the other
-  session's change has finished.
+  returns -1). Run the manual script with no command time-out either: don't pass `sqlcmd -t`, and leave SSMS's
+  *Execution time-out* at 0 (both have none by default). A client's time-out, or a cancel, ends a step that is
+  waiting for a lock without an error the script can catch. If the client ends the check after the step too, the
+  script stops with `NOT stamped - the check that conversation content is linked ... did not finish`. After either
+  message, run the script again in a new session once the other session's change has finished.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that
@@ -672,10 +672,13 @@ anything is read, then completed with what the call materialised. It never holds
   created is kept), then start the importer. If they show anything else, such as 1785 (a key that would cause cycles
   or multiple cascade paths), fix that first.
   None of these paths creates any procedure after that step while a key is missing. `sqlcmd -b` stops the manual
-  script at that first error, with exit code 1; a client that carries on past a failed batch (SSMS, or `sqlcmd`
-  without `-b`) then also reports a `NOT stamped` error from the check after the step, and after a plain 1222 or a
-  client's time-out, later batches can repeat it, although none of them runs. Judge a manual run by its first error
-  and its exit code. Until the upgrade
+  script at the first batch that fails with an error from SQL Server, with exit code 1, but not at its own `-t`
+  time-out: that prints `Timeout expired`, runs the next batch and can exit with 0. In a client that carries on past
+  a failed batch (SSMS, or `sqlcmd` without `-b`), the check after the step then reports `NOT stamped` and nothing
+  after it runs, unless all three keys exist by then (another session can finish adding them): the run then carries
+  on and stamps. After a plain 1222 or a client's time-out, later batches can repeat the error, although none of them
+  runs. Judge a manual run by its first error and its exit code: a run that finished ends with `stamped
+  __MigrationHistory.` or `__MigrationHistory is already stamped; nothing to do.` Until the upgrade
   is recorded in `__MigrationHistory`, the importer records, captures and expires nothing (it logs `... has not been
   upgraded to a version with the conversation_content schema, or that upgrade has not finished ...` when a switch is
   on) and the portal reports the store as not installed. After a schema-only upgrade of a deployment that uses
