@@ -822,7 +822,8 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// A read record the database refuses or does not take never fails the import, but no pass is recorded. A failure's
-        /// Warning says the records stay as they were, and doesn't promise that a later cycle records this cycle's window.
+        /// Warning says the database didn't confirm the records, not that they stayed as they were (the write can commit before
+        /// the connection drops), and doesn't promise that a later cycle records this cycle's window.
         /// </summary>
         [TestMethod]
         public async Task RecordReads_AFailureOrARecordNotTaken_NeverThrows_AndKeepsTheCycleFromRecordingAPass()
@@ -847,9 +848,12 @@ namespace Tests.UnitTests
                     var notRecorded = log.Lines.Where(l => l.Contains("how far 2 people have been read could not be recorded")).ToList();
                     Assert.AreEqual(sink.ReadsFailure != null ? 1 : 0, notRecorded.Count, string.Join(Environment.NewLine, log.Lines));
                     if (sink.ReadsFailure != null)
-                        StringAssert.Contains(notRecorded[0], "), so their read records stay as they were: a later read records only its own " +
-                            "window, and searches for them report this cycle's window as not read unless that read reaches back to where " +
-                            "their record ends.");
+                    {
+                        StringAssert.Contains(notRecorded[0], "): the database did not confirm their read records, so no completed pass is " +
+                            "recorded this cycle. A later read records only its own window, so searches for them may report this cycle's " +
+                            "window as not read unless that read reaches back to where their record ends.");
+                        Assert.IsFalse(notRecorded[0].Contains("stay as they were"), "The write can commit before the connection drops.");
+                    }
                 }
             }
         }
@@ -881,9 +885,9 @@ namespace Tests.UnitTests
                 Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
                 var explained = log.Lines.Where(l => l.Contains("a user scope purge may have run while this cycle was reading")).ToList();
                 Assert.AreEqual(1, explained.Count, string.Join(Environment.NewLine, log.Lines));
-                StringAssert.Contains(explained[0], "People without one, or whose record would have to start again, have no record for " +
-                    "this cycle's window: a later read can start their record from its own window, but searches for them report this " +
-                    "cycle's window as not read.");
+                StringAssert.Contains(explained[0], "People without one, or whose record would have to start again, get no record for " +
+                    "this cycle's window, and nothing retries it: a later read records only its own window, so until a recorded read " +
+                    "covers this one, searches for them report it as not read.");
             }
         }
 

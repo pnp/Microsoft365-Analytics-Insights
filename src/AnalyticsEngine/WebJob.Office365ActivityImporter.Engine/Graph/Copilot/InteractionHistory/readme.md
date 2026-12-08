@@ -718,17 +718,20 @@ import records how far each of them has now been read:
   while the purge holds its SQL lock (`AnalyticsInsights.UserScopePurge`). The import asks for it when the purge's
   marker in Azure Table storage shows a purge running, or one that ended after the chunk started or up to 5 minutes
   before (an allowance for the web app's and the importer's clocks differing), and when it can't read the marker or
-  doesn't recognise its value. When the import asks for it, it logs
-  `a user scope purge may have run while this cycle was reading` once a cycle: a purge couldn't be ruled out for
-  that chunk. When the check itself fails (any error, or no answer within 30 seconds), it logs the Warning
-  `could not check whether a user scope purge is running` once a cycle, and the rest of the cycle only extends,
-  without checking again; the next cycle checks again. Both lines can appear for the same chunk. The database also
-  only extends by itself while the purge holds its SQL lock, and that alone logs neither line: people it leaves
-  unrecorded are counted in the cycle's `read records: ... withheld`, beside the Information line
+  doesn't recognise its value. A clear answer covers only that chunk, so a later chunk the marker clears is recorded
+  as usual. After the database answers a chunk's write that asked it only to extend, the import logs
+  `a user scope purge may have run while this cycle was reading`, at most once a cycle; a chunk whose reads aren't
+  offered at all, or whose write fails, logs nothing about it. When the check itself fails (any error, or no answer
+  within 30 seconds), it logs the Warning `could not check whether a user scope purge is running` once a cycle, and
+  the rest of the cycle only extends, without checking again; the next cycle checks again. So the Warning can
+  appear without the Information line, and both can appear for the same chunk. The database also only extends by
+  itself while the purge holds its SQL lock, and that alone logs neither line: people it leaves unrecorded are
+  counted in the cycle's `read records: ... withheld`, beside the Information line
   `the database did not record how far some people have been read`. Anyone left unrecorded is counted as withheld,
-  and no pass is recorded for everyone that cycle. The chunk saved their watermarks before it checked, so the
-  window it read for them is never recorded: a later read can start their record from its own window, but a search
-  for them over this cycle's window reports it as not read, never as no activity.
+  and no pass is recorded for everyone that cycle. The chunk saved their watermarks before it checked, and nothing
+  retries the record it couldn't make: a later read records only the window it reads itself, which starts 5 minutes
+  before the saved watermark and so can overlap this one. Until a recorded read covers this cycle's window, a
+  search for them over it reports it as not read, never as no activity.
   Without a Storage connection the purge keeps no marker, so only its SQL lock guards. A purge that starts, deletes
   a record and releases its lock in the moment between the import's check and its write isn't caught; a purge is
   dozens of steps, so that is very unlikely.
