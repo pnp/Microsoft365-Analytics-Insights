@@ -4,10 +4,12 @@ using App.ControlPanel.Engine.Prerequisites;
 using App.ControlPanel.Frames;
 using App.ControlPanel.Frames.InstallWizard;
 using Common.Entities;
+using Common.Entities.ConversationContent;
 using Common.Entities.Installer;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -344,6 +346,130 @@ namespace Tests.UnitTests.InstallTests
                 Assert.IsTrue(Uri.TryCreate(requirement.Reference, UriKind.Absolute, out var uri));
                 Assert.AreEqual("https", uri.Scheme);
                 Assert.IsTrue(!string.IsNullOrEmpty(requirement.AdminAction) && !string.IsNullOrEmpty(requirement.Scope));
+            }
+        }
+
+        [TestMethod]
+        public void ConversationContent_ListsApprovalReadersAndSummaryModelOnlyWhenContentIsKept()
+        {
+            var ids = new[] { "check-conversation-content", "sql-conversation-content-readers", "resource-conversation-summaries",
+                "access-conversation-summaries", "check-conversation-summaries-network" };
+            string[] Listed(SolutionInstallConfig c) => DeploymentPrerequisites.Build(c).Requirements.Select(r => r.Id).Where(id => ids.Contains(id)).ToArray();
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            Assert.AreEqual(0, Listed(config).Length, "Both switches are off by default.");
+            config.ConversationContent.FullCaptureEnabled = true;
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = false;
+            Assert.AreEqual(0, Listed(config).Length, "Nothing is captured without the interaction-history import.");
+
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            var report = DeploymentPrerequisites.Build(config);
+            CollectionAssert.AreEquivalent(ids.Take(2).ToArray(), Listed(config));
+            var readers = report.Requirements.Single(r => r.Id == "sql-conversation-content-readers");
+            StringAssert.Contains(readers.Name, "conversation_content_reader");
+            StringAssert.Contains(readers.Responsibility, "adds no one");
+            var approval = report.Requirements.Single(r => r.Id == "check-conversation-content");
+            CollectionAssert.Contains(approval.Workloads.ToArray(), "Copilot AI interaction history");
+            StringAssert.Contains(approval.Purpose, "Reads through the portal or the read procedure are audited",
+                "Only reads through the portal or the procedure are audited; administrators can read around that.");
+            StringAssert.Contains(approval.AdminAction, "db_securityadmin");
+
+            const string sentinel = "contoso-sensitive-synthetic-sentinel";
+            config.ConversationContent.FullCaptureEnabled = false;
+            config.ConversationContent.SummariesEnabled = true;
+            config.ConversationContent.SummaryEndpoint = "https://" + sentinel + ".openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = sentinel;
+            config.NetworkConfig.Enabled = true;
+            report = DeploymentPrerequisites.Build(config);
+            CollectionAssert.AreEquivalent(ids, Listed(config), "Summaries are conversation content too, so they need approval and readers.");
+            var access = report.Requirements.Single(r => r.Id == "access-conversation-summaries");
+            Assert.AreEqual("Cognitive Services OpenAI User", access.Name);
+            StringAssert.Contains(access.Purpose, "other data-plane features",
+                "The role grants more than inference: it reads the resource's settings and deployments and uses features such as assistants.");
+            StringAssert.Contains(access.Purpose, "cannot read the resource's keys");
+            Assert.IsFalse(access.Purpose.Contains("inference calls only"), "The role is not limited to inference calls.");
+            StringAssert.EndsWith(access.Reference, "#cognitive-services-openai-user", "Link the role's own definition, which lists everything it grants.");
+            StringAssert.Contains(access.Responsibility, "no assignment for summaries");
+            StringAssert.Contains(access.AdminAction, "prompt categorisation",
+                "The installer does assign the role on the prompt-categorisation resource it deploys.");
+            StringAssert.Contains(access.AdminAction, "unless the runtime app already holds it");
+            var resource = report.Requirements.Single(r => r.Id == "resource-conversation-summaries");
+            StringAssert.Contains(resource.Responsibility, "creates and changes nothing for summaries");
+            StringAssert.Contains(resource.AdminAction, "max_tokens", "A model that rejects the importer's request parameters never summarises.");
+            StringAssert.Contains(resource.AdminAction, "synthetic text");
+            StringAssert.Contains(resource.AdminAction, "isn't retried",
+                "A response whose gap was recorded isn't retried, so fixing the model later doesn't summarise it.");
+            Assert.IsFalse(resource.AdminAction.Contains("is recorded as a gap"),
+                "Recording a gap can fail too; only a response whose gap was recorded stays unsummarised.");
+            StringAssert.Contains(resource.AdminAction, "no summary gap covers it",
+                "A response whose gap couldn't be recorded is offered again if the import reads it again and no other summary gap covers it.");
+            StringAssert.Contains(resource.AdminAction, "a stored outcome, such as a refusal, counts",
+                "A response with a stored outcome isn't offered again either.");
+            StringAssert.Contains(resource.AdminAction, "A request rejected for its parameters is a failed call",
+                "The gap advice is for failed calls, such as a request the model rejects for its parameters.");
+            StringAssert.Contains(resource.AdminAction, "the importer tries to store it as an outcome instead",
+                "A refusal, including the content filter's 400 on the request, is queued to be stored as an outcome, not given a model-failure gap; if that write fails, it's handled as any summary that couldn't be stored.");
+            Assert.IsFalse(resource.AdminAction.Contains("For a rejected request"),
+                "A request the content filter rejects is a refusal, not a failed call.");
+            Assert.IsFalse(resource.AdminAction.Contains("never summarised later"),
+                "Only a response whose gap was recorded stays unsummarised.");
+            StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, "privatelink.openai.azure.com");
+            Assert.IsFalse(report.ToMarkdown().Contains(sentinel), "The summary model's endpoint and deployment are entered values.");
+
+            config.ConversationContent.FullCaptureEnabled = true;
+            report = DeploymentPrerequisites.Build(config);
+            CollectionAssert.AreEquivalent(ids, Listed(config), "With both switches on, every conversation-content row is listed.");
+            StringAssert.StartsWith(report.Requirements.Single(r => r.Id == "check-conversation-content").Purpose,
+                "Full prompts and responses, and model-written response summaries, are", "The approval names both kinds of content kept.");
+        }
+
+        [TestMethod]
+        public void ConversationContent_RetentionEnteredNeverReachesTheReport()
+        {
+            const int enteredRetentionDays = 2917;
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            config.ConversationContent.FullCaptureEnabled = true;
+            config.ConversationContent.SummariesEnabled = true;
+            config.ConversationContent.SummaryEndpoint = "https://contoso-summaries.openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = "contoso-summaries";
+            Assert.AreEqual(ConversationContentSettings.DefaultRetentionDays, config.ConversationContent.RetentionDays);
+            var withDefaultRetention = DeploymentPrerequisites.Build(config).ToMarkdown();
+
+            config.ConversationContent.RetentionDays = enteredRetentionDays;
+            Assert.AreEqual(0, config.ConversationContent.GetErrors().Count, "The retention entered must be one the config file accepts.");
+            var withEnteredRetention = DeploymentPrerequisites.Build(config).ToMarkdown();
+
+            Assert.IsFalse(withEnteredRetention.Contains(enteredRetentionDays.ToString(CultureInfo.InvariantCulture)),
+                "The report reads only the import selection and the two switches, never the retention entered.");
+            Assert.AreEqual(withDefaultRetention, withEnteredRetention, "The retention entered must not change the report.");
+        }
+
+        [TestMethod]
+        public void ConversationContent_SummaryNetworkAdviceDoesNotDependOnTheAnalyticsNetwork()
+        {
+            const string sentinel = "contoso-sensitive-synthetic-sentinel";
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            config.ConversationContent.SummariesEnabled = true;
+            config.ConversationContent.SummaryEndpoint = "https://" + sentinel + ".openai.azure.com/";
+            config.ConversationContent.SummaryDeployment = sentinel;
+            (string action, string markdown) Advice(bool analyticsNetwork)
+            {
+                config.NetworkConfig.Enabled = analyticsNetwork;
+                var report = DeploymentPrerequisites.Build(config);
+                return (report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, report.ToMarkdown());
+            }
+            var withAnalyticsNetwork = Advice(true);
+            var withoutAnalyticsNetwork = Advice(false);
+
+            Assert.AreEqual(withAnalyticsNetwork.action, withoutAnalyticsNetwork.action,
+                "The summary resource's network is its own, so the analytics network setting must not change the advice.");
+            foreach (var advice in new[] { withAnalyticsNetwork, withoutAnalyticsNetwork })
+            {
+                StringAssert.Contains(advice.action, "firewall", "A summary resource with public network access has its own firewall.");
+                StringAssert.Contains(advice.action, "privatelink.openai.azure.com", "A summary resource with private endpoints only needs its private DNS name.");
+                Assert.IsFalse(advice.markdown.Contains(sentinel), "The summary model's endpoint and deployment are entered values.");
             }
         }
 

@@ -30,6 +30,7 @@ import enAccess from './en/access';
 import enPromptCategories from './en/promptCategories';
 import enUserDiagnostics from './en/userDiagnostics';
 import enCallDeadLetters from './en/callDeadLetters';
+import enConversationContent from './en/conversationContent';
 
 /**
  * The translation catalog, split by feature area.
@@ -86,6 +87,7 @@ export const EN_MODULES = {
   promptCategories: enPromptCategories,
   userDiagnostics: enUserDiagnostics,
   callDeadLetters: enCallDeadLetters,
+  conversationContent: enConversationContent,
 } as const;
 
 /** The module names, so tests can report which area a duplicate key came from. */

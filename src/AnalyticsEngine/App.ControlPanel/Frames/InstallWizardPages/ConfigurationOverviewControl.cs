@@ -14,7 +14,8 @@ namespace App.ControlPanel.Frames.InstallWizard
             View = View.Details,
             FullRowSelect = true,
             HeaderStyle = ColumnHeaderStyle.Nonclickable,
-            HideSelection = false
+            HideSelection = false,
+            ShowItemToolTips = true
         };
         private readonly ListBox _issues = new ListBox
         {
@@ -102,8 +103,9 @@ namespace App.ControlPanel.Frames.InstallWizard
         public void RefreshConfiguration(SolutionInstallConfig config, int selectedWorkloads)
         {
             _facts.Items.Clear();
+            // The same tooltip as the review dialog, so a value cut off by a narrow window can still be read in full.
             foreach (var fact in ConfigurationReview.Facts(config, selectedWorkloads))
-                _facts.Items.Add(new ListViewItem(new[] { fact.Item1, fact.Item2 }));
+                _facts.Items.Add(new ListViewItem(new[] { fact.Item1, fact.Item2 }) { ToolTipText = fact.Item1 + ": " + fact.Item2 });
             var issues = config.ValidatInputAndGetErrors();
             _issues.Items.Clear();
             _issues.Items.AddRange(issues.ToArray());
@@ -136,6 +138,8 @@ namespace App.ControlPanel.Frames.InstallWizard
                 Tuple.Create("Storage account", Value(config.StorageAccountName)),
                 Tuple.Create("Language service", config.CognitiveServicesEnabled ? Value(config.CognitiveServiceName) : "Disabled"),
                 Tuple.Create("Prompt categorisation", config.FoundryPromptEnabled ? Value(config.FoundryPromptResourceName) : "Disabled"),
+                Tuple.Create("Conversation content", ConversationContent(config.ConversationContent)),
+                Tuple.Create("Conversation access", ConversationAccess(config.ConversationContent)),
                 Tuple.Create("Network", config.NetworkConfig?.Enabled == true
                     ? config.NetworkConfig.AllowPublicAccess ? "VNet enabled; public access allowed" : "Private network only - installer needs line-of-sight"
                     : "VNet integration not selected"),
@@ -156,6 +160,26 @@ namespace App.ControlPanel.Frames.InstallWizard
                     ? Value(config.HealthMonitoring.NotificationEmail) : "Not applicable")
             };
         }
+
+        /// <summary>Set in the config file only; shown here so an operator can see it before deploying. Switching both
+        /// capture switches off stops new capture but deletes nothing: content kept earlier stays readable until it expires.</summary>
+        internal static string ConversationContent(Common.Entities.Installer.ConversationContentInstallConfig content)
+        {
+            if (!IsKept(content))
+                return "New capture off (config file); earlier content readable until it expires";
+            var kept = content.FullCaptureEnabled && content.SummariesEnabled ? "Full prompts and responses, and response summaries"
+                : content.FullCaptureEnabled ? "Full prompts and responses" : "Response summaries only";
+            return $"{kept}; kept {content.RetentionDays} days";
+        }
+
+        /// <summary>Who can read kept content: the portal app role or the SQL database role. It has its own row because,
+        /// appended to the content row, it was cut off with an ellipsis at the installer's default and minimum sizes.
+        /// Switching capture off takes no access away, so the roles are shown whatever the switches say.</summary>
+        internal static string ConversationAccess(Common.Entities.Installer.ConversationContentInstallConfig content) =>
+            "Portal.ConversationContent or conversation_content_reader";
+
+        private static bool IsKept(Common.Entities.Installer.ConversationContentInstallConfig content) =>
+            content != null && (content.FullCaptureEnabled || content.SummariesEnabled);
 
     }
 }

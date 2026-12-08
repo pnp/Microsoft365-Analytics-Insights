@@ -146,6 +146,8 @@ namespace App.ControlPanel.Engine
             {
                 var sqlError = ex as Microsoft.Data.SqlClient.SqlException;
                 log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=Failed elapsedMs={elapsed.ElapsedMilliseconds} exceptionType={ex.GetType().Name} sqlError={sqlError?.Number}.");
+                var advice = MigrationFailureAdvice.For(ex);
+                if (advice != null) log?.Invoke($"[{DateTime.UtcNow:O}] MigrationAdvice: migration={migration} {advice}");
                 throw;
             }
         }

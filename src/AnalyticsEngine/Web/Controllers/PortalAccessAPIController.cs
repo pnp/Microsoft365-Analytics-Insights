@@ -29,7 +29,12 @@ namespace Web.AnalyticsWeb.Controllers
             var model = new PortalAccessModel
             {
                 Enforced = grant.Enforced,
-                Permissions = new PortalPermissionFlags { Administration = grant.Administration, SeePii = grant.SeePii },
+                Permissions = new PortalPermissionFlags
+                {
+                    Administration = grant.Administration,
+                    SeePii = grant.SeePii,
+                    ConversationContent = grant.ConversationContent,
+                },
                 Roles = new PortalRoleNames(),
                 ApplicationId = ConfigurationManager.AppSettings.Get("ClientID"),
             };
@@ -71,6 +76,10 @@ namespace Web.AnalyticsWeb.Controllers
 
         [JsonProperty(PortalPermissionNames.SeePii)]
         public bool SeePii { get; set; }
+
+        /// <summary>Read from the app role even when role checks are switched off.</summary>
+        [JsonProperty(PortalPermissionNames.ConversationContent)]
+        public bool ConversationContent { get; set; }
     }
 
     public class PortalRoleNames
@@ -80,5 +89,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         [JsonProperty(PortalPermissionNames.SeePii)]
         public string SeePii { get; set; } = PortalRoles.SeePii;
+
+        [JsonProperty(PortalPermissionNames.ConversationContent)]
+        public string ConversationContent { get; set; } = PortalRoles.ConversationContent;
     }
 }

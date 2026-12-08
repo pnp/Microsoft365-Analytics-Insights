@@ -68,14 +68,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// Interactions returned. Transient - holds real prompt/response text, so must be projected via
-        /// <see cref="InteractionStatsExtractor"/> and dropped, never stored or logged.
+        /// <see cref="InteractionStatsExtractor"/> and dropped, never logged, and stored only by the opt-in
+        /// conversation content capture.
         /// </summary>
         public IReadOnlyList<AiInteraction> Interactions { get; set; } = Array.Empty<AiInteraction>();
 
         /// <summary>
         /// True when Graph said this user has nothing to give us - no Copilot licence, no mailbox, or the
         /// user no longer exists. Terminal for this user, so the caller applies a back-off rather than
-        /// counting it as a failure.
+        /// counting it as a failure. Only ever said of the first page: the same answer on a later page is an
+        /// <see cref="Error"/>, because the pages before it were read.
         /// </summary>
         public bool UserNotAvailable { get; set; }
 

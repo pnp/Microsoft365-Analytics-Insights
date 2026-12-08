@@ -11,9 +11,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
     /// </summary>
     /// <remarks>
     /// <b>This type is transient by design.</b> <see cref="Body"/> holds the user's real prompt or Copilot's
-    /// real answer, so instances must never be persisted, logged, or included in telemetry. The importer
-    /// converts each one into an <c>InteractionStats</c> (counts and, optionally, cognitive scores) and drops
-    /// the DTO. Anything that echoes <see cref="Body"/> outside the cognitive call is a data-protection bug.
+    /// real answer, so instances must never be logged or included in telemetry. The importer converts each one
+    /// into an <c>InteractionStats</c> (counts and, optionally, cognitive scores) and drops the DTO. The one
+    /// exception is opt-in: when an administrator switches conversation content on, <c>ConversationContentCapture</c>
+    /// stores the body (with any inline attachment content) compressed in the governed <c>conversation_content</c>
+    /// schema, and may send a response's text to the separately configured summary model. Anything else that echoes
+    /// <see cref="Body"/> or <see cref="Attachments"/> outside the cognitive call is a data-protection bug.
     /// </remarks>
     public class AiInteraction
     {
@@ -48,7 +51,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// The prompt or response text. Read to derive counts and (for prompts) cognitive scores, then
-        /// discarded - see the remarks on <see cref="AiInteraction"/>.
+        /// discarded unless conversation content is switched on - see the remarks on <see cref="AiInteraction"/>.
         /// </summary>
         [JsonProperty("body")]
         public AiInteractionBody Body { get; set; }
