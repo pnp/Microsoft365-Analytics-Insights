@@ -408,9 +408,9 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(resource.AdminAction, "A request rejected for its parameters is a failed call",
                 "The gap advice is for failed calls, such as a request the model rejects for its parameters.");
             StringAssert.Contains(resource.AdminAction, "the importer tries to store it as an outcome instead",
-                "A refusal, including the content filter's 400 on the request, is stored as an outcome, not recorded as a gap.");
+                "A refusal, including the content filter's 400 on the request, is queued to be stored as an outcome, not given a model-failure gap; if that write fails, it's handled as any summary that couldn't be stored.");
             Assert.IsFalse(resource.AdminAction.Contains("For a rejected request"),
-                "A request the content filter rejects is a refusal, with no gap.");
+                "A request the content filter rejects is a refusal, not a failed call.");
             Assert.IsFalse(resource.AdminAction.Contains("never summarised later"),
                 "Only a response whose gap was recorded stays unsummarised.");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction, "privatelink.openai.azure.com");

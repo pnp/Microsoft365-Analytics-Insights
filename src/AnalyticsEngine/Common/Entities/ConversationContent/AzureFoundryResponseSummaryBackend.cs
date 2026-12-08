@@ -42,10 +42,11 @@ namespace Common.Entities.ConversationContent
     /// </summary>
     /// <remarks>
     /// The same client rules as <see cref="PromptCategories.AzureFoundryPromptCategoryBackend"/>: an API key when one is
-    /// set, otherwise (or when the key is refused) the importer's own Entra identity; a 20-second limit; two attempts;
-    /// a 64 KB cap on what is read back; and never logging or keeping an error body, the endpoint or a credential. One
-    /// difference: the body of a 400 reply is read, up to 16 KB, only to check whether its <c>error.code</c> is
-    /// <c>content_filter</c> (a refusal). No other error body is read.
+    /// set, otherwise (or when the key is refused) the importer's own Entra identity; a 20-second limit; two attempts; a
+    /// reply longer than 64 KB isn't accepted; error bodies are never saved; and an error body, the endpoint and the
+    /// credential are never logged. One difference: the body of a 400 reply is read only to check whether its
+    /// <c>error.code</c> is <c>content_filter</c> (a refusal), and one longer than 16 KB isn't accepted, so it counts as
+    /// a service failure. Reading stops at the first 4 KB chunk that would pass either limit. No other error body is read.
     /// </remarks>
     public sealed class AzureFoundryResponseSummaryBackend : IResponseSummaryBackend, IDisposable
     {
