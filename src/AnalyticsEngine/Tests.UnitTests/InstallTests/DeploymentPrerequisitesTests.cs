@@ -543,6 +543,11 @@ namespace Tests.UnitTests.InstallTests
                 "Summaries alone with an invalid model stop before the content store is checked, so no no-content-role line appears then.");
             Assert.IsFalse(service.AdminAction.Contains("import that reaches capture also logs"),
                 "Reaching capture isn't enough: capture logs no-content-role only once it checks the content store.");
+            StringAssert.Contains(service.AdminAction, "or, when the identity is in conversation_content_reader or conversation_content_auditor instead, " +
+                "because the importer's database identity is not a member of conversation_content_service.",
+                "An identity in another conversation-content role can read the status, so capture logs that line, not no-content-role.");
+            Assert.IsFalse(service.AdminAction.Contains("instead of the no-content-role Warning"),
+                "Either Warning gives way to the capture start line, so the confirmation names neither alone.");
             Assert.IsFalse(service.AdminAction.Contains("runs again once"), "The interval makes the import due; a later cycle runs it.");
             Assert.IsFalse(service.AdminAction.Contains("up to a day"), "The interval can be set longer than a day, so never promise one.");
             Assert.IsFalse(service.AdminAction.Contains("importer's next cycle logs its capture start line"),
@@ -594,7 +599,13 @@ namespace Tests.UnitTests.InstallTests
                 Identity = @"C:\\<share>", Scope = "Contoso\\\r\nshare", Purpose = @"Copy it to C:\<folder>.", AdminAction = "None.",
                 Responsibility = "Contoso", Reference = "https://contoso.example"
             };
-            report.Requirements = report.Requirements.Concat(new[] { synthetic }).ToArray();
+            var lineBreaks = new DeploymentRequirement
+            {
+                Id = "synthetic-line-breaks", Category = PrerequisiteCategory.RuntimeAccess, Name = "Contoso line breaks",
+                Identity = "Fabrikam\\\rshare", Scope = "Northwind\\\nshare", Purpose = "None.", AdminAction = "None.",
+                Responsibility = "Contoso", Reference = "https://contoso.example"
+            };
+            report.Requirements = report.Requirements.Concat(new[] { synthetic, lineBreaks }).ToArray();
             var markdown = report.ToMarkdown();
 
             StringAssert.Contains(markdown, @"Copy it to C:\\\<folder>.",
@@ -602,6 +613,8 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(markdown, @"| C:\\\\\<share> |", "Each backslash of a run before < is doubled.");
             StringAssert.Contains(markdown, @"| Contoso a\\\|b |", @"In a table cell a backslash before | is doubled too: a\\|b renders a|b, dropping it.");
             StringAssert.Contains(markdown, @"| Contoso\\<br>share |", @"A backslash before a line break in a cell is doubled: Contoso\<br>share shows <br> as text.");
+            StringAssert.Contains(markdown, @"| Fabrikam\\<br>share |", @"A lone CR is a line break too: dropping it joins the lines as Fabrikam\share.");
+            StringAssert.Contains(markdown, @"| Northwind\\<br>share |", "A lone LF is a line break.");
             var unescaped = UnescapedAngleBrackets(markdown);
             Assert.AreEqual(0, unescaped.Count, "Every < in the export is escaped except a table cell's <br>: " + string.Join(" | ", unescaped));
         }

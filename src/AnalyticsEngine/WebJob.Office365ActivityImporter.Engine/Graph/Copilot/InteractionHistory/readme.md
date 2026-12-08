@@ -646,10 +646,12 @@ anything is read, then completed with what the call materialised. It never holds
   `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. For the first 10 seconds it takes a lock
   only if it is free, retrying every 100 ms; after that each lock request waits at most a second, with a second's pause
   between attempts. An attempt can wait more than once: it adds the keys in up to two transactions, first the two to
-  `copilot_interactions`, then the one to the watermarks, and each waits for its own locks. That limits each of the
-  step's own lock requests, not how long other queries wait: while a request
-  waits, later queries on that table queue behind it, and once it has the lock they wait until it commits, normally a
-  moment, because the new tables are empty. It never holds the lock on one table while it waits for the other.
+  `copilot_interactions`, then the one to the watermarks, and each waits for its own locks. That limits each lock
+  request in an attempt, not how long other queries wait: while a request waits, later queries on that table queue
+  behind it, and once it has the lock they wait until that transaction commits or rolls back, normally a moment,
+  because the new tables are empty. It never holds the lock on one table while it waits for the other. Its check for
+  the keys still missing, before the first attempt and after each failed one, has no time limit: it can wait behind
+  another session's unfinished schema change, such as a second upgrade run at the same time.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that
