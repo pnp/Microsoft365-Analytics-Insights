@@ -348,15 +348,20 @@ responses and summaries are all conversation content: the same role, audit, rete
 * **Summaries are bounded.** Plain chat completion with no tools, temperature 0, the first 12,000 characters of the
   response in, at most 200 tokens out, and at most `ConversationContentSummariesMaxPerCycle` responses within
   `ConversationContentSummariesBudgetSeconds` per cycle.
-  * A response the model finds nothing to summarise in, or that the summary deployment refuses (its content filter,
-    on the response or on the text sent, or the model declining), is recorded as such, and once that record is
-    stored it isn't retried.
+  * For a response with nothing to summarise (its text is empty, so no model is called, or the model finds nothing
+    to summarise in it), or that the summary deployment refuses (its content filter, on the response or on the text
+    sent, or the model declining), the importer tries to store an outcome saying so: a summary row without text.
+    Once that row is stored, the response isn't offered again for a summary.
   * For a response that wasn't attempted (the cap, the time budget, or a summaries switch the importer couldn't
-    confirm was still on), or whose summary failed or couldn't be stored, the importer tries to record a gap
-    (below), and a response with a recorded gap isn't offered again either.
-  * Only a response with neither a summary nor a recorded gap, for example because recording its gap failed too, is
-    offered again, and only if the import reads it again (*Messages read again are checked first*, below). There is
-    no backfill.
+    confirm was still on), or whose summary failed or couldn't be stored, the importer tries to record a summary gap
+    (below), and a response with a recorded summary gap isn't offered again for a summary either.
+  * Summaries switched off during the cycle are different. Once the database shows it, when asked before a set's
+    model calls or by refusing to store a set's results, the importer stops summarising for the rest of the cycle.
+    From then on no gap is recorded for results not stored or responses not summarised, and no reads are recorded
+    for that chunk or any after it (*How each person's record grows*, below).
+  * Only a response with neither a summary row (a summary, or an outcome without text) nor a recorded summary gap,
+    for example because recording its gap failed too, is offered again for a summary, and only if the import reads
+    it again (*Messages read again are checked first*, below). There is no backfill.
   * The summary is untrusted model output: it is stored and shown as text only.
 
 ### Switching it on
@@ -392,9 +397,10 @@ installer run:
 **Choose a model that accepts the request.** The importer sends Chat Completions requests (`api-version=2024-10-21`)
 with `temperature` 0 and `max_tokens` 200. Most reasoning models (the o-series and GPT-5) reject those parameters
 ([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)). For a rejected request the
-importer tries to record a gap, and a response with a recorded gap isn't retried, so fixing the model later doesn't
-summarise those responses; only a response with neither a summary nor a recorded gap is offered again, and only if
-the import reads it again (*Messages read again are checked first*, below).
+importer tries to record a summary gap, and a response with a recorded summary gap isn't retried, so fixing the
+model later doesn't summarise those responses; only a response with neither a summary row nor a recorded summary
+gap is offered again for a summary, and only if the import reads it again (*Messages read again are checked first*,
+below).
 Prompt categorisation sends the same two parameters, so the models the installer
 recommends for it accept them: gpt-4o-mini 2024-07-18, gpt-4o 2024-08-06 or 2024-11-20, and gpt-4.1, gpt-4.1-mini or
 gpt-4.1-nano 2025-04-14. Before switching summaries on, send one request of that shape with synthetic text from the
@@ -679,7 +685,7 @@ import records how far each of them has now been read:
   it has already saved, and drops them as duplicates. Before it records the chunk's reads, it asks the database which
   of those duplicates lack content they should have: their text while full capture is on, or a summary while
   summaries are on, for a message created since that switch was turned on and still inside retention, with no gap
-  recorded for it. That check, `find_uncaptured`, takes message ids with their exact Graph creation time
+  of that kind recorded for it. That check, `find_uncaptured`, takes message ids with their exact Graph creation time
   (`graph_created_utc`) and returns ids with two flags, never content; the import sends at most 5,000 ids a call. It
   applies capture's eligibility (each kind's switch and epoch, and retention) plus the content-loss bound
   (`content_lost_before_utc`, above: the point before which content may already have been deleted), so it never
@@ -790,7 +796,10 @@ Three cases leave no gap record:
   (`could not check whether {n} message(s) read again have their content`) or the gap itself couldn't be recorded
   (`a capture gap of {n} item(s) could not be recorded`), the read records of that chunk's people, up to 25, aren't
   recorded that cycle and no pass is recorded. Their watermarks are saved as usual, so they can move on, and a later
-  recorded read of one of them then works as in the case above.
+  recorded read of one of them then works as in the case above. When a switch is turned off during the cycle
+  (`full capture was switched off during this cycle` or `response summaries were switched off during this cycle`),
+  that kind of content is let go without a gap from then on, and no reads are recorded for that chunk or any after
+  it that cycle.
 
 ### Scale and sizing
 
@@ -813,14 +822,17 @@ other builds. Real prompts and responses compress differently, so treat them as 
   once, and the import reads at most 5,000 messages (50 pages of 100) per person per cycle. So a chunk holds at most
   64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
   already holds for the same people while it reads them.
-* **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap is reached, the importer
-  tries to write a "not attempted" row to `capture_gaps` for each set of responses it then leaves unsummarised: a
-  chunk's new responses (25 people a chunk), and its responses read again that still lack a summary (only those with
-  neither a summary nor a recorded gap). That is at most one attempt per set that has any, in the chunk that reaches
-  the cap and in each chunk after it, and a row exists only if it was stored. Rows expire with the content. So
-  routine rows number at most (chunks a cycle, from the one that reaches the cap) × (cycles within the retention
-  period) for new responses alone, and at most twice that. At the defaults (up to 500 people a cycle, one cycle a
-  day, 30 days) that is about 20 rows a day and 600 retained for new responses alone, and at most twice that.
+* **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap
+  (`ConversationContentSummariesMaxPerCycle`) or time budget (`ConversationContentSummariesBudgetSeconds`) starts
+  leaving responses unsummarised, the importer tries to write a "not attempted" row to `capture_gaps` for each set
+  of responses it leaves unsummarised: a chunk's new responses (25 people a chunk), and its responses read again that
+  still lack a summary (only those with neither a summary row, including an outcome without text, nor a recorded
+  summary gap). That is at most one attempt per set that has any, in the first chunk where either limit leaves a
+  response unsummarised and in each chunk after it, and a row exists only if it was stored. Rows expire with the
+  content. So routine rows number at most (chunks a cycle, from the first one either limit cuts short) × (cycles
+  within the retention period) for new responses alone, and at most twice that. At the defaults (up to 500 people a
+  cycle, one cycle a day, 30 days) that is about 20 rows a day and 600 retained for new responses alone, and at most
+  twice that.
   These figures are derived from the code, not measured, and real counts can be higher: a chunk that stops early at
   the memory cap adds a chunk, up to one per person (500 a cycle) in the worst case; a summaries switch the importer
   couldn't confirm and model failures each add at most one row per set of responses (two a chunk), and storage

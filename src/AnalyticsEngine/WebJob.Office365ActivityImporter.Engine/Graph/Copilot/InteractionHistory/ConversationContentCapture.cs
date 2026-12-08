@@ -674,7 +674,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 var text = ConversationContentRendering.ToPlainText(pending.Format, ConversationContentCodec.Decompress(pending.Compressed));
                 if (string.IsNullOrWhiteSpace(text))
                 {
-                    // Nothing to send: recorded as such without calling the model.
+                    // Nothing to send: queued to be stored as that outcome, without calling the model.
                     Interlocked.Increment(ref Counters.NothingToSummariseCount);
                     results.Add(Row(interactionId, pending, ResponseSummaryOutcome.NothingToSummarise, null));
                     return;
