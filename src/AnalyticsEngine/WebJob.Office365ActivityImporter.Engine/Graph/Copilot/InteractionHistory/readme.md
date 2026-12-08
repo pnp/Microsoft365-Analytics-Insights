@@ -349,9 +349,11 @@ responses and summaries are all conversation content: the same role, audit, rete
   response in, at most 200 tokens out, and at most `ConversationContentSummariesMaxPerCycle` responses within
   `ConversationContentSummariesBudgetSeconds` per cycle.
   * A response the model finds nothing to summarise in, or that the summary deployment refuses (its content filter,
-    on the response or on the text sent, or the model declining), is recorded as such and not retried.
-  * A response that wasn't attempted (the cap or the time budget) or failed isn't retried either. It is recorded as
-    a gap (below).
+    on the response or on the text sent, or the model declining), is recorded as such, and once that record is
+    stored it isn't retried.
+  * For a response that wasn't attempted (the cap, the time budget, or a summaries switch the importer couldn't
+    confirm was still on), or whose summary failed or couldn't be stored, the importer tries to record a gap
+    (below), and a response with a recorded gap isn't offered again either.
   * Only a response with neither a summary nor a recorded gap, for example because recording its gap failed too, is
     offered again, and only if the import reads it again (*Messages read again are checked first*, below). There is
     no backfill.
@@ -389,10 +391,11 @@ installer run:
 
 **Choose a model that accepts the request.** The importer sends Chat Completions requests (`api-version=2024-10-21`)
 with `temperature` 0 and `max_tokens` 200. Most reasoning models (the o-series and GPT-5) reject those parameters
-([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)). A rejected request is
-recorded as a gap and isn't retried, so fixing the model later doesn't summarise those responses; only a response
-with neither a summary nor a recorded gap is offered again, and only if the import reads it again (*Messages read
-again are checked first*, below). Prompt categorisation sends the same two parameters, so the models the installer
+([Microsoft Learn](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)). For a rejected request the
+importer tries to record a gap, and a response with a recorded gap isn't retried, so fixing the model later doesn't
+summarise those responses; only a response with neither a summary nor a recorded gap is offered again, and only if
+the import reads it again (*Messages read again are checked first*, below).
+Prompt categorisation sends the same two parameters, so the models the installer
 recommends for it accept them: gpt-4o-mini 2024-07-18, gpt-4o 2024-08-06 or 2024-11-20, and gpt-4.1, gpt-4.1-mini or
 gpt-4.1-nano 2025-04-14. Before switching summaries on, send one request of that shape with synthetic text from the
 App Service, signed in as summaries will be (the key, or a token for the solution's app registration), and check that
@@ -768,7 +771,7 @@ the scope doesn't delete a record they already have; a user purge or `CleanDataB
   as 28 days, so with the default 30-day retention set `@archiveDateMax` to `dateadd(day, -30, GETDATE())` or
   earlier.
 
-Two gaps aren't recorded:
+Three cases leave no gap record:
 * If the importer stops between saving interactions and storing their bodies, those messages are imported without
   content. The chunk's watermarks are saved only after its content, so those people's next read, whenever it comes,
   reads those messages again if Graph still returns them, and the import offers again the content of those that
@@ -782,6 +785,12 @@ Two gaps aren't recorded:
   overlap, and the messages in it that were saved before are checked in the same way. If its window begins after the
   end of their read record, the usual case once their watermark has moved on, the record starts again and the period
   in between is never reported as complete; otherwise the read extends the record.
+* If capture is running but content is let go without a gap, for example because storing stopped part-way
+  (`storing this chunk's content stopped early`), a check of messages read again failed
+  (`could not check whether {n} message(s) read again have their content`) or the gap itself couldn't be recorded
+  (`a capture gap of {n} item(s) could not be recorded`), the read records of that chunk's people, up to 25, aren't
+  recorded that cycle and no pass is recorded. Their watermarks are saved as usual, so they can move on, and a later
+  recorded read of one of them then works as in the case above.
 
 ### Scale and sizing
 
@@ -805,13 +814,16 @@ other builds. Real prompts and responses compress differently, so treat them as 
   64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
   already holds for the same people while it reads them.
 * **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap is spent, each remaining
-  chunk of people (25 a chunk) writes one "not attempted" row to `capture_gaps`, and rows expire with the content. So
-  routine rows number at most (chunks a cycle after the cap) × (cycles within the retention period). At the defaults
-  (up to 500 people a cycle, one cycle a day, 30 days) that is about 20 rows a day and 600 retained. That figure is
-  derived from the code, not measured, and real counts can be higher: a chunk that stops early at the memory cap adds
-  a chunk, up to one per person (500 a cycle) in the worst case; model and storage failures add at most one row per
-  chunk, and one per failed storage batch; and more cycles a day (a shorter interval, or a run that errored and runs
-  again) add their own rows. `get_content_status` reads the gaps through an index that holds every column it needs,
+  chunk of people (25 a chunk) writes a "not attempted" row to `capture_gaps` for its new responses, and another for
+  any responses read again that still lack a summary (only those with neither a summary nor a recorded gap). Rows
+  expire with the content. So routine rows number at most (chunks a cycle after the cap) × (cycles within the
+  retention period) for new responses alone, and at most twice that. At the defaults (up to 500 people a cycle, one
+  cycle a day, 30 days) that is about 20 rows a day and 600 retained for new responses alone, and at most twice that.
+  These figures are derived from the code, not measured, and real counts can be higher: a chunk that stops early at
+  the memory cap adds a chunk, up to one per person (500 a cycle) in the worst case; a summaries switch the importer
+  couldn't confirm and model failures each add at most one row per set of responses (two a chunk), and storage
+  failures one per failed batch; and more cycles a day (a shorter interval, or a run that errored and runs again) add
+  their own rows. `get_content_status` reads the gaps through an index that holds every column it needs,
   so its cost grows with the gap rows from the period's start onwards. Measured: 16–20 logical reads with 0–65 gap
   rows; for the procedure's text at round 2 (before the loss bound; not re-measured), over 92 days with no gap rows,
   10 reads for everyone and 13 for one person;

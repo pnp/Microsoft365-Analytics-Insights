@@ -398,7 +398,9 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(resource.AdminAction, "max_tokens", "A model that rejects the importer's request parameters never summarises.");
             StringAssert.Contains(resource.AdminAction, "synthetic text");
             StringAssert.Contains(resource.AdminAction, "isn't retried",
-                "A rejected request is recorded as a gap, and fixing the model later doesn't summarise that response.");
+                "A response whose gap was recorded isn't retried, so fixing the model later doesn't summarise it.");
+            Assert.IsFalse(resource.AdminAction.Contains("is recorded as a gap"),
+                "Recording a gap can fail too; only a response whose gap was recorded stays unsummarised.");
             StringAssert.Contains(resource.AdminAction, "neither a summary nor a recorded gap",
                 "A response whose gap couldn't be recorded is offered again if the import reads it again.");
             Assert.IsFalse(resource.AdminAction.Contains("never summarised later"),
