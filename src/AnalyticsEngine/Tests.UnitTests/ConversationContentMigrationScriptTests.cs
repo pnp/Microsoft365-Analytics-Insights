@@ -1649,6 +1649,62 @@ SELECT @d;";
         }
 
         /// <summary>
+        /// A manual run in a session that has set a LOCK_TIMEOUT, while another session's schema change on one of the
+        /// tables is unfinished (here, the same key being added by a second run): the linking step's first check for the
+        /// keys times out with a plain 1222, which ends that batch before it puts the default lock time-out back, so the
+        /// check after the step times out as well. That check has to stop the script, or a client that carries on after an
+        /// error (SSMS, sqlcmd without -b) creates the procedures without the keys.
+        /// </summary>
+        [TestMethod]
+        public void WhenTheLinkCheckCannotReadTheKeysTheManualScriptCreatesNothingAfterIt()
+        {
+            using (var db = NewDatabase())
+            using (var upgrade = new SqlConnection(db.ConnectionString))
+            using (var holder = new SqlConnection(db.ConnectionString))
+            {
+                var script = Script();
+                var linking = script.IndexOf("-- AddCopilotConversationContent.Up_ForeignKeys_Sql", StringComparison.Ordinal);
+                Assert.IsTrue(linking > 0, "The linking step was not found in the script.");
+                upgrade.Open();
+                var errors = RunLikeSqlcmd(upgrade, script.Substring(0, linking));
+                Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+
+                holder.Open();
+                using (var change = holder.BeginTransaction())
+                {
+                    using (var addKey = new SqlCommand("ALTER TABLE conversation_content.user_reads WITH CHECK ADD CONSTRAINT " +
+                        "FK_conversation_content_user_reads_user FOREIGN KEY (user_id) " +
+                        "REFERENCES dbo.copilot_interaction_user_watermarks (user_id) ON DELETE CASCADE;", holder, change))
+                    {
+                        addKey.ExecuteNonQuery();
+                    }
+                    Execute(upgrade, "SET LOCK_TIMEOUT 250;");
+                    errors = RunLikeSqlcmd(upgrade, script.Substring(linking));
+                    change.Rollback();
+                }
+
+                // Batches after the check may repeat the time-out while they are compiled, but none of them runs.
+                var all = string.Join(Environment.NewLine, errors);
+                Assert.IsTrue(errors.Count >= 2, all);
+                StringAssert.Contains(errors[0], "Lock request time out period exceeded");
+                Assert.IsFalse(errors.Any(e => e.Contains("[51150]")), all);
+                StringAssert.Contains(errors[1], "NOT stamped - could not check that conversation content is linked");
+                StringAssert.Contains(errors[1], "Lock request time out period exceeded");
+                Assert.AreEqual(0, Convert.ToInt32(Scalar(upgrade, "SELECT @@TRANCOUNT")));
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
+                    "Nothing that could store content or a read record may exist before all three keys do.");
+                Assert.AreEqual(0, CascadingForeignKeys(db));
+                Assert.AreEqual(0, StampCount(db));
+
+                db.ExecuteScript(script, quotedIdentifierOn: false);
+
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
         /// The importer and the portal go by the migration's record, not by whether a procedure answers: both upgrade paths
         /// run step by step, so one that stopped part-way can leave procedures without the foreign keys that delete content
         /// with its interaction. Until the record exists the importer records no switch (a switch-on recorded before capture

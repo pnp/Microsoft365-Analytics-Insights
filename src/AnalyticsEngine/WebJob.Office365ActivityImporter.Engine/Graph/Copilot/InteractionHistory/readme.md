@@ -653,8 +653,10 @@ anything is read, then completed with what the call materialised. It never holds
   the keys still missing sets no lock time-out of its own: the first check uses the session's (none by default), and
   the checks after a failed attempt wait without limit, so another session's unfinished schema change, such as a
   second upgrade run at the same time, can hold it up. A manual run in a session that has set a `LOCK_TIMEOUT` can
-  stop at that first check with a plain 1222 (`Lock request time out period exceeded`) and no `[51150]`. Nothing is
-  stamped then: run the script again in a session without one.
+  stop at that first check with a plain 1222 (`Lock request time out period exceeded`) and no `[51150]`. The check
+  after that step then stops the script with `NOT stamped`, saying that it `could not check that conversation content
+  is linked` when the session's lock time-out stops it too: run the script again in a session without one
+  (`SELECT @@LOCK_TIMEOUT` returns -1).
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that
@@ -666,7 +668,8 @@ anything is read, then completed with what the call materialised. It never holds
   or multiple cascade paths), fix that first.
   Neither path creates any procedure after that step. `sqlcmd -b` stops the manual script at that first error, with
   exit code 1; a client that carries on past a failed batch (SSMS, or `sqlcmd` without `-b`) then also reports a
-  `NOT stamped` error from the next batch. Judge a manual run by its first error and its exit code. Until the upgrade
+  `NOT stamped` error from the next batch, and after a plain 1222 later batches can repeat the lock time-out, although
+  none of them runs. Judge a manual run by its first error and its exit code. Until the upgrade
   is recorded in `__MigrationHistory`, the importer records, captures and expires nothing (it logs `... has not been
   upgraded to a version with the conversation_content schema, or that upgrade has not finished ...` when a switch is
   on) and the portal reports the store as not installed. After a schema-only upgrade of a deployment that uses

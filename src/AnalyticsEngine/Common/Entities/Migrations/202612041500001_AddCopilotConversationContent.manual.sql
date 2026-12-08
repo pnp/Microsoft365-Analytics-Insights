@@ -22,8 +22,11 @@
      check for the links still missing sets no lock time-out of its own: the first check uses the
      session's, and the ones after a failed attempt wait without limit. So run the script in a session
      with no LOCK_TIMEOUT set (the default; SELECT @@LOCK_TIMEOUT returns -1): with one set, that first
-     check can stop with a plain 1222 ("Lock request time out period exceeded") and no [51150] marker,
-     and nothing is stamped. 30 seconds is a retry budget, checked each time an attempt fails in a way
+     check can stop with a plain 1222 ("Lock request time out period exceeded") and no [51150] marker.
+     Nothing after that step runs then, and nothing is stamped: sqlcmd -b stops at that error, and in a
+     client that carries on, the check after the step stops the script, with "NOT stamped - could not
+     check that conversation content is linked" if the same lock time-out stops that check too.
+     30 seconds is a retry budget, checked each time an attempt fails in a way
      it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why, and
      creates no procedure. sqlcmd -b stops there, with exit code 1; a client that carries on past a
@@ -412,15 +415,31 @@ GO
    dbo.copilot_interaction_user_watermarks. Without them, content or a read record could be stored that deleting its
    interaction or purging its person (a user purge, data clean-up) would leave behind, so nothing after this point
    is created until a re-run adds them. It is a batch of its own because SET NOEXEC ON inside the step above would stop that step
-   re-raising SQL Server's own error. The installer needs no such check: it stops at the first step that fails. */
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
+   re-raising SQL Server's own error. The installer needs no such check: it stops at the first step that fails.
+   The check fails closed: if it cannot read the keys, it stops here too. That happens in a session that has set a
+   LOCK_TIMEOUT while another session's schema change on one of these tables is unfinished: the step above stops at its
+   first check with a plain 1222, before it puts the default lock time-out back, and this check then times out as well. */
+DECLARE @linked bit = 0, @check_failed nvarchar(2048) = NULL;
+BEGIN TRY
+    IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
                AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
-   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
-                  AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
-   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_user_reads_user'
-                  AND parent_object_id = OBJECT_ID(N'conversation_content.user_reads'))
+       AND EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
+                   AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
+       AND EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_user_reads_user'
+                   AND parent_object_id = OBJECT_ID(N'conversation_content.user_reads'))
+        SET @linked = 1;
+END TRY
+BEGIN CATCH
+    SET @check_failed = ERROR_MESSAGE();
+END CATCH;
+IF @linked = 0 AND @check_failed IS NULL
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - conversation content is not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks, because the step that links it failed (its error is above). Nothing after that step has been created, so nothing can be stored that deleting its interaction or purging its person would leave behind. Act on that error, then run the script again; everything already created is kept.', 16, 1) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+ELSE IF @linked = 0
+BEGIN
+    RAISERROR('AddCopilotConversationContent: NOT stamped - could not check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks (%s), so nothing after the step that links it has been created. "Lock request time out period exceeded" means this session has a lock time-out and another session is changing one of those tables: run the script again in a session without one (SELECT @@LOCK_TIMEOUT returns -1). Everything already created is kept.', 16, 1, @check_failed) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
