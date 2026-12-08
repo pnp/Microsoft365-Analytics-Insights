@@ -9,10 +9,11 @@ namespace App.ControlPanel.Engine
     /// The conversation-content upgrade (<c>202612041500001_AddCopilotConversationContent</c>) has to take a brief
     /// schema lock on <c>dbo.copilot_interactions</c> and on <c>dbo.copilot_interaction_user_watermarks</c> to link its
     /// tables to them. In each attempt, each of its lock requests waits at most a second (none at all in the first 10
-    /// seconds). Its catalog check for the keys still missing, before the first attempt and after each failed one, has no
-    /// limit, so another session's unfinished schema change, such as a second upgrade, can hold it up. Other queries on
-    /// a table queue behind a request while it waits and, once it has the lock, until that transaction commits or rolls
-    /// back: the two keys to <c>dbo.copilot_interactions</c> commit together, before the key to the watermarks is tried.
+    /// seconds). Its catalog check for the keys still missing sets no lock time-out of its own: the first check uses the
+    /// session's (none by default) and the checks after a failed attempt wait without limit, so another session's
+    /// unfinished schema change, such as a second upgrade, can hold it up. Other queries on a table queue behind a
+    /// request while it waits and, once it has the lock, until that transaction commits or rolls back: the two keys to
+    /// <c>dbo.copilot_interactions</c> commit together, before the key to the watermarks is tried.
     /// It retries a lock time-out, a deadlock or error 1750, and its 30-second budget is checked only after one of those:
     /// past it, it raises a message containing <see cref="InteractionsLockTimeoutMarker"/>, followed by SQL
     /// Server's own errors. Those say why: usually a lock time-out (1222 with 1750), but a key that cannot be created

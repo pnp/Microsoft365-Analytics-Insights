@@ -15,18 +15,23 @@
 
    STOP THE OFFICE 365 IMPORTER FIRST
      Linking the new tables to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks needs
-     a brief schema lock on each, which a running import or a long report query can hold. The script
-     limits each of its own lock requests: for the first 10 seconds it takes a lock only if it is free,
-     then it waits at most a second per request. While a request waits, later queries on that table
-     queue behind it, and once it has the lock they wait until it commits, normally a moment. 30 seconds
-     is a retry budget, checked each time an attempt fails in a way it retries (a lock time-out, a
-     deadlock, or error 1750). Past it, the script raises its [51150]
+     a brief schema lock on each, which a running import or a long report query can hold. Each attempt
+     limits its lock requests: for the first 10 seconds it takes a lock only if it is free, then it
+     waits at most a second per request. While a request waits, later queries on that table queue
+     behind it, and once it has the lock they wait until it commits, normally a moment. The step's
+     check for the links still missing sets no lock time-out of its own: the first check uses the
+     session's, and the ones after a failed attempt wait without limit. So run the script in a session
+     with no LOCK_TIMEOUT set (the default; SELECT @@LOCK_TIMEOUT returns -1): with one set, that first
+     check can stop with a plain 1222 ("Lock request time out period exceeded") and no [51150] marker,
+     and nothing is stamped. 30 seconds is a retry budget, checked each time an attempt fails in a way
+     it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why, and
-     ends "NOT stamped" before it creates any procedure. If those errors show lock contention ("Lock
-     request time out period exceeded", or a deadlock), stop the Office 365 importer WebJob, let long
-     queries finish and run the script again (everything already created is kept). If they show
-     anything else, such as 1785 (a key that would cause cycles or multiple cascade paths), fix that
-     first. Then deploy the matching binaries and start the importer.
+     creates no procedure. sqlcmd -b stops there, with exit code 1; a client that carries on past a
+     failed batch (SSMS, or sqlcmd without -b) then also reports "NOT stamped". If those errors show
+     lock contention ("Lock request time out period exceeded", or a deadlock), stop the Office 365
+     importer WebJob, let long queries finish and run the script again (everything already created is
+     kept). If they show anything else, such as 1785 (a key that would cause cycles or multiple cascade
+     paths), fix that first. Then deploy the matching binaries and start the importer.
 
    RUN IT OUTSIDE A TRANSACTION
      Each step commits on its own, and the step that links the new tables to dbo.copilot_interactions and

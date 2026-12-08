@@ -541,6 +541,8 @@ namespace Tests.UnitTests.InstallTests
             Assert.IsFalse(service.AdminAction.Contains("due: on its first run"), "An unreadable stamp also makes the import due, not only a first run.");
             StringAssert.Contains(service.AdminAction, "each Copilot interaction history import whose capture gets as far as checking the content store also logs a Warning",
                 "Summaries alone with an invalid model stop before the content store is checked, so no no-content-role line appears then.");
+            StringAssert.Contains(service.AdminAction, "also logs a Warning that nothing is captured: because the content store could not be read (no-content-role), or",
+                "Without any conversation-content role the status read itself fails, so capture logs no-content-role: name that cause, not only the reader/auditor one.");
             Assert.IsFalse(service.AdminAction.Contains("import that reaches capture also logs"),
                 "Reaching capture isn't enough: capture logs no-content-role only once it checks the content store.");
             StringAssert.Contains(service.AdminAction, "or, when the identity is in conversation_content_reader or conversation_content_auditor instead, " +

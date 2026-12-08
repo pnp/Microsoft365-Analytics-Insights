@@ -650,8 +650,11 @@ anything is read, then completed with what the call materialised. It never holds
   request in an attempt, not how long other queries wait: while a request waits, later queries on that table queue
   behind it, and once it has the lock they wait until that transaction commits or rolls back, normally a moment,
   because the new tables are empty. It never holds the lock on one table while it waits for the other. Its check for
-  the keys still missing, before the first attempt and after each failed one, has no time limit: it can wait behind
-  another session's unfinished schema change, such as a second upgrade run at the same time.
+  the keys still missing sets no lock time-out of its own: the first check uses the session's (none by default), and
+  the checks after a failed attempt wait without limit, so another session's unfinished schema change, such as a
+  second upgrade run at the same time, can hold it up. A manual run in a session that has set a `LOCK_TIMEOUT` can
+  stop at that first check with a plain 1222 (`Lock request time out period exceeded`) and no `[51150]`. Nothing is
+  stamped then: run the script again in a session without one.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that
@@ -661,12 +664,14 @@ anything is read, then completed with what the call materialised. It never holds
   or a deadlock), stop the Office 365 importer WebJob, let long queries finish, run the upgrade again (what it already
   created is kept), then start the importer. If they show anything else, such as 1785 (a key that would cause cycles
   or multiple cascade paths), fix that first.
-  Neither path creates any procedure after that step, and the manual script ends with a second `NOT stamped` error
-  saying so. Until the upgrade is recorded in `__MigrationHistory`, the importer records, captures and expires nothing
-  (it logs `... has not been upgraded to a version with the conversation_content schema, or that upgrade has not
-  finished ...` when a switch is on) and the portal reports the store as not installed. After a schema-only upgrade
-  of a deployment that uses Microsoft Entra authentication, also add the App Service's identity to
-  `conversation_content_service` (see [Who can read it](#who-can-read-it)).
+  Neither path creates any procedure after that step. `sqlcmd -b` stops the manual script at that first error, with
+  exit code 1; a client that carries on past a failed batch (SSMS, or `sqlcmd` without `-b`) then also reports a
+  `NOT stamped` error from the next batch. Judge a manual run by its first error and its exit code. Until the upgrade
+  is recorded in `__MigrationHistory`, the importer records, captures and expires nothing (it logs `... has not been
+  upgraded to a version with the conversation_content schema, or that upgrade has not finished ...` when a switch is
+  on) and the portal reports the store as not installed. After a schema-only upgrade of a deployment that uses
+  Microsoft Entra authentication, also add the App Service's identity to `conversation_content_service` (see
+  [Who can read it](#who-can-read-it)).
 
 ### User purge
 
