@@ -813,12 +813,14 @@ other builds. Real prompts and responses compress differently, so treat them as 
   once, and the import reads at most 5,000 messages (50 pages of 100) per person per cycle. So a chunk holds at most
   64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
   already holds for the same people while it reads them.
-* **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap is spent, each remaining
-  chunk of people (25 a chunk) writes a "not attempted" row to `capture_gaps` for its new responses, and another for
-  any responses read again that still lack a summary (only those with neither a summary nor a recorded gap). Rows
-  expire with the content. So routine rows number at most (chunks a cycle after the cap) × (cycles within the
-  retention period) for new responses alone, and at most twice that. At the defaults (up to 500 people a cycle, one
-  cycle a day, 30 days) that is about 20 rows a day and 600 retained for new responses alone, and at most twice that.
+* **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap is reached, the importer
+  tries to write a "not attempted" row to `capture_gaps` for each set of responses it then leaves unsummarised: a
+  chunk's new responses (25 people a chunk), and its responses read again that still lack a summary (only those with
+  neither a summary nor a recorded gap). That is at most one attempt per set that has any, in the chunk that reaches
+  the cap and in each chunk after it, and a row exists only if it was stored. Rows expire with the content. So
+  routine rows number at most (chunks a cycle, from the one that reaches the cap) × (cycles within the retention
+  period) for new responses alone, and at most twice that. At the defaults (up to 500 people a cycle, one cycle a
+  day, 30 days) that is about 20 rows a day and 600 retained for new responses alone, and at most twice that.
   These figures are derived from the code, not measured, and real counts can be higher: a chunk that stops early at
   the memory cap adds a chunk, up to one per person (500 a cycle) in the worst case; a summaries switch the importer
   couldn't confirm and model failures each add at most one row per set of responses (two a chunk), and storage
