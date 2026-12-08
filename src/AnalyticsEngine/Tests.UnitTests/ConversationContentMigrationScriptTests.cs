@@ -264,7 +264,15 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
         /// <summary><see cref="RunLikeSqlcmd(ScratchDatabase, string)"/> on a connection the caller opened, in whatever
         /// state the caller left it.</summary>
-        private static List<string> RunLikeSqlcmd(SqlConnection connection, string script)
+        private static List<string> RunLikeSqlcmd(SqlConnection connection, string script) =>
+            RunLikeSqlcmd(connection, script, commandTimeout: 0);
+
+        /// <summary>
+        /// <see cref="RunLikeSqlcmd(SqlConnection, string)"/> as a client with a command time-out of
+        /// <paramref name="commandTimeout"/> seconds runs it (0 for none, as sqlcmd and SSMS have by default): the client
+        /// cancels a batch still running then, which ends it without running a CATCH, and runs the next one.
+        /// </summary>
+        private static List<string> RunLikeSqlcmd(SqlConnection connection, string script, int commandTimeout)
         {
             var errors = new List<string>();
             Execute(connection, "SET QUOTED_IDENTIFIER OFF;");
@@ -273,7 +281,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                 if (string.IsNullOrWhiteSpace(batch)) continue;
                 try
                 {
-                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
+                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = commandTimeout })
                     {
                         command.ExecuteNonQuery();
                     }
@@ -285,6 +293,32 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
             return errors;
         }
+
+        /// <summary>A session like sqlcmd's or SSMS's: its own, and without MARS, under which the server rolls back a
+        /// transaction that a batch left open when the batch ends.</summary>
+        private static string LikeSqlcmd(ScratchDatabase db) =>
+            new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+
+        /// <summary>Where the manual script's linking step starts.</summary>
+        private static int LinkingStep(string script)
+        {
+            var linking = script.IndexOf("-- AddCopilotConversationContent.Up_ForeignKeys_Sql", StringComparison.Ordinal);
+            Assert.IsTrue(linking > 0, "The linking step was not found in the script.");
+            return linking;
+        }
+
+        /// <summary>Where the manual script's check after the linking step starts.</summary>
+        private static int LinkCheck(string script)
+        {
+            var check = script.IndexOf("/* Manual script only. sqlcmd and SSMS carry on past a failed batch", LinkingStep(script), StringComparison.Ordinal);
+            Assert.IsTrue(check > 0, "The check after the linking step was not found in the script.");
+            return check;
+        }
+
+        /// <summary>The read records' key to the watermarks, as the linking step adds it.</summary>
+        private const string AddReadRecordKeySql = "ALTER TABLE conversation_content.user_reads WITH CHECK ADD CONSTRAINT " +
+            "FK_conversation_content_user_reads_user FOREIGN KEY (user_id) " +
+            "REFERENCES dbo.copilot_interaction_user_watermarks (user_id) ON DELETE CASCADE;";
 
         private static int Count(ScratchDatabase db, string sql) => Convert.ToInt32(db.Scalar(sql));
 
@@ -1663,8 +1697,7 @@ SELECT @d;";
             using (var holder = new SqlConnection(db.ConnectionString))
             {
                 var script = Script();
-                var linking = script.IndexOf("-- AddCopilotConversationContent.Up_ForeignKeys_Sql", StringComparison.Ordinal);
-                Assert.IsTrue(linking > 0, "The linking step was not found in the script.");
+                var linking = LinkingStep(script);
                 upgrade.Open();
                 var errors = RunLikeSqlcmd(upgrade, script.Substring(0, linking));
                 Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
@@ -1672,9 +1705,7 @@ SELECT @d;";
                 holder.Open();
                 using (var change = holder.BeginTransaction())
                 {
-                    using (var addKey = new SqlCommand("ALTER TABLE conversation_content.user_reads WITH CHECK ADD CONSTRAINT " +
-                        "FK_conversation_content_user_reads_user FOREIGN KEY (user_id) " +
-                        "REFERENCES dbo.copilot_interaction_user_watermarks (user_id) ON DELETE CASCADE;", holder, change))
+                    using (var addKey = new SqlCommand(AddReadRecordKeySql, holder, change))
                     {
                         addKey.ExecuteNonQuery();
                     }
@@ -1690,10 +1721,114 @@ SELECT @d;";
                 Assert.IsFalse(errors.Any(e => e.Contains("[51150]")), all);
                 StringAssert.Contains(errors[1], "NOT stamped - could not check that conversation content is linked");
                 StringAssert.Contains(errors[1], "Lock request time out period exceeded");
-                Assert.AreEqual(0, Convert.ToInt32(Scalar(upgrade, "SELECT @@TRANCOUNT")));
+                // Read as objects: with NOEXEC still on, a SELECT returns nothing.
+                Assert.AreEqual(0, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "No transaction may be left open.");
+                Assert.AreEqual(250, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"),
+                    "The step stopped at its first check, before it set a lock time-out of its own, so the session's stays.");
                 Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
                     "Nothing that could store content or a read record may exist before all three keys do.");
                 Assert.AreEqual(0, CascadingForeignKeys(db));
+                Assert.AreEqual(0, StampCount(db));
+
+                db.ExecuteScript(script, quotedIdentifierOn: false);
+
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// A client with a command time-out that carries on after an error, in a session with no lock time-out, while another
+        /// session's schema change on one of the tables is unfinished: the linking step's first check waits for that change,
+        /// and so does the check after the step, until the client cancels each of them. A cancel ends a batch without running
+        /// its CATCH, so the check has to stop the script all the same, or the procedures are created without the keys.
+        /// </summary>
+        [TestMethod]
+        public void WhenAClientTimeOutEndsTheLinkCheckTheManualScriptCreatesNothingAfterIt()
+        {
+            using (var db = NewDatabase())
+            using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+            using (var holder = new SqlConnection(db.ConnectionString))
+            {
+                var script = Script();
+                var linking = LinkingStep(script);
+                upgrade.Open();
+                var errors = RunLikeSqlcmd(upgrade, script.Substring(0, linking));
+                Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+
+                holder.Open();
+                using (var change = holder.BeginTransaction())
+                {
+                    using (var addKey = new SqlCommand(AddReadRecordKeySql, holder, change))
+                    {
+                        addKey.ExecuteNonQuery();
+                    }
+                    errors = RunLikeSqlcmd(upgrade, script.Substring(linking), commandTimeout: 1);
+                    change.Rollback();
+                }
+
+                // Batches after the check may time out too while they are compiled, but none of them runs.
+                var all = string.Join(Environment.NewLine, errors);
+                // Read as objects: with NOEXEC still on, a SELECT returns nothing.
+                Assert.AreEqual(0, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "No transaction may be left open. " + all);
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
+                    "Nothing that could store content or a read record may exist before all three keys do. " + all);
+                Assert.AreEqual(0, CascadingForeignKeys(db), all);
+                Assert.AreEqual(0, StampCount(db), all);
+                Assert.IsTrue(errors.Count >= 3, all);
+                StringAssert.Contains(errors[0], "Execution Timeout Expired");
+                StringAssert.Contains(errors[1], "Execution Timeout Expired");
+                StringAssert.Contains(errors[2], "NOT stamped - the check that conversation content is linked");
+                StringAssert.Contains(errors[2], "did not finish");
+                Assert.IsFalse(errors.Any(e => e.Contains("[51150]")), all);
+                Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The step was cancelled before it set a lock time-out.");
+                Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.links');"),
+                    "The check's record is cleared once it has been acted on.");
+
+                db.ExecuteScript(script, quotedIdentifierOn: false);
+
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// A cancel can also end the linking step inside its own transaction: here, just before it commits the read records'
+        /// key, the content's two being committed. The check after the step must not count a key that is not committed, nor
+        /// leave that transaction open: everything the run went on to create inside it, the stamp included, would be rolled
+        /// back when the session ended.
+        /// </summary>
+        [TestMethod]
+        public void TheLinkCheckRollsBackWhatACancelledLinkingStepLeftOpenAndCountsOnlyCommittedKeys()
+        {
+            using (var db = NewDatabase())
+            using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+            {
+                var script = Script();
+                var check = LinkCheck(script);
+                upgrade.Open();
+                var errors = RunLikeSqlcmd(upgrade, script.Substring(0, check));
+                Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+
+                Execute(upgrade, "ALTER TABLE conversation_content.user_reads DROP CONSTRAINT FK_conversation_content_user_reads_user;");
+                Execute(upgrade, "BEGIN TRANSACTION; " + AddReadRecordKeySql);
+                Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"));
+
+                errors = RunLikeSqlcmd(upgrade, script.Substring(check));
+
+                // On the upgrade's own connection first: another would wait for its locks if the transaction were still open.
+                var trancount = Scalar(upgrade, "SELECT @@TRANCOUNT;");
+                if (!Equals(trancount, 0)) Execute(upgrade, "IF @@TRANCOUNT > 0 ROLLBACK;");
+                var all = string.Join(Environment.NewLine, errors);
+                Assert.AreEqual(0, trancount, "The run left the cancelled step's transaction open. " + all);
+                Assert.IsTrue(errors.Count >= 1, all);
+                StringAssert.Contains(errors[0], "NOT stamped - conversation content is not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks");
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
+                    "Nothing that could store content or a read record may exist before all three keys do.");
+                Assert.AreEqual(2, CascadingForeignKeys(db));
                 Assert.AreEqual(0, StampCount(db));
 
                 db.ExecuteScript(script, quotedIdentifierOn: false);

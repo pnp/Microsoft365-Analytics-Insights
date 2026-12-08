@@ -653,10 +653,15 @@ anything is read, then completed with what the call materialised. It never holds
   the keys still missing sets no lock time-out of its own: the first check uses the session's (none by default), and
   the checks after a failed attempt wait without limit, so another session's unfinished schema change, such as a
   second upgrade run at the same time, can hold it up. A manual run in a session that has set a `LOCK_TIMEOUT` can
-  stop at that first check with a plain 1222 (`Lock request time out period exceeded`) and no `[51150]`. The check
-  after that step then stops the script with `NOT stamped`, saying that it `could not check that conversation content
-  is linked` when the session's lock time-out stops it too: run the script again in a session without one
-  (`SELECT @@LOCK_TIMEOUT` returns -1).
+  stop at that first check with a plain 1222 (`Lock request time out period exceeded`) and no `[51150]`. Unless all
+  three keys exist by the time the check after that step runs (another session can finish adding them), that check
+  then stops the script with `NOT stamped`, saying that it `could not check that conversation content is linked` when
+  the session's lock time-out stops it too: run the script again in a session without one (`SELECT @@LOCK_TIMEOUT`
+  returns -1). Run the manual script with no command time-out either (`sqlcmd` and SSMS have none by default): a
+  client's time-out, or a cancel, ends a step that is waiting for a lock without an error the script can catch. If the
+  client ends the check after the step too, the script stops with `NOT stamped - the check that conversation content
+  is linked ... did not finish`. After either message, run the script again in a new session once the other
+  session's change has finished.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that
@@ -666,10 +671,11 @@ anything is read, then completed with what the call materialised. It never holds
   or a deadlock), stop the Office 365 importer WebJob, let long queries finish, run the upgrade again (what it already
   created is kept), then start the importer. If they show anything else, such as 1785 (a key that would cause cycles
   or multiple cascade paths), fix that first.
-  Neither path creates any procedure after that step. `sqlcmd -b` stops the manual script at that first error, with
-  exit code 1; a client that carries on past a failed batch (SSMS, or `sqlcmd` without `-b`) then also reports a
-  `NOT stamped` error from the next batch, and after a plain 1222 later batches can repeat the lock time-out, although
-  none of them runs. Judge a manual run by its first error and its exit code. Until the upgrade
+  None of these paths creates any procedure after that step while a key is missing. `sqlcmd -b` stops the manual
+  script at that first error, with exit code 1; a client that carries on past a failed batch (SSMS, or `sqlcmd`
+  without `-b`) then also reports a `NOT stamped` error from the check after the step, and after a plain 1222 or a
+  client's time-out, later batches can repeat it, although none of them runs. Judge a manual run by its first error
+  and its exit code. Until the upgrade
   is recorded in `__MigrationHistory`, the importer records, captures and expires nothing (it logs `... has not been
   upgraded to a version with the conversation_content schema, or that upgrade has not finished ...` when a switch is
   on) and the portal reports the store as not installed. After a schema-only upgrade of a deployment that uses

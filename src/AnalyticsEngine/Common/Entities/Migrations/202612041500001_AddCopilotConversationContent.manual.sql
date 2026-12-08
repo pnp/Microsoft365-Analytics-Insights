@@ -22,10 +22,15 @@
      check for the links still missing sets no lock time-out of its own: the first check uses the
      session's, and the ones after a failed attempt wait without limit. So run the script in a session
      with no LOCK_TIMEOUT set (the default; SELECT @@LOCK_TIMEOUT returns -1): with one set, that first
-     check can stop with a plain 1222 ("Lock request time out period exceeded") and no [51150] marker.
-     Nothing after that step runs then, and nothing is stamped: sqlcmd -b stops at that error, and in a
-     client that carries on, the check after the step stops the script, with "NOT stamped - could not
-     check that conversation content is linked" if the same lock time-out stops that check too.
+     check can stop with a plain 1222 ("Lock request time out period exceeded") and no [51150] marker,
+     and sqlcmd -b stops there. Run it with no command time-out too (sqlcmd and SSMS have none by
+     default): a client's time-out, or a cancel, ends a step that is waiting for a lock without an error
+     the script can catch. In a client that carries on after either, the check after the step stops the
+     script and stamps nothing unless all three links exist by then (another session can finish adding
+     them). It says "NOT stamped - could not check that conversation content is linked" if the same
+     lock time-out stops it too, and "NOT stamped - the check that conversation content is linked ...
+     did not finish" if the client ends it. After either message, run the script again in a new
+     session once the other session's change has finished.
      30 seconds is a retry budget, checked each time an attempt fails in a way
      it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why, and
@@ -42,8 +47,10 @@
      which would roll back an open transaction of yours with it. So, started inside a transaction
      (including one SSMS opened for you because SET IMPLICIT_TRANSACTIONS is on), the script changes
      nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows it). The script turns IMPLICIT_TRANSACTIONS off
-     for its session, and a run that gets past its checks leaves the session's LOCK_TIMEOUT at the
-     default, -1 (wait for ever), whatever it was set to before.
+     for its session. The step that links the new tables sets its own lock time-outs and puts the
+     default, -1 (wait for ever), back when it ends, whatever the session had before - unless its first
+     check stops with a plain 1222, which keeps the session's own, or a client ends the step, which can
+     leave 0 or 1000 and its transaction open (the check after the step rolls that back).
 
    RUN ORDER
      Run every manual script in migration-id order. The prerequisite is
@@ -416,10 +423,19 @@ GO
    interaction or purging its person (a user purge, data clean-up) would leave behind, so nothing after this point
    is created until a re-run adds them. It is a batch of its own because SET NOEXEC ON inside the step above would stop that step
    re-raising SQL Server's own error. The installer needs no such check: it stops at the first step that fails.
-   The check fails closed: if it cannot read the keys, it stops here too. That happens in a session that has set a
-   LOCK_TIMEOUT while another session's schema change on one of these tables is unfinished: the step above stops at its
-   first check with a plain 1222, before it puts the default lock time-out back, and this check then times out as well. */
-DECLARE @linked bit = 0, @check_failed nvarchar(2048) = NULL;
+   The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
+   and the next, which reads no table, stops the script unless that record says all three are there.
+   - This one cannot read the keys in a session that has set a LOCK_TIMEOUT while another session's schema change on
+     one of these tables is unfinished: the step above stops at its first check with a plain 1222, before it puts the
+     default lock time-out back, and this check then times out as well. It records the error.
+   - With no lock time-out set, this one waits for that change instead, and a client's command time-out or a cancel
+     ends it without running its CATCH. So the first thing it records is that the check has not finished.
+   - A cancel can also end the step above inside its transaction, and this check would then see keys that are not
+     committed. So it rolls back an open transaction before it reads them: the pre-flight refuses to start inside
+     one, so only a cancelled step can have left it. */
+EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'unchecked';
+IF @@TRANCOUNT > 0 ROLLBACK;
+DECLARE @links nvarchar(2048) = N'missing';
 BEGIN TRY
     IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
                AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
@@ -427,19 +443,31 @@ BEGIN TRY
                    AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
        AND EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_user_reads_user'
                    AND parent_object_id = OBJECT_ID(N'conversation_content.user_reads'))
-        SET @linked = 1;
+        SET @links = N'linked';
 END TRY
 BEGIN CATCH
-    SET @check_failed = ERROR_MESSAGE();
+    SET @links = N'failed: ' + ERROR_MESSAGE();
 END CATCH;
-IF @linked = 0 AND @check_failed IS NULL
+EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = @links;
+GO
+
+-- Manual script only: the decision. It reads no table, so nothing can hold it up, and it clears the record first.
+DECLARE @links nvarchar(2048) = CONVERT(nvarchar(2048), SESSION_CONTEXT(N'AddCopilotConversationContent.links'));
+EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
+IF @links = N'missing'
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - conversation content is not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks, because the step that links it failed (its error is above). Nothing after that step has been created, so nothing can be stored that deleting its interaction or purging its person would leave behind. Act on that error, then run the script again; everything already created is kept.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
-ELSE IF @linked = 0
+ELSE IF @links LIKE N'failed: %'
 BEGIN
-    RAISERROR('AddCopilotConversationContent: NOT stamped - could not check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks (%s), so nothing after the step that links it has been created. "Lock request time out period exceeded" means this session has a lock time-out and another session is changing one of those tables: run the script again in a session without one (SELECT @@LOCK_TIMEOUT returns -1). Everything already created is kept.', 16, 1, @check_failed) WITH NOWAIT;
+    SET @links = STUFF(@links, 1, 8, N'');
+    RAISERROR('AddCopilotConversationContent: NOT stamped - could not check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks (%s), so nothing after the step that links it has been created. "Lock request time out period exceeded" means this session has a lock time-out and another session is changing one of those tables: run the script again in a session without one (SELECT @@LOCK_TIMEOUT returns -1). Everything already created is kept.', 16, 1, @links) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+ELSE IF @links IS NULL OR @links <> N'linked'
+BEGIN
+    RAISERROR('AddCopilotConversationContent: NOT stamped - the check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks did not finish, so nothing after the step that links it has been created. A client''s command time-out, or a cancel, ends that check without an error, and it waits while another session is changing one of those tables. Once that change has finished, run the script again in a new session with no command time-out (sqlcmd and SSMS have none by default). Everything already created is kept.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
