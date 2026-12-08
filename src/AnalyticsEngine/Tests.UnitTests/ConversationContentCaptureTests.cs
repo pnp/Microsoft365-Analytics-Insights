@@ -969,7 +969,7 @@ namespace Tests.UnitTests
         }
 
         /// <summary>When the gap can't be recorded either, the policy Warning has promised no gap: it says one is tried for,
-        /// the gap write's own Warning follows it, and the chunk's read is withheld.</summary>
+        /// the gap write's own Warning follows it, both at Warning level, and the chunk's read is withheld.</summary>
         [TestMethod]
         public async Task Capture_CannotConfirmSummariesAreOn_NorRecordTheGap_PromisesNoGap_AndWithholdsTheRead()
         {
@@ -994,11 +994,56 @@ namespace Tests.UnitTests
                 var policy = log.Lines.FindIndex(l => l.Contains("could not confirm that response summaries are still switched on (unexpected)"));
                 var gap = log.Lines.FindIndex(l => l.Contains("a capture gap of 1 item(s) could not be recorded (unexpected)"));
                 Assert.IsTrue(policy >= 0 && gap > policy, "The policy Warning, then the gap write's own.");
-                StringAssert.Contains(log.Lines[policy], "so no model is called for that chunk's responses, and the importer tries to record them as a capture gap.");
+                Assert.AreEqual(Microsoft.Extensions.Logging.LogLevel.Warning, log.Levels[policy], "The policy line is a Warning.");
+                Assert.AreEqual(Microsoft.Extensions.Logging.LogLevel.Warning, log.Levels[gap], "So is the gap write's.");
+                StringAssert.Contains(log.Lines[policy], "so no model is called for the responses about to be summarised, and the importer tries to record them as a capture gap.");
                 Assert.IsFalse(log.Lines[policy].Contains("they are recorded as a capture gap"), "It doesn't promise a gap it may not get.");
                 Assert.IsTrue(capture.PassIncomplete, "Responses with neither a summary nor a gap keep the cycle from recording a pass.");
                 Assert.AreEqual(0, sink.ReadCalls.Count, "The chunk's read is withheld.");
                 Assert.AreEqual(1, capture.Counters.ReadsWithheld);
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("Contoso")), "Neither content nor an exception message is logged.");
+            }
+        }
+
+        /// <summary>Each set of summary calls asks on its own. When the check before a chunk's new responses fails, they call
+        /// no model and get a gap, while the responses of messages read again, checked next, are summarised in the same chunk:
+        /// the Warning speaks only for the responses about to be summarised.</summary>
+        [TestMethod]
+        public async Task Capture_CannotConfirmSummariesAreOn_ForOneSet_TheNextSetInTheSameChunkAsksAgain()
+        {
+            var sink = new FakeSink { TypeOf = id => InteractionTypes.AiResponse };
+            sink.Status.SummariesEnabled = true;
+            sink.Status.SummariesSinceUtc = Epoch;
+            var model = new FakeSummariser();
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, summariesFrom: Epoch, summariser: model, logger: log))
+            {
+                var payloads = new[] { Response("again", Epoch.AddMinutes(1), "Contoso synthetic read again"), Response("new", Epoch.AddMinutes(2), "Contoso synthetic new") };
+                var stats = InteractionStatsExtractor.Extract(payloads);
+                capture.Collect(payloads, stats);
+                capture.TrackExisting(740, stats[0]);
+                Save(capture, new[] { stats[1] }, firstId: 741);
+                var checks = sink.PolicyChecks;
+                sink.PolicyFailure = () => { sink.PolicyFailure = null; return new InvalidOperationException("Contoso synthetic policy failure"); };
+                await capture.FlushChunkAsync();
+
+                Assert.AreEqual(checks + 2, sink.PolicyChecks, "Each set asks on its own: the first check fails, the second doesn't.");
+                var gap = sink.Gaps.Single();
+                Assert.AreEqual(CaptureGapKind.Summaries, gap.Kind);
+                Assert.AreEqual(CaptureGapReason.NotAttempted, gap.Reason);
+                Assert.AreEqual(1, gap.Items);
+                Assert.AreEqual(Epoch.AddMinutes(2), gap.Oldest, "Only the new response, whose check failed, is a gap.");
+                Assert.AreEqual(1, capture.Counters.SummariesCapped);
+                Assert.AreEqual(1, model.Inputs.Count, "The response read again is sent to the model.");
+                Assert.AreEqual(740, sink.Summaries.Single().InteractionId, "It is summarised in the same chunk.");
+                Assert.AreEqual(1, capture.Counters.SummariesRestored);
+                var warning = log.Lines.FindIndex(l => l.Contains("could not confirm that response summaries are still switched on (unexpected)"));
+                Assert.IsTrue(warning >= 0, "The failed check is logged.");
+                Assert.AreEqual(Microsoft.Extensions.Logging.LogLevel.Warning, log.Levels[warning]);
+                StringAssert.Contains(log.Lines[warning], "so no model is called for the responses about to be summarised, and the importer tries to " +
+                    "record them as a capture gap. It asks again before summarising any more, in this chunk or a later one.");
+                Assert.IsFalse(log.Lines[warning].Contains("chunk's responses"), "It doesn't speak for the whole chunk.");
+                Assert.IsFalse(capture.PassIncomplete, "The gap accounts for the one response not summarised.");
                 Assert.IsFalse(log.Lines.Any(l => l.Contains("Contoso")), "Neither content nor an exception message is logged.");
             }
         }
@@ -2076,12 +2121,18 @@ namespace Tests.UnitTests
         private sealed class RecordingLogger : Microsoft.Extensions.Logging.ILogger
         {
             public readonly List<string> Lines = new List<string>();
+            /// <summary>Each line's level, at the line's index in <see cref="Lines"/>.</summary>
+            public readonly List<Microsoft.Extensions.Logging.LogLevel> Levels = new List<Microsoft.Extensions.Logging.LogLevel>();
             public IDisposable BeginScope<TState>(TState state) => null;
             public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
             public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
                 Exception exception, Func<TState, Exception, string> formatter)
             {
-                lock (Lines) Lines.Add(formatter(state, exception) + (exception != null ? " " + exception.Message : ""));
+                lock (Lines)
+                {
+                    Lines.Add(formatter(state, exception) + (exception != null ? " " + exception.Message : ""));
+                    Levels.Add(logLevel);
+                }
             }
         }
 

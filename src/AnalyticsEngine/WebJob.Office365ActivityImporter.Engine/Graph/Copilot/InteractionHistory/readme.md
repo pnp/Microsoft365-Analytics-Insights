@@ -586,11 +586,12 @@ anything is read, then completed with what the call materialised. It never holds
 * **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
   transaction. What is already stored is kept, and can still be read by the conversation-content role, until it
   expires. The portal says so, rather than implying that nothing is left to read.
-* **Switching summaries off stops model calls from the next chunk.** Before each chunk's summary calls (a chunk is up
-  to 25 people), the importer asks the database whether summaries are still on, and calls no model unless it says
-  so. If the database can't be asked, the importer tries to record that chunk's responses as a gap, and the next
-  chunk asks again.
-  A chunk that has already asked makes the rest of its calls, and their summaries are refused when stored.
+* **Switching summaries off stops model calls from the next set of calls.** Before each set of summary calls, the
+  importer asks the database whether summaries are still on, and calls no model unless it says so. A chunk (up to 25
+  people) has up to two sets: its new responses, then the responses of messages it read again that still lack a
+  summary. If the database can't be asked, the importer tries to record that set's responses as a gap, and the next
+  set, in the same chunk or a later one, asks again.
+  A set that has already asked makes the rest of its calls, and their summaries are refused when stored.
   The database also answers with the time summaries were last switched on. If they were switched off and on again
   during the cycle, no response created before that time is sent to the model, even one the cycle had already read:
   the cycle line counts them as "created before summaries were last switched on", and they are not a gap, because

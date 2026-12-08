@@ -564,10 +564,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var candidates = items.Where(i => i.Pending.Summarise).ToList();
             if (candidates.Count == 0) return;
 
-            // Asked before each chunk's model calls, so a switch-off recorded during the cycle stops the next chunk's calls;
-            // the summaries of calls already made are refused when stored. No model is called unless the database confirms,
-            // and none for a response created before the epoch it confirms: summaries switched off and on again during the
-            // cycle move the epoch past responses this cycle collected under the old one.
+            // Asked before each set of model calls (a chunk's new responses, then those of messages read again that still
+            // lack a summary), so a switch-off recorded during the cycle stops the next set's calls; the summaries of calls
+            // already made are refused when stored. No model is called for a set unless the database confirms, and none for
+            // a response created before the epoch it confirms: summaries switched off and on again during the cycle move the
+            // epoch past responses this cycle collected under the old one.
             var policy = await SummariesSwitchedOnSinceAsync();
             if (policy.Asked && policy.SinceUtc == null)
             {
@@ -738,7 +739,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 Counters.LastFailure = "summary-policy-" + reason;
                 if (Interlocked.Increment(ref _summaryPolicyFailures) == 1)
                     _logger.LogWarning($"Copilot conversation content: could not confirm that response summaries are still switched on ({reason}), " +
-                        "so no model is called for that chunk's responses, and the importer tries to record them as a capture gap. Each later chunk asks again.");
+                        "so no model is called for the responses about to be summarised, and the importer tries to record them as a capture gap. " +
+                        "It asks again before summarising any more, in this chunk or a later one.");
                 return (false, null);
             }
         }
