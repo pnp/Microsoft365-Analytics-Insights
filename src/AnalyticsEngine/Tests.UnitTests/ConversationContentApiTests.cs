@@ -284,6 +284,7 @@ namespace Tests.UnitTests
         [DataRow("investigation", null, null, "2026-02-08", null, ConversationContentErrors.RangeInvalidCode)]
         [DataRow("investigation", null, "2026-02-02", "2026-02-08", "not-a-cursor", ConversationContentErrors.CursorInvalidCode)]
         [DataRow("investigation", null, "2026-02-02", "2026-02-08", "638000000000000000.0", ConversationContentErrors.CursorInvalidCode)]
+        [DataRow("investigation", null, "2026-02-02", "2026-02-08", "3155378975999999999.1", ConversationContentErrors.CursorInvalidCode)]
         public async Task Read_RefusesABadRequest_BeforeAnythingIsRead(string reason, string caseReference, string from, string to, string cursor, string code)
         {
             if (caseReference == "x101") caseReference = new string('x', 101);
@@ -381,6 +382,9 @@ namespace Tests.UnitTests
                 CollectionAssert.Contains(json["coverage"]["reasons"].Select(r => (string)r).ToList(), ConversationCoverageReasons.BeforeRead);
                 Assert.AreEqual(2, harness.Source.StatusCalls, "Once before the read and once after it.");
                 Assert.AreEqual(7, harness.Source.StatusUserId, "The status read carries the person.");
+                Assert.IsNull(harness.Source.StatusFrom,
+                    "The read after the page uses only the person's read record, so it passes no dates and the procedure skips the gap sums.");
+                Assert.IsNull(harness.Source.StatusTo);
 
                 json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-05", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
                 Assert.AreEqual(ConversationResultStates.NoActivity, (string)json["resultState"], "From their first read on, an empty search is no activity.");
@@ -760,6 +764,13 @@ namespace Tests.UnitTests
             {
                 Assert.IsFalse(ConversationCursor.TryParse(bad, out _, out _), bad);
             }
+
+            // The store binds the cursor as a SQL Server datetime, whose last value is 9999-12-31 23:59:59.997.
+            var last = new DateTime(9999, 12, 31, 23, 59, 59, 997, DateTimeKind.Utc);
+            Assert.IsTrue(ConversationCursor.TryParse(ConversationCursor.Format(last, 1), out at, out _));
+            Assert.AreEqual(last, at);
+            Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(last.AddTicks(1), 1), out _, out _));
+            Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(DateTime.MaxValue, 1), out _, out _));
         }
 
         [TestMethod]

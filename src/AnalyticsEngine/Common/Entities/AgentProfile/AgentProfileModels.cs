@@ -90,13 +90,26 @@ namespace Common.Entities.AgentProfile
         [JsonProperty("activeDays")]
         public int? ActiveDays { get; set; }
 
+        /// <summary>
+        /// The first date in the period with a counted turn. Null when there is none, when every figure is withheld, and for a
+        /// reader without See PII when it falls in a week listed whole (see <see cref="Trend"/>).
+        /// </summary>
         [JsonProperty("firstActiveDate")]
         public DateTime? FirstActiveDate { get; set; }
 
+        /// <summary>
+        /// The last date in the period with a counted turn. Null when there is none, when every figure is withheld, and for a
+        /// reader without See PII when it falls in a week listed whole (see <see cref="Trend"/>).
+        /// </summary>
         [JsonProperty("lastActiveDate")]
         public DateTime? LastActiveDate { get; set; }
 
-        /// <summary>One row per date with at least one counted turn, oldest first. A date missing from it had none.</summary>
+        /// <summary>
+        /// One row per date with at least one counted turn, oldest first. A date missing from it had none. For a reader without
+        /// See PII, a Monday-based week whose dates with anyone behind them all have fewer than <see cref="MinPeople"/> people
+        /// is listed whole instead: every date of it in the period, each withheld, whether anyone used the agent on it or not
+        /// (<see cref="AgentProfileFloor.WithoutSmallGroups"/>).
+        /// </summary>
         [JsonProperty("trend")]
         public List<AgentProfileDay> Trend { get; set; } = new List<AgentProfileDay>();
 
@@ -145,7 +158,8 @@ namespace Common.Entities.AgentProfile
         /// True when the date's figures are withheld from a reader without See PII: fewer than
         /// <see cref="AgentProfileSummary.MinPeople"/> people are behind its turns (turns no person was found for count as one
         /// person), or it protects such a date: of the dates of at least the minimum, it has the fewest people in that date's
-        /// Monday-based week, or else in the period (<see cref="AgentProfileFloor.WithoutSmallGroups"/>).
+        /// Monday-based week, or else in the period (<see cref="AgentProfileFloor.WithoutSmallGroups"/>). It is also true on
+        /// every date of a week listed whole, whether anyone used the agent on it or not (<see cref="AgentProfileSummary.Trend"/>).
         /// </summary>
         [JsonProperty("withheld")]
         public bool Withheld { get; set; }

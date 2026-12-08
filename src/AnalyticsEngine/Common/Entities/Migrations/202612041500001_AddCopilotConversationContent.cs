@@ -43,8 +43,11 @@ namespace Common.Entities.Migrations
     /// <c>dbo.copilot_interaction_user_watermarks</c>, which a running import or a long report query holds. That batch
     /// never queues for a lock for more than a second at a time, so it does not stall the importer or reports while it
     /// waits. The two keys to the interactions share a transaction and the key to the watermarks has its own, so no lock
-    /// on one table is held while waiting for the other. After 30 seconds it fails with error 51150, asking for the
-    /// Office 365 importer WebJob to be stopped. Everything already created is kept and a re-run carries
+    /// on one table is held while waiting for the other. 30 seconds is a retry budget, checked each time an attempt fails
+    /// in a way it retries: a lock time-out, a deadlock, or error 1750, which a lock time-out raises and so does a key that
+    /// cannot be created. Past it, the step stops with the <c>[51150]</c> marker in its message (RAISERROR reports error
+    /// 50000), followed by SQL Server's own errors, which say why; for lock contention, stop the Office 365 importer WebJob
+    /// and let long queries finish. Everything already created is kept and a re-run carries
     /// on. Nothing after that step runs: EF stops at the failed step, and the manual script stops itself with
     /// <c>SET NOEXEC ON</c> in a batch of its own, so no procedure exists that could store content without the keys.
     /// </para>

@@ -411,6 +411,8 @@ function UsageFigures({ summary }: { summary: AgentProfileSummary }) {
   const styles = useStyles();
   const t = useT();
   const spine = dateSpine(summary.from, summary.to);
+  // Without See PII, a first or last date in a week withheld whole is null although the agent was used.
+  const used = (summary.activeDays ?? 0) > 0;
 
   const kpis: KpiDefinition[] = [
     {
@@ -435,8 +437,12 @@ function UsageFigures({ summary }: { summary: AgentProfileSummary }) {
     {
       key: 'lastUsed',
       label: t('agentProfile.kpi.lastUsed'),
-      value: formatDay(summary.lastActiveDate),
-      hint: summary.firstActiveDate ? t('agentProfile.kpi.lastUsed.hint', { date: formatDay(summary.firstActiveDate) }) : undefined,
+      value: summary.lastActiveDate || !used ? formatDay(summary.lastActiveDate) : t('agentProfile.kpi.lastUsed.withheld'),
+      hint: summary.firstActiveDate
+        ? t('agentProfile.kpi.lastUsed.hint', { date: formatDay(summary.firstActiveDate) })
+        : used
+          ? t('agentProfile.kpi.lastUsed.hintWithheld')
+          : undefined,
       info: { what: t('agentProfile.kpi.lastUsed.what'), how: t('agentProfile.kpi.lastUsed.how') },
     },
   ];

@@ -859,6 +859,28 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// The pass is written before the database answers, so a failure the importer sees can come after the pass was
+        /// recorded. The Warning says the database did not confirm it and points to the recorded status, rather than saying
+        /// the pass was not recorded.
+        /// </summary>
+        [TestMethod]
+        public async Task RecordPass_AFailure_NeverThrows_AndSaysThePassWasNotConfirmed_NotThatItWasNotRecorded()
+        {
+            var sink = new FakeSink { PassFailure = () => new TimeoutException() };
+            var log = new RecordingLogger();
+            using (var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log))
+            {
+                Assert.IsFalse(await capture.RecordPassAsync(Epoch.AddDays(1)));
+
+                Assert.AreEqual(1, sink.Passes.Count, "The write was attempted.");
+                var warning = log.Lines.Single(l => l.Contains("the database did not confirm this completed pass"));
+                StringAssert.Contains(warning, "so it may or may not have been recorded. The portal's conversation content page shows " +
+                    "the latest pass recorded; dates after it may still show as not imported yet until a later pass is recorded.");
+                Assert.IsFalse(log.Lines.Any(l => l.Contains("could not be recorded")), string.Join(Environment.NewLine, log.Lines));
+            }
+        }
+
+        /// <summary>
         /// When a user scope purge may have run, the reads go to the database as extend-only: a person without a record stays
         /// unrecorded, which is withheld and keeps the cycle from recording a pass, and a person with one is extended. The
         /// reason is logged once a cycle, not once a chunk.
@@ -887,7 +909,8 @@ namespace Tests.UnitTests
                 Assert.AreEqual(1, explained.Count, string.Join(Environment.NewLine, log.Lines));
                 StringAssert.Contains(explained[0], "People without one, or whose record would have to start again, get no record for " +
                     "this cycle's window, and nothing retries it: a later read records only its own window, so until a recorded read " +
-                    "covers this one, searches for them report it as not read.");
+                    "covers this one, searches for them can't report it as having no activity. They report it as not read or not " +
+                    "imported yet, unless an earlier coverage reason applies, such as capture being off or the content having expired.");
             }
         }
 
@@ -2316,11 +2339,13 @@ namespace Tests.UnitTests
             public Func<Exception> GapFailure;
             /// <summary>What the database answers when asked to record a pass; by default that it recorded it.</summary>
             public bool PassRecorded = true;
+            public Func<Exception> PassFailure;
 
             public Task<bool> RecordCapturePassAsync(DateTime coveredToUtc, bool fullCaptureEnabled, bool summariesEnabled,
                 CancellationToken cancellationToken)
             {
                 Passes.Add((coveredToUtc, fullCaptureEnabled, summariesEnabled));
+                if (PassFailure != null) throw PassFailure();
                 return Task.FromResult(PassRecorded);
             }
 

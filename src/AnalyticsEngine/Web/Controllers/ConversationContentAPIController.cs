@@ -191,7 +191,7 @@ namespace Web.AnalyticsWeb.Controllers
                 // coverage rests only on what the records before and after the read both vouch for. Accepted limit: a purge
                 // and a re-capture of the same person that both complete inside this one request are not detected.
                 var personStatusAfterRead = userId.HasValue
-                    ? await ReadPersonStatusAfterReadAsync(fromUtc, toUtc, userId.Value, source, cancellationToken)
+                    ? await ReadPersonStatusAfterReadAsync(userId.Value, source, cancellationToken)
                     : null;
 
                 var names = namesVisible && result.Rows.Count > 0
@@ -236,16 +236,18 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>
-        /// The person's status again, once their page has been read. A read that fails vouches for nothing: it is logged,
+        /// The person's status again, once their page has been read. Only their read record is used from it, so it passes
+        /// no dates: the procedure then skips the two gap sums the first status read already gave, and still checks the
+        /// caller's roles and returns the person's read record. A read that fails vouches for nothing: it is logged,
         /// and the person's read record is taken as absent rather than failing a page that was already read and audited.
         /// A role refusal is logged too: unlike the first status read, nothing here turns it into an answer the caller sees.
         /// </summary>
-        private async Task<ConversationContentStatus> ReadPersonStatusAfterReadAsync(DateTime fromUtc, DateTime toUtc, int userId,
+        private async Task<ConversationContentStatus> ReadPersonStatusAfterReadAsync(int userId,
             IConversationContentSource source, CancellationToken cancellationToken)
         {
             try
             {
-                return await source.GetStatusAsync(fromUtc, toUtc, userId, cancellationToken);
+                return await source.GetStatusAsync(null, null, userId, cancellationToken);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException))
             {

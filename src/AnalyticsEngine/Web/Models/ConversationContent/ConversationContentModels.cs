@@ -338,8 +338,10 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// (<see cref="ConversationReadResult.ResumeAfterCreatedUtc"/>).</summary>
     internal static class ConversationCursor
     {
-        /// <summary>SQL Server <c>datetime</c> starts in 1753; an earlier cursor could never have come from a page.</summary>
+        /// <summary>SQL Server <c>datetime</c> runs from 1753 to 9999-12-31 23:59:59.997, and the store binds the cursor as one:
+        /// a cursor outside that range could never have come from a page.</summary>
         private static readonly long MinimumTicks = new DateTime(1753, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
+        private static readonly long MaximumTicks = new DateTime(9999, 12, 31, 23, 59, 59, 997, DateTimeKind.Utc).Ticks;
 
         internal static string Format(DateTime createdUtc, int interactionId) =>
             createdUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "." + interactionId.ToString(CultureInfo.InvariantCulture);
@@ -354,7 +356,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             if (parts.Length != 2
                 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
                 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-                || ticks < MinimumTicks || ticks > DateTime.MaxValue.Ticks || id <= 0)
+                || ticks < MinimumTicks || ticks > MaximumTicks || id <= 0)
             {
                 return false;
             }

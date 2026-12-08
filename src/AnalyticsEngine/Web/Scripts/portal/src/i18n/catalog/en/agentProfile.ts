@@ -54,8 +54,11 @@ export const agentProfile = {
   'agentProfile.kpi.activeDays.how': 'A date counts once however many people used the agent on it. Dates are UTC.',
   'agentProfile.kpi.lastUsed': 'Last used',
   'agentProfile.kpi.lastUsed.hint': 'First used in the period: {date}',
+  'agentProfile.kpi.lastUsed.hintWithheld': 'First used in the period: withheld',
+  'agentProfile.kpi.lastUsed.withheld': 'Withheld',
   'agentProfile.kpi.lastUsed.what': 'The latest date in the period on which anyone used the agent.',
-  'agentProfile.kpi.lastUsed.how': 'Only the period is read, so the first date shown is the first in the period, not the first ever.',
+  'agentProfile.kpi.lastUsed.how':
+    'Only the period is read, so the first date shown is the first in the period, not the first ever. A date in a week that is all grey in the chart is withheld here too.',
 
   'agentProfile.trend.title': 'Counted turns per day',
   'agentProfile.trend.bar': '{day} - counted turns: {turns}; people: {users}',
@@ -67,7 +70,7 @@ export const agentProfile = {
   'agentProfile.trend.captionShown.one': 'From {from} to {to}. The busiest day shown had {peak} counted turn.',
   'agentProfile.trend.captionShown.other': 'From {from} to {to}. The busiest day shown had {peak} counted turns.',
   'agentProfile.trend.withheldNote':
-    'Grey days are withheld: fewer than {count} people used the agent on them, or none could be matched to their turns, or they protect such a day, which the period’s total, or its week’s total in the Copilot agents report, less the days shown would otherwise give back.',
+    'Grey days are withheld: fewer than {count} people used the agent on them, or none could be matched to their turns, or they protect such a day, which the period’s total, or its week’s total in the Copilot agents report, less the days shown would otherwise give back. When every day of a week the agent was used on had too few people, the whole week is grey, days it was not used included, so that week’s total in the Copilot agents report cannot be tied to a day.',
 
   // Departments
   'agentProfile.departments.title': 'Top departments',

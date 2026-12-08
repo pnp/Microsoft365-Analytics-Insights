@@ -507,14 +507,11 @@ namespace Tests.UnitTests.InstallTests
             config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
             string[] Listed() => DeploymentPrerequisites.Build(config).Requirements.Select(r => r.Id)
                 .Where(i => i == upgradeId || i == serviceId).ToArray();
-            Assert.AreEqual(0, Listed().Length, "Both switches are off by default.");
             config.ConversationContent.FullCaptureEnabled = true;
-            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = false;
-            Assert.AreEqual(0, Listed().Length, "Nothing is captured without the interaction-history import.");
-
-            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
             var report = DeploymentPrerequisites.Build(config);
             var upgrade = report.Requirements.Single(r => r.Id == upgradeId);
+            CollectionAssert.AreEquivalent(new[] { "Shared solution infrastructure", "Copilot AI interaction history" }, upgrade.Workloads.ToArray(),
+                "Every schema upgrade applies the migration, and the history import is what captures, so the row belongs to both.");
             Assert.AreEqual(PrerequisiteCategory.DeploymentAccess, upgrade.Category);
             StringAssert.Contains(upgrade.Name, "CONTROL");
             StringAssert.Contains(upgrade.Purpose, "dbo or a member of db_owner");
@@ -528,8 +525,11 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(service.AdminAction, "IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>')");
             StringAssert.Contains(service.AdminAction, "service-role-missing", "Name the importer log line an admin can search for.");
             StringAssert.Contains(service.AdminAction, "not a member of conversation_content_service", "Name the portal's message too.");
-            StringAssert.Contains(service.AdminAction, "the next Copilot interaction history import that is due, which can be up to a day later, logs its capture start line",
+            StringAssert.Contains(service.AdminAction, "the next Copilot interaction history import that reaches capture logs its capture start line",
                 "Confirm with what appears once the role works, not with lines that stop appearing.");
+            StringAssert.Contains(service.AdminAction, "once CopilotInteractionHistoryIntervalHours (24 hours by default) has passed since its last successful run",
+                "The import's own interval decides when, and an import that stops before capture (no Graph consent, say) shows nothing.");
+            Assert.IsFalse(service.AdminAction.Contains("up to a day"), "The interval can be set longer than a day, so never promise one.");
             Assert.IsFalse(service.AdminAction.Contains("importer's next cycle logs its capture start line"),
                 "Capture runs inside the history import, which is due every 24 hours by default, not every importer cycle.");
             StringAssert.Contains(service.AdminAction, "never grant it CONTROL or db_owner");
@@ -545,6 +545,60 @@ namespace Tests.UnitTests.InstallTests
             var legacy = DeploymentPrerequisites.Build(config).Requirements.Single(r => r.Id == upgradeId);
             StringAssert.Contains(legacy.AdminAction, "connects as the database's dbo, which the procedures accept, so no role change is needed");
             StringAssert.Contains(legacy.AdminAction, "Never grant CONTROL or db_owner to the App Service identity");
+        }
+
+        [TestMethod]
+        public void ConversationContent_WithNothingCaptured_StillHandsTheDbaTheUpgradeAndTheServiceRole_SoContentAlreadyKeptExpires()
+        {
+            const string upgradeId = "sql-conversation-content-upgrade", serviceId = "sql-conversation-content-service";
+            var optIn = new[] { "check-conversation-content", "sql-conversation-content-readers", "check-conversation-content-settings",
+                "resource-conversation-summaries", "access-conversation-summaries", "check-conversation-summaries-network" };
+            var config = MinimalConfig();
+            config.SqlAuthMode = SqlServerAuthMode.EntraId;
+            Assert.IsFalse(config.ConversationContent.FullCaptureEnabled || config.ConversationContent.SummariesEnabled, "Both switches are off by default.");
+
+            foreach (var history in new[] { false, true })
+            {
+                config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = history;
+                var report = DeploymentPrerequisites.Build(config);
+                var upgrade = report.Requirements.Single(r => r.Id == upgradeId);
+                var service = report.Requirements.Single(r => r.Id == serviceId);
+                CollectionAssert.AreEqual(new[] { "Shared solution infrastructure" }, upgrade.Workloads.ToArray(),
+                    "Nothing is captured, but every schema upgrade still applies the migration.");
+                CollectionAssert.AreEqual(new[] { "Shared solution infrastructure" }, service.Workloads.ToArray());
+                StringAssert.Contains(upgrade.Purpose, "whether or not conversation content is switched on");
+                StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
+                    "Switching capture off does not delete what was kept: expiry still needs the role.");
+                StringAssert.Contains(service.AdminAction, "Do this even with both capture switches off");
+                StringAssert.Contains(service.AdminAction, "an Information line while both are off",
+                    "With both switches off the missing role is logged at Information, so say where to look.");
+                Assert.IsFalse(report.Requirements.Any(r => optIn.Contains(r.Id)),
+                    "Nothing is captured, so there is nothing to approve, read, configure or summarise.");
+            }
+
+            config.ConversationContent.FullCaptureEnabled = true;
+            var captured = DeploymentPrerequisites.Build(config);
+            var off = DeploymentPrerequisites.Build(MinimalEntraConfig());
+            foreach (var id in new[] { upgradeId, serviceId })
+            {
+                var on = captured.Requirements.Single(r => r.Id == id);
+                var withOff = off.Requirements.Single(r => r.Id == id);
+                Assert.AreEqual(withOff.Purpose, on.Purpose, id + ": the text never depends on the switches, so adding the row again does not repeat it.");
+                Assert.AreEqual(withOff.AdminAction, on.AdminAction, id);
+                Assert.AreEqual(on.Purpose, on.PurposeFor("Copilot AI interaction history"), id);
+            }
+
+            config.SqlAuthMode = SqlServerAuthMode.SqlLogin;
+            config.ConversationContent.FullCaptureEnabled = false;
+            CollectionAssert.AreEquivalent(new[] { upgradeId }, DeploymentPrerequisites.Build(config).Requirements.Select(r => r.Id)
+                .Where(i => i == upgradeId || i == serviceId).ToArray(), "The legacy SQL login connects as dbo, so there is no role to add.");
+
+            SolutionInstallConfig MinimalEntraConfig()
+            {
+                var c = MinimalConfig();
+                c.SqlAuthMode = SqlServerAuthMode.EntraId;
+                return c;
+            }
         }
 
         [TestMethod]

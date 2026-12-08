@@ -85,8 +85,9 @@ namespace Common.Entities.ConversationContent
     }
 
     /// <summary>
-    /// gzip-compressed UTF-16LE: the bytes SQL Server's <c>COMPRESS()</c> writes for an <c>nvarchar</c> value, so
-    /// <c>CAST(DECOMPRESS(body) AS nvarchar(max))</c> reads a stored body back.
+    /// The text as UTF-16LE, gzip-compressed by .NET's <see cref="GZipStream"/> and stored in <c>varbinary(max)</c>. SQL
+    /// Server's <c>DECOMPRESS()</c> reads gzip, so <c>CAST(DECOMPRESS(body) AS nvarchar(max))</c> reads a stored body back.
+    /// The bytes need not match what SQL Server's <c>COMPRESS()</c> would write for the same text.
     /// </summary>
     /// <remarks>Compressed here, not in SQL: it cuts what crosses the network and what the transaction log holds, and
     /// row or page compression would not compress a value stored off-row.</remarks>

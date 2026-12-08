@@ -213,7 +213,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             $"No enabled users are in scope for the Copilot interaction history import{DescribeScopeForLog()}, " +
                             "so there is nothing to do. Check the group name(s) and the licence settings.");
                     }
-                    else if (_userGroupsFilter.Patterns.Count > 0)
+                    else if (_userGroupsFilter.IsNarrowing)
                     {
                         _logger.LogWarning(
                             $"No users matched the UserGroupsFilter ('{_settings.UserGroupsFilter}') for the Copilot " +
@@ -720,20 +720,22 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 ? _settings.CopilotInteractionHistoryGroupsFilter
                 : string.Join(";", _historyGroupsFilter.Patterns);
 
-        /// <summary>What narrows this import, for the log, e.g. " (narrowed by UserGroupsFilter 'Pilot')".</summary>
+        /// <summary>What narrows this import, for the log, e.g. " (narrowed by UserGroupsFilter 'Pilot')". A
+        /// <c>UserGroupsFilter</c> that matches every group (<c>*</c>) narrows nothing, so it is never named as narrowing.</summary>
         private string DescribeScopeForLog()
         {
             var narrowing = new List<string>();
-            if (_userGroupsFilter.Patterns.Count > 0)
+            if (_userGroupsFilter.IsNarrowing)
                 narrowing.Add($"UserGroupsFilter '{_settings.UserGroupsFilter}'");
             if (_historyGroupsFilter.IsNarrowing)
                 narrowing.Add($"CopilotInteractionHistoryGroupsFilter '{_settings.CopilotInteractionHistoryGroupsFilter}'");
             if (_settings.CopilotInteractionHistoryCopilotLicensedOnly)
                 narrowing.Add("Microsoft 365 Copilot seat holders only (CopilotInteractionHistoryCopilotLicensedOnly)");
 
-            return narrowing.Count == 0
-                ? " (no UserGroupsFilter set - every enabled user is eligible)"
-                : $" (narrowed by {string.Join(", ", narrowing)})";
+            if (narrowing.Count > 0) return $" (narrowed by {string.Join(", ", narrowing)})";
+            return _userGroupsFilter.Patterns.Count > 0
+                ? $" (no narrowing group filter - UserGroupsFilter '{_settings.UserGroupsFilter}' matches every group, so every enabled user is eligible)"
+                : " (no UserGroupsFilter set - every enabled user is eligible)";
         }
 
         /// <summary>

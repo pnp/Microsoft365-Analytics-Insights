@@ -178,6 +178,8 @@ namespace Tests.UnitTests.InstallTests
 
             StringAssert.Contains(advice, "Stop the Office 365 importer WebJob");
             StringAssert.Contains(advice, "run the upgrade again");
+            StringAssert.Contains(advice, "SQL Server's errors after the [51150] line say why",
+                "The marker means the step ran out of retries, not that a lock was the cause: a key that cannot be created ends the same way.");
             Assert.AreEqual(advice, MigrationFailureAdvice.For(new AggregateException(new Exception(InteractionsLockTimeoutText))));
         }
 

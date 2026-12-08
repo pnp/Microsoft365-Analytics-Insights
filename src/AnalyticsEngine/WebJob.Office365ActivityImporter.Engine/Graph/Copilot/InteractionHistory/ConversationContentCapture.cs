@@ -381,7 +381,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     _logger.LogInformation("Copilot conversation content: a user scope purge may have run while this cycle was reading, " +
                         "so the database only extended read records that already existed. People without one, or whose record would " +
                         "have to start again, get no record for this cycle's window, and nothing retries it: a later read records only " +
-                        "its own window, so until a recorded read covers this one, searches for them report it as not read.");
+                        "its own window, so until a recorded read covers this one, searches for them can't report it as having no " +
+                        "activity. They report it as not read or not imported yet, unless an earlier coverage reason applies, such as " +
+                        "capture being off or the content having expired.");
                 }
                 if (recorded < people)
                 {
@@ -429,8 +431,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
             catch (Exception ex)
             {
-                _logger.LogWarning($"Copilot conversation content: the completed pass could not be recorded ({ConversationContentStore.Classify(ex)}), " +
-                    "so the portal reports recent periods as not imported yet until a later pass is recorded.");
+                // The pass is written before the database answers, so a lost answer can leave it recorded.
+                _logger.LogWarning($"Copilot conversation content: the database did not confirm this completed pass ({ConversationContentStore.Classify(ex)}), " +
+                    "so it may or may not have been recorded. The portal's conversation content page shows the latest pass recorded; " +
+                    "dates after it may still show as not imported yet until a later pass is recorded.");
                 return false;
             }
         }

@@ -8,21 +8,25 @@ namespace App.ControlPanel.Engine
     /// <remarks>
     /// The conversation-content upgrade (<c>202612041500001_AddCopilotConversationContent</c>) has to take a brief
     /// schema lock on <c>dbo.copilot_interactions</c> and on <c>dbo.copilot_interaction_user_watermarks</c> to link its
-    /// tables to them, and gives up after 30 seconds rather than queue every reader behind either. It then raises a
-    /// message containing <see cref="InteractionsLockTimeoutMarker"/>, followed by SQL Server's own 1222 / 1750 errors.
-    /// RAISERROR with text reports error number 50000, so the marker in the message is the only reliable signal: never
-    /// classify this failure by number.
+    /// tables to them. Rather than queue every reader behind either, it retries a lock time-out, a deadlock or error 1750
+    /// for 30 seconds, then raises a message containing <see cref="InteractionsLockTimeoutMarker"/>, followed by SQL
+    /// Server's own errors. Those say why: usually a lock time-out (1222 with 1750), but a key that cannot be created
+    /// (for example 1785 with 1750) ends the same way, so the advice tells the reader to check them rather than assume a
+    /// lock. RAISERROR with text reports error number 50000, so the marker in the message is the only reliable signal:
+    /// never classify this failure by number.
     /// </remarks>
     public static class MigrationFailureAdvice
     {
         public const string InteractionsLockTimeoutMarker = "[51150]";
 
         public const string InteractionsLockTimeoutAdvice =
-            "The database upgrade could not get a brief lock on dbo.copilot_interactions or " +
-            "dbo.copilot_interaction_user_watermarks within 30 seconds, because a running import or a long query (for " +
-            "example a Power BI refresh or an export) kept the table busy. Stop the Office 365 importer WebJob, let long " +
-            "queries finish, then run the upgrade again. Nothing is lost: everything already created is kept, and the " +
-            "re-run carries on from where this one stopped.";
+            "The database upgrade stopped at the step that links the conversation-content tables to " +
+            "dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks: it did not finish within its 30-second " +
+            "retry window. SQL Server's errors after the [51150] line say why. If they show lock contention (Lock request " +
+            "time out period exceeded, or a deadlock), a running import or a long query (for example a Power BI refresh or " +
+            "an export) kept a table busy. Stop the Office 365 importer WebJob, let long queries finish, then run the " +
+            "upgrade again. If they show anything else, fix that first, then run the upgrade again. Nothing is lost: " +
+            "everything already created is kept, and the re-run carries on from where this one stopped.";
 
         /// <summary>Advice for <paramref name="error"/> or any of its inner exceptions; null when none applies.</summary>
         public static string For(Exception error)

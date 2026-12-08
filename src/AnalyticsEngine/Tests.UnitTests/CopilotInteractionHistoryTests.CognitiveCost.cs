@@ -609,6 +609,30 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// A UserGroupsFilter of '*' narrows nothing: with a history group, the import is that group's members alone and the log
+        /// names only the history group as narrowing it. Without one, the log says no group filter narrows it.
+        /// </summary>
+        [TestMethod]
+        public async Task HistoryGroupsFilter_WithAUserGroupsFilterOfStar_NarrowsOnItsOwn_AndTheLogNamesOnlyWhatNarrows()
+        {
+            using (var fixture = await CreateHistoryScopeFixtureAsync())
+            {
+                var pilot = new FakePilotGroupMemberResolver("a@contoso.com");
+                var importer = NewScopeImporter(fixture,
+                    new AppConfig { UserGroupsFilter = "*", CopilotInteractionHistoryGroupsFilter = "Contoso History" },
+                    new UserGroupsFilterModel("*"), pilot, new FakePilotGroupMemberResolver("c@contoso.com"));
+
+                CollectionAssert.AreEqual(new[] { 3 }, (await SelectDueUserIdsAsync(importer)).Ids, "The history group's members alone.");
+                Assert.AreEqual(0, pilot.CallCount, "'*' narrows nothing, so it is not resolved.");
+                Assert.AreEqual(" (narrowed by CopilotInteractionHistoryGroupsFilter 'Contoso History')", DescribeScope(importer));
+
+                var label = DescribeScope(NewScopeImporter(fixture, new AppConfig { UserGroupsFilter = "*" }, new UserGroupsFilterModel("*"), null, null));
+                StringAssert.Contains(label, "no narrowing group filter - UserGroupsFilter '*' matches every group");
+                Assert.IsFalse(label.Contains("narrowed by"), label);
+            }
+        }
+
         [DataTestMethod]
         [DataRow("; ;")]
         [DataRow("*")]
@@ -1119,6 +1143,11 @@ CREATE TABLE dbo.license_types (id int IDENTITY PRIMARY KEY, name nvarchar(100) 
         }
 
         private static string SqlDate(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH':'mm':'ss", CultureInfo.InvariantCulture);
+
+        /// <summary>The scope the importer's log lines name, such as " (narrowed by ...)".</summary>
+        private static string DescribeScope(CopilotInteractionHistoryImporter importer) =>
+            (string)typeof(CopilotInteractionHistoryImporter).GetMethod("DescribeScopeForLog", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(importer, null);
 
         /// <summary>What one new user's first import saved, sent and logged.</summary>
         private sealed class NewUserImport

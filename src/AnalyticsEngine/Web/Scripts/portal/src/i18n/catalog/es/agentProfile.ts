@@ -56,8 +56,11 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.kpi.activeDays.how': 'Una fecha cuenta una vez, aunque varias personas usaran el agente ese día. Las fechas están en UTC.',
   'agentProfile.kpi.lastUsed': 'Último uso',
   'agentProfile.kpi.lastUsed.hint': 'Primer uso en el periodo: {date}',
+  'agentProfile.kpi.lastUsed.hintWithheld': 'Primer uso en el periodo: oculto',
+  'agentProfile.kpi.lastUsed.withheld': 'Oculto',
   'agentProfile.kpi.lastUsed.what': 'La última fecha del periodo en la que alguien usó el agente.',
-  'agentProfile.kpi.lastUsed.how': 'Solo se lee el periodo, así que la primera fecha que se muestra es la primera del periodo, no la primera de todas.',
+  'agentProfile.kpi.lastUsed.how':
+    'Solo se lee el periodo, así que la primera fecha que se muestra es la primera del periodo, no la primera de todas. Una fecha de una semana que aparece toda en gris en el gráfico también se oculta aquí.',
 
   'agentProfile.trend.title': 'Turnos contabilizados por día',
   'agentProfile.trend.bar': '{day}: turnos contabilizados: {turns}; personas: {users}',
@@ -69,7 +72,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.trend.captionShown.one': 'Del {from} al {to}. El día de más uso de los mostrados tuvo {peak} turno contabilizado.',
   'agentProfile.trend.captionShown.other': 'Del {from} al {to}. El día de más uso de los mostrados tuvo {peak} turnos contabilizados.',
   'agentProfile.trend.withheldNote':
-    'Los días en gris están ocultos: menos de {count} personas usaron el agente en ellos, o no se pudo asociar ninguna a sus turnos, o protegen un día así, que el total del periodo, o el de su semana en el informe Agentes de Copilot, menos los días mostrados permitiría deducir.',
+    'Los días en gris están ocultos: menos de {count} personas usaron el agente en ellos, o no se pudo asociar ninguna a sus turnos, o protegen un día así, que el total del periodo, o el de su semana en el informe Agentes de Copilot, menos los días mostrados permitiría deducir. Cuando todos los días de una semana en que se usó el agente tuvieron demasiado pocas personas, toda la semana aparece en gris, incluidos los días sin uso, para que el total de esa semana en el informe Agentes de Copilot no pueda atribuirse a un día.',
 
   // Departamentos
   'agentProfile.departments.title': 'Departamentos principales',
