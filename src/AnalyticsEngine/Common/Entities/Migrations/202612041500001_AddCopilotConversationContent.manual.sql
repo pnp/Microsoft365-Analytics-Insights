@@ -15,10 +15,12 @@
 
    STOP THE OFFICE 365 IMPORTER FIRST
      Linking the new tables to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks needs
-     a brief schema lock on each, which a running import or a long report query holds. The script never
-     queues for a lock for more than a second at a time, so waiting for it does not hold up the importer
-     or reports. It keeps retrying for 30 seconds, a budget it checks each time an attempt fails in a way
-     it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
+     a brief schema lock on each, which a running import or a long report query can hold. The script
+     limits each of its own lock requests: for the first 10 seconds it takes a lock only if it is free,
+     then it waits at most a second per request. While a request waits, later queries on that table
+     queue behind it, and once it has the lock they wait until it commits, normally a moment. 30 seconds
+     is a retry budget, checked each time an attempt fails in a way it retries (a lock time-out, a
+     deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why, and
      ends "NOT stamped" before it creates any procedure. If those errors show lock contention ("Lock
      request time out period exceeded", or a deadlock), stop the Office 365 importer WebJob, let long

@@ -139,10 +139,12 @@ namespace Common.Entities.AgentProfile
         /// behind it, and the weekly report less the dates shown never isolates a small date. A week whose dates with anyone
         /// behind them are all small is withheld in full, and its turns are the weekly report's own figure, held to that
         /// report's floor (a known gap there, #844); <see cref="WithoutSmallGroups"/> then lists every date of that week in
-        /// the period withheld, so the figure is never pinned to a date (final critique round 2, C1;
-        /// <see cref="WithSmallWeeksWithheldWhole"/>). A week cut by either end of the period is compared with a whole week of
-        /// turns, some of them from dates outside it: those dates belong to another window, under the gap between windows
-        /// already decided (#955).
+        /// the period withheld, so the list does not say which of the week's dates the figure was made on (final critique
+        /// round 2, C1; <see cref="WithSmallWeeksWithheldWhole"/>). The period's active days and turns are still given, so
+        /// where they leave no choice, as many active days as the period has dates, they say which dates had turns;
+        /// <c>PortalPrivacyFloorTests.Registry</c> records that (hardening critique round 5, #2). A week cut by either end
+        /// of the period is compared with a whole week of turns, some of them from dates outside it: those dates belong to
+        /// another window, under the gap between windows already decided (#955).
         /// </remarks>
         internal static List<AgentProfileDay> WithoutSmallDays(IReadOnlyList<AgentProfileDay> days, int minimumPeople)
         {

@@ -591,16 +591,23 @@ anything is read, then completed with what the call materialised. It never holds
   cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. The access audit
   always gets one batch a cycle, even when content used the whole budget, so a cycle can overrun the budget by at most
   one content batch and one audit batch, each limited to 5 minutes.
-* **Settings take effect when the stage records them.** Capture and reads act on the policy recorded in
-  `conversation_content.capture_state`, not on the importer's settings directly. Step 1 records it from those
-  settings, and steps 2 and 3 run only once it is recorded. So a changed switch or retention period takes effect when
-  a cycle's stage records it, and its maintenance line, logged only after the policy is recorded, confirms it
-  (`full capture off`, `retention 30 day(s)`). If an upgraded database can't record the policy, the stage logs
-  `the capture policy could not be recorded and expired content was not deleted this cycle ({class})` instead, and
-  the policy recorded before stays in force until a later cycle records the new one.
-* **Reads apply retention too.** A read never returns content older than the recorded retention period, even before
-  expiry has deleted it. So once a shorter retention is recorded, old content is hidden at once, as is content past
-  retention that an expiry that has fallen behind hasn't deleted yet.
+* **Settings take effect when the stage records them.** The database enforces the policy recorded in
+  `conversation_content.capture_state`, not the importer's settings: reads apply its retention period, and every
+  storing batch re-checks its switches. Step 1 records it from those settings, and steps 2 and 3 run only once it is
+  recorded. So a changed switch or retention period takes effect when a cycle's stage records it, and its maintenance
+  line, logged only after the policy is recorded, confirms it (`full capture off`, `retention 30 day(s)`). The
+  importer adds checks of its own before a cycle's capture starts: it captures a kind of content only when its
+  settings switch it on (and, for summaries, name a valid model) **and** the database records it as on. If an
+  upgraded database can't record the policy, the stage logs
+  `the capture policy could not be recorded and expired content was not deleted this cycle ({class})` instead. The
+  database commits the policy before it answers, so if only the answer was lost, the new policy is already in force:
+  check the recorded policy on the portal's conversation content page or in `conversation_content.capture_state`. If
+  it wasn't recorded, the policy recorded before stays in force until a later cycle records the new one.
+* **Reads apply retention too.** Each read of a page applies the retention period recorded when that read starts: it
+  never returns content older than that, even before expiry has deleted it. So once a shorter retention is recorded,
+  reads that start after it no longer return the older content, nor content past retention that an expiry that has
+  fallen behind hasn't deleted yet. A read already running when the shorter period is recorded can still return text
+  that the new period excludes.
 * **Expiry is remembered.** Each `expire_content` call first raises the content-loss bound
   (`capture_state.content_lost_before_utc`, which only moves forward) to its cutoff and then deletes in batches, so
   the bound marks where content may already have been deleted, not where deletion has finished. The status reports
@@ -617,8 +624,10 @@ anything is read, then completed with what the call materialised. It never holds
   so. A chunk (up to 25 people) has up to two sets: its new responses, then the responses of messages it read again
   that still lack a summary. If the database can't be asked, the importer tries to record that set's responses as a
   gap, and the next set, in the same chunk or a later one, asks again.
-  A set that has already asked makes the rest of its calls, and their summaries are refused when stored, with no gap
-  recorded for them (*Summaries are bounded*, above).
+  A set that has already asked can go on making its calls, within the cycle's call cap and time budget: that is the
+  importer's own check. The database's check is on storing: while summaries are recorded as off, it refuses to store
+  them, so the summaries of those calls are not kept and no gap is recorded for them, and the first refused store
+  stops the importer's summary calls for the rest of the cycle (*Summaries are bounded*, above).
   The database also answers with the time summaries were last switched on. If they were switched off and on again
   during the cycle, no response created before that time is sent to the model, even one the cycle had already read:
   the cycle line counts them as "created before summaries were last switched on", and they are not a gap, because
@@ -636,8 +645,9 @@ anything is read, then completed with what the call materialised. It never holds
 * **The upgrade needs a brief schema lock** on `dbo.copilot_interactions` and on
   `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. For the first 10 seconds it takes a lock
   only if it is free, retrying every 100 ms; after that it waits at most a second per attempt, with a second's pause
-  between attempts. So waiting for a lock doesn't hold up the importer or reports, and it never holds the lock on one
-  table while it waits for the other.
+  between attempts. That limits each of the step's own lock requests, not how long other queries wait: while a request
+  waits, later queries on that table queue behind it, and once it has the lock they wait until it commits, normally a
+  moment, because the new tables are empty. It never holds the lock on one table while it waits for the other.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that

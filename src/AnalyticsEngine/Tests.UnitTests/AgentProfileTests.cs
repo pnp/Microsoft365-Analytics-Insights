@@ -127,11 +127,13 @@ namespace Tests.UnitTests
         /// The shape of final critique round 2's C1, all synthetic: a whole Monday-based week whose only date anyone used the
         /// agent on is of one to four people, in a period another week's five or more people qualify. The weekly agent report
         /// gives a reader without See PII that week's turns, which are that date's alone, so listing the date, even withheld,
-        /// would give its turns back. Every date of the week is listed withheld, whether anyone used the agent on it or not,
-        /// and the first date the agent was used on, which is that date, is not given.
+        /// would say which date they were made on. Every date of the week is listed withheld, whether anyone used the agent
+        /// on it or not, and the first date the agent was used on, which is that date, is not given. This is about the trend
+        /// and those dates only: the period's active days and turns stay, and where they leave no choice they can still say
+        /// which dates had turns (hardening critique round 5, #2; recorded in <c>PortalPrivacyFloorTests.Registry</c>).
         /// </summary>
         [TestMethod]
-        public void AWeekWhoseDatesAreAllOfOneToFourPeople_IsListedWholeAndWithheld_SoTheWeeklyAgentReportsFigureIsNeverPinnedToADate()
+        public void AWeekWhoseDatesAreAllOfOneToFourPeople_IsListedWholeAndWithheld_SoTheTrendNeverSaysWhichDayTheWeeklyAgentReportsFigureCameFrom()
         {
             // Wednesday 9 September 2026 is the only date of the week of Monday 7 September; the next week has the people.
             var monday = new DateTime(2026, 9, 7, 0, 0, 0, DateTimeKind.Utc);
@@ -148,7 +150,7 @@ namespace Tests.UnitTests
             Assert.IsTrue(shown.Trend.Where(d => MondayOn(d.Date) == monday).All(d => d.Withheld && d.Turns == null && d.Users == null));
             Assert.IsNull(shown.FirstActiveDate, "The first date the agent was used on is the week's only date.");
             Assert.AreEqual(monday.AddDays(10), shown.LastActiveDate, "The last is in a week of five or more people, and is given.");
-            Assert.AreEqual(3, shown.ActiveDays, "Active days stay: they say how many dates, never which.");
+            Assert.AreEqual(3, shown.ActiveDays, "Active days stay: here they say how many dates, not which.");
             Assert.AreEqual(built.Turns, shown.Turns);
             Assert.AreEqual(9, shown.Users);
             CollectionAssert.AreEqual(new[] { "2026-09-15:21", "2026-09-17:withheld" },
@@ -158,7 +160,7 @@ namespace Tests.UnitTests
 
             var weeks = WeeksLessTheDatesShown(built, shown);
             Assert.AreEqual(built.Trend[0].Turns, weeks[monday],
-                "The weekly report less the dates shown is still the week's figure, which is now pinned to no date.");
+                "The weekly report less the dates shown is still the week's figure, and the trend no longer says which of the week's dates it was made on.");
             Assert.AreEqual(3, built.Trend.Count, "The shared build is never edited.");
             Assert.AreEqual(monday.AddDays(2), built.FirstActiveDate);
 

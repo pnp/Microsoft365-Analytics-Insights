@@ -40,16 +40,19 @@ namespace Common.Entities.Migrations
     /// </para>
     /// <para>
     /// <b>Bounded lock wait.</b> Adding the foreign keys needs a schema lock on <c>dbo.copilot_interactions</c> and on
-    /// <c>dbo.copilot_interaction_user_watermarks</c>, which a running import or a long report query holds. That batch
-    /// never queues for a lock for more than a second at a time, so it does not stall the importer or reports while it
-    /// waits. The two keys to the interactions share a transaction and the key to the watermarks has its own, so no lock
-    /// on one table is held while waiting for the other. 30 seconds is a retry budget, checked each time an attempt fails
-    /// in a way it retries: a lock time-out, a deadlock, or error 1750, which a lock time-out raises and so does a key that
-    /// cannot be created. Past it, the step stops with the <c>[51150]</c> marker in its message (RAISERROR reports error
-    /// 50000), followed by SQL Server's own errors, which say why; for lock contention, stop the Office 365 importer WebJob
-    /// and let long queries finish. Everything already created is kept and a re-run carries
-    /// on. Nothing after that step runs: EF stops at the failed step, and the manual script stops itself with
-    /// <c>SET NOEXEC ON</c> in a batch of its own, so no procedure exists that could store content without the keys.
+    /// <c>dbo.copilot_interaction_user_watermarks</c>, which a running import or a long report query can hold. The lock
+    /// time-out bounds each of the batch's own lock requests: for the first 10 seconds it takes a lock only if it is free,
+    /// then it waits at most a second per request. That bounds how long it waits, not how long others wait: while a request
+    /// waits, later queries on that table queue behind it, and once it has the lock they wait until its transaction
+    /// commits, normally a moment, because the new tables are empty. The two keys to the interactions share a transaction
+    /// and the key to the watermarks has its own, so no lock on one table is held while waiting for the other. 30 seconds
+    /// is a retry budget, checked each time an attempt fails in a way it retries: a lock time-out, a deadlock, or error
+    /// 1750, which a lock time-out raises and so does a key that cannot be created. Past it, the step stops with the
+    /// <c>[51150]</c> marker in its message (RAISERROR reports error 50000), followed by SQL Server's own errors, which say
+    /// why; for lock contention, stop the Office 365 importer WebJob and let long queries finish. Everything already
+    /// created is kept and a re-run carries on. Nothing after that step runs: EF stops at the failed step, and the manual
+    /// script stops itself with <c>SET NOEXEC ON</c> in a batch of its own, so no procedure exists that could store
+    /// content without the keys.
     /// </para>
     /// <para>
     /// <b>Validated before it is recorded.</b> The last batch runs <c>conversation_content.validate_install</c>, which

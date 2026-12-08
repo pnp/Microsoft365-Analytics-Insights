@@ -12,6 +12,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using static Tests.UnitTests.InstallTests.InstallerWorkspaceTests;
 
@@ -525,10 +526,17 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(service.AdminAction, "IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>')");
             StringAssert.Contains(service.AdminAction, "service-role-missing", "Name the importer log line an admin can search for.");
             StringAssert.Contains(service.AdminAction, "not a member of conversation_content_service", "Name the portal's message too.");
-            StringAssert.Contains(service.AdminAction, "the next Copilot interaction history import that reaches capture logs its capture start line",
+            StringAssert.Contains(service.AdminAction, "the next Copilot interaction history import that reaches capture and can start it logs its capture start line",
                 "Confirm with what appears once the role works, not with lines that stop appearing.");
+            StringAssert.Contains(service.AdminAction, "With only summaries switched on and " + ConversationContentSettings.SummaryEndpointName + " or " +
+                ConversationContentSettings.SummaryDeploymentName + " missing or invalid, capture can't start whatever the role",
+                "Summaries alone with no valid model never start capture, so no start line appears however the role is granted.");
             StringAssert.Contains(service.AdminAction, "once CopilotInteractionHistoryIntervalHours (24 hours by default) has passed since its last successful run",
                 "The import's own interval decides when, and an import that stops before capture (no Graph consent, say) shows nothing.");
+            StringAssert.Contains(service.AdminAction, "runs only when an importer cycle reaches it and finds it due: on its first run, on every cycle while " +
+                "CopilotInteractionHistoryIntervalHours is 0 or ForceGraphMetadataImport is true",
+                "The interval is checked when a cycle reaches the import, and the first run, a zero interval and the force switch don't wait for it.");
+            Assert.IsFalse(service.AdminAction.Contains("runs again once"), "The interval makes the import due; a later cycle runs it.");
             Assert.IsFalse(service.AdminAction.Contains("up to a day"), "The interval can be set longer than a day, so never promise one.");
             Assert.IsFalse(service.AdminAction.Contains("importer's next cycle logs its capture start line"),
                 "Capture runs inside the history import, which is due every 24 hours by default, not every importer cycle.");
@@ -545,6 +553,29 @@ namespace Tests.UnitTests.InstallTests
             var legacy = DeploymentPrerequisites.Build(config).Requirements.Single(r => r.Id == upgradeId);
             StringAssert.Contains(legacy.AdminAction, "connects as the database's dbo, which the procedures accept, so no role change is needed");
             StringAssert.Contains(legacy.AdminAction, "Never grant CONTROL or db_owner to the App Service identity");
+        }
+
+        [TestMethod]
+        public void Markdown_EscapesEveryAngleBracket_SoTheAppServiceNamePlaceholderSurvivesRendering()
+        {
+            var config = MinimalConfig();
+            config.SqlAuthMode = SqlServerAuthMode.EntraId;
+            config.CognitiveServicesEnabled = config.ServiceBusEnabled = config.FoundryPromptEnabled = true;
+            foreach (var property in ImportTaskSettings.GetImportPropertyInfos())
+                property.SetValue(config.SolutionConfig.ImportTaskSettings, true);
+            config.ConversationContent.FullCaptureEnabled = true;
+            config.ConversationContent.SummariesEnabled = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var markdown = report.ToMarkdown();
+
+            StringAssert.Contains(markdown, @"ADD MEMBER [\<App Service name>];",
+                "Markdown reads an unescaped <App Service name> as an HTML tag and drops it, leaving ADD MEMBER [].");
+            StringAssert.Contains(markdown, @"N'\<App Service name>'");
+            var unescaped = Regex.Matches(markdown, @"(?<!\\)<(?!br>)").Cast<Match>().Select(m =>
+                markdown.Substring(Math.Max(0, m.Index - 40), Math.Min(80, markdown.Length - Math.Max(0, m.Index - 40)))).ToList();
+            Assert.AreEqual(0, unescaped.Count, "Every < in the export is escaped except a table cell's <br>: " + string.Join(" | ", unescaped));
+            StringAssert.Contains(report.Requirements.Single(r => r.Id == "sql-conversation-content-service").AdminAction,
+                "ADD MEMBER [<App Service name>];", "The installer shows the raw text, which needs no escaping.");
         }
 
         [TestMethod]

@@ -137,7 +137,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             text.AppendLine("## What this document is for").AppendLine();
             text.AppendLine("Microsoft 365 Analytics Insights collects selected Microsoft 365 activity and usage data into an Azure SQL database and presents it in a web portal. A Windows App Service hosts that portal and two background import jobs; Azure Storage keeps checkpoints and connection state, and Application Insights records diagnostics. Optional services are added only when selected.").AppendLine();
             text.AppendLine("Use this document to agree the deployment with the relevant Entra, Azure, network, Exchange, SharePoint and billing owners. It describes the requested end state and who supplies it. It is not a script, an instruction for the recipient to provision everything manually, or evidence that access is already working.").AppendLine();
-            text.AppendLine(ScopeNotice).AppendLine().AppendLine(PrivacyNotice).AppendLine();
+            text.AppendLine(Prose(ScopeNotice)).AppendLine().AppendLine(Prose(PrivacyNotice)).AppendLine();
             text.AppendLine("## How setup is divided").AppendLine();
             text.AppendLine("| Stage | Who | What happens |");
             text.AppendLine("| --- | --- | --- |");
@@ -153,12 +153,12 @@ namespace App.ControlPanel.Engine.Prerequisites
             text.AppendLine("| Delegated reader | A signed-in person whose source-data rights are used by Teams/billing connections. App consent does not grant that person a new directory or billing role. |");
             text.AppendLine("| Azure RBAC / SQL roles | Azure roles govern resource management or data-plane access. SQL contained-user roles govern database access. Neither is a Microsoft Graph permission. |").AppendLine();
             text.AppendLine("## Selected deployment options").AppendLine();
-            foreach (var choice in ConfigurationChoices) text.Append("- ").AppendLine(choice);
+            foreach (var choice in ConfigurationChoices) text.Append("- ").AppendLine(Prose(choice));
             text.AppendLine().AppendLine("Host patterns below describe this build's Azure/Microsoft 365 public-cloud application traffic. Replace brace placeholders with the agreed resource names privately; they are not literal firewall destinations. Keep the underlying App Service/Hybrid Worker platform dependencies allowed according to Microsoft's network guidance as well.");
             text.AppendLine();
             text.AppendLine("## Selected workloads").AppendLine();
             if (Workloads.Count == 0) text.AppendLine("No workloads selected. Shared infrastructure below is still part of this installer's deployment.");
-            foreach (var workload in Workloads) text.Append("- ").AppendLine(workload);
+            foreach (var workload in Workloads) text.Append("- ").AppendLine(Prose(workload));
             text.AppendLine().AppendLine("## Selected Azure components you could leave out").AppendLine();
             text.AppendLine("These services can add cost and access requirements even when their extra functionality is not wanted. Only components currently selected in the installer are listed. Service Bus is removable only if Teams calls import is not wanted.").AppendLine();
             if (OptionalComponents.Count == 0)
@@ -172,13 +172,13 @@ namespace App.ControlPanel.Engine.Prerequisites
                         .Append(" | ").Append(Escape(component.FunctionalityLost)).Append(" | ")
                         .Append(Escape(component.HowToRemove)).AppendLine(" |");
             }
-            text.AppendLine().AppendLine(RemovalNotice).AppendLine();
+            text.AppendLine().AppendLine(Prose(RemovalNotice)).AppendLine();
             text.AppendLine("## Runtime API permissions by selected workload").AppendLine();
             text.AppendLine("This is the runtime app registration's permission list, not the deployment account's Azure roles. Each selected import is listed with the API, permission type and its own reason. Application permissions require admin consent; delegated rows additionally need the connected reader described later. Optional Copilot context/recovery permissions are labelled as extras, not prerequisites for raw audit ingestion. A broader permission already required by another selected import is shown when it covers a narrower one.").AppendLine();
             if (Workloads.Count == 0) text.AppendLine("No workload imports are selected.");
             foreach (var workload in Workloads)
             {
-                text.Append("### ").AppendLine(workload).AppendLine();
+                text.Append("### ").AppendLine(Prose(workload)).AppendLine();
                 text.AppendLine("| Runtime permission / connection | API / permission type | Required or optional? | Why this import needs it |");
                 text.AppendLine("| --- | --- | --- | --- |");
                 foreach (var permission in WorkloadPermissions.Where(p => p.Workload == workload))
@@ -197,7 +197,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 var requirements = Requirements.Where(r => r.Category == category).ToList();
                 if (requirements.Count == 0) continue;
                 text.AppendLine().Append("## ").AppendLine(CategoryTitle(category)).AppendLine();
-                text.AppendLine(CategoryDescription(category)).AppendLine();
+                text.AppendLine(Prose(CategoryDescription(category))).AppendLine();
                 text.AppendLine("| Requirement | Identity / type | Scope / audience | Needed for |");
                 text.AppendLine("| --- | --- | --- | --- |");
                 foreach (var requirement in requirements)
@@ -208,13 +208,13 @@ namespace App.ControlPanel.Engine.Prerequisites
                 }
                 foreach (var requirement in requirements)
                 {
-                    text.AppendLine().Append("### ").AppendLine(requirement.Name).AppendLine()
-                        .AppendLine(requirement.Purpose).AppendLine()
-                        .Append("**Identity / permission type:** ").AppendLine(requirement.Identity).AppendLine()
-                        .Append("**Scope / traffic path:** ").AppendLine(requirement.Scope).AppendLine()
-                        .Append("**Applies to:** ").AppendLine(string.Join(", ", requirement.Workloads)).AppendLine()
-                        .Append("**Who sets this up:** ").AppendLine(requirement.Responsibility).AppendLine()
-                        .Append("**Setup notes and checks:** ").AppendLine(requirement.AdminAction).AppendLine()
+                    text.AppendLine().Append("### ").AppendLine(Prose(requirement.Name)).AppendLine()
+                        .AppendLine(Prose(requirement.Purpose)).AppendLine()
+                        .Append("**Identity / permission type:** ").AppendLine(Prose(requirement.Identity)).AppendLine()
+                        .Append("**Scope / traffic path:** ").AppendLine(Prose(requirement.Scope)).AppendLine()
+                        .Append("**Applies to:** ").AppendLine(Prose(string.Join(", ", requirement.Workloads))).AppendLine()
+                        .Append("**Who sets this up:** ").AppendLine(Prose(requirement.Responsibility)).AppendLine()
+                        .Append("**Setup notes and checks:** ").AppendLine(Prose(requirement.AdminAction)).AppendLine()
                         .Append("[Reference](").Append(requirement.Reference).AppendLine(")");
                 }
             }
@@ -228,7 +228,10 @@ namespace App.ControlPanel.Engine.Prerequisites
             return text.ToString();
         }
 
-        private static string Escape(string value) => value.Replace("|", "\\|").Replace("\r", "").Replace("\n", "<br>");
+        // Markdown reads "<name>" as an HTML tag and drops it, so every "<" in the export is escaped; "<br>" joins lines in a table cell.
+        private static string Prose(string value) => value.Replace("<", "\\<");
+
+        private static string Escape(string value) => Prose(value).Replace("|", "\\|").Replace("\r", "").Replace("\n", "<br>");
 
         internal void BuildWorkloadPermissions()
         {
@@ -821,7 +824,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             b.Add("sql-conversation-content-service", PrerequisiteCategory.RuntimeAccess, "conversation_content_service after a schema-only upgrade",
                 "App Service system-assigned managed identity - SQL contained user", "Analytics database only",
                 "The importer and the portal store, expire and read conversation content as a member of conversation_content_service. The importer records the capture policy and deletes expired content on every cycle, even with both capture switches off, so content kept earlier still expires. Each installer deployment adds the App Service identity to the role. A schema-only upgrade (File > Upgrade Database Schema, or the migration's .manual.sql script) creates the role but adds no one, so until the identity is added, nothing new is captured, content already kept is not expired, and the portal can't read content.",
-                "After a schema-only upgrade, re-run the installer's deployment, or have a DBA run ALTER ROLE conversation_content_service ADD MEMBER [<App Service name>]; (the identity's database user is named after the App Service). Do this even with both capture switches off. Until then, each importer cycle logs that the capture policy could not be recorded and expired content was not deleted (service-role-missing): a Warning while a capture switch is on, an Information line while both are off. While a switch is on, each Copilot interaction history import that reaches capture also logs a Warning that nothing is captured because the content store could not be read (no-content-role). Both are followed by that ALTER ROLE advice, and the Copilot conversations page says that the portal's database identity is not a member of conversation_content_service. To confirm the fix, SELECT IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>'); returns 1, the Copilot conversations page shows the content status, and the next importer cycle logs its conversation-content status line (Copilot conversation content: full capture on or off, ...) instead of service-role-missing. With a switch on, the next Copilot interaction history import that reaches capture logs its capture start line (Copilot conversation content: keeping the full text of prompts and responses created since ..., or full text is not kept; summarising responses created since ...) instead of the no-content-role Warning. That import runs again once CopilotInteractionHistoryIntervalHours (24 hours by default) has passed since its last successful run. For conversation content the identity needs only this role: never grant it CONTROL or db_owner.",
+                "After a schema-only upgrade, re-run the installer's deployment, or have a DBA run ALTER ROLE conversation_content_service ADD MEMBER [<App Service name>]; (the identity's database user is named after the App Service). Do this even with both capture switches off. Until then, each importer cycle logs that the capture policy could not be recorded and expired content was not deleted (service-role-missing): a Warning while a capture switch is on, an Information line while both are off. While a switch is on, each Copilot interaction history import that reaches capture also logs a Warning that nothing is captured because the content store could not be read (no-content-role). Both are followed by that ALTER ROLE advice, and the Copilot conversations page says that the portal's database identity is not a member of conversation_content_service. To confirm the fix, SELECT IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>'); returns 1, the Copilot conversations page shows the content status, and the next importer cycle logs its conversation-content status line (Copilot conversation content: full capture on or off, ...) instead of service-role-missing. With a switch on, the next Copilot interaction history import that reaches capture and can start it logs its capture start line (Copilot conversation content: keeping the full text of prompts and responses created since ..., or full text is not kept; summarising responses created since ...) instead of the no-content-role Warning. With only summaries switched on and FoundryResponseSummaryEndpoint or FoundryResponseSummaryDeployment missing or invalid, capture can't start whatever the role: that import logs a Warning saying so instead of either line. The history import runs only when an importer cycle reaches it and finds it due: on its first run, on every cycle while CopilotInteractionHistoryIntervalHours is 0 or ForceGraphMetadataImport is true, and otherwise once CopilotInteractionHistoryIntervalHours (24 hours by default) has passed since its last successful run. For conversation content the identity needs only this role: never grant it CONTROL or db_owner.",
                 "https://learn.microsoft.com/sql/t-sql/statements/alter-role-transact-sql",
                 "Installer adds the membership on every deployment. After a schema-only upgrade, the DBA adds it, or the deployment owner re-runs the deployment.");
         }

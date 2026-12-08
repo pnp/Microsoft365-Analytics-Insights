@@ -166,9 +166,13 @@ namespace Tests.UnitTests
                     + "more people withheld too, or every date of that week with anyone behind it, and the weekly report less the "
                     + "dates shown never isolates a small date (final critique round 1, C1); a week of only small dates is then that "
                     + "report's own figure, under its #844 gap, so every date of that week in the period is listed withheld, used "
-                    + "or not, and the first or last active date is null when it falls in it, so the figure is pinned to no date "
-                    + "(final critique round 2, C1; AgentProfileFloor.WithSmallWeeksWithheldWhole), and a week cut by the period's "
-                    + "ends is under the gap between windows (#955). A department of 1-4 people is left out with the smallest "
+                    + "or not, and the first or last active date is null when it falls in it, so neither the trend nor those dates "
+                    + "say which of the week's dates the figure was made on (final critique round 2, C1; "
+                    + "AgentProfileFloor.WithSmallWeeksWithheldWhole), and a week cut by the period's ends is under the gap between "
+                    + "windows (#955). The period's active days and turns stay (final critique round 2, C1), so where they leave no "
+                    + "choice they still say which dates had turns: a seven-day period with seven active days had turns on every "
+                    + "date, and with seven turns, one on each; that aggregate is kept on purpose (hardening critique round 5, #2). "
+                    + "A department of 1-4 people is left out with the smallest "
                     + "department still listed, as is the "
                     + "smallest when the list goes on past its top rows "
                     + "(WebActivitySmallGroups.WithoutSmallRows), so the period's people less the rows shown never give back a small one. "
@@ -186,7 +190,7 @@ namespace Tests.UnitTests
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateOfOneToFourPeople_IsWithheldWithTheSmallestDateOfFiveOrMore_AndStaysInTheTrend)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateOfOneToFourPeople_IsWithheldWithADateOfFiveOrMoreOfItsOwnWeek_SoTheWeeklyAgentReportLessTheDatesShownNeverGivesItBack)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.InEveryWeek_TheDatesWithheldIncludeADateOfFiveOrMore_OrEveryDateOfThatWeek_AndThePeriodsGuaranteeStillHolds)),
-                    Test<AgentProfileTests>(nameof(AgentProfileTests.AWeekWhoseDatesAreAllOfOneToFourPeople_IsListedWholeAndWithheld_SoTheWeeklyAgentReportsFigureIsNeverPinnedToADate)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AWeekWhoseDatesAreAllOfOneToFourPeople_IsListedWholeAndWithheld_SoTheTrendNeverSaysWhichDayTheWeeklyAgentReportsFigureCameFrom)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.DatesOfOnlyFewPeople_AreAllWithheld_ButNotTheirTotal_WhenTheTotalIsOfFiveOrMore)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShown_KeepsItsTurnsButNeverItsPeople_SoThePeriodsPeopleLessADatesNeverGiveThoseAbsentThatDate)),
                     Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShownToAReaderWithoutSeePii_GoesOnTheWireWithItsTurns_AndNullPeople_InJson)),
