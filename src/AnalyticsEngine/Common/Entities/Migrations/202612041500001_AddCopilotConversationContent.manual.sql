@@ -17,9 +17,14 @@
      Linking the new tables to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks needs
      a brief schema lock on each, which a running import or a long report query holds. The script never
      queues for a lock for more than a second at a time, so waiting for it does not hold up the importer
-     or reports, and after 30 seconds it stops with error 51150 and "NOT stamped", before it creates any
-     procedure. Stop the Office 365 importer WebJob, run the script again (everything already created is
-     kept), deploy the matching binaries, then start the importer.
+     or reports. It keeps retrying for 30 seconds, a budget it checks each time an attempt fails in a way
+     it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
+     marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why, and
+     ends "NOT stamped" before it creates any procedure. If those errors show lock contention ("Lock
+     request time out period exceeded", or a deadlock), stop the Office 365 importer WebJob, let long
+     queries finish and run the script again (everything already created is kept). If they show
+     anything else, such as 1785 (a key that would cause cycles or multiple cascade paths), fix that
+     first. Then deploy the matching binaries and start the importer.
 
    RUN IT OUTSIDE A TRANSACTION
      Each step commits on its own, and the step that links the new tables to dbo.copilot_interactions and
@@ -337,8 +342,10 @@ SET NOCOUNT ON;
 -- only if it is free (retrying every 100 ms), then for 20 seconds it waits at most 1 second per attempt, with a
 -- 1 second pause between attempts. The two keys to dbo.copilot_interactions go in one transaction, so that lock is
 -- taken once; the key to the watermarks has a transaction of its own, so no lock on one table is held while waiting
--- for the other. After 30 seconds it stops with error 51150 and says what to do. A re-run adds whichever key is
--- still missing.
+-- for the other. 30 seconds is a retry budget, checked when an attempt fails in a way it retries (a lock time-out,
+-- a deadlock, or 1750, which a lock time-out raises and so does a key that cannot be created): past it, the batch
+-- raises its [51150] marker (SQL Server reports error 50000) and re-raises SQL Server's own error, which says why.
+-- A re-run adds whichever key is still missing.
 DECLARE @started datetime2(3) = SYSUTCDATETIME();
 WHILE NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
                   AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))

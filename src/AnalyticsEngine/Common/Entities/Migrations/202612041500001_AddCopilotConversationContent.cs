@@ -264,8 +264,10 @@ SET NOCOUNT ON;
 -- only if it is free (retrying every 100 ms), then for 20 seconds it waits at most 1 second per attempt, with a
 -- 1 second pause between attempts. The two keys to dbo.copilot_interactions go in one transaction, so that lock is
 -- taken once; the key to the watermarks has a transaction of its own, so no lock on one table is held while waiting
--- for the other. After 30 seconds it stops with error 51150 and says what to do. A re-run adds whichever key is
--- still missing.
+-- for the other. 30 seconds is a retry budget, checked when an attempt fails in a way it retries (a lock time-out,
+-- a deadlock, or 1750, which a lock time-out raises and so does a key that cannot be created): past it, the batch
+-- raises its [51150] marker (SQL Server reports error 50000) and re-raises SQL Server's own error, which says why.
+-- A re-run adds whichever key is still missing.
 DECLARE @started datetime2(3) = SYSUTCDATETIME();
 WHILE NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
                   AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))

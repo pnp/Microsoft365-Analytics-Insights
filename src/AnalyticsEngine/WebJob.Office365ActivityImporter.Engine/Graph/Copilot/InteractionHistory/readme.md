@@ -591,8 +591,16 @@ anything is read, then completed with what the call materialised. It never holds
   cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. The access audit
   always gets one batch a cycle, even when content used the whole budget, so a cycle can overrun the budget by at most
   one content batch and one audit batch, each limited to 5 minutes.
-* **Reads apply retention too.** A read never returns content older than the retention period, even before expiry
-  has deleted it. So lowering retention, or an expiry that has fallen behind, hides old content at once.
+* **Settings take effect when the stage records them.** Capture and reads act on the policy recorded in
+  `conversation_content.capture_state`, not on the importer's settings directly. Step 1 records it from those
+  settings, and steps 2 and 3 run only once it is recorded. So a changed switch or retention period takes effect when
+  a cycle's stage records it, and its maintenance line, logged only after the policy is recorded, confirms it
+  (`full capture off`, `retention 30 day(s)`). If an upgraded database can't record the policy, the stage logs
+  `the capture policy could not be recorded and expired content was not deleted this cycle ({class})` instead, and
+  the policy recorded before stays in force until a later cycle records the new one.
+* **Reads apply retention too.** A read never returns content older than the recorded retention period, even before
+  expiry has deleted it. So once a shorter retention is recorded, old content is hidden at once, as is content past
+  retention that an expiry that has fallen behind hasn't deleted yet.
 * **Expiry is remembered.** Each `expire_content` call first raises the content-loss bound
   (`capture_state.content_lost_before_utc`, which only moves forward) to its cutoff and then deletes in batches, so
   the bound marks where content may already have been deleted, not where deletion has finished. The status reports
@@ -600,15 +608,17 @@ anything is read, then completed with what the call materialised. It never holds
   from the later of that point and the retention cut-off (`retained_from_utc`). So raising the retention period
   after a shorter one has deleted content, or after deleting everything, never makes the deleted period look
   complete: it reads as expired, not as having no activity.
-* **Switching full capture off stops capture at once.** Each storing batch re-checks the switch inside its own
-  transaction. What is already stored is kept, and can still be read by the conversation-content role, until it
-  expires. The portal says so, rather than implying that nothing is left to read.
-* **Switching summaries off stops model calls from the next set of calls.** Before each set of summary calls, the
-  importer asks the database whether summaries are still on, and calls no model unless it says so. A chunk (up to 25
-  people) has up to two sets: its new responses, then the responses of messages it read again that still lack a
-  summary. If the database can't be asked, the importer tries to record that set's responses as a gap, and the next
-  set, in the same chunk or a later one, asks again.
-  A set that has already asked makes the rest of its calls, and their summaries are refused when stored.
+* **Switching full capture off stops capture once it is recorded.** Each storing batch re-checks the switch inside
+  its own transaction, so once the stage has recorded it (`full capture off`), no batch stores any more text, even in
+  a run that was already going. What is already stored is kept, and can still be read by the conversation-content
+  role, until it expires. The portal says so, rather than implying that nothing is left to read.
+* **Switching summaries off stops model calls from the next set of calls after it is recorded.** Before each set of
+  summary calls, the importer asks the database whether summaries are still on, and calls no model unless it says
+  so. A chunk (up to 25 people) has up to two sets: its new responses, then the responses of messages it read again
+  that still lack a summary. If the database can't be asked, the importer tries to record that set's responses as a
+  gap, and the next set, in the same chunk or a later one, asks again.
+  A set that has already asked makes the rest of its calls, and their summaries are refused when stored, with no gap
+  recorded for them (*Summaries are bounded*, above).
   The database also answers with the time summaries were last switched on. If they were switched off and on again
   during the cycle, no response created before that time is sent to the model, even one the cycle had already read:
   the cycle line counts them as "created before summaries were last switched on", and they are not a gap, because
@@ -624,13 +634,19 @@ anything is read, then completed with what the call materialised. It never holds
 * **Rolling back.** The migration's `Down()` deliberately drops nothing. An older build ignores the schema, but also
   stops expiring content, so use the command above if you roll back.
 * **The upgrade needs a brief schema lock** on `dbo.copilot_interactions` and on
-  `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. It never queues for a lock for more than
-  a second at a time, so waiting for one doesn't hold up the importer or reports, and it never holds the lock on one
+  `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. For the first 10 seconds it takes a lock
+  only if it is free, retrying every 100 ms; after that it waits at most a second per attempt, with a second's pause
+  between attempts. So waiting for a lock doesn't hold up the importer or reports, and it never holds the lock on one
   table while it waits for the other.
-  If a running import or a long report query keeps a table busy for 30 seconds, the upgrade stops and stamps
-  nothing, with an error that starts `AddCopilotConversationContent [51150]: NOT finished`, followed by SQL Server's
-  own lock time-out errors (1222, then 1750). The installer logs it as `outcome=Failed ... sqlError=50000`. Stop the
-  Office 365 importer WebJob, run the upgrade again (what it already created is kept), then start the importer.
+  30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
+  attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
+  raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that
+  starts `AddCopilotConversationContent [51150]: NOT finished`, followed by SQL Server's own errors, which say why.
+  `[51150]` is a marker in the message, not an error number: SQL Server reports error 50000, and the installer logs
+  `outcome=Failed ... sqlError=50000`. If the errors show lock contention (`Lock request time out period exceeded`,
+  or a deadlock), stop the Office 365 importer WebJob, let long queries finish, run the upgrade again (what it already
+  created is kept), then start the importer. If they show anything else, such as 1785 (a key that would cause cycles
+  or multiple cascade paths), fix that first.
   Neither path creates any procedure after that step, and the manual script ends with a second `NOT stamped` error
   saying so. Until the upgrade is recorded in `__MigrationHistory`, the importer records, captures and expires nothing
   (it logs `... has not been upgraded to a version with the conversation_content schema, or that upgrade has not
@@ -718,10 +734,11 @@ import records how far each of them has now been read:
   while the purge holds its SQL lock (`AnalyticsInsights.UserScopePurge`). The import asks for it when the purge's
   marker in Azure Table storage shows a purge running, or one that ended after the chunk started or up to 5 minutes
   before (an allowance for the web app's and the importer's clocks differing), and when it can't read the marker or
-  doesn't recognise its value. A clear answer covers only that chunk, so a later chunk the marker clears is recorded
-  as usual. After the database answers a chunk's write that asked it only to extend, the import logs
-  `a user scope purge may have run while this cycle was reading`, at most once a cycle; a chunk whose reads aren't
-  offered at all, or whose write fails, logs nothing about it. When the check itself fails (any error, or no answer
+  doesn't recognise its value. A clear answer covers only that chunk: each later chunk is checked again, unless the
+  check has failed this cycle (below), and one the marker clears is recorded as usual. After the database answers a
+  chunk's write that asked it only to extend, the import logs `a user scope purge may have run while this cycle was
+  reading`, at most once a cycle, even when that write extended no one; a chunk whose reads aren't offered at all,
+  or whose write fails, logs nothing about it. When the check itself fails (any error, or no answer
   within 30 seconds), it logs the Warning `could not check whether a user scope purge is running` once a cycle, and
   the rest of the cycle only extends, without checking again; the next cycle checks again. So the Warning can
   appear without the Information line, and both can appear for the same chunk. The database also only extends by
@@ -731,7 +748,8 @@ import records how far each of them has now been read:
   and no pass is recorded for everyone that cycle. The chunk saved their watermarks before it checked, and nothing
   retries the record it couldn't make: a later read records only the window it reads itself, which starts 5 minutes
   before the saved watermark and so can overlap this one. Until a recorded read covers this cycle's window, a
-  search for them over it reports it as not read, never as no activity.
+  search for them over it can't report it as having no activity: it reports it as not read or not imported yet,
+  unless an earlier coverage reason applies, such as capture being off or the content having expired.
   Without a Storage connection the purge keeps no marker, so only its SQL lock guards. A purge that starts, deletes
   a record and releases its lock in the moment between the import's check and its write isn't caught; a purge is
   dozens of steps, so that is very unlikely.
@@ -807,10 +825,12 @@ the scope doesn't delete a record they already have; a user purge or `CleanDataB
   event. A search for a person the database no longer knows is refused as not found (`conversationUserNotFound`)
   instead, once the store and role checks pass (above).
 * `Clean Old Data Data.sql` deletes interactions, and their content with them, but leaves watermarks and records
-  alone. If its horizon is shorter than `ConversationContentRetentionDays`, a period it emptied can read as no
-  activity. Keep its horizon at least as long as the retention. Its default, one calendar month, can be as short
-  as 28 days, so with the default 30-day retention set `@archiveDateMax` to `dateadd(day, -30, GETDATE())` or
-  earlier.
+  alone. If its horizon is shorter than `ConversationContentRetentionDays`, it deletes content that is still within
+  its retention, and a period it emptied can read as no activity. That applies whenever content is kept, whatever
+  the switches say now, because content captured earlier stays until it expires. Keep its horizon at least as long
+  as the retention. Its default is one calendar month before the server's local time (`GETDATE()`), which can be as
+  short as 28 days, while interactions are dated in UTC. So with the default 30-day retention set `@archiveDateMax`
+  to `dateadd(day, -30, GETUTCDATE())` or earlier.
 
 Three cases leave no gap record:
 * If the importer stops between saving interactions and storing their bodies, those messages are imported without
