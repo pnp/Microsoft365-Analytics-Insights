@@ -51,11 +51,13 @@
      dbo.copilot_interaction_user_watermarks rolls back its own work each time it has to wait for a lock,
      which would roll back an open transaction of yours with it. So, started inside a transaction
      (including one SSMS opened for you because SET IMPLICIT_TRANSACTIONS is on), the script changes
-     nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows it). The script turns IMPLICIT_TRANSACTIONS off
-     for its session. The step that links the new tables sets its own lock time-outs and puts the
-     default, -1 (wait for ever), back when it ends, whatever the session had before - unless its first
-     check stops with a plain 1222, which keeps the session's own, or a client ends the step, which can
-     leave 0 or 1000 and its transaction open (the check after the step rolls that back).
+     nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows it). It
+     leaves that transaction open, with your work in it, whether XACT_ABORT is on or off. The script
+     turns IMPLICIT_TRANSACTIONS off for its session. The step that links the new tables sets its own
+     lock time-outs and puts the default, -1 (wait for ever), back when it ends, whatever the session had
+     before - unless its first check stops with a plain 1222, which keeps the session's own, or a client
+     ends the step, which can leave 0 or 1000 and its transaction open (the check after the step rolls
+     that back).
 
    RUN ORDER
      Run every manual script in migration-id order. The prerequisite is
@@ -148,9 +150,24 @@ SET QUOTED_IDENTIFIER ON;
    LOCK_TIMEOUT, another session's schema change on __MigrationHistory fails the whole of the next batch
    before any of its checks runs. Had this check been in it, the script would have carried on inside
    the caller's transaction.
+
+   When it refuses, this check also turns XACT_ABORT off, if it is on, until the script's last batch turns
+   it on again. The batches it skips are still compiled, and with XACT_ABORT on, an error compiling one
+   (the missing types above, or a lock time-out) would make SQL Server roll back the caller's transaction,
+   which the refusal leaves to its owner.
+
+   Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
+   Under READ UNCOMMITTED, another session's unfinished stamp of the prerequisite would pass for one, and
+   the stamp at the end would copy it: if that session then rolled back, this migration would be recorded
+   without its prerequisite. The hint makes the read wait for that session instead.
    ===================================================================================================== */
 IF @@TRANCOUNT > 0
 BEGIN
+    IF (@@OPTIONS & 16384) = 16384
+    BEGIN
+        SET XACT_ABORT OFF;
+        EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.xact_abort', @value = N'on';
+    END
     RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
@@ -162,7 +179,7 @@ BEGIN
     SET NOEXEC ON;
 END
 
-IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
+IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is not stamped in __MigrationHistory. Run the manual scripts in migration-id order. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
@@ -466,9 +483,14 @@ GO
 
 -- Manual script only: the decision. It reads no table, so nothing can hold it up, and it clears the record first.
 -- It compares exactly: = ignores trailing spaces under any collation, and case under the database's, so a value the
--- check above did not write, such as N'LINKED' or N'linked ', is never taken for one it did.
-DECLARE @links nvarchar(2048) = CONVERT(nvarchar(2048), SESSION_CONTEXT(N'AddCopilotConversationContent.links'));
+-- check above did not write, such as N'LINKED' or N'linked ', is never taken for one it did. Nor is a value of
+-- another type, such as varchar 'linked' or the bytes of N'linked' as varbinary, which converts to the same text:
+-- the check above records only nvarchar, so anything else reads as no record at all.
+DECLARE @record sql_variant = SESSION_CONTEXT(N'AddCopilotConversationContent.links');
 EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
+DECLARE @links nvarchar(2048) =
+    CASE WHEN CONVERT(sysname, SQL_VARIANT_PROPERTY(@record, 'BaseType')) = N'nvarchar' COLLATE Latin1_General_BIN2
+         THEN CONVERT(nvarchar(2048), @record) END;
 IF DATALENGTH(@links) = DATALENGTH(N'missing') AND @links = N'missing' COLLATE Latin1_General_BIN2
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - conversation content is not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks, because the step that links it failed (its error is above). Nothing after that step has been created, so nothing can be stored that deleting its interaction or purging its person would leave behind. Act on that error, then run the script again; everything already created is kept.', 16, 1) WITH NOWAIT;
@@ -1544,7 +1566,8 @@ GO
    blob is copied from the predecessor's row, because this migration does not change the EF model: its
    .resx snapshot is byte-identical to the predecessor's.
    The prerequisite is checked before "already stamped", so a stamp of this migration never hides a
-   missing predecessor: the pre-flight refuses that state too, and this batch can run on its own.
+   missing predecessor: the pre-flight refuses that state too, and this batch can run on its own. Its
+   reads of __MigrationHistory are WITH (READCOMMITTEDLOCK), as the pre-flight's are.
    ===================================================================================================== */
 DECLARE @problem nvarchar(2048) = NULL;
 IF OBJECT_ID(N'conversation_content.validate_install', N'P') IS NULL
@@ -1565,24 +1588,43 @@ IF @problem IS NOT NULL
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - %s Read the errors above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script as dbo or a member of db_owner; every step repairs what is missing.', 16, 1, @problem) WITH NOWAIT;
 END
-ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
+ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is not stamped in __MigrationHistory. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
 END
-ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041500001_AddCopilotConversationContent')
+ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202612041500001_AddCopilotConversationContent')
 BEGIN
     RAISERROR('AddCopilotConversationContent: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
 END
 ELSE
 BEGIN
-    INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
-    SELECT '202612041500001_AddCopilotConversationContent',ContextKey,Model,ProductVersion
-    FROM dbo.__MigrationHistory WHERE MigrationId='202612041400001_IndexAgentProfileLookups';
-    RAISERROR('AddCopilotConversationContent: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
+    -- Says "stamped" only once the row is written: with XACT_ABORT off, a failed INSERT (a DENY, say) would
+    -- otherwise be followed by the message as if it had worked.
+    DECLARE @stamped int = 0;
+    BEGIN TRY
+        INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
+        SELECT '202612041500001_AddCopilotConversationContent',ContextKey,Model,ProductVersion
+        FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId='202612041400001_IndexAgentProfileLookups';
+        SET @stamped = @@ROWCOUNT;
+    END TRY
+    BEGIN CATCH
+        RAISERROR('AddCopilotConversationContent: NOT stamped - the upgrade is in place, but recording it in __MigrationHistory failed with the error that follows. Act on that error, then run the script again: it changes nothing that is already there, and records the upgrade.', 16, 1) WITH NOWAIT;
+        THROW;
+    END CATCH;
+    IF @stamped > 0
+        RAISERROR('AddCopilotConversationContent: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
+    ELSE
+        RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is no longer stamped in __MigrationHistory: another session removed it while this script ran. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
 END
 GO
 
 -- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
--- pre-flight above turned NOEXEC on and skipped everything in between. It is a batch of its own, which reads no
--- table, so that a lock time-out compiling the stamp batch above cannot skip it.
+-- pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this batch runs too.
+-- It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch above cannot
+-- skip it. Then it turns XACT_ABORT on again if the first batch turned it off to refuse a caller's transaction.
 SET NOEXEC OFF;
+IF SESSION_CONTEXT(N'AddCopilotConversationContent.xact_abort') IS NOT NULL
+BEGIN
+    EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.xact_abort', @value = NULL;
+    SET XACT_ABORT ON;
+END

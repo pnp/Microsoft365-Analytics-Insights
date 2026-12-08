@@ -664,8 +664,8 @@ anything is read, then completed with what the call materialised. It never holds
   message, run the script again in a new session once the other session's change has finished.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
-  raises and so does a key that can't be created. Past it, the upgrade stops and stamps nothing, with an error that
-  starts `AddCopilotConversationContent [51150]: NOT finished`, followed by SQL Server's own errors, which say why.
+  raises and so does a key that can't be created. Past it, the step stops with an error that starts
+  `AddCopilotConversationContent [51150]: NOT finished`, followed by SQL Server's own errors, which say why.
   `[51150]` is a marker in the message, not an error number: SQL Server reports error 50000, and the installer logs
   `outcome=Failed ... sqlError=50000`. If the errors show lock contention (`Lock request time out period exceeded`,
   or a deadlock), stop the Office 365 importer WebJob, let long queries finish, run the upgrade again (what it already

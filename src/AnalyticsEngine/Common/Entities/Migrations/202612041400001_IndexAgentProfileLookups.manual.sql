@@ -19,7 +19,8 @@
      because SET IMPLICIT_TRANSACTIONS is on), the builds would hold their locks on dbo.copilot_chats and
      dbo.copilot_studio_credit_daily until that transaction ended, and roll back with it, so the script
      changes nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows
-     it). The script turns IMPLICIT_TRANSACTIONS off for its session.
+     it). It leaves that transaction open, with your work in it, whether XACT_ABORT is on or off. The
+     script turns IMPLICIT_TRANSACTIONS off for its session.
 
    WHAT IT DOES
      Indexes the agent profile's two single-agent reads:
@@ -110,9 +111,24 @@ SET QUOTED_IDENTIFIER ON;
    LOCK_TIMEOUT, another session's schema change on __MigrationHistory fails the whole of the next batch
    before any of its checks runs. Had this check been in it, the index builds would have run inside the
    caller's transaction.
+
+   When it refuses, this check also turns XACT_ABORT off, if it is on, until the script's last batch turns
+   it on again. The batches it skips are still compiled, and with XACT_ABORT on, an error compiling one
+   (such as that lock time-out) would make SQL Server roll back the caller's transaction, which the refusal
+   leaves to its owner.
+
+   Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
+   Under READ UNCOMMITTED, another session's unfinished stamp of the prerequisite would pass for one, and
+   the stamp at the end would copy it: if that session then rolled back, this migration would be recorded
+   without its prerequisite. The hint makes the read wait for that session instead.
    ===================================================================================================== */
 IF @@TRANCOUNT > 0
 BEGIN
+    IF (@@OPTIONS & 16384) = 16384
+    BEGIN
+        SET XACT_ABORT OFF;
+        EXEC sys.sp_set_session_context @key = N'IndexAgentProfileLookups.xact_abort', @value = N'on';
+    END
     RAISERROR('IndexAgentProfileLookups: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and the index builds would hold their locks on dbo.copilot_chats and dbo.copilot_studio_credit_daily until it ends, and roll back with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
@@ -124,7 +140,7 @@ BEGIN
     SET NOEXEC ON;
 END
 
-IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
+IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
@@ -377,7 +393,8 @@ GO
    The model blob is copied from the predecessor's row, because this migration does not change the EF
    model: its .resx snapshot is byte-identical to the predecessor's.
    The prerequisite is checked before "already stamped", so a stamp of this migration never hides a
-   missing predecessor: the pre-flight refuses that state too, and this batch can run on its own.
+   missing predecessor: the pre-flight refuses that state too, and this batch can run on its own. Its
+   reads of __MigrationHistory are WITH (READCOMMITTEDLOCK), as the pre-flight's are.
    ===================================================================================================== */
 IF EXISTS (
     SELECT 1
@@ -421,24 +438,43 @@ IF EXISTS (
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - an index this script builds is missing or does not have its new shape yet: IX_agent_id on dbo.copilot_chats, IX_copilot_studio_credit_daily_agent_id_usage_date or IX_usage_date_dimension_hash on dbo.copilot_studio_credit_daily. Read the messages above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script; every step is guarded.', 16, 1) WITH NOWAIT;
 END
-ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
+ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202610230900001_AddCopilotCostPreview')
 BEGIN
     RAISERROR('IndexAgentProfileLookups: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is not stamped in __MigrationHistory. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
 END
-ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
+ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
 BEGIN
     RAISERROR('IndexAgentProfileLookups: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
 END
 ELSE
 BEGIN
-    INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
-    SELECT '202612041400001_IndexAgentProfileLookups',ContextKey,Model,ProductVersion
-    FROM dbo.__MigrationHistory WHERE MigrationId='202610230900001_AddCopilotCostPreview';
-    RAISERROR('IndexAgentProfileLookups: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
+    -- Says "stamped" only once the row is written: with XACT_ABORT off, a failed INSERT (a DENY, say) would
+    -- otherwise be followed by the message as if it had worked.
+    DECLARE @stamped int = 0;
+    BEGIN TRY
+        INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
+        SELECT '202612041400001_IndexAgentProfileLookups',ContextKey,Model,ProductVersion
+        FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId='202610230900001_AddCopilotCostPreview';
+        SET @stamped = @@ROWCOUNT;
+    END TRY
+    BEGIN CATCH
+        RAISERROR('IndexAgentProfileLookups: NOT stamped - the indexes are in place, but recording the upgrade in __MigrationHistory failed with the error that follows. Act on that error, then run the script again: it skips every index that already has its shape, and records the upgrade.', 16, 1) WITH NOWAIT;
+        THROW;
+    END CATCH;
+    IF @stamped > 0
+        RAISERROR('IndexAgentProfileLookups: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
+    ELSE
+        RAISERROR('IndexAgentProfileLookups: NOT stamped - prerequisite migration 202610230900001_AddCopilotCostPreview is no longer stamped in __MigrationHistory: another session removed it while this script ran. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
 END
 GO
 
 -- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
--- pre-flight above turned NOEXEC on and skipped everything in between. It is a batch of its own, which reads no
--- table, so that a lock time-out compiling the stamp batch above cannot skip it.
+-- pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this batch runs too.
+-- It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch above cannot
+-- skip it. Then it turns XACT_ABORT on again if the first batch turned it off to refuse a caller's transaction.
 SET NOEXEC OFF;
+IF SESSION_CONTEXT(N'IndexAgentProfileLookups.xact_abort') IS NOT NULL
+BEGIN
+    EXEC sys.sp_set_session_context @key = N'IndexAgentProfileLookups.xact_abort', @value = NULL;
+    SET XACT_ABORT ON;
+END
