@@ -141,7 +141,8 @@ WHERE i.object_id = OBJECT_ID(N'dbo.user_license_type_lookups')
 
                 var empty = overview.Licences.Single(l => l.LicenceTypeId == 3);
                 Assert.IsTrue(empty.Workloads.All(w =>
-                    w.High == 0 && w.Moderate == 0 && w.Low == 0 && w.Zero == 0 && w.Unknown == 0));
+                    !w.High.HasValue && !w.Moderate.HasValue && !w.Low.HasValue && !w.Zero.HasValue && w.Unknown == 0),
+                    "An unassigned licence has no measured group.");
 
                 var coverage = overview.Coverage.Single(c => c.Workload == "teams");
                 Assert.AreEqual("available", coverage.Status);
@@ -1107,7 +1108,7 @@ VALUES (7, NULL, NULL, 0, 1, '{date}', '{date}');");
                 var distribution = overview.Licences.Single(l => l.LicenceTypeId == 1)
                     .Workloads.Single(w => w.Workload == "copilot");
                 Assert.AreEqual(5, distribution.Unknown);
-                Assert.AreEqual(0, distribution.High);
+                Assert.IsNull(distribution.High, "An unmeasured band is not a measured zero.");
 
                 var users = await fixture.Store().LoadUsersAsync(
                     overview,

@@ -958,15 +958,8 @@ namespace Common.Entities.LicenceActivity
             for (var workload = 0; workload < LicenceActivityQuery.Workloads.Length; workload++)
             {
                 var counts = source[workload];
-                result.Add(new LicenceActivityDistribution
-                {
-                    Workload = LicenceActivityQuery.Workloads[workload],
-                    High = counts.Known == 0 ? (int?)null : counts.High,
-                    Moderate = counts.Known == 0 ? (int?)null : counts.Moderate,
-                    Low = counts.Known == 0 ? (int?)null : counts.Low,
-                    Zero = counts.Known == 0 ? (int?)null : counts.Zero,
-                    Unknown = assignedUsers - counts.Known
-                });
+                result.Add(LicenceActivityDistribution.FromCounts(LicenceActivityQuery.Workloads[workload],
+                    counts.High, counts.Moderate, counts.Low, counts.Zero, assignedUsers - counts.Known));
             }
             return result;
         }

@@ -137,6 +137,21 @@ namespace Common.Entities.LicenceActivity
         public int? Zero { get; set; }
         public int? Unknown { get; set; }
         public bool Withheld { get; set; }
+
+        internal static LicenceActivityDistribution FromCounts(string workload, int high, int moderate, int low, int zero, int unknown)
+        {
+            // With no measured people, these are unknown bands, not measured zeroes.
+            var measured = high + moderate + low + zero > 0;
+            return new LicenceActivityDistribution
+            {
+                Workload = workload,
+                High = measured ? (int?)high : null,
+                Moderate = measured ? (int?)moderate : null,
+                Low = measured ? (int?)low : null,
+                Zero = measured ? (int?)zero : null,
+                Unknown = unknown
+            };
+        }
     }
 
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
