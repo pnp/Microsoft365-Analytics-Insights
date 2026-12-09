@@ -655,13 +655,14 @@ anything is read, then completed with what the call materialised. It never holds
   second upgrade run at the same time, can hold it up. A manual run in a session that has set a `LOCK_TIMEOUT` can
   stop at that first check with a plain 1222 (`Lock request time out period exceeded`) and no `[51150]`. Unless all
   three keys exist by the time the check after that step runs (another session can finish adding them), that check
-  then stops the script with `NOT stamped`, saying that it `could not check that conversation content is linked` when
-  the session's lock time-out stops it too: run the script again in a session without one (`SELECT @@LOCK_TIMEOUT`
-  returns -1). Run the manual script with no command time-out either: don't pass `sqlcmd -t`, and leave SSMS's
-  *Execution time-out* at 0 (both have none by default). A client's time-out, or a cancel, ends a step that is
-  waiting for a lock without an error the script can catch. If the client ends the check after the step too, the
-  script stops with `NOT stamped - the check that conversation content is linked ... did not finish`. After either
-  message, run the script again in a new session once the other session's change has finished.
+  then stops the script with `NOT stamped`. It says that it `could not check that conversation content is linked`
+  when it records an error reading the keys, such as the same lock time-out: run the script again in a session
+  without one (`SELECT @@LOCK_TIMEOUT` returns -1). Run the manual script with no command time-out either: don't pass
+  `sqlcmd -t`, and leave SSMS's *Execution time-out* at 0 (both have none by default). A client's time-out, or a
+  cancel, ends a step that is waiting for a lock without an error the script can catch. When the check after the
+  step records no result, as when the client ends it too, the script stops with `NOT stamped - the check that
+  conversation content is linked ... did not finish`. After either message, run the script again in a new session
+  once the other session's change has finished.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the step stops with an error that starts

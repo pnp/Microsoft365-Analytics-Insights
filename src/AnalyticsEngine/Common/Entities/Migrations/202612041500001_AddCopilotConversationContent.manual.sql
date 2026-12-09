@@ -29,10 +29,11 @@
      does not stop at its own time-out - it prints "Timeout expired", runs the next batch and can exit
      with 0. In a client that carries on after either, the check after the step stops the script and
      stamps nothing unless it confirms that all three links exist by then (another session can finish
-     adding them). It says "NOT stamped - could not check that conversation content is linked" if the same
-     lock time-out stops it too, and "NOT stamped - the check that conversation content is linked ...
-     did not finish" if the client ends it. After either message, run the script again in a new
-     session once the other session's change has finished.
+     adding them). It says "NOT stamped - could not check that conversation content is linked" when it
+     records an error reading the links, such as the same lock time-out, and "NOT stamped - the check
+     that conversation content is linked ... did not finish" when it records no result, as when the
+     client ends it. After either message, run the script again in a new session once the other
+     session's change has finished.
      30 seconds is a retry budget, checked each time an attempt fails in a way
      it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why.
@@ -162,7 +163,7 @@ SET QUOTED_IDENTIFIER ON;
    the caller's transaction.
 
    When it refuses, this check also turns XACT_ABORT off, if it is on, and a lock time-out of -1 (wait for
-   ever, the default) into 0, until the script's last batch puts them back. The batches it skips are still
+   ever, the default) into 0. The batches it skips are still
    compiled, and compiling one locks the tables it names. With XACT_ABORT on, an error compiling one (the
    missing types above, or a lock time-out) would make SQL Server roll back the caller's transaction, which
    the refusal leaves to its owner. Waiting for such a lock could deadlock with a session that waits for
@@ -493,17 +494,19 @@ END;
 SET LOCK_TIMEOUT -1;
 GO
 
-/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless the step above added all
-   three cascading keys: the content tables' to dbo.copilot_interactions, and user_reads' to
+/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless all three cascading keys
+   exist by now, whichever session added them: the content tables' to dbo.copilot_interactions, and user_reads' to
    dbo.copilot_interaction_user_watermarks. Without them, content or a read record could be stored that deleting its
-   interaction or purging its person (a user purge, data clean-up) would leave behind, so nothing after this point
-   is created until a re-run adds them. It is a batch of its own because SET NOEXEC ON inside the step above would stop that step
-   re-raising SQL Server's own error. The installer needs no such check: it stops at the first step that fails.
+   interaction or purging its person (a user purge, data clean-up) would leave behind. When this check stops the
+   script, nothing after this point is created. It is a batch of its own because SET NOEXEC ON inside the step
+   above would stop that step re-raising SQL Server's own error. The installer needs no such check: it stops at
+   the first step that fails.
    The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
    and the next, which reads no table, stops the script unless that record says all three are there.
    - This one cannot read the keys in a session that has set a LOCK_TIMEOUT while another session's schema change on
      one of these tables is unfinished: the step above stops at its first check with a plain 1222, before it puts the
-     default lock time-out back, and this check then times out as well. It records the error.
+     default lock time-out back, and this check then times out as well. It records the error, where the session
+     context has room for it.
    - With no lock time-out set, this one waits for that change instead, and a client's command time-out or a cancel
      ends it without running its CATCH. So the first thing it records is that the check has not finished.
    - A cancel can also end the step above inside its transaction, and this check would then see keys that are not
@@ -1669,10 +1672,12 @@ BEGIN
 END
 GO
 
--- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
--- pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this batch runs too.
--- It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch above cannot
--- skip it. Then it puts back the XACT_ABORT and lock time-out that the first batch changed to refuse a caller's transaction.
+-- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so when a client sends this batch, it runs
+-- even after the pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this
+-- batch runs too. It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch
+-- above fails only that batch, not this one. Then it puts back what the first batch recorded when it refused a
+-- caller's transaction: XACT_ABORT ON if the refusal turned it off, and a lock time-out of -1 if the refusal
+-- turned -1 into 0 and the session's is 0.
 SET NOEXEC OFF;
 DECLARE @restore nvarchar(40) = CONVERT(nvarchar(40), SESSION_CONTEXT(N'AddCopilotConversationContent.restore'));
 IF @restore IS NOT NULL

@@ -489,7 +489,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// transaction with it, so the script refuses to start inside one: an explicit one, or one SSMS opened because
         /// IMPLICIT_TRANSACTIONS is on. With XACT_ABORT on, the procedures it then compiles but does not run, whose parameter
         /// types it never created, would make SQL Server roll the caller's transaction back, so the refusal turns XACT_ABORT
-        /// off until the script's last batch puts it back.
+        /// off, and records that for the script's last batch to put back.
         /// </summary>
         [TestMethod]
         public void InsideAnOpenTransactionTheScriptChangesNothingAndLeavesTheTransactionToItsOwner()
@@ -680,9 +680,9 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <summary>
         /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with
         /// XACT_ABORT turned off and a lock time-out of -1 turned into 0. The refusal says to run the script's last batch,
-        /// which puts them back, though not over a nonzero lock time-out that the session has set since (a 0 looks like
-        /// the refusal's own, and becomes -1 too). Where only NOEXEC was turned off by hand, the script's next run in that
-        /// session puts them back first.
+        /// which puts both back from the refusal's record, though not over a nonzero lock time-out that the session has
+        /// set since (a 0 looks like the refusal's own, and becomes -1 too). Where only NOEXEC was turned off by hand, the
+        /// script's next run in that session puts them back first.
         /// </summary>
         [TestMethod]
         public void WhenTheClientStopsAtTheRefusalTheLastBatchOrTheNextRunPutsTheSessionBack()

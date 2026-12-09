@@ -741,9 +741,9 @@ CREATE TABLE dbo.__MigrationHistory (
         /// <summary>
         /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with
         /// XACT_ABORT turned off and a lock time-out of -1 turned into 0. The refusal says to run the script's last batch,
-        /// which puts them back, though not over a nonzero lock time-out that the session has set since (a 0 looks like
-        /// the refusal's own, and becomes -1 too). Where only NOEXEC was turned off by hand, the script's next run in that
-        /// session puts them back first.
+        /// which puts both back from the refusal's record, though not over a nonzero lock time-out that the session has
+        /// set since (a 0 looks like the refusal's own, and becomes -1 too). Where only NOEXEC was turned off by hand, the
+        /// script's next run in that session puts them back first.
         /// </summary>
         [TestMethod]
         public void ManualScript_WhenTheClientStopsAtTheRefusal_TheLastBatchOrTheNextRunPutsTheSessionBack()

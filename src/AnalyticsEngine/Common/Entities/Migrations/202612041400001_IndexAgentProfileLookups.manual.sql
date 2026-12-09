@@ -119,7 +119,7 @@ SET QUOTED_IDENTIFIER ON;
    caller's transaction.
 
    When it refuses, this check also turns XACT_ABORT off, if it is on, and a lock time-out of -1 (wait for
-   ever, the default) into 0, until the script's last batch puts them back. The batches it skips are still
+   ever, the default) into 0. The batches it skips are still
    compiled, and compiling one locks the tables it names. With XACT_ABORT on, an error compiling one (such
    as that lock time-out) would make SQL Server roll back the caller's transaction, which the refusal
    leaves to its owner. Waiting for such a lock could deadlock with a session that waits for the caller,
@@ -515,10 +515,12 @@ BEGIN
 END
 GO
 
--- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
--- pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this batch runs too.
--- It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch above cannot
--- skip it. Then it puts back the XACT_ABORT and lock time-out that the first batch changed to refuse a caller's transaction.
+-- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so when a client sends this batch, it runs
+-- even after the pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this
+-- batch runs too. It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch
+-- above fails only that batch, not this one. Then it puts back what the first batch recorded when it refused a
+-- caller's transaction: XACT_ABORT ON if the refusal turned it off, and a lock time-out of -1 if the refusal
+-- turned -1 into 0 and the session's is 0.
 SET NOEXEC OFF;
 DECLARE @restore nvarchar(40) = CONVERT(nvarchar(40), SESSION_CONTEXT(N'IndexAgentProfileLookups.restore'));
 IF @restore IS NOT NULL
