@@ -36,7 +36,7 @@ const useStyles = makeStyles({
 
 interface OverviewSummaryProps {
   /** distinctAssignedUsers - people holding any licence in the current scope, counted once. */
-  distinctAssignedUsers: number;
+  distinctAssignedUsers: number | null;
   /** Every licence type in the figures, held or not. */
   licences: LicenceActivitySku[];
   /** Everyone holding a licence; null from a server that predates it. */
@@ -51,8 +51,9 @@ interface OverviewSummaryProps {
 function OverviewSummary({ distinctAssignedUsers, licences, allLicences }: OverviewSummaryProps) {
   const styles = useStyles();
   const t = useT();
-  const held = licences.filter((l) => l.assignedUsers > 0).length;
-  const unheld = licences.length - held;
+  const sharesWithheld = licences.some((l) => l.assignedUsers == null);
+  const held = licences.filter((l) => (l.assignedUsers ?? 0) > 0).length;
+  const unheld = licences.filter((l) => l.assignedUsers === 0).length;
 
   return (
     <div className={styles.grid}>
@@ -73,10 +74,10 @@ function OverviewSummary({ distinctAssignedUsers, licences, allLicences }: Overv
           {t('licenceActivity.overview.licencesHeld')}
         </Text>
         <Text size={800} weight="bold" className={styles.value}>
-          {formatCount(held)}
+          {sharesWithheld ? t('licenceActivity.withheld.label') : formatCount(held)}
         </Text>
         <Text size={200} className={styles.caption}>
-          {unheld > 0
+          {sharesWithheld ? t('licenceActivity.withheld.privacy') : unheld > 0
             ? t('licenceActivity.overview.licencesNobodyHolds', { count: formatCount(unheld) })
             : t('licenceActivity.overview.assignedMany')}
         </Text>
@@ -90,7 +91,7 @@ function OverviewSummary({ distinctAssignedUsers, licences, allLicences }: Overv
             </Text>
             <AdoptionScoreInfo />
           </span>
-          <AdoptionScoreBar score={allLicences.adoptionScore} large />
+          <AdoptionScoreBar score={allLicences.adoptionScore} large withheld={allLicences.adoptionScoreWithheld} />
           <Text size={200} className={styles.caption}>
             {t('licenceActivity.overview.scoreAcrossEveryone')}
           </Text>

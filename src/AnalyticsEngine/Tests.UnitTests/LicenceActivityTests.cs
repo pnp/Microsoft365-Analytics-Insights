@@ -2,6 +2,8 @@ extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Models.LicenceActivity;
 using Common.Entities.LicenceActivity;
+using Common.Entities.Localisation;
+using Common.Entities.UserFilters;
 using DataUtils;
 using Microsoft.ApplicationInsights;
 using Microsoft.ApplicationInsights.Channel;
@@ -176,46 +178,48 @@ namespace Tests.UnitTests
             };
             users.LeastActive.Add(new LicenceActivityUser
             {
-                UserId = 1, Department = "Καλημέρα κόσμε", UserPrincipalName = "synthetic@contoso.example",
-                Country = "=SUM(1,2)",
+                UserId = 1, Department = "=SUM(1,2)+Καλημέρα", UserPrincipalName = "synthetic@contoso.example",
                 Workloads = { new LicenceActivityEvidence { Workload = "teams", Band = "zero", Status = "available", AverageActions = 0 } }
             });
-            using (var archive = new ZipArchive(new MemoryStream(LicenceActivityWorkbook.Build(overview, users))))
+            using (var archive = new ZipArchive(new MemoryStream(
+                LicenceActivityWorkbook.Build(overview, LicenceActivityTab.People, PortalLanguage.English, users: users))))
             {
                 var xml = string.Join("\n", archive.Entries.Where(e => e.FullName.StartsWith("xl/worksheets/", StringComparison.Ordinal))
                     .Select(Read));
-                StringAssert.Contains(xml, "Καλημέρα κόσμε");
-                StringAssert.Contains(xml, "=SUM(1,2)");
+                StringAssert.Contains(xml, "=SUM(1,2)+Καλημέρα");
                 StringAssert.Contains(xml, "synthetic@contoso.example");
-                StringAssert.Contains(xml, "zero");
+                StringAssert.Contains(xml, "No activity");
                 Assert.IsFalse(xml.Contains("<f>"), "Tenant text must be inline strings, never spreadsheet formulae.");
                 var workbook = Read(archive.GetEntry("xl/workbook.xml"));
                 StringAssert.Contains(workbook, "Least active");
-                StringAssert.Contains(workbook, "Where the figures come from");
+                StringAssert.Contains(workbook, "Data coverage");
             }
-            using (var archive = new ZipArchive(new MemoryStream(LicenceActivityWorkbook.Build(overview))))
-                Assert.IsFalse(Read(archive.GetEntry("xl/workbook.xml")).Contains("Least active"));
             users.OverviewId = "different";
-            Assert.ThrowsException<ArgumentException>(() => LicenceActivityWorkbook.Build(overview, users));
+            Assert.ThrowsException<ArgumentException>(() =>
+                LicenceActivityWorkbook.Build(overview, LicenceActivityTab.People, PortalLanguage.English, users: users));
         }
 
         [TestMethod]
         public void Excel_DescribesTheAdministratorsFilterForTheReaderExportingIt()
         {
             var overview = SampleOverview();
-            using (var archive = new ZipArchive(new MemoryStream(LicenceActivityWorkbook.Build(overview, null, "Department is Sales"))))
-                Assert.IsFalse(Sheets(archive).Contains("Administrator's filter"), "An unscoped overview has no filter to describe.");
+            byte[] Build(GlobalFilterEcho globalFilter = null) =>
+                LicenceActivityWorkbook.Build(overview, LicenceActivityTab.ByDemographic, PortalLanguage.English, globalFilter: globalFilter);
+            using (var archive = new ZipArchive(new MemoryStream(Build())))
+                Assert.IsFalse(Sheets(archive).Contains("Filter set by a portal administrator"), "No filter applies.");
 
-            // The overview is cached and shared between readers, so the description is the exporter's, passed in.
             overview.Query = overview.Query.WithPeopleScope(id => id == 1, "scope-key");
-            using (var archive = new ZipArchive(new MemoryStream(LicenceActivityWorkbook.Build(overview, null, "Manager is one of 2 named people"))))
+            var echo = new GlobalFilterEcho
+            {
+                Clauses = { new GlobalFilterClauseModel { Dimension = "managementChain", Operator = "is", HiddenValues = 2 } }
+            };
+            using (var archive = new ZipArchive(new MemoryStream(Build(echo))))
             {
                 var xml = Sheets(archive);
-                StringAssert.Contains(xml, "Administrator's filter");
-                StringAssert.Contains(xml, "Manager is one of 2 named people");
+                StringAssert.Contains(xml, "Filter set by a portal administrator");
+                StringAssert.Contains(xml, "applies in addition to any filters");
+                Assert.IsFalse(xml.Contains("2 named people"), "An export must not disclose a count of redacted identities.");
             }
-            using (var archive = new ZipArchive(new MemoryStream(LicenceActivityWorkbook.Build(overview))))
-                StringAssert.Contains(Sheets(archive), "Applied");
         }
 
         private static string Sheets(ZipArchive archive) => string.Join("\n",

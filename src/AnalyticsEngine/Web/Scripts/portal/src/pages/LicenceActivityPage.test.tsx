@@ -7,6 +7,7 @@ import { serverMessageText } from '../components/licenceActivity/serverNotes';
 import { EN_CATALOG, loadCatalog, translateStatic } from '../i18n';
 import {
   fetchAvailability,
+  fetchLicenceView,
   fetchOverview,
   fetchUsers,
   downloadExport,
@@ -21,6 +22,7 @@ import type {
   LicenceActivityQueryEcho,
   LicenceActivityUser,
   LicenceActivityUsers,
+  LicenceActivityView,
   WorkloadKey,
 } from '../types/licenceActivity';
 
@@ -30,6 +32,7 @@ vi.mock('../api/licenceActivityApi', async (importOriginal) => {
     ...actual,
     fetchAvailability: vi.fn(),
     fetchOverview: vi.fn(),
+    fetchLicenceView: vi.fn(),
     fetchUsers: vi.fn(),
     downloadExport: vi.fn(),
   };
@@ -37,6 +40,7 @@ vi.mock('../api/licenceActivityApi', async (importOriginal) => {
 
 const mockAvailability = vi.mocked(fetchAvailability);
 const mockOverview = vi.mocked(fetchOverview);
+const mockView = vi.mocked(fetchLicenceView);
 const mockUsers = vi.mocked(fetchUsers);
 const mockDownload = vi.mocked(downloadExport);
 
@@ -47,11 +51,8 @@ const mockDownload = vi.mocked(downloadExport);
 configure({ asyncUtilTimeout: 3000 });
 vi.setConfig({ testTimeout: 20000 });
 
-/** Reveal the People tab, where the per-user drill-down controls live. The drill-down is mounted
- *  eagerly (so the export snapshot and users load exactly as before), but its buttons only become
- *  reachable to role queries once its panel is the visible one. */
-function showPeopleTab(): void {
-  fireEvent.click(screen.getByRole('tab', { name: 'People' }));
+async function showPeopleTab(name = 'People'): Promise<void> {
+  fireEvent.click(await screen.findByRole('tab', { name }));
 }
 
 const echo: LicenceActivityQueryEcho = {
@@ -59,7 +60,7 @@ const echo: LicenceActivityQueryEcho = {
   to: '2026-05-19',
   departmentId: null,
   countryId: null,
-  licenceTypeId: 10,
+  licenceTypeId: null,
   workload: 'teams',
   search: '',
   sort: 'activity',
@@ -163,7 +164,25 @@ function usersResponse(): LicenceActivityUsers {
 beforeEach(() => {
   vi.clearAllMocks();
   mockOverview.mockResolvedValue(overview());
-  mockUsers.mockResolvedValue(usersResponse());
+  mockView.mockImplementation(async (params) => {
+    const loadedOverview = (await mockOverview.mock.results.at(-1)?.value) as LicenceActivityOverview | undefined;
+    return {
+      snapshotId: `view-${params.overviewId}`,
+      overviewId: params.overviewId,
+      generatedUtc: '2026-05-20T10:00:00Z',
+      expiresUtc: '2026-05-20T10:05:00Z',
+      visibleLicenceIds: loadedOverview?.licences.map((licence) => licence.licenceTypeId) ?? [],
+      truncated: false,
+      scoreRank: null,
+      scoreRankOf: null,
+      workloadRanks: {},
+    };
+  });
+  mockUsers.mockImplementation(async (params) => ({
+    ...usersResponse(),
+    overviewId: params.overviewId,
+    query: { ...echo, ...params, search: params.search ?? '' },
+  }));
   mockDownload.mockResolvedValue(undefined);
 });
 
@@ -233,6 +252,7 @@ describe('LicenceActivityPage - availability', () => {
 
     expect(await screen.findByText(es('licenceActivity.note.noDisplayNames'))).toBeInTheDocument();
     expect(screen.getByText(`Teams: ${es('licenceActivity.coverageMessage.m365.notImported')}`)).toBeInTheDocument();
+    await showPeopleTab(es('licenceActivity.page.tabPeople'));
     expect(await screen.findByText(es('licenceActivity.note.rankingMethod'))).toBeInTheDocument();
     // Whole-page text, because the drill-down's incomplete-coverage bar embeds the coverage message in a
     // longer sentence that an exact-text query would never match.
@@ -259,6 +279,7 @@ describe('LicenceActivityPage - availability', () => {
 
     expect(await screen.findByText(`Teams: ${translated}`)).toBeInTheDocument();
     expect(screen.getByText(`Outlook: ${translatedMixed}`)).toBeInTheDocument();
+    await showPeopleTab(translateStatic('es', 'licenceActivity.page.tabPeople'));
     expect(await screen.findByText(translated)).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(message);
     expect(document.body.textContent).not.toContain(mixed);
@@ -296,7 +317,9 @@ describe('LicenceActivityPage - who sees the people', () => {
 
     // With the portal's See PII permission the per-person list is part of the same report, and nothing
     // on the page mentions the report's old, removed role.
-    expect(await screen.findByText('Most and least active people')).toBeInTheDocument();
+    expect(mockUsers).not.toHaveBeenCalled();
+    await showPeopleTab();
+    expect(await screen.findByText('Most and least active people')).toBeVisible();
     expect((await screen.findAllByText('ada@contoso.com')).length).toBeGreaterThan(0);
     expect(mockUsers).toHaveBeenCalled();
     expect(screen.queryByText(/ReadUsers/)).not.toBeInTheDocument();
@@ -316,7 +339,7 @@ describe('LicenceActivityPage - who sees the people', () => {
     const exportBtn = await screen.findByRole('button', { name: /Export to Excel/i });
     await waitFor(() => expect(exportBtn).toBeEnabled());
     fireEvent.click(exportBtn);
-    await waitFor(() => expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', usersId: undefined }));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', tab: 'licences', viewId: 'view-ov1', language: 'en' }));
 
     // The drill-down panel stays mounted while hidden, so this is the check that matters: the people
     // were never requested - the server would refuse them - and never reached the page.
@@ -349,9 +372,9 @@ describe('LicenceActivityPage - who sees the people', () => {
       overview({
         query: { ...echo, minimumGroupSize: 5 },
         suppressed: true,
-        distinctAssignedUsers: 3,
-        allLicences: { assignedUsers: 3, adoptionScore: null, workloads: [] },
-        licences: [{ licenceTypeId: 10, name: 'E5', skuId: 'ENTERPRISEPREMIUM', assignedUsers: 3, withheld: true, workloads: [] }],
+        distinctAssignedUsers: null,
+        allLicences: { assignedUsers: null, adoptionScore: null, workloads: [] },
+        licences: [],
         departments: [],
         countries: [],
       }),
@@ -366,6 +389,9 @@ describe('LicenceActivityPage - who sees the people', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText('Compare licences')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Licences' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Export to Excel/i }));
+    expect(mockView).not.toHaveBeenCalled();
+    expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', tab: 'licences', language: 'en' });
   });
 
   /** A reader without See PII: F3 is hidden because, with the rest of the table, it would give a small licence back. */
@@ -375,8 +401,8 @@ describe('LicenceActivityPage - who sees the people', () => {
       allLicences: everyone(),
       licences: [
         { licenceTypeId: 10, name: 'E5', skuId: 'ENTERPRISEPREMIUM', assignedUsers: 100, workloads: WORKLOADS.map((w) => dist(w.key)) },
-        { licenceTypeId: 20, name: 'F3', skuId: 'DESKLESSPACK', assignedUsers: 17, withheld: true, withheldReason: 'revealsFewPeople', workloads: [] },
-        { licenceTypeId: 30, name: 'Contoso Add-on', skuId: 'CONTOSO_ADDON', assignedUsers: 3, withheld: true, withheldReason: 'fewHolders', workloads: [] },
+        { licenceTypeId: 20, name: 'F3', skuId: 'DESKLESSPACK', assignedUsers: null, withheld: true, withheldReason: 'revealsFewPeople', workloads: [] },
+        { licenceTypeId: 30, name: 'Contoso Add-on', skuId: 'CONTOSO_ADDON', assignedUsers: null, withheld: true, withheldReason: 'fewHolders', workloads: [] },
       ],
     });
   }
@@ -387,14 +413,14 @@ describe('LicenceActivityPage - who sees the people', () => {
     renderWithProvider(<LicenceActivityPage />, { access: { administration: false, seePii: false } });
 
     expect(
-      await screen.findByText('Hidden: with the other figures in this table, it would reveal the activity of fewer than 5 people'),
+      await screen.findByText('Withheld: combined with other figures in this report, it could reveal a group of fewer than 5 people'),
     ).toBeInTheDocument();
     const panel = screen.getByRole('tabpanel');
     fireEvent.click(within(panel).getByRole('button', { name: /F3/ }));
     expect(within(panel).getByText('Each service for F3')).toBeVisible();
     expect(
       within(panel).getByText(
-        'Enough people hold this licence, but with the other figures in this report its figures would reveal how much fewer than 5 people use their services, so they are hidden to protect those people\u2019s privacy.',
+        'Enough people hold this licence, but its figures combined with the rest of this report could reveal a group of fewer than 5 people. Its assignment count and activity are withheld.',
       ),
     ).toBeInTheDocument();
   });
@@ -407,7 +433,7 @@ describe('LicenceActivityPage - who sees the people', () => {
 
     expect(
       await screen.findByText(
-        'Oculto: junto con las demás cifras de esta tabla, revelaría la actividad de menos de 5 personas',
+        'Oculto: al combinarse con otras cifras del informe, podría revelar un grupo de menos de 5 personas',
         undefined,
         { timeout: 5000 },
       ),
@@ -416,7 +442,7 @@ describe('LicenceActivityPage - who sees the people', () => {
     fireEvent.click(within(panel).getByRole('button', { name: /F3/ }));
     expect(
       await within(panel).findByText(
-        'Suficientes personas tienen esta licencia, pero junto con las demás cifras de este informe sus cifras revelarían cuánto usan sus servicios menos de 5 personas, así que se ocultan para proteger la privacidad de esas personas.',
+        'Esta licencia tiene suficientes titulares, pero sus cifras, combinadas con el resto del informe, podrían revelar un grupo de menos de 5 personas. Se ocultan el número de titulares y la actividad.',
       ),
     ).toBeInTheDocument();
   });
@@ -427,6 +453,7 @@ describe('LicenceActivityPage - who sees the people', () => {
       new LicenceActivityApiError('busy', 503, 'Reporting is busy.'),
     );
     renderWithProvider(<LicenceActivityPage />);
+    await showPeopleTab();
     await screen.findAllByText('ada@contoso.com');
 
     fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'outlook' } });
@@ -453,18 +480,17 @@ describe('LicenceActivityPage - scale (50 SKUs)', () => {
     mockOverview.mockResolvedValue(overview({ licences }));
     renderWithProvider(<LicenceActivityPage />);
 
-    // The drill-down loads ONCE, for everyone holding a licence (the champions whichever licence they
-    // hold) - never one request per SKU. The longer timeout absorbs the heavier 50-SKU aggregate render
-    // under single-worker jsdom.
+    expect(await screen.findByRole('button', { name: /SKU 50/ }, { timeout: 8000 })).toBeVisible();
+    expect(mockUsers).not.toHaveBeenCalled();
+    await showPeopleTab();
     await screen.findAllByText('ada@contoso.com', undefined, { timeout: 8000 });
-    await act(async () => {});
     expect(mockUsers).toHaveBeenCalledTimes(1);
     expect(mockUsers.mock.calls[0][0].licenceTypeId).toBeNull();
   });
 });
 
 describe('LicenceActivityPage - export', () => {
-  it('exports the totals only while the people list has not loaded yet', async () => {
+  it('exports only the current tab and waits for People to load before exporting it', async () => {
     mockAvailability.mockResolvedValue(availability());
     mockUsers.mockReturnValue(new Promise(() => {})); // never resolves -> no people list to attach
     renderWithProvider(<LicenceActivityPage />);
@@ -472,18 +498,56 @@ describe('LicenceActivityPage - export', () => {
     const exportBtn = await screen.findByRole('button', { name: /Export to Excel/i });
     await waitFor(() => expect(exportBtn).toBeEnabled());
     fireEvent.click(exportBtn);
-    await waitFor(() => expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', usersId: undefined }));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', tab: 'licences', viewId: 'view-ov1', language: 'en' }));
+    expect(mockUsers).not.toHaveBeenCalled();
+    await showPeopleTab();
+    expect(exportBtn).toBeDisabled();
+    fireEvent.click(exportBtn);
+    expect(mockDownload).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('tab', { name: /By department/ }));
+    expect(exportBtn).toBeEnabled();
+    fireEvent.click(exportBtn);
+    expect(mockDownload).toHaveBeenLastCalledWith({ overviewId: 'ov1', tab: 'byDemographic', language: 'en' });
   });
 
   it('includes the current users snapshot once the drill-down has loaded', async () => {
     mockAvailability.mockResolvedValue(availability());
     renderWithProvider(<LicenceActivityPage />);
 
+    await showPeopleTab();
     await screen.findAllByText('ada@contoso.com'); // drill-down loaded -> usersId captured
     await act(async () => {}); // flush the onUsersSnapshot effect + page state update
 
     fireEvent.click(screen.getByRole('button', { name: /Export to Excel/i }));
-    await waitFor(() => expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', usersId: 'us1' }));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', tab: 'people', usersId: 'us1', language: 'en' }));
+  });
+
+  it('waits for the new comparison order and exports the displayed view in Spanish', async () => {
+    await loadCatalog('es');
+    const es = (key: Parameters<typeof translateStatic>[1]) => translateStatic('es', key);
+    mockAvailability.mockResolvedValue(availability());
+    renderWithProvider(<LicenceActivityPage />, { language: 'es' });
+    const exportBtn = await screen.findByRole('button', { name: es('licenceActivity.page.exportToExcel') });
+    await waitFor(() => expect(exportBtn).toBeEnabled());
+
+    let finish!: (value: LicenceActivityView) => void;
+    mockView.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: /^Outlook/ }));
+    expect(exportBtn).toBeDisabled();
+    fireEvent.click(exportBtn);
+    expect(mockDownload).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockView.mock.calls.at(-1)?.[0]).toMatchObject({ sort: 'outlook', direction: 'desc', language: 'es' }));
+
+    await act(async () => finish({
+      snapshotId: 'view-sorted', overviewId: 'ov1',
+      generatedUtc: '2026-05-20T10:00:00Z', expiresUtc: '2026-05-20T10:05:00Z',
+      visibleLicenceIds: [20, 10], truncated: false, scoreRank: null, scoreRankOf: null, workloadRanks: {},
+    }));
+    const tableRows = within(screen.getByRole('tabpanel')).getAllByRole('row');
+    expect(tableRows[1]).toHaveTextContent('F3');
+    expect(exportBtn).toBeEnabled();
+    fireEvent.click(exportBtn);
+    expect(mockDownload).toHaveBeenCalledWith({ overviewId: 'ov1', tab: 'licences', viewId: 'view-sorted', language: 'es' });
   });
 
   it('shows a refresh prompt when the figures are no longer held', async () => {
@@ -514,19 +578,19 @@ describe('LicenceActivityPage - export', () => {
     mockAvailability.mockResolvedValue(availability());
     mockUsers.mockResolvedValueOnce(usersResponse()).mockReturnValue(new Promise(() => {}));
     renderWithProvider(<LicenceActivityPage />);
+    await showPeopleTab();
     await screen.findAllByText('ada@contoso.com');
     await act(async () => {});
 
     const events = userEvent.setup();
-    showPeopleTab();
     const top = screen.getByRole('spinbutton', { name: 'Number of people in each list' });
     await events.clear(top);
     await events.type(top, '25');
     await events.click(screen.getByRole('button', { name: /Export to Excel/i }));
 
     await waitFor(() => expect(mockUsers.mock.calls.at(-1)?.[0].top).toBe(25));
-    await waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(1));
-    expect(mockDownload.mock.calls[0][0].usersId).not.toBe('us1');
+    expect(screen.getByRole('button', { name: /Export to Excel/i })).toBeDisabled();
+    expect(mockDownload).not.toHaveBeenCalled();
   });
 });
 
@@ -556,7 +620,7 @@ describe('LicenceActivityPage - export refresh after expiry', () => {
     await act(async () => { finishOverview(overview({ snapshotId: 'ov2' })); });
     await waitFor(() => expect(exportButton).toBeEnabled());
     fireEvent.click(exportButton);
-    await waitFor(() => expect(mockDownload).toHaveBeenLastCalledWith({ overviewId: 'ov2', usersId: undefined }));
+    await waitFor(() => expect(mockDownload).toHaveBeenLastCalledWith({ overviewId: 'ov2', tab: 'licences', viewId: 'view-ov2', language: 'en' }));
   });
 
   it('re-mints the users snapshot on Refresh (same cached overviewId) without silently re-exporting', async () => {
@@ -579,6 +643,7 @@ describe('LicenceActivityPage - export refresh after expiry', () => {
       .mockResolvedValue(undefined);
 
     renderWithProvider(<LicenceActivityPage />);
+    await showPeopleTab();
     await screen.findAllByText('ada@contoso.com');
     await act(async () => {}); // capture usersId = us1
 
@@ -603,8 +668,8 @@ describe('LicenceActivityPage - export refresh after expiry', () => {
     await waitFor(() => {
       const last = mockDownload.mock.calls[mockDownload.mock.calls.length - 1][0];
       expect(last.overviewId).toBe('ov1');
-      expect(last.usersId).toBe(usersSnaps[usersSnaps.length - 1]);
-      expect(last.usersId).not.toBe('us1');
+      expect(last).toMatchObject({ tab: 'people', usersId: usersSnaps[usersSnaps.length - 1] });
+      expect(last).not.toMatchObject({ usersId: 'us1' });
     });
     // Scope preserved across the refresh: still everyone holding a licence, against the same overview.
     const lastUsers = mockUsers.mock.calls[mockUsers.mock.calls.length - 1][0];
@@ -653,11 +718,11 @@ describe('LicenceActivityPage - browse page survives an expiry refresh', () => {
       .mockResolvedValue(undefined);
 
     renderWithProvider(<LicenceActivityPage />);
+    await showPeopleTab();
     await screen.findAllByText('ada@contoso.com');
     await act(async () => {});
 
     // Move off the defaults: a non-default workload and sort and search, then browse to page 2.
-    showPeopleTab();
     fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'outlook' } });
     await waitFor(() => expect(usersParams()).toMatchObject({ workload: 'outlook', page: 1 }));
     fireEvent.change(await screen.findByLabelText('Sort users'), { target: { value: 'upn:asc' } });
@@ -700,7 +765,7 @@ describe('LicenceActivityPage - browse page survives an expiry refresh', () => {
     await waitFor(() => {
       const last = mockDownload.mock.calls[mockDownload.mock.calls.length - 1][0];
       expect(last.overviewId).toBe('ov2');
-      expect(last.usersId).toBe('us-ov2-p2');
+      expect(last).toMatchObject({ tab: 'people', usersId: 'us-ov2-p2' });
     });
   });
 });
@@ -722,11 +787,11 @@ describe('LicenceActivityPage - a real scope change resets the browse page', () 
     }));
 
     renderWithProvider(<LicenceActivityPage />);
+    await showPeopleTab();
     await screen.findAllByText('ada@contoso.com');
     await act(async () => {});
 
     // Browse to page 2 of the current (all-departments) scope.
-    showPeopleTab();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() => expect(usersParams()).toMatchObject({ overviewId: 'ov-dept-all', page: 2 }));
 
@@ -746,7 +811,7 @@ describe('LicenceActivityPage - a real scope change resets the browse page', () 
     await waitFor(() => {
       const last = mockDownload.mock.calls[mockDownload.mock.calls.length - 1][0];
       expect(last.overviewId).toBe('ov-dept-1');
-      expect(last.usersId).toBe('us-ov-dept-1-p1');
+      expect(last).toMatchObject({ tab: 'people', usersId: 'us-ov-dept-1-p1' });
     });
   });
 });
@@ -771,7 +836,7 @@ describe('LicenceActivityPage - demographic filter options', () => {
 
     // Select Sales -> overview refetches scoped to department 1 (its reply contains only Sales)...
     fireEvent.change(deptSelect, { target: { value: '1' } });
-    await waitFor(() => expect(mockUsers.mock.calls.some(([query]) => query.overviewId === 'ov-dept-1')).toBe(true));
+    await waitFor(() => expect(mockView.mock.calls.some(([query]) => query.overviewId === 'ov-dept-1')).toBe(true));
 
     // ...yet Support is STILL an option, so we can switch straight to it without going via "All".
     expect(within(deptSelect).getByRole('option', { name: 'Support' })).toBeInTheDocument();
@@ -864,7 +929,7 @@ describe('LicenceActivityPage - information architecture (tabs)', () => {
     await screen.findByRole('tab', { name: 'Licences' });
 
     // Choose F3 in the table: its detail appears below the table, on the same tab.
-    fireEvent.click(within(activePanel()).getByRole('button', { name: /F3/ }));
+    fireEvent.click(await within(activePanel()).findByRole('button', { name: /F3/ }));
     expect(activePanel()).toHaveAttribute('id', 'la-panel-licences');
     expect(within(activePanel()).getByLabelText('Licence')).toHaveValue('20');
     expect(within(activePanel()).getByLabelText('Compare with')).toHaveValue('all');

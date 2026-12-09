@@ -23,6 +23,8 @@ export const WORKLOADS: { key: WorkloadKey; label: string }[] = [
 export type UsersSortKey = 'upn' | 'activity' | 'lastActivity';
 
 export type SortDirection = 'asc' | 'desc';
+export type LicenceActivityTab = 'licences' | 'people' | 'byDemographic';
+export type LicenceSortKey = 'name' | 'people' | 'score' | WorkloadKey;
 
 /** An inclusive UTC date range as `YYYY-MM-DD` strings (the overview `from`/`to` params). */
 export interface DateRange {
@@ -60,11 +62,12 @@ export interface LicenceActivityQueryEcho {
  */
 export interface LicenceActivityDistribution {
   workload: WorkloadKey | string;
-  high: number;
-  moderate: number;
-  low: number;
-  zero: number;
-  unknown: number;
+  high: number | null;
+  moderate: number | null;
+  low: number | null;
+  zero: number | null;
+  unknown: number | null;
+  withheld?: boolean;
 }
 
 /** One licence SKU with how many hold it and its five workload distributions. */
@@ -72,15 +75,16 @@ export interface LicenceActivitySku {
   licenceTypeId: number;
   name: string | null;
   skuId: string | null;
-  assignedUsers: number;
+  assignedUsers: number | null;
   /**
    * The share of its holders' measured service-weeks that had activity, 0-100 (one decimal). Null when
    * nothing could be measured for any holder. Absent from older servers.
    */
   adoptionScore?: number | null;
+  adoptionScoreWithheld?: boolean;
   /**
    * True when a reader without See PII may not see this licence's activity (`query.minimumGroupSize`):
-   * `assignedUsers` stays, but `workloads` is empty and `adoptionScore` null. `withheldReason` says why.
+   * `assignedUsers` and `adoptionScore` are null and `workloads` is empty. `withheldReason` says why.
    */
   withheld?: boolean;
   /**
@@ -97,8 +101,9 @@ export type LicenceWithheldReason = 'fewHolders' | 'revealsFewPeople' | (string 
 
 /** Everyone holding any licence, each person counted once: the baseline every licence is compared with. */
 export interface LicenceActivityAllLicences {
-  assignedUsers: number;
+  assignedUsers: number | null;
   adoptionScore: number | null;
+  adoptionScoreWithheld?: boolean;
   workloads: LicenceActivityDistribution[];
 }
 
@@ -113,7 +118,8 @@ export interface LicenceActivityDemographic {
    * filter option.
    */
   other?: boolean;
-  assignedUsers: number;
+  assignedUsers: number | null;
+  withheld?: boolean;
   workloads: LicenceActivityDistribution[];
 }
 
@@ -140,7 +146,8 @@ export interface LicenceActivityCoverage {
   reportPeriodDays: number | null;
   expectedSamples: number;
   observedSamples: number;
-  unmatchedUsers: number;
+  unmatchedUsers: number | null;
+  unmatchedUsersWithheld?: boolean;
   snapshotDates: string[];
 }
 
@@ -166,7 +173,7 @@ export interface LicenceActivityAvailability {
 /** The executive overview: SKU assignments, five workload distributions and per-workload coverage. */
 export interface LicenceActivityOverview extends SnapshotEnvelope {
   query: LicenceActivityQueryEcho;
-  distinctAssignedUsers: number;
+  distinctAssignedUsers: number | null;
   /** Everyone holding a licence, counted once. Null/absent from a server that predates it. */
   allLicences?: LicenceActivityAllLicences | null;
   licences: LicenceActivitySku[];
@@ -177,7 +184,7 @@ export interface LicenceActivityOverview extends SnapshotEnvelope {
   demographicsTruncated: boolean;
   /**
    * True when a reader without See PII asked about so few people that every figure would be a handful of
-   * individuals' records: the counts of people stay, every distribution, score and department or country row goes.
+   * individuals' records: the count, distributions, score and department or country rows are withheld.
    */
   suppressed?: boolean;
   /** How many departments were combined into the `other` row (0 when none). */
@@ -231,6 +238,26 @@ export interface LicenceActivityUsers extends SnapshotEnvelope {
   leastActive: LicenceActivityUser[];
   users: LicenceActivityUser[];
   messages: string[];
+}
+
+export interface LicenceActivityView extends SnapshotEnvelope {
+  overviewId: string;
+  visibleLicenceIds: number[];
+  truncated: boolean;
+  scoreRank: number | null;
+  scoreRankOf: number | null;
+  workloadRanks: Record<string, { rank: number; of: number }>;
+}
+
+export interface LicenceViewParams {
+  overviewId: string;
+  licenceTypeId: number | null;
+  compareWithId: number | null;
+  search: string;
+  hideUnassigned: boolean;
+  sort: LicenceSortKey;
+  direction: SortDirection;
+  language: import('../i18n/languages').Language;
 }
 
 /** Parameters for the overview request. */

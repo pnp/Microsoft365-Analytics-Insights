@@ -154,32 +154,34 @@ describe('downloadExport', () => {
     Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
   });
 
-  it('omits usersId for an aggregate-only export and includes it otherwise', async () => {
+  it('sends the active tab, language and matching snapshot reference', async () => {
     mockedFetch.mockImplementation(async () => new Response('xlsx-bytes', { status: 200 }));
 
-    await downloadExport({ overviewId: 'ov1' });
+    await downloadExport({ overviewId: 'ov1', tab: 'licences', viewId: 'view1', language: 'es' });
     expect(lastUrl()).toContain('/api/LicenceActivity/export?overviewId=ov1');
     expect(lastUrl()).not.toContain('usersId');
+    expect(lastUrl()).toContain('tab=licences&language=es&viewId=view1');
 
-    await downloadExport({ overviewId: 'ov1', usersId: 'us9' });
-    expect(lastUrl()).toContain('usersId=us9');
+    await downloadExport({ overviewId: 'ov1', tab: 'people', usersId: 'us9', language: 'en' });
+    expect(lastUrl()).toContain('tab=people&language=en&usersId=us9');
+    expect(new URL(lastUrl(), window.location.origin).searchParams.has('viewId')).toBe(false);
     expect(URL.createObjectURL).toHaveBeenCalled();
   });
 
   it('surfaces an expired/mismatched snapshot instead of downloading fresh data', async () => {
     mockedFetch.mockResolvedValue(jsonResponse({ message: 'The snapshots do not match.' }, 409));
-    await expect(downloadExport({ overviewId: 'ov1', usersId: 'us9' })).rejects.toMatchObject({
+    await expect(downloadExport({ overviewId: 'ov1', tab: 'people', usersId: 'us9', language: 'en' })).rejects.toMatchObject({
       kind: 'expired',
     });
     expect(URL.createObjectURL).not.toHaveBeenCalled();
 
     mockedFetch.mockResolvedValue(new Response(null, { status: 410 }));
-    await expect(downloadExport({ overviewId: 'ov1' })).rejects.toBeInstanceOf(LicenceActivityApiError);
+    await expect(downloadExport({ overviewId: 'ov1', tab: 'byDemographic', language: 'en' })).rejects.toBeInstanceOf(LicenceActivityApiError);
   });
 
   it('never saves a JSON error body that leaked as HTTP 200 as an .xlsx', async () => {
     mockedFetch.mockResolvedValue(jsonResponse({ message: 'not a workbook' }, 200));
-    await expect(downloadExport({ overviewId: 'ov1' })).rejects.toBeInstanceOf(LicenceActivityApiError);
+    await expect(downloadExport({ overviewId: 'ov1', tab: 'byDemographic', language: 'en' })).rejects.toBeInstanceOf(LicenceActivityApiError);
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 });

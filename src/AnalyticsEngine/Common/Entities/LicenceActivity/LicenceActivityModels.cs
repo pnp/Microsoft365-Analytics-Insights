@@ -32,7 +32,7 @@ namespace Common.Entities.LicenceActivity
         public string ReadModelId { get; set; }
 
         public LicenceActivityQuery Query { get; set; }
-        public int DistinctAssignedUsers { get; set; }
+        public int? DistinctAssignedUsers { get; set; }
 
         /// <summary>
         /// Everyone holding at least one licence, each person counted once: the baseline every licence is
@@ -52,8 +52,7 @@ namespace Common.Entities.LicenceActivity
 
         /// <summary>
         /// True when a reader without See PII asked about so few people - 1 to <see cref="LicenceActivityQuery.MinimumGroupSize"/>
-        /// less one - that every figure would be a handful of individuals' records. The counts of people stay; every
-        /// activity distribution, adoption score and department or country row is withheld.
+        /// less one - that every figure, including the assignment counts, is withheld.
         /// </summary>
         public bool Suppressed { get; set; }
 
@@ -75,7 +74,7 @@ namespace Common.Entities.LicenceActivity
         public int LicenceTypeId { get; set; }
         public string Name { get; set; }
         public string SkuId { get; set; }
-        public int AssignedUsers { get; set; }
+        public int? AssignedUsers { get; set; }
 
         /// <summary>
         /// The share of its holders' measured service-weeks that had activity, 0 to 100 - see
@@ -83,11 +82,11 @@ namespace Common.Entities.LicenceActivity
         /// Built by the read model only; the direct SQL path leaves it null.
         /// </summary>
         public double? AdoptionScore { get; set; }
+        public bool AdoptionScoreWithheld { get; set; }
 
         /// <summary>
-        /// True when a reader without See PII may not see this licence's activity
-        /// (<see cref="LicenceActivityQuery.MinimumGroupSize"/>): <see cref="AssignedUsers"/> stays, but the
-        /// activity distributions and the adoption score are withheld. Why is <see cref="WithheldReason"/>.
+        /// True when a reader without See PII may not see this licence's figures, including its assignment count.
+        /// Why is <see cref="WithheldReason"/>.
         /// </summary>
         public bool Withheld { get; set; }
 
@@ -102,7 +101,7 @@ namespace Common.Entities.LicenceActivity
 
     /// <summary>
     /// Why a licence's activity is withheld from a reader without See PII (#844). Part of the API contract: the portal
-    /// maps each to a translated sentence, and the workbook writes its own.
+    /// and workbook map each to a translated sentence.
     /// </summary>
     public static class LicenceActivityWithheldReasons
     {
@@ -110,9 +109,7 @@ namespace Common.Entities.LicenceActivity
         public const string FewHolders = "fewHolders";
 
         /// <summary>
-        /// Enough people hold the licence, but "Everyone holding a licence", or a licence its holders all hold, less
-        /// this licence and others shown beside it would be the activity of fewer people than the minimum - typically the
-        /// holders of a licence withheld for <see cref="FewHolders"/>. See <see cref="LicenceActivityComplements"/>.
+        /// Enough people hold the licence, but publishing it with the other rows could reveal a small group.
         /// </summary>
         public const string RevealsFewPeople = "revealsFewPeople";
     }
@@ -121,10 +118,11 @@ namespace Common.Entities.LicenceActivity
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public sealed class LicenceActivityAllLicences
     {
-        public int AssignedUsers { get; set; }
+        public int? AssignedUsers { get; set; }
 
         /// <summary>As <see cref="LicenceActivitySku.AdoptionScore"/>, across everyone holding a licence.</summary>
         public double? AdoptionScore { get; set; }
+        public bool AdoptionScoreWithheld { get; set; }
 
         public List<LicenceActivityDistribution> Workloads { get; set; } = new List<LicenceActivityDistribution>();
     }
@@ -133,11 +131,12 @@ namespace Common.Entities.LicenceActivity
     public sealed class LicenceActivityDistribution
     {
         public string Workload { get; set; }
-        public int High { get; set; }
-        public int Moderate { get; set; }
-        public int Low { get; set; }
-        public int Zero { get; set; }
-        public int Unknown { get; set; }
+        public int? High { get; set; }
+        public int? Moderate { get; set; }
+        public int? Low { get; set; }
+        public int? Zero { get; set; }
+        public int? Unknown { get; set; }
+        public bool Withheld { get; set; }
     }
 
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
@@ -155,7 +154,8 @@ namespace Common.Entities.LicenceActivity
         /// </summary>
         public bool Other { get; set; }
 
-        public int AssignedUsers { get; set; }
+        public int? AssignedUsers { get; set; }
+        public bool Withheld { get; set; }
         public List<LicenceActivityDistribution> Workloads { get; set; } = new List<LicenceActivityDistribution>();
 
         /// <summary>The <see cref="Id"/> of the folded row: never a directory ID, which is 0 or positive.</summary>
@@ -182,7 +182,8 @@ namespace Common.Entities.LicenceActivity
         public int? ReportPeriodDays { get; set; }
         public int ExpectedSamples { get; set; }
         public int ObservedSamples { get; set; }
-        public int UnmatchedUsers { get; set; }
+        public int? UnmatchedUsers { get; set; }
+        public bool UnmatchedUsersWithheld { get; set; }
         public List<DateTime> SnapshotDates { get; set; } = new List<DateTime>();
     }
 

@@ -2,6 +2,7 @@ extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.LicenceActivity;
+using AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities.LicenceActivity;
 using System;
@@ -26,7 +27,8 @@ namespace Tests.UnitTests
 
         internal LicenceActivityHttpHost(
             ILicenceActivityStore store, LicenceActivitySources sources, Func<DateTime> utcNow,
-            Func<IPrincipal> principal = null, Action<LicenceActivityDiagnosticEvent> diagnostic = null)
+            Func<IPrincipal> principal = null, Action<LicenceActivityDiagnosticEvent> diagnostic = null,
+            ReportScopeResolver scopes = null)
         {
             var overview = new LicenceActivitySnapshotCache<LicenceActivityOverview>(16, TimeSpan.FromMinutes(5), _slots,
                 utcNow, id => new LicenceActivityRunDiagnostics(id, item => { diagnostic?.Invoke(item); return true; }),
@@ -34,12 +36,15 @@ namespace Tests.UnitTests
             var users = new LicenceActivitySnapshotCache<LicenceActivityUsers>(32, TimeSpan.FromMinutes(2), _slots,
                 utcNow, id => new LicenceActivityRunDiagnostics(id, item => { diagnostic?.Invoke(item); return true; }),
                 reportFailure: (id, ex) => { });
+            var views = new LicenceActivitySnapshotCache<LicenceActivityView>(48, TimeSpan.FromMinutes(5), _slots,
+                utcNow, _ => null, reportFailure: (id, ex) => { });
             _configuration = new HttpConfiguration();
             // Pinned rather than read from the test App.config, so these tests mean the same thing wherever they run.
             _configuration.Properties[typeof(PortalAccessPolicy)] = PortalAccessPolicy.Enforcing;
             _configuration.Services.Replace(typeof(IHttpControllerTypeResolver), new ControllerTypes());
             _configuration.Services.Replace(typeof(IHttpControllerActivator), new ControllerActivator(() =>
-                new LicenceActivityAPIController(() => new LicenceActivityRequestContext("synthetic-scope", sources, store), overview, users)));
+                new LicenceActivityAPIController(() => new LicenceActivityRequestContext("synthetic-scope", sources, store),
+                    overview, users, scopes, views: views)));
             _configuration.MessageHandlers.Add(new PrincipalHandler(principal ?? Administrator));
             _configuration.MapHttpAttributeRoutes();
             _server = new HttpServer(_configuration);

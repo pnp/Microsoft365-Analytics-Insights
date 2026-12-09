@@ -181,7 +181,7 @@ namespace Tests.UnitTests
                             "export-view", days, 300000, store, logicalReads, result, ColdBudgetMs);
                         before = store.Calls;
                         var export = await Request(host.Client, "api/LicenceActivity/export?overviewId=" + overviewId
-                            + "&usersId=" + exportUsers["snapshotId"], workbook: true);
+                            + "&tab=people&usersId=" + exportUsers["snapshotId"], workbook: true);
                         Assert.AreEqual(HttpStatusCode.OK, export.Status);
                         Assert.IsTrue(export.ElapsedMs <= ColdBudgetMs, "Excel HTTP latency exceeded the cold-request budget.");
                         Assert.AreEqual(0, store.Calls - before, "Excel must use the actual displayed snapshot, not re-query.");

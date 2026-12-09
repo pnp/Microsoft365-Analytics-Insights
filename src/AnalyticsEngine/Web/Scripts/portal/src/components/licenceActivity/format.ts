@@ -27,8 +27,8 @@ export function licenceName(sku: LicenceActivitySku): string {
 export const DASH = '\u2014';
 
 /** A whole number with thousands separators, e.g. 12345 -> "12,345". */
-export function formatCount(value: number): string {
-  return formatNumber(Math.round(value));
+export function formatCount(value: number | null | undefined): string {
+  return value == null ? DASH : formatNumber(Math.round(value));
 }
 
 /**
@@ -143,7 +143,8 @@ export function withheldText(
   minimumGroupSize: number | null | undefined,
   detail: boolean,
 ): string {
-  const count = formatCount(minimumGroupSize ?? 0);
+  if (minimumGroupSize == null) return t('licenceActivity.withheld.privacy');
+  const count = formatCount(minimumGroupSize);
   switch (sku.withheldReason ?? 'fewHolders') {
     case 'fewHolders':
       return detail ? t('licenceActivity.withheld.detail', { count }) : t('licenceActivity.withheld.cell', { count });

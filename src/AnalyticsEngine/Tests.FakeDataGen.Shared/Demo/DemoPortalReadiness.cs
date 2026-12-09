@@ -124,7 +124,7 @@ namespace Tests.FakeDataGen.Demo
                 foreach (var coverage in overview.Coverage)
                 {
                     var bands = largest?.Workloads.FirstOrDefault(w => w.Workload == coverage.Workload);
-                    int measured = bands == null ? 0 : bands.High + bands.Moderate + bands.Low + bands.Zero;
+                    var measured = (bands?.High + bands?.Moderate + bands?.Low + bands?.Zero) ?? 0;
                     write($"  {coverage.Workload,-10} {coverage.Status,-16} "
                         + (bands == null ? string.Empty : $"{measured:N0} measured, {bands.Unknown:N0} unknown"));
                 }
