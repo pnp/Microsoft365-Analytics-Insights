@@ -66,6 +66,21 @@ namespace Common.Entities.LicenceActivity
         public int OtherCountries { get; set; }
 
         public List<string> Messages { get; set; } = new List<string>();
+
+        internal void WithholdUnscopedCoverageCounts()
+        {
+            var scoped = Query.PeopleScopeKey != null || Query.DepartmentId.HasValue || Query.CountryId.HasValue;
+            foreach (var source in Coverage)
+            {
+                // An unmatched source identity cannot be attributed to a filtered cohort or
+                // reliably counted as a distinct person for a reader without See PII.
+                if (source.UnmatchedUsers.HasValue && (scoped || (Query.MinimumGroupSize.HasValue && source.UnmatchedUsers != 0)))
+                {
+                    source.UnmatchedUsers = null;
+                    source.UnmatchedUsersWithheld = true;
+                }
+            }
+        }
     }
 
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]

@@ -242,15 +242,7 @@ namespace Common.Entities.LicenceActivity
                 Suppressed = suppressed,
                 Coverage = _coverage.Select(CloneCoverage).ToList()
             };
-            foreach (var source in overview.Coverage)
-            {
-                // An unmatched source identity cannot be attributed to any filtered cohort, or
-                // reliably counted as a distinct person for a reader without See PII.
-                if (query.PeopleScopeKey == null && !query.DepartmentId.HasValue && !query.CountryId.HasValue
-                    && (!minimum.HasValue || source.UnmatchedUsers == 0)) continue;
-                source.UnmatchedUsersWithheld = source.UnmatchedUsers.HasValue;
-                source.UnmatchedUsers = null;
-            }
+            overview.WithholdUnscopedCoverageCounts();
 
             // The baseline every licence is compared with: each person holding any licence, counted once.
             var everyone = NewDistributions();

@@ -654,6 +654,7 @@ namespace Common.Entities.LicenceActivity
                     }
                     if (overview.DemographicsTruncated)
                         overview.Messages.Add(LicenceActivityRules.Notes.DemographicsCapped);
+                    overview.WithholdUnscopedCoverageCounts();
                     return overview;
                 }
 

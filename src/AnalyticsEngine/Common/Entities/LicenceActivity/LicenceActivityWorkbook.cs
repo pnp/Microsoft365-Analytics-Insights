@@ -137,6 +137,8 @@ namespace Common.Entities.LicenceActivity
                         var reason = CoverageReason(source);
                         if (source.UnmatchedUsersWithheld)
                             reason = reason + " " + T("workbook.unmatchedWithheld");
+                        // The importer can count unmatched identities even when no activity samples can be used.
+                        var unmatched = source.UnmatchedUsers > 0 || source.ObservedSamples > 0 ? source.UnmatchedUsers : null;
                         sheet.AddRow(Workload(source.Workload), Status(source.Status),
                             Lookup("source.", source.Source, source.Source), Lookup("measure.", source.MeasureKey, source.Measure),
                             Lookup("granularity.", source.Granularity, source.Granularity),
@@ -144,7 +146,7 @@ namespace Common.Entities.LicenceActivity
                             source.EffectiveToUtc.HasValue ? (int?)source.LagDays : null,
                             source.ReportPeriodDays, source.ExpectedSamples > 0 ? (int?)source.ObservedSamples : null,
                             source.ExpectedSamples > 0 ? (int?)source.ExpectedSamples : null,
-                            source.ObservedSamples > 0 ? source.UnmatchedUsers : null,
+                            unmatched,
                             string.Join(", ", source.SnapshotDates.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))),
                             XlsxCell.Wrapped(reason));
                     }

@@ -19,6 +19,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 
 namespace Tests.UnitTests
 {
@@ -219,6 +220,32 @@ namespace Tests.UnitTests
                 StringAssert.Contains(xml, "Filter set by a portal administrator");
                 StringAssert.Contains(xml, "applies in addition to any filters");
                 Assert.IsFalse(xml.Contains("2 named people"), "An export must not disclose a count of redacted identities.");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(4, 0, "4")]
+        [DataRow(0, 0, null)]
+        [DataRow(0, 1, "0")]
+        public void Excel_ExportsRecordedUnmatchedIdentitiesEvenWithoutActivitySamples(int unmatched, int samples, string expected)
+        {
+            var overview = SampleOverview();
+            overview.Coverage.Add(new LicenceActivityCoverage
+            {
+                Workload = "copilot",
+                Status = samples == 0 ? "unmatchableIdentity" : "available",
+                UnmatchedUsers = unmatched,
+                ExpectedSamples = 1,
+                ObservedSamples = samples
+            });
+            using (var archive = new ZipArchive(new MemoryStream(
+                LicenceActivityWorkbook.Build(overview, LicenceActivityTab.ByDemographic, PortalLanguage.English))))
+            {
+                var sheet = XElement.Parse(Read(archive.GetEntry("xl/worksheets/sheet2.xml")));
+                var ns = sheet.Name.Namespace;
+                var cell = sheet.Descendants(ns + "c").SingleOrDefault(c => (string)c.Attribute("r") == "M2");
+                if (expected == null) Assert.IsTrue(cell == null || !cell.HasElements, "Unknown is blank, not zero.");
+                else Assert.AreEqual(expected, (string)cell?.Element(ns + "v"));
             }
         }
 

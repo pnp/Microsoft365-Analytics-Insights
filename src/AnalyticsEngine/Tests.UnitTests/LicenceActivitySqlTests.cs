@@ -1205,7 +1205,8 @@ VALUES
 
                 var sources = Sources(
                     usageReports: false, copilotReports: true, copilotAudit: true);
-                var overview = await fixture.Store().LoadOverviewAsync(
+                var store = fixture.Store();
+                var overview = await store.LoadOverviewAsync(
                     OverviewQuery(), sources,
                     NullLicenceActivityDiagnostics.Instance, CancellationToken.None);
 
@@ -1216,7 +1217,14 @@ VALUES
                 Assert.AreEqual(5, overview.Licences.Single(l => l.LicenceTypeId == 1)
                     .Workloads.Single(w => w.Workload == "copilot").Unknown);
 
-                var users = await fixture.Store().LoadUsersAsync(
+                var filteredQuery = LicenceActivityQuery.Create(overview.Query.From, overview.Query.To,
+                    LicenceActivitySqlFixture.NowUtc, departmentId: 1);
+                var filtered = await store.LoadOverviewAsync(filteredQuery, sources, null, CancellationToken.None);
+                var filteredCoverage = filtered.Coverage.Single(c => c.Workload == "copilot");
+                Assert.IsNull(filteredCoverage.UnmatchedUsers, "Unmatched identities have no known department.");
+                Assert.IsTrue(filteredCoverage.UnmatchedUsersWithheld);
+
+                var users = await store.LoadUsersAsync(
                     overview,
                     OverviewQuery().ForUsers(
                         1, "copilot", null, "activity", "desc", 5, 1, 20,
