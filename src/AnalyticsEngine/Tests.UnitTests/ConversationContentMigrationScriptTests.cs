@@ -2030,7 +2030,7 @@ SELECT @d;";
                     change.Rollback();
                 }
 
-                // Batches after the check may repeat the time-out while they are compiled, but none of them runs.
+                // Batches after the check may repeat the time-out while they are compiled, but no upgrade step after it runs.
                 var all = string.Join(Environment.NewLine, errors);
                 Assert.IsTrue(errors.Count >= 2, all);
                 StringAssert.Contains(errors[0], "Lock request time out period exceeded");
@@ -2084,7 +2084,7 @@ SELECT @d;";
                     change.Rollback();
                 }
 
-                // Batches after the check may time out too while they are compiled, but none of them runs.
+                // Batches after the check may time out too while they are compiled, but no upgrade step after it runs.
                 var all = string.Join(Environment.NewLine, errors);
                 // Read as objects: with NOEXEC still on, a SELECT returns nothing.
                 Assert.AreEqual(0, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "No transaction may be left open. " + all);

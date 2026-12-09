@@ -677,7 +677,8 @@ anything is read, then completed with what the call materialised. It never holds
   a failed batch (SSMS, or `sqlcmd` without `-b`), the check after the step then reports `NOT stamped` and stops the
   script, unless it confirms that all three keys exist by then (another session can finish adding them): the run
   then carries on with the rest of the upgrade. After a plain 1222 or a client's time-out, later batches can repeat
-  the error, although none of them runs. Judge a manual run by its first error and its exit code: a run that
+  the error, but once the check has stopped the script, none of the upgrade's later steps runs: SQL Server only
+  compiles them. Judge a manual run by its first error and its exit code: a run that
   finished ends with `stamped __MigrationHistory.` or `__MigrationHistory is already stamped; nothing to do.`, in
   output that shows informational messages (both are severity 0, which the ODBC `sqlcmd` hides at `-m 1` or any
   higher level; then look for the migration's row in `__MigrationHistory`, though a row an earlier run wrote stays

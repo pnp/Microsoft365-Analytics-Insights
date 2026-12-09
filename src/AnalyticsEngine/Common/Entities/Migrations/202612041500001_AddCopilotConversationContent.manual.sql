@@ -171,16 +171,19 @@ SET QUOTED_IDENTIFIER ON;
    nothing. A positive time-out is left as it is (SET LOCK_TIMEOUT takes only a constant, so only -1 can
    be put back), and a deadlock can still end a wait in it: run the script from a new session at the
    default. What to put back is kept in the session context. If it is too full for that, the check says
-   what to run when the script ends. After a refusal that turned -1 into 0, the last batch, and the next
-   run's first batch, put -1 back over a time-out of 0, even one the session set after the refusal: set
-   a 0 of your own only after the last batch has run.
+   what to run when the script ends: neither the last batch nor the next run's first batch can put the
+   settings back, so run that yourself once NOEXEC is off. After a refusal that turned -1 into 0 and
+   recorded it, those batches put -1 back over a time-out of 0, even one the session set after the
+   refusal: set a 0 of your own only after the last batch has run.
 
    A client that stops at the refusal and keeps the session (SSMS's :on error exit, for example) leaves
-   NOEXEC on, and these settings changed: the refusal says to run the last batch, which puts them back.
-   Until NOEXEC is off, SQL Server skips almost everything the session sends, even a COMMIT (SET NOEXEC
-   OFF and a few other SET options, such as QUOTED_IDENTIFIER, still take effect), so a new run of the
-   whole script there runs only its last batch: it upgrades and stamps nothing. Once NOEXEC is off, the
-   next run's first batch puts back what the refusal changed before it does anything else.
+   NOEXEC on, and these settings changed: the refusal says to run the last batch on its own, which puts
+   back what the refusal recorded. Until NOEXEC is off, SQL Server skips almost everything the session
+   sends, even a COMMIT (SET NOEXEC OFF and a few other SET options, such as QUOTED_IDENTIFIER, still take
+   effect), so a new run of the whole script there upgrades and stamps nothing, and can stop before its
+   last batch: SQL Server still compiles each batch it skips, and such a client stops at an error doing so
+   (the missing types above, or a lock time-out). Once NOEXEC is off, the next run's first batch puts back
+   what the refusal recorded before it does anything else.
 
    Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
    Under READ UNCOMMITTED, another session's unfinished stamp of the prerequisite would pass for one, and
@@ -212,7 +215,7 @@ BEGIN
             RAISERROR('AddCopilotConversationContent: this session''s settings could not be recorded for the script''s last batch to put back (%s). When the script ends, run this in the same session: %s', 16, 1, @why, @restore) WITH NOWAIT;
         END CATCH;
     END
-    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then SQL Server skips almost everything you run in it, even a COMMIT. Running the whole script again there runs only that last batch: it upgrades and stamps nothing.', 16, 1) WITH NOWAIT;
+    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) on its own in this session: until then SQL Server skips almost everything you run in it, even a COMMIT. Running the whole script again there upgrades and stamps nothing, and an error compiling a batch it skips can stop your client before that last batch.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
