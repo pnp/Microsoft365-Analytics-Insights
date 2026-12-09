@@ -662,8 +662,9 @@ anything is read, then completed with what the call materialised. It never holds
   0 (both have none by default). A client's time-out, or a cancel, ends a step that is waiting for a lock without an
   error the script can catch. When the check after the step records no result, as when the client ends it too, the
   script stops with `NOT stamped - the check that conversation content is linked ... did not finish`. After either
-  message, when another session's change held up the check, run the script again in a new session once that change has
-  finished; otherwise act on the first error before the message, then run the script again.
+  message, act on the first error before it, if there is one other than a client's time-out or cancel, and wait until
+  any other session's change that held up the check has finished. Then run the script again in a new session, with no
+  lock time-out and no command time-out.
   30 seconds is the step's retry budget, not a limit on how long the upgrade takes. It is checked each time an
   attempt fails in a way the step retries: a deadlock (1205), a lock time-out (1222), or 1750, which a lock time-out
   raises and so does a key that can't be created. Past it, the step stops with an error that starts

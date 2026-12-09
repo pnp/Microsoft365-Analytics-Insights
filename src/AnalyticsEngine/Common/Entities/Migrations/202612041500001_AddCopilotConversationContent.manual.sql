@@ -32,9 +32,10 @@
      all three links exist by then (another session can finish adding them). It says "NOT stamped - could
      not check that conversation content is linked" when it records an error reading the links, such as
      the same lock time-out, and "NOT stamped - the check that conversation content is linked ... did not
-     finish" when it records no result, as when the client ends it. After either message, when another
-     session's change held up the check, run the script again in a new session once that change has
-     finished; otherwise act on the first error before the message, then run the script again.
+     finish" when it records no result, as when the client ends it. After either message, act on the
+     first error before it, if there is one other than a client's time-out or cancel, and wait until any
+     other session's change that held up the check has finished. Then run the script again in a new
+     session, with no lock time-out and no command time-out.
      30 seconds is a retry budget, checked each time an attempt fails in a way
      it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why.
@@ -508,15 +509,22 @@ GO
    - In a session that has set a LOCK_TIMEOUT, while another session's schema change on one of these tables is
      unfinished, the step above can fail with a plain 1222 before its first attempt: while SQL Server compiles it, or at
      its first check. When that error ends the step before it puts the default lock time-out back, as it does when SQL
-     Server gives up compiling the step, or at the first check with XACT_ABORT on, this one cannot read the keys either:
-     it times out as well, and records the error where the session context has room for it. Otherwise this one waits for
-     that change, as in the next point.
+     Server gives up compiling the step, or at the first check with XACT_ABORT on, this one keeps the session's lock
+     time-out too, which limits each wait on its own: if that change is still unfinished when this one's wait runs out,
+     it records the lock time-out where the session context has room for it, and if the change finishes first, it reads
+     the keys that change left. Otherwise this one waits for that change, as in the next point.
    - With no lock time-out set, this one waits for that change instead, and a client's command time-out or a cancel
      ends it without running its CATCH. So the first thing it records is that the check has not finished.
+   - The next batch goes by the record alone. So this one first clears any record that an earlier run in this session
+     left, which needs no room in the session context: in a full one, an old N'linked' could otherwise stand in for a
+     record this one has no room to write. Where there is no room even for N'unchecked', there is then no record, and
+     the next batch says the check did not finish, unless this one still has room to record what it found.
    - A cancel can also end the step above inside its transaction, and this check would then see keys that are not
      committed. So it rolls back an open transaction before it reads them. Only that step can have left one: the
      script's first batch, which reads no table and so cannot be held up by a lock, refuses to start inside a
      transaction and turns IMPLICIT_TRANSACTIONS off. */
+IF SESSION_CONTEXT(N'AddCopilotConversationContent.links') IS NOT NULL
+    EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
 EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'unchecked';
 IF @@TRANCOUNT > 0 ROLLBACK;
 DECLARE @links nvarchar(2048) = N'missing';
@@ -535,13 +543,16 @@ END CATCH;
 EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = @links;
 GO
 
--- Manual script only: the decision. It reads no table, so nothing can hold it up, and it clears the record first.
+-- Manual script only: the decision. It reads no table, so nothing can hold it up. It clears the record first, but only
+-- when there is one: in a full session context, even clearing a key that is not there fails, and with XACT_ABORT on,
+-- that error would end this batch before it could stop the script.
 -- It compares exactly: = ignores trailing spaces under any collation, and case under the database's, so a value the
 -- check above did not write, such as N'LINKED' or N'linked ', is never taken for one it did. Nor is a value of
 -- another type, such as varchar 'linked' or the bytes of N'linked' as varbinary, which converts to the same text:
 -- the check above records only nvarchar, so anything else reads as no record at all.
 DECLARE @record sql_variant = SESSION_CONTEXT(N'AddCopilotConversationContent.links');
-EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
+IF @record IS NOT NULL
+    EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
 DECLARE @links nvarchar(2048) =
     CASE WHEN CONVERT(sysname, SQL_VARIANT_PROPERTY(@record, 'BaseType')) = N'nvarchar' COLLATE Latin1_General_BIN2
          THEN CONVERT(nvarchar(2048), @record) END;

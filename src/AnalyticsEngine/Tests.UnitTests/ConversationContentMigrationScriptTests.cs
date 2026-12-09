@@ -2003,8 +2003,9 @@ SELECT @d;";
         /// tables is unfinished (here, the same key being added by a second run): the linking step fails with a plain
         /// 1222 before its first attempt. When the step is compiled afresh, as here in a new database, SQL Server gives
         /// up compiling it before any of it runs, so it never puts the default lock time-out back, and the check after
-        /// the step times out as well. That check has to stop the script, or a client that carries on after an error
-        /// (SSMS, sqlcmd without -b) creates the procedures without the keys.
+        /// the step, which keeps that lock time-out, times out as well, because the change stays unfinished. That check
+        /// has to stop the script, or a client that carries on after an error (SSMS, sqlcmd without -b) creates the
+        /// procedures without the keys.
         /// </summary>
         [TestMethod]
         public void WhenTheLinkCheckCannotReadTheKeysTheManualScriptCreatesNothingAfterIt()
@@ -2191,6 +2192,55 @@ SELECT @d;";
                 Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "Exactly what the check records carries on.");
                 Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.links');"),
                     "The decision clears the record once it has acted on it.");
+            }
+        }
+
+        /// <summary>
+        /// With the session context full, the check after the linking step has no room to record what it found, and even
+        /// clearing a key that is not there fails (15665). So the decision clears the record only when there is one: with
+        /// XACT_ABORT on, that error would end it before it stops the script. And the check first clears any record that an
+        /// earlier run in the session left, or an old N'linked' would stand in for the record it has no room to write.
+        /// </summary>
+        [TestMethod]
+        public void WithTheSessionContextFullTheLinkCheckStillStopsTheScript()
+        {
+            var script = Script();
+            var batches = Regex.Split(script.Substring(LinkCheck(script)), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            StringAssert.StartsWith(batches[1].TrimStart(), "-- Manual script only: the decision.");
+            var checkThenMore = batches[0] + "\r\nGO\r\n" + batches[1] + "\r\nGO\r\nCREATE TABLE #created_after_the_check (id int);";
+
+            using (var db = NewDatabase())
+            {
+                foreach (var xactAbort in new[] { "ON", "OFF" })
+                {
+                    foreach (var earlierLinked in new[] { false, true })
+                    {
+                        var what = $"XACT_ABORT {xactAbort}, " + (earlierLinked ? "an earlier run's N'linked' in the session" : "no earlier record");
+                        using (var connection = new SqlConnection(LikeSqlcmd(db)))
+                        {
+                            connection.Open();
+                            if (earlierLinked)
+                            {
+                                Execute(connection, "EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'linked';");
+                            }
+                            FillSessionContext(connection);
+                            Execute(connection, $"SET XACT_ABORT {xactAbort};");
+
+                            var errors = RunLikeSqlcmd(connection, checkThenMore);
+
+                            // The new database has no conversation content tables, so the most the check can record is that the keys are missing.
+                            var all = what + ":" + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                            Assert.IsTrue(errors.Any(e => e.Contains("AddCopilotConversationContent: NOT stamped")), all);
+                            if (!earlierLinked)
+                            {
+                                Assert.IsTrue(errors.Any(e => e.Contains("did not finish")), "With no room for any record. " + all);
+                            }
+                            Execute(connection, "SET NOEXEC OFF;");
+                            Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT OBJECT_ID(N'tempdb..#created_after_the_check');"),
+                                "Nothing after the check may run. " + all);
+                        }
+                    }
+                }
             }
         }
 
