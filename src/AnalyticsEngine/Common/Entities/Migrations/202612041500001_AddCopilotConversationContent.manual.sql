@@ -505,15 +505,16 @@ END;
 SET LOCK_TIMEOUT -1;
 GO
 
-/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless all three cascading keys
-   exist by now, whichever session added them: the content tables' to dbo.copilot_interactions, and user_reads' to
-   dbo.copilot_interaction_user_watermarks. Without them, content or a read record could be stored that deleting its
-   interaction or purging its person (a user purge, data clean-up) would leave behind. When this check stops the
-   script, nothing after this point is created. Like the step above, it finds each key by its name and table only: a
-   key of the right name that is disabled, or does not cascade, passes it, so the procedures and grants after it are
-   created, and validate_install, which checks that each key is enabled and cascades, then refuses to stamp. It is
-   a batch of its own because SET NOEXEC ON inside the step above would stop that step re-raising SQL Server's own
-   error. The installer needs no such check: it stops at the first step that fails.
+/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless all three foreign keys exist
+   by now, each by its expected name on its expected table, whichever session added them: the content tables' to
+   dbo.copilot_interactions, and user_reads' to dbo.copilot_interaction_user_watermarks. Without them, content or a
+   read record could be stored that deleting its interaction or purging its person (a user purge, data clean-up) would
+   leave behind. When this check stops the script, nothing after this point is created. Like the step above, it finds
+   each key by its name and table only: a key of the right name that is disabled, or does not cascade, passes it, so
+   the procedures and grants after it are created, and validate_install, which checks that each key is enabled and
+   cascades, then refuses to stamp. It is a batch of its own because SET NOEXEC ON inside the step above would stop
+   that step re-raising SQL Server's own error. The installer needs no such check: it stops at the first step that
+   fails.
    The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
    and the next, which reads no table, stops the script unless that record says all three are there.
    - In a session that has set a LOCK_TIMEOUT, while another session's schema change on one of these tables is

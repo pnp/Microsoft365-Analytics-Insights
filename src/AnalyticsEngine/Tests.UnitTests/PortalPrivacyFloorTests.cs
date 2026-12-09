@@ -70,11 +70,11 @@ namespace Tests.UnitTests
 
         private const string AgentInventoryFewPeople =
             "#982 (final critique round 3, C2; left for a decision): the Copilot adoption agent inventory, whose figures are "
-            + "unchanged since the last stable release, gives a reader without See PII each agent's people, active days and "
-            + "interactions, and its first and last use dates (the workbook its last), however few people used it. So an agent "
-            + "the profile withholds because one to four people used it keeps those figures there, and its last use date can "
-            + "fall in a week the profile lists withheld, saying which of that week's dates the weekly agent report's figure "
-            + "was made on.";
+            + "unchanged since the last stable release, gives a reader without See PII each agent's figures however few "
+            + "people used it: its people, active days, interactions and first and last use dates in the summary, and its "
+            + "users, interactions and last use date in the workbook. So an agent the profile withholds because one to four "
+            + "people used it keeps those figures there, and its first or last use date can fall in a week the profile lists "
+            + "withheld, saying which of that week's dates the weekly agent report's figure was made on.";
 
         /// <summary>
         /// Every Web API action a reader without See PII can call, and how it stands against the floor. Adding such an

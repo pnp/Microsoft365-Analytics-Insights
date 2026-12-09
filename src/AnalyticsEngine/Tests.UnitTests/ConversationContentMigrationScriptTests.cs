@@ -208,10 +208,10 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         }
 
         /// <summary>The interaction_id column of every result set the batch returns, in order.</summary>
-        private static List<int> ReadIds(SqlConnection connection, string sql)
+        private static List<int> ReadIds(SqlConnection connection, string sql, int commandTimeout = 30)
         {
             var ids = new List<int>();
-            using (var command = new SqlCommand(sql, connection))
+            using (var command = new SqlCommand(sql, connection) { CommandTimeout = commandTimeout })
             using (var reader = command.ExecuteReader())
             {
                 do
@@ -1726,7 +1726,7 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                     "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to;";
 
                 List<int> ids;
-                bool waited;
+                bool waited, finishedWhileChangeOpen;
                 int isolationAfter;
                 using (var writer = new SqlConnection(LikeSqlcmd(db)))
                 using (var reader = new SqlConnection(LikeSqlcmd(db)))
@@ -1739,9 +1739,19 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                     // Ten years, not yet committed: under READ UNCOMMITTED it would bring the 40-day-old message back.
                     Execute(writer, "BEGIN TRANSACTION; UPDATE conversation_content.capture_state SET retention_days = 3650 WHERE singleton = 1;");
 
-                    var run = Task.Run(() => ReadIds(reader, ninetyDays));
-                    waited = WaitsFor(db, readerSession, writerSession, run);
-                    Execute(writer, "ROLLBACK;");
+                    // The read's time-out outlasts WaitsFor's 30 seconds, so only what WaitsFor sees decides whether it waited.
+                    // And a read that finishes only after the rollback proves nothing, so the change stays open until the read
+                    // has finished or was seen waiting.
+                    var run = Task.Run(() => ReadIds(reader, ninetyDays, commandTimeout: 120));
+                    try
+                    {
+                        waited = WaitsFor(db, readerSession, writerSession, run);
+                        finishedWhileChangeOpen = !waited && run.Wait(TimeSpan.FromSeconds(30));
+                    }
+                    finally
+                    {
+                        Execute(writer, "ROLLBACK;");
+                    }
                     ids = run.GetAwaiter().GetResult();
                     isolationAfter = Count(db, $"SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = {readerSession}");
                 }
@@ -1751,6 +1761,11 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                 Assert.AreEqual(!readCommittedSnapshot, waited, readCommittedSnapshot
                     ? "With READ_COMMITTED_SNAPSHOT on, the read takes the last committed retention period without waiting."
                     : "With locking READ COMMITTED, the read waits for the other session's unfinished change.");
+                if (readCommittedSnapshot)
+                {
+                    Assert.IsTrue(finishedWhileChangeOpen,
+                        "With READ_COMMITTED_SNAPSHOT on, the read finishes while the other session's change is still unfinished.");
+                }
                 Assert.AreEqual(1, isolationAfter, "The reader's own isolation level, READ UNCOMMITTED, is back when the procedure returns.");
             }
         }

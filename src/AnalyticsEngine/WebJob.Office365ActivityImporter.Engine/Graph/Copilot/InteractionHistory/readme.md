@@ -585,13 +585,15 @@ anything is read, then completed with what the call materialised. It never holds
   1. records the configured policy;
   2. deletes content past `ConversationContentRetentionDays` in batches of 2,000, oldest first, each batch its own
      short transaction, within the expiry budget (automatic unless `ConversationContentExpiryBudgetSeconds` is set);
-  3. deletes access-audit rows past their own retention the same way.
+  3. deletes access-audit rows past their own retention the same way, unless `ConversationContentAuditRetentionDays`
+     is 0, which keeps them for ever.
 
   What's left over is picked up next cycle. The two deletions fail separately: content that can't be expired this
-  cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. The access audit
-  always gets one batch a cycle, even when content used the whole budget, so the budget is soft: a cycle can overrun
-  it by one content batch and one audit batch. Each batch's SQL command has a 300-second (5-minute) time-out, which
-  doesn't count connecting and signing in to SQL, nor the policy and status calls around expiry.
+  cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. Unless it is kept for
+  ever, the access audit always gets one batch a cycle, even when content used the whole budget, so the budget is
+  soft: a cycle can overrun it by one content batch and one audit batch. Each batch's SQL command has a 300-second
+  (5-minute) time-out, which doesn't count connecting and signing in to SQL, nor the policy and status calls around
+  expiry.
 * **Settings take effect when the stage records them.** The database enforces the policy recorded in
   `conversation_content.capture_state`, not the importer's settings: reads apply its retention period, and every
   storing batch re-checks its switches. Step 1 records it from those settings, and steps 2 and 3 run only once it is
