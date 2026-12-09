@@ -50,10 +50,10 @@ namespace Common.Entities.Migrations
     /// 1750, which a lock time-out raises and so does a key that cannot be created. Past it, the step stops with the
     /// <c>[51150]</c> marker in its message (RAISERROR reports error 50000), followed by SQL Server's own errors, which say
     /// why; for lock contention, stop the Office 365 importer WebJob and let long queries finish. Everything already
-    /// created is kept and a re-run carries on. Nothing after that step runs while a key is missing: EF stops at the
-    /// failed step, and the manual script's check after it stops the script with <c>SET NOEXEC ON</c> in a batch of its
-    /// own, unless all three keys exist by then (another session can finish adding them), so no procedure exists that
-    /// could store content without the keys.
+    /// created is kept and a re-run carries on. No upgrade work after that step runs unless all three keys exist: EF
+    /// stops at the failed step, and the manual script's check after it stops the script with <c>SET NOEXEC ON</c> in a
+    /// batch of its own, unless it confirms that all three keys exist by then (another session can finish adding them),
+    /// so no procedure exists that could store content without the keys.
     /// </para>
     /// <para>
     /// <b>Validated before it is recorded.</b> The last batch runs <c>conversation_content.validate_install</c>, which

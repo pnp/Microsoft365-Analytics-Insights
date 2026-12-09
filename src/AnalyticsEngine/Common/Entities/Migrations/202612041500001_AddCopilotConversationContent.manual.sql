@@ -27,9 +27,9 @@
      default; don't pass sqlcmd -t, and leave SSMS's Execution time-out at 0): a client's time-out, or a
      cancel, ends a step that is waiting for a lock without an error the script can catch, and sqlcmd -b
      does not stop at its own time-out - it prints "Timeout expired", runs the next batch and can exit
-     with 0. In a client that carries on after either, the check after the step stops the
-     script and stamps nothing unless all three links exist by then (another session can finish adding
-     them). It says "NOT stamped - could not check that conversation content is linked" if the same
+     with 0. In a client that carries on after either, the check after the step stops the script and
+     stamps nothing unless it confirms that all three links exist by then (another session can finish
+     adding them). It says "NOT stamped - could not check that conversation content is linked" if the same
      lock time-out stops it too, and "NOT stamped - the check that conversation content is linked ...
      did not finish" if the client ends it. After either message, run the script again in a new
      session once the other session's change has finished.
@@ -37,17 +37,18 @@
      it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why.
      sqlcmd -b stops there, with exit code 1. In a client that carries on past a failed batch (SSMS, or
-     sqlcmd without -b), the check after the step then reports "NOT stamped" and nothing after it runs,
-     unless all three links exist by then (another session can finish adding them): the run then
-     carries on and stamps. A run that finished ends with "stamped __MigrationHistory." or
-     "__MigrationHistory is already stamped; nothing to do.", in output that shows informational
-     messages: both are severity 0, which sqlcmd -m 1 or higher hides. Where they are hidden, look for
-     this migration's row in __MigrationHistory, but judge a re-run by its errors and exit code: a row
-     that an earlier run wrote stays after a failed one. If SQL Server's errors show
-     lock contention ("Lock request time out period exceeded", or a deadlock), stop the Office 365
-     importer WebJob, let long queries finish and run the script again (everything already created is
-     kept). If they show anything else, such as 1785 (a key that would cause cycles or multiple cascade
-     paths), fix that first. Then deploy the matching binaries and start the importer.
+     sqlcmd without -b), the check after the step then reports "NOT stamped" and stops the script,
+     unless it confirms that all three links exist by then (another session can finish adding them):
+     the run then carries on with the rest of the upgrade. A run that finished ends with "stamped
+     __MigrationHistory." or "__MigrationHistory is already stamped; nothing to do.", in output that
+     shows informational messages: both are severity 0, which the ODBC sqlcmd hides at -m 1 or any
+     higher level. Where they are hidden, look for this migration's row in __MigrationHistory, but
+     judge a re-run by its errors and exit code: a row that an earlier run wrote stays after a failed
+     one. If SQL Server's errors show lock contention ("Lock request time out period exceeded", or a
+     deadlock), stop the Office 365 importer WebJob, let long queries finish and run the script again
+     (everything already created is kept). If they show anything else, such as 1785 (a key that would
+     cause cycles or multiple cascade paths), fix that first. Then deploy the matching binaries and
+     start the importer.
 
    RUN IT OUTSIDE A TRANSACTION
      Each step commits on its own, and the step that links the new tables to dbo.copilot_interactions and
@@ -168,16 +169,17 @@ SET QUOTED_IDENTIFIER ON;
    the caller, and SQL Server can end a deadlock by rolling back the caller's transaction. With a time-out
    of 0 the compile fails at once instead, with "Lock request time out period exceeded", which changes
    nothing. A positive time-out is left as it is (SET LOCK_TIMEOUT takes only a constant, so only -1 can
-   be put back), and a deadlock can still end a wait in it. What to put back is kept in the session
-   context. If it is too full for that, the check says what to run when the script ends. The last batch,
-   and the next run's first batch, put -1 back over any time-out of 0, one the session set after the
-   refusal included: set a 0 of your own only after the last batch has run.
+   be put back), and a deadlock can still end a wait in it: run the script from a new session at the
+   default. What to put back is kept in the session context. If it is too full for that, the check says
+   what to run when the script ends. After a refusal that turned -1 into 0, the last batch, and the next
+   run's first batch, put -1 back over a time-out of 0, even one the session set after the refusal: set
+   a 0 of your own only after the last batch has run.
 
    A client that stops at the refusal and keeps the session (SSMS's :on error exit, for example) leaves
    NOEXEC on, and these settings changed: the refusal says to run the last batch, which puts them back.
    Until NOEXEC is off, SQL Server skips almost everything the session sends, even a COMMIT (SET NOEXEC
    OFF and a few other SET options, such as QUOTED_IDENTIFIER, still take effect), so a new run of the
-   whole script there runs only its last batch, and changes and stamps nothing. Once NOEXEC is off, the
+   whole script there runs only its last batch: it upgrades and stamps nothing. Once NOEXEC is off, the
    next run's first batch puts back what the refusal changed before it does anything else.
 
    Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
@@ -210,7 +212,7 @@ BEGIN
             RAISERROR('AddCopilotConversationContent: this session''s settings could not be recorded for the script''s last batch to put back (%s). When the script ends, run this in the same session: %s', 16, 1, @why, @restore) WITH NOWAIT;
         END CATCH;
     END
-    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then SQL Server skips almost everything you run in it, even a COMMIT, and running this script again there changes nothing.', 16, 1) WITH NOWAIT;
+    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then SQL Server skips almost everything you run in it, even a COMMIT. Running the whole script again there runs only that last batch: it upgrades and stamps nothing.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
@@ -1643,8 +1645,9 @@ BEGIN
     -- Says "stamped" only once the row is written: with XACT_ABORT off, a failed INSERT (a DENY, say) would
     -- otherwise be followed by the message as if it had worked. An error compiling this batch (a renamed history
     -- column, say) stops it before it runs, so it prints neither: in output that shows informational messages, a
-    -- run that ends without "stamped" or "already stamped" did not stamp. Both are severity 0, which sqlcmd -m 1 or
-    -- higher hides; then look for the row itself, though a row an earlier run wrote stays after a failed re-run.
+    -- run that ends without "stamped" or "already stamped" did not stamp. Both are severity 0, which the ODBC sqlcmd
+    -- hides at -m 1 or any higher level; then look for the row itself, though a row an earlier run wrote stays after
+    -- a failed re-run.
     DECLARE @stamped int = 0;
     BEGIN TRY
         INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)

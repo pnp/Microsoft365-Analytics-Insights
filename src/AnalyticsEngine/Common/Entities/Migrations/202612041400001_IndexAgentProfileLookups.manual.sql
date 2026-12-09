@@ -126,16 +126,17 @@ SET QUOTED_IDENTIFIER ON;
    and SQL Server can end a deadlock by rolling back the caller's transaction. With a time-out of 0 the
    compile fails at once instead, with "Lock request time out period exceeded", which changes nothing.
    A positive time-out is left as it is (SET LOCK_TIMEOUT takes only a constant, so only -1 can be put
-   back), and a deadlock can still end a wait in it. What to put back is kept in the session context. If
-   it is too full for that, the check says what to run when the script ends. The last batch, and the next
-   run's first batch, put -1 back over any time-out of 0, one the session set after the refusal included:
-   set a 0 of your own only after the last batch has run.
+   back), and a deadlock can still end a wait in it: run the script from a new session at the default.
+   What to put back is kept in the session context. If it is too full for that, the check says what to
+   run when the script ends. After a refusal that turned -1 into 0, the last batch, and the next run's
+   first batch, put -1 back over a time-out of 0, even one the session set after the refusal: set a 0 of
+   your own only after the last batch has run.
 
    A client that stops at the refusal and keeps the session (SSMS's :on error exit, for example) leaves
    NOEXEC on, and these settings changed: the refusal says to run the last batch, which puts them back.
    Until NOEXEC is off, SQL Server skips almost everything the session sends, even a COMMIT (SET NOEXEC
    OFF and a few other SET options, such as QUOTED_IDENTIFIER, still take effect), so a new run of the
-   whole script there runs only its last batch, and changes and stamps nothing. Once NOEXEC is off, the
+   whole script there runs only its last batch: it upgrades and stamps nothing. Once NOEXEC is off, the
    next run's first batch puts back what the refusal changed before it does anything else.
 
    Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
@@ -168,7 +169,7 @@ BEGIN
             RAISERROR('IndexAgentProfileLookups: this session''s settings could not be recorded for the script''s last batch to put back (%s). When the script ends, run this in the same session: %s', 16, 1, @why, @restore) WITH NOWAIT;
         END CATCH;
     END
-    RAISERROR('IndexAgentProfileLookups: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and the index builds would hold their locks on dbo.copilot_chats and dbo.copilot_studio_credit_daily until it ends, and roll back with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then SQL Server skips almost everything you run in it, even a COMMIT, and running this script again there changes nothing.', 16, 1) WITH NOWAIT;
+    RAISERROR('IndexAgentProfileLookups: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and the index builds would hold their locks on dbo.copilot_chats and dbo.copilot_studio_credit_daily until it ends, and roll back with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) in this session: until then SQL Server skips almost everything you run in it, even a COMMIT. Running the whole script again there runs only that last batch: it upgrades and stamps nothing.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
@@ -490,8 +491,9 @@ BEGIN
     -- Says "stamped" only once the row is written: with XACT_ABORT off, a failed INSERT (a DENY, say) would
     -- otherwise be followed by the message as if it had worked. An error compiling this batch (a renamed history
     -- column, say) stops it before it runs, so it prints neither: in output that shows informational messages, a
-    -- run that ends without "stamped" or "already stamped" did not stamp. Both are severity 0, which sqlcmd -m 1 or
-    -- higher hides; then look for the row itself, though a row an earlier run wrote stays after a failed re-run.
+    -- run that ends without "stamped" or "already stamped" did not stamp. Both are severity 0, which the ODBC sqlcmd
+    -- hides at -m 1 or any higher level; then look for the row itself, though a row an earlier run wrote stays after
+    -- a failed re-run.
     DECLARE @stamped int = 0;
     BEGIN TRY
         INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)

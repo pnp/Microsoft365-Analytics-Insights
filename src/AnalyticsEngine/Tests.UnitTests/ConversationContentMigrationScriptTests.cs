@@ -678,11 +678,11 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         }
 
         /// <summary>
-        /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with the
-        /// refusal's XACT_ABORT and lock time-out. The refusal says to run the script's last batch, which puts them back,
-        /// though not over a nonzero lock time-out that the session has set since (a 0 looks like the refusal's own, and
-        /// becomes -1 too). Where only NOEXEC was turned off by hand, the script's next run in that session puts them back
-        /// first.
+        /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with
+        /// XACT_ABORT turned off and a lock time-out of -1 turned into 0. The refusal says to run the script's last batch,
+        /// which puts them back, though not over a nonzero lock time-out that the session has set since (a 0 looks like
+        /// the refusal's own, and becomes -1 too). Where only NOEXEC was turned off by hand, the script's next run in that
+        /// session puts them back first.
         /// </summary>
         [TestMethod]
         public void WhenTheClientStopsAtTheRefusalTheLastBatchOrTheNextRunPutsTheSessionBack()
@@ -699,7 +699,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
                     var refusal = Assert.ThrowsException<SqlException>(() => Execute(connection, batches.First()), recovery);
                     StringAssert.Contains(refusal.Message, "first run the script's last batch", recovery);
-                    Assert.IsNull(Scalar(connection, "SELECT 42;"), recovery + ": NOEXEC is still on, so nothing runs.");
+                    Assert.IsNull(Scalar(connection, "SELECT 42;"), recovery + ": NOEXEC is still on, so a SELECT is skipped.");
 
                     if (recovery != "next run")
                     {
