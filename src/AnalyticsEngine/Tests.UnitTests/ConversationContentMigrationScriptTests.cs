@@ -2000,10 +2000,11 @@ SELECT @d;";
 
         /// <summary>
         /// A manual run in a session that has set a LOCK_TIMEOUT, while another session's schema change on one of the
-        /// tables is unfinished (here, the same key being added by a second run): the linking step's first check for the
-        /// keys times out with a plain 1222, which ends that batch before it puts the default lock time-out back, so the
-        /// check after the step times out as well. That check has to stop the script, or a client that carries on after an
-        /// error (SSMS, sqlcmd without -b) creates the procedures without the keys.
+        /// tables is unfinished (here, the same key being added by a second run): the linking step fails with a plain
+        /// 1222 before its first attempt. When the step is compiled afresh, as here in a new database, SQL Server gives
+        /// up compiling it before any of it runs, so it never puts the default lock time-out back, and the check after
+        /// the step times out as well. That check has to stop the script, or a client that carries on after an error
+        /// (SSMS, sqlcmd without -b) creates the procedures without the keys.
         /// </summary>
         [TestMethod]
         public void WhenTheLinkCheckCannotReadTheKeysTheManualScriptCreatesNothingAfterIt()
@@ -2040,7 +2041,7 @@ SELECT @d;";
                 // Read as objects: with NOEXEC still on, a SELECT returns nothing.
                 Assert.AreEqual(0, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "No transaction may be left open.");
                 Assert.AreEqual(250, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"),
-                    "The step stopped at its first check, before it set a lock time-out of its own, so the session's stays.");
+                    "SQL Server gave up compiling the step, before any of it ran, so the session's lock time-out stays.");
                 Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
                     "Nothing that could store content or a read record may exist before all three keys do.");
                 Assert.AreEqual(0, CascadingForeignKeys(db));
@@ -2056,9 +2057,10 @@ SELECT @d;";
 
         /// <summary>
         /// A client with a command time-out that carries on after an error, in a session with no lock time-out, while another
-        /// session's schema change on one of the tables is unfinished: the linking step's first check waits for that change,
-        /// and so does the check after the step, until the client cancels each of them. A cancel ends a batch without running
-        /// its CATCH, so the check has to stop the script all the same, or the procedures are created without the keys.
+        /// session's schema change on one of the tables is unfinished: the linking step waits for that change, here
+        /// while SQL Server compiles it, and so does the check after the step, until the client cancels each of them. A
+        /// cancel ends a batch without running its CATCH, so the check has to stop the script all the same, or the
+        /// procedures are created without the keys.
         /// </summary>
         [TestMethod]
         public void WhenAClientTimeOutEndsTheLinkCheckTheManualScriptCreatesNothingAfterIt()

@@ -21,19 +21,20 @@
      behind it, and once it has the lock they wait until it commits, normally a moment. The step's
      check for the links still missing sets no lock time-out of its own: the first check uses the
      session's, and the ones after a failed attempt wait without limit. So run the script in a session
-     with no LOCK_TIMEOUT set (the default; SELECT @@LOCK_TIMEOUT returns -1): with one set, that first
-     check can stop with a plain 1222 ("Lock request time out period exceeded") and no [51150] marker,
-     and sqlcmd -b stops there. Run it with no command time-out too (sqlcmd and SSMS have none by
-     default; don't pass sqlcmd -t, and leave SSMS's Execution time-out at 0): a client's time-out, or a
-     cancel, ends a step that is waiting for a lock without an error the script can catch, and sqlcmd -b
-     does not stop at its own time-out - it prints "Timeout expired", runs the next batch and can exit
-     with 0. In a client that carries on after either, the check after the step stops the script and
-     stamps nothing unless it confirms that all three links exist by then (another session can finish
-     adding them). It says "NOT stamped - could not check that conversation content is linked" when it
-     records an error reading the links, such as the same lock time-out, and "NOT stamped - the check
-     that conversation content is linked ... did not finish" when it records no result, as when the
-     client ends it. After either message, run the script again in a new session once the other
-     session's change has finished.
+     with no LOCK_TIMEOUT set (the default; SELECT @@LOCK_TIMEOUT returns -1): with one set, the step can
+     stop before its first attempt, while SQL Server compiles it or at that first check, with a plain
+     1222 ("Lock request time out period exceeded") and no [51150] marker, and sqlcmd -b stops there. Run
+     it with no command time-out too (sqlcmd and SSMS have none by default; don't pass sqlcmd -t, and
+     leave SSMS's Execution time-out at 0): a client's time-out, or a cancel, ends a step that is waiting
+     for a lock without an error the script can catch, and sqlcmd -b does not stop at its own time-out -
+     it prints "Timeout expired", runs the next batch and can exit with 0. In a client that carries on
+     after either, the check after the step stops the script and stamps nothing unless it confirms that
+     all three links exist by then (another session can finish adding them). It says "NOT stamped - could
+     not check that conversation content is linked" when it records an error reading the links, such as
+     the same lock time-out, and "NOT stamped - the check that conversation content is linked ... did not
+     finish" when it records no result, as when the client ends it. After either message, when another
+     session's change held up the check, run the script again in a new session once that change has
+     finished; otherwise act on the first error before the message, then run the script again.
      30 seconds is a retry budget, checked each time an attempt fails in a way
      it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
      marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why.
@@ -66,8 +67,9 @@
      last batch in that session before you end the transaction. For a command-line run, use a new
      connection with no transaction open. The script turns IMPLICIT_TRANSACTIONS off for its session.
      The step that links the new tables sets its own lock time-outs and puts the default, -1 (wait for
-     ever), back when it ends, whatever the session had before - unless its first check stops with a
-     plain 1222, which keeps the session's own, or a client ends the step, which can leave 0 or 1000 and
+     ever), back when it ends, whatever the session had before. An error that ends the step before its
+     first attempt keeps the session's own: a plain 1222 can, when SQL Server gives up compiling the
+     step, or at its first check with XACT_ABORT on. A client that ends the step can leave 0 or 1000, and
      its transaction open (the check after the step rolls that back).
 
    RUN ORDER
@@ -503,10 +505,12 @@ GO
    the first step that fails.
    The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
    and the next, which reads no table, stops the script unless that record says all three are there.
-   - This one cannot read the keys in a session that has set a LOCK_TIMEOUT while another session's schema change on
-     one of these tables is unfinished: the step above stops at its first check with a plain 1222, before it puts the
-     default lock time-out back, and this check then times out as well. It records the error, where the session
-     context has room for it.
+   - In a session that has set a LOCK_TIMEOUT, while another session's schema change on one of these tables is
+     unfinished, the step above can fail with a plain 1222 before its first attempt: while SQL Server compiles it, or at
+     its first check. When that error ends the step before it puts the default lock time-out back, as it does when SQL
+     Server gives up compiling the step, or at the first check with XACT_ABORT on, this one cannot read the keys either:
+     it times out as well, and records the error where the session context has room for it. Otherwise this one waits for
+     that change, as in the next point.
    - With no lock time-out set, this one waits for that change instead, and a client's command time-out or a cancel
      ends it without running its CATCH. So the first thing it records is that the check has not finished.
    - A cancel can also end the step above inside its transaction, and this check would then see keys that are not
