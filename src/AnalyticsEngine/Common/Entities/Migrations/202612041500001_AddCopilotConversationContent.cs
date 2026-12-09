@@ -40,13 +40,20 @@ namespace Common.Entities.Migrations
     /// </para>
     /// <para>
     /// <b>Bounded lock wait.</b> Adding the foreign keys needs a schema lock on <c>dbo.copilot_interactions</c> and on
-    /// <c>dbo.copilot_interaction_user_watermarks</c>, which a running import or a long report query holds. That batch
-    /// never queues for a lock for more than a second at a time, so it does not stall the importer or reports while it
-    /// waits. The two keys to the interactions share a transaction and the key to the watermarks has its own, so no lock
-    /// on one table is held while waiting for the other. After 30 seconds it fails with error 51150, asking for the
-    /// Office 365 importer WebJob to be stopped. Everything already created is kept and a re-run carries
-    /// on. Nothing after that step runs: EF stops at the failed step, and the manual script stops itself with
-    /// <c>SET NOEXEC ON</c> in a batch of its own, so no procedure exists that could store content without the keys.
+    /// <c>dbo.copilot_interaction_user_watermarks</c>, which a running import or a long report query can hold. The lock
+    /// time-out bounds each of the batch's own lock requests: for the first 10 seconds it takes a lock only if it is free,
+    /// then it waits at most a second per request. That bounds how long it waits, not how long others wait: while a request
+    /// waits, later queries on that table queue behind it, and once it has the lock they wait until its transaction
+    /// commits, normally a moment, because the new tables are empty. The two keys to the interactions share a transaction
+    /// and the key to the watermarks has its own, so no lock on one table is held while waiting for the other. 30 seconds
+    /// is a retry budget, checked each time an attempt fails in a way it retries: a lock time-out, a deadlock, or error
+    /// 1750, which a lock time-out raises and so does a key that cannot be created. Past it, the step stops with the
+    /// <c>[51150]</c> marker in its message (RAISERROR reports error 50000), followed by SQL Server's own errors, which say
+    /// why; for lock contention, stop the Office 365 importer WebJob and let long queries finish. Everything already
+    /// created is kept and a re-run carries on. No upgrade work after that step runs unless all three keys exist: EF
+    /// stops at the failed step, and the manual script's check after it stops the script with <c>SET NOEXEC ON</c> in a
+    /// batch of its own, unless it confirms that all three keys exist by then (another session can finish adding them),
+    /// so no procedure exists that could store content without the keys.
     /// </para>
     /// <para>
     /// <b>Validated before it is recorded.</b> The last batch runs <c>conversation_content.validate_install</c>, which
@@ -261,8 +268,10 @@ SET NOCOUNT ON;
 -- only if it is free (retrying every 100 ms), then for 20 seconds it waits at most 1 second per attempt, with a
 -- 1 second pause between attempts. The two keys to dbo.copilot_interactions go in one transaction, so that lock is
 -- taken once; the key to the watermarks has a transaction of its own, so no lock on one table is held while waiting
--- for the other. After 30 seconds it stops with error 51150 and says what to do. A re-run adds whichever key is
--- still missing.
+-- for the other. 30 seconds is a retry budget, checked when an attempt fails in a way it retries (a lock time-out,
+-- a deadlock, or 1750, which a lock time-out raises and so does a key that cannot be created): past it, the batch
+-- raises its [51150] marker (SQL Server reports error 50000) and re-raises SQL Server's own error, which says why.
+-- A re-run adds whichever key is still missing.
 DECLARE @started datetime2(3) = SYSUTCDATETIME();
 WHILE NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
                   AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
@@ -421,7 +430,8 @@ CREATE OR ALTER PROCEDURE conversation_content.record_user_reads
  @reads conversation_content.user_read_list READONLY,
  @full_capture_enabled bit,
  @summaries_enabled bit,
- @recorded int = NULL OUTPUT
+ @recorded int = NULL OUTPUT,
+ @extend_only bit = 0
 AS
 BEGIN
  -- The interaction import calls this once it has saved the watermarks of a chunk of people, for those whose
@@ -432,7 +442,10 @@ BEGIN
  -- conversations from a person the importer has not read. @full_capture_enabled and @summaries_enabled are what the
  -- import captured: unless they match the recorded switches, and one of them is on, nothing is recorded. read_to_utc
  -- is never later than the present. A row needs the person's watermark, and deleting the watermark (a user purge,
- -- CleanDataByUser) deletes the interval with it.
+ -- CleanDataByUser) deletes the interval with it. With @extend_only, or while a user scope purge holds its lock, a read
+ -- only extends an interval whose end its window reaches: it never starts or restarts one, because a purge deletes the
+ -- watermark, and the interval with it, before it deletes the person's conversations, so an interval started in between
+ -- could vouch for conversations the purge then deletes. The import asks for it when a purge may have run while it read.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @recorded = 0;
@@ -449,6 +462,8 @@ BEGIN
   ROLLBACK;
   RETURN;
  END;
+ IF @extend_only IS NULL OR APPLOCK_TEST(N'public', N'AnalyticsInsights.UserScopePurge', N'Exclusive', N'Session') = 0
+  SET @extend_only = 1;
  UPDATE u
  SET read_from_utc = CASE WHEN r.window_from_utc <= u.read_to_utc THEN u.read_from_utc ELSE r.window_from_utc END,
      read_to_utc = CASE WHEN r.window_from_utc > u.read_to_utc OR r.read_to_utc > u.read_to_utc THEN r.read_to_utc
@@ -456,15 +471,19 @@ BEGIN
  FROM conversation_content.user_reads u WITH (UPDLOCK, HOLDLOCK)
  JOIN (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
        FROM @reads) r ON r.user_id = u.user_id
- WHERE r.window_from_utc <= r.read_to_utc;
- SET @recorded = @@ROWCOUNT;
- INSERT conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
- SELECT r.user_id, r.window_from_utc, r.read_to_utc
- FROM (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
-       FROM @reads) r
  WHERE r.window_from_utc <= r.read_to_utc
-  AND NOT EXISTS (SELECT 1 FROM conversation_content.user_reads x WITH (UPDLOCK, HOLDLOCK) WHERE x.user_id = r.user_id);
- SET @recorded += @@ROWCOUNT;
+  AND (@extend_only = 0 OR r.window_from_utc <= u.read_to_utc);
+ SET @recorded = @@ROWCOUNT;
+ IF @extend_only = 0
+ BEGIN
+  INSERT conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
+  SELECT r.user_id, r.window_from_utc, r.read_to_utc
+  FROM (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
+        FROM @reads) r
+  WHERE r.window_from_utc <= r.read_to_utc
+   AND NOT EXISTS (SELECT 1 FROM conversation_content.user_reads x WITH (UPDLOCK, HOLDLOCK) WHERE x.user_id = r.user_id);
+  SET @recorded += @@ROWCOUNT;
+ END;
  COMMIT;
 END;
 ";
@@ -705,13 +724,18 @@ CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @portal_user_object_id uniqueidentifier = NULL,
  @audit_id bigint = NULL OUTPUT,
  @more_available bit = NULL OUTPUT,
- @retained_from_utc datetime2(7) = NULL OUTPUT
+ @retained_from_utc datetime2(7) = NULL OUTPUT,
+ @resume_after_created_utc datetime = NULL OUTPUT,
+ @resume_after_interaction_id int = NULL OUTPUT
 AS
 BEGIN
  -- The only way to read conversation content. Pages over messages that hold content of a requested kind, in
- -- (created_utc, interaction_id) order, so a page can end between a prompt and its response: pass the last row's
- -- created_utc and interaction_id as @after_created_utc and @after_interaction_id for the next page. Content older
- -- than the retention period recorded in capture_state is never returned, even before expiry has deleted it.
+ -- (created_utc, interaction_id) order, so a page can end between a prompt and its response: while @more_available
+ -- is 1, pass @resume_after_created_utc and @resume_after_interaction_id as @after_created_utc and
+ -- @after_interaction_id for the next page. They are the last key the page kept, which is the last row returned
+ -- unless expiry or a purge deleted that row's content while the page was read: a page can even come back empty
+ -- with more to read. Content older than the retention period recorded in capture_state is never returned, even
+ -- before expiry has deleted it.
  -- The access-audit row is committed before anything is read, and completed with what was materialised before the
  -- rows leave. The audit records a reason code and an optional case reference, never message text.
  -- @kinds adds up what to return: 1 prompts, 2 responses, 4 response summaries.
@@ -724,6 +748,8 @@ BEGIN
  SET @audit_id = NULL;
  SET @more_available = 0;
  SET @retained_from_utc = NULL;
+ SET @resume_after_created_utc = NULL;
+ SET @resume_after_interaction_id = NULL;
  IF @@TRANCOUNT > 0
  BEGIN
   -- RAISERROR rather than THROW, before XACT_ABORT: the caller is refused but its transaction is left as it was.
@@ -751,7 +777,7 @@ BEGIN
   THROW 51116, N'read_conversations: @max_rows must be between 1 and 1000.', 1;
  IF (@after_created_utc IS NULL AND @after_interaction_id IS NOT NULL)
     OR (@after_created_utc IS NOT NULL AND @after_interaction_id IS NULL)
-  THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id from the last row of the previous one.', 1;
+  THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id: the @resume_after_created_utc and @resume_after_interaction_id the previous page returned.', 1;
 
  INSERT conversation_content.read_audit (access_path, original_login, database_user, asserted_user_upn,
   asserted_user_object_id, client_app, client_host, reason_code, case_reference, scope_user_id,
@@ -822,6 +848,12 @@ BEGIN
   DELETE FROM ranked WHERE n > ISNULL(@keep, 0);
  END;
 
+ -- The next page resumes after the last key this page kept, even when the content behind it is gone by the time the
+ -- rows are read below: a page that expiry or a purge emptied still moves the cursor on. NULL when nothing was kept.
+ SELECT TOP (1) @resume_after_created_utc = created_utc, @resume_after_interaction_id = interaction_id
+ FROM @page
+ ORDER BY created_utc DESC, interaction_id DESC;
+
  DECLARE @result TABLE (
   interaction_id int NOT NULL PRIMARY KEY,
   created_utc datetime NOT NULL,
@@ -848,6 +880,8 @@ BEGIN
  LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = p.interaction_id
   AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2))
  LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = p.interaction_id AND (@kinds & 4) = 4
+ -- Only messages that still hold content of a requested kind: expiry can delete it after the keys were chosen.
+ WHERE b.interaction_id IS NOT NULL OR r.interaction_id IS NOT NULL
  OPTION (RECOMPILE);
 
  UPDATE conversation_content.read_audit
@@ -855,8 +889,8 @@ BEGIN
      rows_materialized = (SELECT COUNT(*) FROM @result),
      content_items_materialized = (SELECT ISNULL(SUM(CASE WHEN body_text IS NULL THEN 0 ELSE 1 END
                                               + CASE WHEN summary_text IS NULL THEN 0 ELSE 1 END), 0) FROM @result),
-     cursor_out_created_utc = (SELECT TOP (1) created_utc FROM @result ORDER BY created_utc DESC, interaction_id DESC),
-     cursor_out_interaction_id = (SELECT TOP (1) interaction_id FROM @result ORDER BY created_utc DESC, interaction_id DESC)
+     cursor_out_created_utc = @resume_after_created_utc,
+     cursor_out_interaction_id = @resume_after_interaction_id
  WHERE id = @audit_id;
 
  -- The content floor in force once the rows were read. This procedure runs outside any transaction (51110), and

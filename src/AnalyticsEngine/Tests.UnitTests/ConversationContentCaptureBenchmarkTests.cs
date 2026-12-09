@@ -143,7 +143,8 @@ namespace Tests.UnitTests
                 promptClassifier: new PromptCategoryClassifier(null, null),
                 promptRunStore: new PromptCategoryRunStore(new InMemoryKeyValueStore()))
             {
-                ConversationContentSink = sink
+                ConversationContentSink = sink,
+                ScopePurgeMayOverlap = (since, token) => Task.FromResult(false)
             };
 
             var startedUtc = DateTime.UtcNow;
@@ -525,8 +526,8 @@ namespace Tests.UnitTests
                 _inner.RecordCapturePassAsync(coveredToUtc, fullCaptureEnabled, summariesEnabled, cancellationToken);
 
             public Task<int> RecordUserReadsAsync(IReadOnlyList<UserReadRow> reads, bool fullCaptureEnabled, bool summariesEnabled,
-                CancellationToken cancellationToken) =>
-                _inner.RecordUserReadsAsync(reads, fullCaptureEnabled, summariesEnabled, cancellationToken);
+                bool extendOnly, CancellationToken cancellationToken) =>
+                _inner.RecordUserReadsAsync(reads, fullCaptureEnabled, summariesEnabled, extendOnly, cancellationToken);
 
             public Task<IReadOnlyList<UncapturedInteraction>> FindUncapturedAsync(IReadOnlyList<InteractionProbeRow> rows, CancellationToken cancellationToken) =>
                 _inner.FindUncapturedAsync(rows, cancellationToken);

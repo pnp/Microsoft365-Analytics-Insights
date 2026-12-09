@@ -347,7 +347,9 @@ export default function CopilotConversationsPage() {
     );
   }
 
-  const shownState = results && results.messages.length > 0 ? 'content' : results?.firstState;
+  // While more can be loaded, an empty result so far says nothing about the period.
+  const moreToLoad = Boolean(results?.last.moreAvailable && results.last.nextCursor);
+  const shownState = results && results.messages.length > 0 ? 'content' : moreToLoad ? undefined : results?.firstState;
   const coverageReasons = (results?.last.coverage.reasons ?? []).filter((reasonCode) => COVERAGE_REASON_KEYS.has(reasonCode));
 
   return (

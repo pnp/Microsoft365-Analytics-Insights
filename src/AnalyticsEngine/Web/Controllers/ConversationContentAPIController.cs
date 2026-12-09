@@ -50,14 +50,17 @@ namespace Web.AnalyticsWeb.Controllers
 
         private readonly Func<IConversationContentSource> _source;
         private readonly Func<DateTime> _utcNow;
+        private readonly Action<Exception, string> _report;
 
         public ConversationContentAPIController() : this(CreateSource) { }
 
         /// <summary>For tests.</summary>
-        internal ConversationContentAPIController(Func<IConversationContentSource> source, Func<DateTime> utcNow = null)
+        internal ConversationContentAPIController(Func<IConversationContentSource> source, Func<DateTime> utcNow = null,
+            Action<Exception, string> report = null)
         {
             _source = source ?? throw new ArgumentNullException(nameof(source));
             _utcNow = utcNow ?? (() => DateTime.UtcNow);
+            _report = report ?? WebExceptionTelemetry.Report;
         }
 
         /// <summary>
@@ -184,22 +187,33 @@ namespace Web.AnalyticsWeb.Controllers
                     PortalUserObjectId = viewerObjectId,
                 }, cancellationToken);
 
+                // A purge can revoke the person's read record, then delete their content, while the page is read: their
+                // coverage rests only on what the records before and after the read both vouch for. Accepted limit: a purge
+                // and a re-capture of the same person that both complete inside this one request are not detected.
+                var personStatusAfterRead = userId.HasValue
+                    ? await ReadPersonStatusAfterReadAsync(userId.Value, source, cancellationToken)
+                    : null;
+
                 var names = namesVisible && result.Rows.Count > 0
                     ? await source.UserPrincipalNamesAsync(result.Rows.Select(r => r.UserId).Distinct().ToList(), cancellationToken)
                     : null;
                 // Coverage records come from the status read before the audited read, which a later status could overstate;
                 // the content floor is the later of the two, because expiry can delete content between them.
                 var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
-                    readRetainedFromUtc: result.RetainedFromUtc);
-                var last = result.Rows.LastOrDefault();
+                    readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
                 return Reply(HttpStatusCode.OK, new ConversationReadModel
                 {
                     AuditId = result.AuditId,
                     NamesVisible = namesVisible,
-                    ResultState = ConversationContentCoverage.ResultState(result.Rows.Count, coverage),
+                    ResultState = ConversationContentCoverage.ResultState(result.Rows.Count, coverage,
+                        readComplete: afterCreatedUtc == null && !result.MoreAvailable),
                     Coverage = coverage,
                     MoreAvailable = result.MoreAvailable,
-                    NextCursor = result.MoreAvailable && last != null ? ConversationCursor.Format(last.CreatedUtc, last.InteractionId) : null,
+                    // From the last key the page kept, not its last row: expiry or a purge can empty the end of a page, or
+                    // all of it, while there is still more to read.
+                    NextCursor = result.MoreAvailable && result.ResumeAfterCreatedUtc.HasValue && result.ResumeAfterInteractionId.HasValue
+                        ? ConversationCursor.Format(result.ResumeAfterCreatedUtc.Value, result.ResumeAfterInteractionId.Value)
+                        : null,
                     Messages = result.Rows.Select(r => Message(r, names)).ToList(),
                 });
             });
@@ -218,6 +232,27 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 // The web app's identity holds none of the content roles: content exists or not, this portal cannot say.
                 return new ConversationContentStatus { Installed = true, CallerIsService = false };
+            }
+        }
+
+        /// <summary>
+        /// The person's status again, once their page has been read. Only their read record is used from it, so it passes
+        /// no dates: the procedure then skips the two gap sums the first status read already gave, and still checks the
+        /// caller's roles and returns the person's read record. A read that fails vouches for nothing: it is logged,
+        /// and the person's read record is taken as absent rather than failing a page that was already read and audited.
+        /// A role refusal is logged too: unlike the first status read, nothing here turns it into an answer the caller sees.
+        /// </summary>
+        private async Task<ConversationContentStatus> ReadPersonStatusAfterReadAsync(int userId,
+            IConversationContentSource source, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await source.GetStatusAsync(null, null, userId, cancellationToken);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                ReportFailure("read status after the read", ex);
+                return new ConversationContentStatus();
             }
         }
 
@@ -287,15 +322,7 @@ namespace Web.AnalyticsWeb.Controllers
             }
             catch (Exception ex)
             {
-                // A fixed classification, never the message: a SQL error can echo a parameter, and this one may be a
-                // user principal name or a case reference.
-                var classification = ConversationContentStore.Classify(ex);
-                var number = classification == "sql-error" ? ConversationContentStore.SqlErrorNumber(ex) : null;
-                WebExceptionTelemetry.Report(new InvalidOperationException(
-                    "Conversation content " + action + " failed (" + classification
-                    + (number.HasValue ? ", SQL error " + number.Value.ToString(CultureInfo.InvariantCulture) : string.Empty) + ")."),
-                    "ConversationContent");
-
+                var classification = ReportFailure(action, ex);
                 switch (classification)
                 {
                     case "not-installed":
@@ -320,6 +347,20 @@ namespace Web.AnalyticsWeb.Controllers
 
         private IHttpActionResult Refuse(HttpStatusCode status, string code, string message, bool retry = false) =>
             Reply(status, new ConversationContentError { Code = code, Message = message }, retry);
+
+        /// <summary>Logs a failure and returns its classification.</summary>
+        private string ReportFailure(string action, Exception ex)
+        {
+            // A fixed classification, never the message: a SQL error can echo a parameter, and this one may be a user
+            // principal name or a case reference.
+            var classification = ConversationContentStore.Classify(ex);
+            var number = classification == "sql-error" ? ConversationContentStore.SqlErrorNumber(ex) : null;
+            _report(new InvalidOperationException(
+                "Conversation content " + action + " failed (" + classification
+                + (number.HasValue ? ", SQL error " + number.Value.ToString(CultureInfo.InvariantCulture) : string.Empty) + ")."),
+                "ConversationContent");
+            return classification;
+        }
 
         /// <summary>Always JSON, never stored by a browser or a proxy: it is conversation text, or about it.</summary>
         private IHttpActionResult Reply(HttpStatusCode status, object body, bool retry = false)

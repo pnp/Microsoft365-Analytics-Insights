@@ -2,9 +2,13 @@ using Common.Entities.Migrations;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Tests.UnitTests
 {
@@ -465,8 +469,31 @@ CREATE TABLE dbo.__MigrationHistory (
         }
 
         /// <summary>
-        /// sqlcmd and SSMS carry on past a failed batch, so the pre-flight must turn <c>NOEXEC</c> on, and the script
-        /// must turn it off again at the very end.
+        /// The stamp batch checks the predecessor before it says "already stamped", so a stamp of this migration never hides
+        /// a missing predecessor, even when the batch runs on its own, without the pre-flight.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_StampBatch_RefusesAMissingPredecessor_BeforeSayingAlreadyStamped()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxStampOrder"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + MigrationId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                var error = Assert.ThrowsException<SqlException>(() => db.ExecuteScript(StampBatch(), quotedIdentifierOn: false));
+
+                StringAssert.Contains(error.Message, "NOT stamped");
+                StringAssert.Contains(error.Message, PredecessorId);
+                Assert.IsFalse(error.Message.Contains("already stamped"), error.Message);
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"), "Only the hand-made row.");
+            }
+        }
+
+        /// <summary>
+        /// sqlcmd and SSMS carry on past a failed batch, so the pre-flight must turn <c>NOEXEC</c> on, and the script's last
+        /// batch must turn it off again, then put back an <c>XACT_ABORT</c> that the refusal of a caller's transaction
+        /// turned off.
         /// </summary>
         [TestMethod]
         public void ManualScript_StopsWithNoExecAndRestoresTheSession()
@@ -477,7 +504,428 @@ CREATE TABLE dbo.__MigrationHistory (
 
             StringAssert.Contains(preflight, "SET NOEXEC ON;");
             StringAssert.Contains(preflight, PredecessorId);
-            Assert.IsTrue(script.TrimEnd().EndsWith("SET NOEXEC OFF;", StringComparison.Ordinal), "The script must end by restoring the session.");
+            StringAssert.Contains(preflight, "SET IMPLICIT_TRANSACTIONS OFF;");
+            var lastBatch = Regex.Split(script, @"^[ \t]*GO[ \t]*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                .Last(batch => !string.IsNullOrWhiteSpace(batch));
+            var statements = string.Join("\n", lastBatch.Split('\n').Where(line => !line.TrimStart().StartsWith("--", StringComparison.Ordinal))).Trim();
+            Assert.IsTrue(statements.StartsWith("SET NOEXEC OFF;", StringComparison.Ordinal), "The script's last batch must start by restoring the session: " + statements);
+            StringAssert.Contains(statements, "SET XACT_ABORT ON;", "The script's last batch must put back the XACT_ABORT the refusal turned off.");
+            StringAssert.Contains(statements, "SET LOCK_TIMEOUT -1;", "The script's last batch must put back the lock time-out the refusal set to 0.");
+        }
+
+        /// <summary>
+        /// Each index build commits on its own, so inside a caller's open transaction - an explicit one, or one SSMS opened
+        /// because IMPLICIT_TRANSACTIONS is on - the builds would hold their locks until it ended and roll back with it. The
+        /// script must refuse to start, change nothing and leave the transaction to its owner, as the next script does (B-F2),
+        /// with XACT_ABORT as the caller set it.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_InsideAnOpenTransactionChangesNothingAndLeavesTheTransactionToItsOwner()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxOpenTran"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                foreach (var xactAbort in new[] { "OFF", "ON" })
+                foreach (var opening in new[] { "BEGIN TRANSACTION;", "SET IMPLICIT_TRANSACTIONS ON; SELECT COUNT(*) FROM dbo.copilot_chats;" })
+                {
+                    var caller = $"SET XACT_ABORT {xactAbort}; {opening}";
+                    // Without MARS, like SSMS and sqlcmd: under MARS the server rolls back a transaction that a batch opened
+                    // when that batch ends, so the caller's transaction would be gone before the script ran.
+                    var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false };
+                    using (var connection = new SqlConnection(unpooled.ConnectionString))
+                    {
+                        connection.Open();
+                        Execute(connection, caller);
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")), caller);
+
+                        var run = RunLikeSqlcmd(connection, ManualScript());
+
+                        StringAssert.Contains(run.Errors, "run this script outside a transaction", caller);
+                        StringAssert.Contains(run.Errors, "NOT stamped", caller);
+                        Assert.IsTrue(run.LaterStatementRan, caller + ": the script's last SET NOEXEC OFF must restore the session.");
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")),
+                            caller + ": the caller's transaction is still open, for the caller to end.");
+                        Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Convert.ToInt32(Scalar(connection, "SELECT @@OPTIONS & 16384;")),
+                            caller + ": XACT_ABORT is left as the caller set it.");
+                        Assert.AreEqual(-1, Convert.ToInt32(Scalar(connection, "SELECT @@LOCK_TIMEOUT;")),
+                            caller + ": the lock time-out is put back as the caller had it.");
+                        Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'IndexAgentProfileLookups.restore');"),
+                            caller + ": the script clears what it recorded.");
+                        // On the caller's connection: another would wait for the caller's locks.
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, AgentIndexKeyColumnsSql)), caller + ": nothing may be changed inside the caller's transaction.");
+                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection,
+                            "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo." + Ledger + "') AND name = N'" + LedgerAgentIndex + "';")), caller);
+                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection,
+                            "SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';")), caller);
+                        Execute(connection, "ROLLBACK;");
+                    }
+
+                    Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), caller);
+                    Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex), caller);
+                    Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"), caller);
+                }
+            }
+        }
+
+        private const string AgentIndexKeyColumnsSql =
+            "SELECT COUNT(*) FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id "
+            + "WHERE i.object_id = OBJECT_ID(N'dbo." + Chats + "') AND i.name = N'" + AgentIndex + "' AND ic.is_included_column = 0;";
+
+        /// <summary>
+        /// The check for an open transaction is a batch of its own, which names no table. A batch that names a table has to
+        /// lock it to compile, so in a session with a lock time-out, another session's unfinished schema change on
+        /// <c>__MigrationHistory</c> fails the next batch before any of its checks runs. Had the transaction check been in
+        /// that batch, the index builds would have run inside the caller's transaction. With XACT_ABORT on, the batches that
+        /// then fail to compile would roll it back, unless the refusal turns XACT_ABORT off.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_InsideAnOpenTransaction_WhileAnotherSessionChangesTheHistory_StillChangesNothing()
+        {
+            foreach (var xactAbort in new[] { "OFF", "ON" })
+            using (var db = CreatePriorSchema("AgentProfileIxTranLocked" + xactAbort))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                // Without MARS, like SSMS and sqlcmd, and unpooled, so that closing either connection ends its transaction.
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+                using (var connection = new SqlConnection(unpooled))
+                using (var holder = new SqlConnection(unpooled))
+                {
+                    connection.Open();
+                    Execute(connection, $"SET XACT_ABORT {xactAbort}; BEGIN TRANSACTION; INSERT dbo.copilot_agents DEFAULT VALUES; SET LOCK_TIMEOUT 250;");
+                    holder.Open();
+                    (string Errors, bool LaterStatementRan) run;
+                    using (var change = holder.BeginTransaction())
+                    {
+                        using (var alter = new SqlCommand("ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;", holder, change))
+                        {
+                            alter.ExecuteNonQuery();
+                        }
+
+                        // The time-out is a safety net only: no batch of the script should wait that long.
+                        run = RunLikeSqlcmd(connection, ManualScript(), commandTimeout: 60);
+                        change.Rollback();
+                    }
+
+                    var all = $"XACT_ABORT {xactAbort}: " + run.Errors;
+                    StringAssert.Contains(run.Errors, "run this script outside a transaction", all);
+                    StringAssert.Contains(run.Errors, "NOT stamped", all);
+                    Assert.IsTrue(run.LaterStatementRan, "The script's last SET NOEXEC OFF must restore the session. " + all);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")),
+                        "The caller's transaction is still open, for the caller to end. " + all);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM dbo.copilot_agents;")),
+                        "The caller's own change is still pending in it. " + all);
+                    Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Convert.ToInt32(Scalar(connection, "SELECT @@OPTIONS & 16384;")),
+                        "XACT_ABORT is left as the caller set it. " + all);
+                    Assert.AreEqual(250, Convert.ToInt32(Scalar(connection, "SELECT @@LOCK_TIMEOUT;")),
+                        "The session's lock time-out is left as the caller set it. " + all);
+                    Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'IndexAgentProfileLookups.restore');"),
+                        "The script clears what it recorded. " + all);
+                    // On the caller's connection: another would wait for the caller's locks.
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, AgentIndexKeyColumnsSql)),
+                        "Nothing may be changed inside the caller's transaction. " + all);
+                    Assert.AreEqual(0, Convert.ToInt32(Scalar(connection,
+                        "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo." + Ledger + "') AND name = N'" + LedgerAgentIndex + "';")), all);
+                    Execute(connection, "ROLLBACK;");
+                }
+
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), xactAbort);
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex), xactAbort);
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"), xactAbort);
+
+                db.ExecuteScript(ManualScript(), quotedIdentifierOn: false);
+
+                Assert.AreEqual(4, db.IndexColumnCount(Chats, AgentIndex), "Outside a transaction, with the history free, the script runs. " + xactAbort);
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"), xactAbort);
+            }
+        }
+
+        /// <summary>
+        /// The batches a refusal skips are still compiled, and compiling one waits for a lock on each table it names. Waiting
+        /// for one that another session holds, while that session waits for the caller's transaction, is a deadlock, which
+        /// SQL Server can end by rolling the caller's transaction back. The refusal sets a lock time-out of 0, so those
+        /// batches fail to compile at once instead, and the last batch puts the caller's -1 back.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_InsideAnOpenTransaction_DoesNotDeadlockWithASessionThatWaitsForTheCaller()
+        {
+            foreach (var xactAbort in new[] { "OFF", "ON" })
+            using (var db = CreatePriorSchema("AgentProfileIxTranDeadlock" + xactAbort))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+                using (var connection = new SqlConnection(unpooled))
+                using (var holder = new SqlConnection(unpooled))
+                {
+                    connection.Open();
+                    holder.Open();
+                    var callerSession = Convert.ToInt32(Scalar(connection, "SELECT @@SPID;"));
+                    var holderSession = Convert.ToInt32(Scalar(holder, "SELECT @@SPID;"));
+                    Execute(connection, $"SET XACT_ABORT {xactAbort}; BEGIN TRANSACTION; INSERT dbo.copilot_agents DEFAULT VALUES;");
+                    // The other session changes the history, then waits for the caller's row. Its deadlock priority makes the
+                    // caller the session SQL Server would roll back.
+                    Execute(holder, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;");
+                    var waiting = Task.Run(() => Scalar(holder, "SELECT COUNT(*) FROM dbo.copilot_agents WITH (READCOMMITTEDLOCK);"));
+                    Assert.IsTrue(WaitsFor(db, holderSession, callerSession, waiting), "The other session must be waiting for the caller. " + xactAbort);
+
+                    // The time-out is a safety net only: no batch of the script should wait at all.
+                    var run = RunLikeSqlcmd(connection, ManualScript(), commandTimeout: 30);
+
+                    var all = $"XACT_ABORT {xactAbort}: " + run.Errors;
+                    Assert.IsFalse(run.Errors.Contains("deadlock"), "The caller must not become a deadlock victim. " + all);
+                    StringAssert.Contains(run.Errors, "run this script outside a transaction", all);
+                    Assert.IsTrue(run.LaterStatementRan, "The script's last SET NOEXEC OFF must restore the session. " + all);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")),
+                        "The caller's transaction is still open, for the caller to end. " + all);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM dbo.copilot_agents;")),
+                        "The caller's own change is still pending in it. " + all);
+                    Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Convert.ToInt32(Scalar(connection, "SELECT @@OPTIONS & 16384;")),
+                        "XACT_ABORT is left as the caller set it. " + all);
+                    Assert.AreEqual(-1, Convert.ToInt32(Scalar(connection, "SELECT @@LOCK_TIMEOUT;")),
+                        "The lock time-out is put back as the caller had it. " + all);
+                    Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'IndexAgentProfileLookups.restore');"),
+                        "The script clears what it recorded. " + all);
+                    Assert.IsFalse(waiting.IsCompleted, "The other session still waits for the caller. " + all);
+
+                    Execute(connection, "ROLLBACK;");
+                    Assert.AreEqual(0, Convert.ToInt32(waiting.GetAwaiter().GetResult()), all);
+                    Execute(holder, "ROLLBACK;");
+                }
+
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), xactAbort);
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"), xactAbort);
+            }
+        }
+
+        /// <summary>
+        /// The refusal records in the session context what the last batch must put back. Where the session context is too
+        /// full for that, the refusal still leaves the caller's transaction able to commit, and says what to run instead.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_InsideAnOpenTransaction_WithTheSessionContextFull_SaysWhatToPutBack()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxTranContextFull"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+                using (var connection = new SqlConnection(unpooled))
+                {
+                    connection.Open();
+                    FillSessionContext(connection);
+                    Execute(connection, "SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT dbo.copilot_agents DEFAULT VALUES;");
+
+                    var run = RunLikeSqlcmd(connection, ManualScript());
+
+                    StringAssert.Contains(run.Errors, "could not be recorded", run.Errors);
+                    StringAssert.Contains(run.Errors, "When the script ends, run this in the same session: SET XACT_ABORT ON; SET LOCK_TIMEOUT -1;", run.Errors);
+                    StringAssert.Contains(run.Errors, "run this script outside a transaction", run.Errors);
+                    Assert.IsTrue(run.LaterStatementRan, run.Errors);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT XACT_STATE();")),
+                        "The caller's transaction is still open, and can commit. " + run.Errors);
+                    Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM dbo.copilot_agents;")), run.Errors);
+                    Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'IndexAgentProfileLookups.restore');"), run.Errors);
+                    Execute(connection, "ROLLBACK;");
+                }
+
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex));
+            }
+        }
+
+        /// <summary>
+        /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with
+        /// XACT_ABORT turned off and a lock time-out of -1 turned into 0. The refusal says to run the script's last batch,
+        /// which puts both back from the refusal's record, though not over a nonzero lock time-out that the session has
+        /// set since (a 0 looks like the refusal's own, and becomes -1 too). Where only NOEXEC was turned off by hand, the
+        /// script's next run in that session puts them back first.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_WhenTheClientStopsAtTheRefusal_TheLastBatchOrTheNextRunPutsTheSessionBack()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxTranStopped"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+                var batches = Regex.Split(ManualScript(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                    .Where(batch => !string.IsNullOrWhiteSpace(batch)).ToList();
+
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+                foreach (var recovery in new[] { "last batch", "own lock time-out", "next run" })
+                using (var connection = new SqlConnection(unpooled))
+                {
+                    connection.Open();
+                    Execute(connection, "SET QUOTED_IDENTIFIER OFF; SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT dbo.copilot_agents DEFAULT VALUES;");
+
+                    var refusal = Assert.ThrowsException<SqlException>(() => Execute(connection, batches.First()), recovery);
+                    StringAssert.Contains(refusal.Message, "first run the script's last batch", recovery);
+                    Assert.IsNull(Scalar(connection, "SELECT 42;"), recovery + ": NOEXEC is still on, so a SELECT is skipped.");
+
+                    if (recovery != "next run")
+                    {
+                        if (recovery == "own lock time-out")
+                        {
+                            Execute(connection, "SET NOEXEC OFF; SET LOCK_TIMEOUT 5000;");
+                        }
+
+                        Execute(connection, batches.Last());
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM dbo.copilot_agents;")),
+                            recovery + ": the caller's transaction is still open, with its change.");
+                        Execute(connection, "ROLLBACK;");
+                    }
+                    else
+                    {
+                        Execute(connection, "SET NOEXEC OFF; ROLLBACK;");
+                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection, "SELECT @@OPTIONS & 16384;")), recovery + ": as the refusal left it.");
+                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection, "SELECT @@LOCK_TIMEOUT;")), recovery + ": as the refusal left it.");
+                        Execute(connection, batches.First());
+                    }
+
+                    Assert.AreEqual(16384, Convert.ToInt32(Scalar(connection, "SELECT @@OPTIONS & 16384;")), recovery + ": XACT_ABORT is put back.");
+                    Assert.AreEqual(recovery == "own lock time-out" ? 5000 : -1, Convert.ToInt32(Scalar(connection, "SELECT @@LOCK_TIMEOUT;")),
+                        recovery + ": the lock time-out is put back, unless the session has set a nonzero one of its own since.");
+                    Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'IndexAgentProfileLookups.restore');"), recovery);
+                }
+            }
+        }
+
+        /// <summary>Fills this session's context until not even a one-byte value fits.</summary>
+        private static void FillSessionContext(SqlConnection connection)
+        {
+            var key = 0;
+            foreach (var size in new[] { 8000, 1000, 100, 10, 1 })
+            {
+                while (true)
+                {
+                    try
+                    {
+                        Execute(connection, $"DECLARE @v varchar(8000) = REPLICATE('x', {size}); EXEC sys.sp_set_session_context @key = N'filler{key++}', @value = @v;");
+                    }
+                    catch (SqlException e) when (e.Number == 15665)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Under READ UNCOMMITTED, another session's unfinished stamp of the predecessor would pass for one, and the stamp
+        /// at the end would copy it, recording this migration without its predecessor once that session rolled back. Every
+        /// read of the history is WITH (READCOMMITTEDLOCK), so the script waits for that session and then refuses.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_UnderReadUncommitted_DoesNotTakeAnotherSessionsUnfinishedPredecessorStampForOne()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxDirtyStamp"))
+            {
+                db.Execute(MigrationHistorySql);
+
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+                (string Errors, bool LaterStatementRan) run;
+                bool waited;
+                using (var holder = new SqlConnection(unpooled))
+                using (var upgrade = new SqlConnection(unpooled))
+                {
+                    holder.Open();
+                    upgrade.Open();
+                    var holderSession = Convert.ToInt32(Scalar(holder, "SELECT @@SPID;"));
+                    var upgradeSession = Convert.ToInt32(Scalar(upgrade, "SELECT @@SPID;"));
+                    Execute(upgrade, "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;");
+                    Execute(holder, "BEGIN TRANSACTION; INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+
+                    // The time-out is a safety net only.
+                    var running = Task.Run(() => RunLikeSqlcmd(upgrade, ManualScript(), commandTimeout: 120));
+                    waited = WaitsFor(db, upgradeSession, holderSession, running);
+                    Execute(holder, "ROLLBACK;");
+                    run = running.GetAwaiter().GetResult();
+                }
+
+                Assert.IsTrue(waited, "The script must wait for the other session's unfinished stamp, not read it. " + run.Errors);
+                StringAssert.Contains(run.Errors, "NOT stamped", run.Errors);
+                StringAssert.Contains(run.Errors, PredecessorId, run.Errors);
+                Assert.AreEqual(1, db.IndexColumnCount(Chats, AgentIndex), "Nothing may be built without the predecessor. " + run.Errors);
+                Assert.IsFalse(db.IndexExists(Ledger, LedgerAgentIndex), run.Errors);
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"), run.Errors);
+            }
+        }
+
+        /// <summary>
+        /// Whether session <paramref name="waiter"/> comes to wait for <paramref name="blocker"/> within 30 seconds, before
+        /// <paramref name="finished"/> completes.
+        /// </summary>
+        private static bool WaitsFor(ScratchDatabase db, int waiter, int blocker, Task finished)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow < deadline && !finished.IsCompleted)
+            {
+                if (Convert.ToInt32(db.Scalar($"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {waiter} AND blocking_session_id = {blocker}")) > 0)
+                {
+                    return true;
+                }
+                Thread.Sleep(50);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The stamp says "stamped" only once its row is written. With XACT_ABORT off, as sqlcmd and SSMS run it, an INSERT
+        /// that fails (here a DENY) ends only that statement, and the message after it used to say it had worked.
+        /// </summary>
+        [TestMethod]
+        public void ManualScript_WhenTheStampItselfFails_SaysNotStampedAndNeverStamped()
+        {
+            using (var db = CreatePriorSchema("AgentProfileIxStampDenied"))
+            {
+                db.Execute(MigrationHistorySql);
+                db.Execute("INSERT dbo.__MigrationHistory VALUES (N'" + PredecessorId + "', N'SyntheticContext', 0x010203, N'6.5.2');");
+                db.Execute(IndexAgentProfileLookups.Up_Sql);
+                db.Execute("CREATE USER u_stamper WITHOUT LOGIN; ALTER ROLE db_owner ADD MEMBER u_stamper; " +
+                    "DENY INSERT ON dbo.__MigrationHistory TO u_stamper;");
+
+                var messages = new List<string>();
+                SqlException error;
+                // Unpooled: a pooled connection that is still impersonating cannot be reset for its next use.
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+                using (var connection = new SqlConnection(unpooled))
+                {
+                    connection.InfoMessage += (sender, e) => messages.Add(e.Message);
+                    connection.Open();
+                    Execute(connection, "SET QUOTED_IDENTIFIER OFF; EXECUTE AS USER = N'u_stamper';");
+                    error = Assert.ThrowsException<SqlException>(() => Execute(connection, StampBatch()));
+                }
+
+                var all = error.Message + Environment.NewLine + string.Join(Environment.NewLine, messages);
+                Assert.IsTrue(error.Errors.Cast<SqlError>().Any(e => e.Number == 229), "The DENY's own error reaches the client. " + all);
+                StringAssert.Contains(error.Message, "NOT stamped - the indexes are in place");
+                Assert.IsFalse(all.Contains(": stamped __MigrationHistory."), all);
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"), all);
+
+                db.ExecuteScript(StampBatch(), quotedIdentifierOn: false);
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'" + MigrationId + "';"),
+                    "Run again by someone who may write the history, the same batch stamps.");
+            }
+        }
+
+        private static void Execute(SqlConnection connection, string sql)
+        {
+            using (var command = new SqlCommand(sql, connection))
+            {
+                command.ExecuteNonQuery();
+            }
+        }
+
+        private static object Scalar(SqlConnection connection, string sql)
+        {
+            using (var command = new SqlCommand(sql, connection))
+            {
+                return command.ExecuteScalar();
+            }
         }
 
         private static string RunCapturingMessages(ScratchDatabase db, string sql)
@@ -502,45 +950,55 @@ CREATE TABLE dbo.__MigrationHistory (
         /// </summary>
         private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(ScratchDatabase db, string script)
         {
-            var errors = new StringBuilder();
             using (var connection = new SqlConnection(db.ConnectionString))
             {
                 connection.Open();
-                using (var session = new SqlCommand("SET QUOTED_IDENTIFIER OFF;", connection))
-                {
-                    session.ExecuteNonQuery();
-                }
-
-                foreach (var batch in Regex.Split(script, @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
-                {
-                    if (string.IsNullOrWhiteSpace(batch)) continue;
-                    try
-                    {
-                        using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
-                        {
-                            command.ExecuteNonQuery();
-                        }
-                    }
-                    catch (SqlException e)
-                    {
-                        errors.AppendLine(e.Message);
-                    }
-                }
-
-                using (var later = new SqlCommand("SELECT 42;", connection))
-                {
-                    return (errors.ToString(), Equals(later.ExecuteScalar(), 42));
-                }
+                return RunLikeSqlcmd(connection, script);
             }
         }
 
-        /// <summary>The manual script's last batch: the guarded <c>__MigrationHistory</c> stamp and <c>SET NOEXEC OFF</c>.</summary>
+        /// <summary><see cref="RunLikeSqlcmd(ScratchDatabase, string)"/> on a connection the caller opened, in whatever
+        /// state the caller left it.</summary>
+        private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(SqlConnection connection, string script) =>
+            RunLikeSqlcmd(connection, script, commandTimeout: 0);
+
+        /// <summary><see cref="RunLikeSqlcmd(SqlConnection, string)"/> with a command time-out of
+        /// <paramref name="commandTimeout"/> seconds for each batch (0 for none, as sqlcmd and SSMS have by default).</summary>
+        private static (string Errors, bool LaterStatementRan) RunLikeSqlcmd(SqlConnection connection, string script, int commandTimeout)
+        {
+            var errors = new StringBuilder();
+            using (var session = new SqlCommand("SET QUOTED_IDENTIFIER OFF;", connection))
+            {
+                session.ExecuteNonQuery();
+            }
+
+            foreach (var batch in Regex.Split(script, @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(batch)) continue;
+                try
+                {
+                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = commandTimeout })
+                    {
+                        command.ExecuteNonQuery();
+                    }
+                }
+                catch (SqlException e)
+                {
+                    errors.AppendLine(e.Message);
+                }
+            }
+
+            using (var later = new SqlCommand("SELECT 42;", connection))
+            {
+                return (errors.ToString(), Equals(later.ExecuteScalar(), 42));
+            }
+        }
+
+        /// <summary>The manual script's batch with the guarded <c>__MigrationHistory</c> stamp.</summary>
         private static string StampBatch()
         {
             var batches = Regex.Split(ManualScript(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            var stamp = batches[batches.Length - 1];
-            StringAssert.Contains(stamp, "INSERT dbo.__MigrationHistory");
-            return stamp;
+            return batches.Single(batch => batch.Contains("INSERT dbo.__MigrationHistory"));
         }
 
         private static string ManualScript() =>

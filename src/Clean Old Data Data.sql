@@ -1,5 +1,12 @@
 ﻿declare @archiveDateMax datetime
 
+-- Wherever Copilot conversation content is kept, one calendar month (28 to 31 days) can be shorter than
+-- ConversationContentRetentionDays (30 days by default), and deleting an interaction deletes its content
+-- too, so this script can delete content that is still within its retention. That holds whatever the
+-- capture switches say now: content captured earlier is kept until it expires, even after both are off.
+-- GETDATE() below is the server's local time, but interactions are dated in UTC, so to keep content for
+-- its whole retention set the cutoff to dateadd(day, -<retention days>, GETUTCDATE()) or earlier: see
+-- the Copilot AI interaction history section below.
 --Archive date: one month before "now". All records will use this value to delete from
 set @archiveDateMax = dateadd(month, -1, GETDATE())
 
@@ -120,9 +127,12 @@ delete from yammer_user_activity_log where [date] < @archiveDateMax
 -- Copilot AI interaction history (optional import).
 --
 -- Retention matters more here than anywhere else in the schema: these rows describe how individual
--- people used Copilot, turn by turn. No prompt or response text is ever stored - only counts, plus a
--- sentiment score and key phrases when cognitive services are enabled - but the rows are still
--- personal usage data and should not be kept indefinitely.
+-- people used Copilot, turn by turn. The interaction rows hold no prompt or response text - only counts,
+-- plus a sentiment score and key phrases when cognitive services are enabled - but they are still
+-- personal usage data and should not be kept indefinitely. Where the optional conversation content is
+-- kept (it stays until it expires, even after it is switched off), full prompts and responses and
+-- response summaries are kept per interaction in the conversation_content schema, and deleting an
+-- interaction here deletes that content too (see below).
 --
 -- Guarded with OBJECT_ID because the tables only exist once the AddCopilotInteractionHistory migration
 -- has been applied, and this script is run against databases at a range of versions.
@@ -137,16 +147,23 @@ if OBJECT_ID('dbo.copilot_prompt_classifications', 'U') is not null
 		inner join dbo.copilot_interactions i on i.id = c.interaction_id
 		where i.created_utc < @archiveDateMax
 
--- Deleting an interaction also deletes its conversation content (conversation_content schema) through ON DELETE
--- CASCADE. Content normally expires much sooner: the importer deletes it after its own retention period (30 days by
--- default). To delete all of it now, run conversation_content.expire_content @retention_days = 0 until
--- @more_remaining comes back 0 (see the interaction-history readme).
+-- Deleting an interaction also deletes any conversation content kept for it (conversation_content schema) through
+-- ON DELETE CASCADE. The importer expires that content after its own retention, ConversationContentRetentionDays
+-- (30 days by default). This script's cutoff, one calendar month before the server's local time (28 to 31 days),
+-- can be shorter than that, and interactions are dated in UTC, so running it deletes content that is still within
+-- its retention, whatever the capture switches say now. To keep that content, set @archiveDateMax at the top to
+-- dateadd(day, -<retention days>, GETUTCDATE()) or earlier. To delete all of the content now, run
+-- conversation_content.expire_content @retention_days = 0 until @more_remaining comes back 0. See "Retention" and
+-- "Retention, expiry and switching off" in
+-- src\AnalyticsEngine\WebJob.Office365ActivityImporter.Engine\Graph\Copilot\InteractionHistory\readme.md.
 -- In batches, like hits above: one unbatched DELETE escalates to a table lock that blocks the importer's content
 -- capture for as long as it runs, and writes the whole purge to the log as one transaction. Not @copilotBatch: each
 -- interaction also deletes its stored body and summary, so 10,000 interactions is well past SQL Server's 5,000-lock
 -- escalation threshold. The index on created_utc serves the range. Same rules as the other loops: the batch size is
--- the same variable in the DELETE and in the loop condition, and batching only bounds the transaction when the
--- script is NOT wrapped in the "begin transaction archive" at the top.
+-- the same variable in the DELETE and in the loop condition. The batching bounds locks and log use only for this
+-- delete (and the content its cascade removes), and only in autocommit: inside the "begin transaction archive" at
+-- the top, everything is one transaction regardless. The key-phrase and classification deletes above and the
+-- session, import-log and keyword deletes below are single, unbatched statements.
 declare @interactionBatch int = 2000
 declare @interactionsDeleted int
 if OBJECT_ID('dbo.copilot_interactions', 'U') is not null

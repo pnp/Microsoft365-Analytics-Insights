@@ -50,6 +50,18 @@ namespace Web.AnalyticsWeb.Controllers
         /// <summary>The widest period with explicit dates, in dates: as wide as the widest rolling window.</summary>
         internal const int MaxDays = 180;
 
+        /// <summary>
+        /// The first date a request may give. Far inside SQL's <c>datetime</c> (from 1753-01-01), so a date worked out up to
+        /// <see cref="MaxDays"/> - 1 dates before it is too (<see cref="ParseWindow"/>).
+        /// </summary>
+        internal static readonly DateTime EarliestDate = new DateTime(1900, 1, 1);
+
+        /// <summary>
+        /// The last date a request may give. Far inside SQL's <c>datetime</c> and <see cref="DateTime"/> (to 9999-12-31), so
+        /// the midnight after it is too (<see cref="AgentProfileWindow.ToExclusive"/>).
+        /// </summary>
+        internal static readonly DateTime LatestDate = new DateTime(9000, 12, 31);
+
         /// <summary>The longest agent key accepted. Real keys are far shorter; this only stops a hand-made URL.</summary>
         internal const int MaxAgentKeyLength = 1024;
 
@@ -393,6 +405,13 @@ namespace Web.AnalyticsWeb.Controllers
         /// latest <see cref="MaxDays"/>. Otherwise a rolling window of <c>days</c> snapped to the nearest offered, ending
         /// today and starting as Copilot Adoption's does (<see cref="CopilotAdoptionScoring.WindowStartUtc"/>).
         /// </summary>
+        /// <remarks>
+        /// Each date given must be from <see cref="EarliestDate"/> to <see cref="LatestDate"/>, or the request is an
+        /// <see cref="ArgumentException"/> (a 400), checked before any other date is worked out from it. A date worked out
+        /// from one given is at most <see cref="MaxDays"/> - 1 dates before it, or the midnight after it, so it fits both SQL's
+        /// <c>datetime</c> (1753-01-01 to 9999-12-31) and <see cref="DateTime"/>: a date such as 0001-01-01 or 9999-12-31 used
+        /// to fail the request with a 500 (final critique round 1, A4).
+        /// </remarks>
         internal static AgentProfileWindow ParseWindow(DateTime nowUtc, int? days, string from, string to)
         {
             var today = nowUtc.Date;
@@ -437,7 +456,10 @@ namespace Web.AnalyticsWeb.Controllers
             return snapped;
         }
 
-        /// <summary>A query-string date, null when absent; an <see cref="ArgumentException"/> when present but not a date.</summary>
+        /// <summary>
+        /// A query-string date, null when absent; an <see cref="ArgumentException"/> when present but not a date, or not from
+        /// <see cref="EarliestDate"/> to <see cref="LatestDate"/>.
+        /// </summary>
         private static DateTime? ParseDate(string value, string parameterName)
         {
             if (string.IsNullOrWhiteSpace(value)) return null;
@@ -447,6 +469,15 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 throw new ArgumentException(
                     $"'{value}' is not a date this report understands. Use the form yyyy-MM-dd, for example 2026-09-01.",
+                    parameterName);
+            }
+
+            if (parsed.Date < EarliestDate || parsed.Date > LatestDate)
+            {
+                throw new ArgumentException(
+                    $"'{value}' is outside the dates this report covers. Use a date from "
+                    + EarliestDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " to "
+                    + LatestDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".",
                     parameterName);
             }
 

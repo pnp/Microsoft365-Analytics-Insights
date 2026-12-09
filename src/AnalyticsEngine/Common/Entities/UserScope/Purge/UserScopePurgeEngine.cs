@@ -597,6 +597,15 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.users u WHERE u.azure_ad_id = CONVERT(nvarch
         private async Task<UserScopePurgeRunOutcome?> RunStepAsync(UserScopePurgeJob job, UserScopePurgeSession session, UserScopePurgeStep step,
             int? unknownUserId, CancellationToken stopToken)
         {
+            if (step.Before != null)
+            {
+                var stopped = await RunBeforeAsync(job, session, step, stopToken).ConfigureAwait(false);
+                if (stopped != null)
+                {
+                    return stopped;
+                }
+            }
+
             string keyType;
             var lateUsageGuard = "";
             var coverageSource = step.Schema == "dbo" && step.Kind == UserScopePurgeStepKind.Delete
@@ -698,6 +707,61 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.users u WHERE u.azure_ad_id = CONVERT(nvarch
                     : step.Kind == UserScopePurgeStepKind.Update ? "row(s) changed in place"
                     : "row(s) deleted";
                 _logger.LogInformation($"User scope purge {job.Id}: {(step.Schema == "dbo" ? "dbo." : string.Empty)}{step.CountKey} - {stepRows:N0} {outcome}.");
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Runs <paramref name="step"/>'s <see cref="UserScopePurgeStep.Before"/> to its end, through the same windows as
+        /// its own step. It starts from the beginning of its table every time <paramref name="step"/> starts or resumes and
+        /// keeps its position only here, so <see cref="UserScopePurgeJob.StepAfter"/> stays <paramref name="step"/>'s own.
+        /// Null when it finished; otherwise how the purge ended (stopped on request).
+        /// </summary>
+        private async Task<UserScopePurgeRunOutcome?> RunBeforeAsync(UserScopePurgeJob job, UserScopePurgeSession session, UserScopePurgeStep step,
+            CancellationToken stopToken)
+        {
+            var before = step.Before;
+            string keyType;
+            using (var connection = await _database.OpenAsync().ConfigureAwait(false))
+            {
+                keyType = await KeyTypeAsync(connection, before.Table, before.KeyColumn, before.Schema).ConfigureAwait(false);
+            }
+            if (keyType == null)
+            {
+                return null;
+            }
+
+            var window = WindowOverride ?? before.Window;
+            string after = null;
+            long rows = 0;
+            while (true)
+            {
+                stopToken.ThrowIfCancellationRequested();
+                var from = after;
+                var result = await WithRetriesAsync(session, () => RunWindowAsync(session.Connection, before, keyType, from, window, null, ""),
+                    stopToken).ConfigureAwait(false);
+                if (result.Done)
+                {
+                    break;
+                }
+
+                rows += result.Affected;
+                if (result.Affected > 0)
+                {
+                    Add(job, before.CountKey, result.Affected);
+                }
+                after = result.NextAfter;
+
+                if (await SaveAndCheckForStopAsync(job, session, false, stopToken).ConfigureAwait(false))
+                {
+                    _logger.LogInformation($"User scope purge {job.Id}: stopped on request during {before.Table}, before {step.Table}.");
+                    return await EndAsync(job, session, UserScopePurgeStates.Cancelled, null, null).ConfigureAwait(false);
+                }
+            }
+
+            if (rows > 0)
+            {
+                _logger.LogInformation($"User scope purge {job.Id}: dbo.{before.CountKey} - {rows:N0} row(s) deleted, before dbo.{step.CountKey}.");
             }
             return null;
         }

@@ -15,25 +15,69 @@
 
    STOP THE OFFICE 365 IMPORTER FIRST
      Linking the new tables to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks needs
-     a brief schema lock on each, which a running import or a long report query holds. The script never
-     queues for a lock for more than a second at a time, so waiting for it does not hold up the importer
-     or reports, and after 30 seconds it stops with error 51150 and "NOT stamped", before it creates any
-     procedure. Stop the Office 365 importer WebJob, run the script again (everything already created is
-     kept), deploy the matching binaries, then start the importer.
+     a brief schema lock on each, which a running import or a long report query can hold. Each attempt
+     limits its lock requests: for the first 10 seconds it takes a lock only if it is free, then it
+     waits at most a second per request. While a request waits, later queries on that table queue
+     behind it, and once it has the lock they wait until it commits, normally a moment. The step's
+     check for the links still missing sets no lock time-out of its own: the first check uses the
+     session's, and the ones after a failed attempt wait without limit. So run the script in a session
+     with no LOCK_TIMEOUT set (the default; SELECT @@LOCK_TIMEOUT returns -1): with one set, the step can
+     stop before its first attempt, while SQL Server compiles it or at that first check, with a plain
+     1222 ("Lock request time out period exceeded") and no [51150] marker, and sqlcmd -b stops there. Run
+     it with no command time-out too (sqlcmd and SSMS have none by default; don't pass sqlcmd -t, and
+     leave SSMS's Execution time-out at 0): a client's time-out, or a cancel, ends a step that is waiting
+     for a lock without an error the script can catch, and sqlcmd -b does not stop at its own time-out -
+     it prints "Timeout expired", runs the next batch and can exit with 0. In a client that carries on
+     after either, the check after the step stops the script and stamps nothing unless it confirms that
+     all three links exist by then (another session can finish adding them). It says "NOT stamped - could
+     not check that conversation content is linked" when it records an error reading the links, such as
+     the same lock time-out, and "NOT stamped - the check that conversation content is linked ... did not
+     finish" when it records no result, as when the client ends it. After either message, act on the
+     first error before it, if there is one other than a client's time-out or cancel, and wait until any
+     other session's change that held up the check has finished. Then run the script again in a new
+     session, with no lock time-out and no command time-out.
+     30 seconds is a retry budget, checked each time an attempt fails in a way
+     it retries (a lock time-out, a deadlock, or error 1750). Past it, the script raises its [51150]
+     marker (SQL Server reports error 50000), followed by SQL Server's own errors, which say why.
+     sqlcmd -b stops there, with exit code 1. In a client that carries on past a failed batch (SSMS, or
+     sqlcmd without -b), the check after the step then reports "NOT stamped" and stops the script,
+     unless it confirms that all three links exist by then (another session can finish adding them):
+     the run then carries on with the rest of the upgrade. A run that finished ends with "stamped
+     __MigrationHistory." or "__MigrationHistory is already stamped; nothing to do.", in output that
+     shows informational messages: both are severity 0, which the ODBC sqlcmd hides at -m 1 or any
+     higher level. Where they are hidden, look for this migration's row in __MigrationHistory, but
+     judge a re-run by its errors and exit code: a row that an earlier run wrote stays after a failed
+     one. If SQL Server's errors show lock contention ("Lock request time out period exceeded", or a
+     deadlock), stop the Office 365 importer WebJob, let long queries finish and run the script again
+     (everything already created is kept). If they show anything else, such as 1785 (a key that would
+     cause cycles or multiple cascade paths), fix that first. Then deploy the matching binaries and
+     start the importer.
 
    RUN IT OUTSIDE A TRANSACTION
      Each step commits on its own, and the step that links the new tables to dbo.copilot_interactions and
      dbo.copilot_interaction_user_watermarks rolls back its own work each time it has to wait for a lock,
      which would roll back an open transaction of yours with it. So, started inside a transaction
      (including one SSMS opened for you because SET IMPLICIT_TRANSACTIONS is on), the script changes
-     nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows it). The script turns IMPLICIT_TRANSACTIONS off
-     for its session, and a run that gets past its checks leaves the session's LOCK_TIMEOUT at the
-     default, -1 (wait for ever), whatever it was set to before.
+     nothing and stops with "NOT stamped": commit or roll back first (SELECT @@TRANCOUNT shows it). Run
+     to its end in the same session (SSMS, or sqlcmd without -b), it leaves that transaction open, with
+     your work in it, whether XACT_ABORT is on or off, in a session whose lock time-out is -1 (the
+     default) or 0. A positive one is left as it is, and SQL Server can still end a deadlock by rolling
+     the transaction back: run it from a new session at the default. A client that disconnects at the
+     error, such as sqlcmd -b, ends the session, and SQL Server rolls the transaction back. One that
+     stops at the error but keeps the session (SSMS's :on error exit) leaves NOEXEC on: run the script's
+     last batch in that session before you end the transaction. For a command-line run, use a new
+     connection with no transaction open. The script turns IMPLICIT_TRANSACTIONS off for its session.
+     The step that links the new tables sets its own lock time-outs and puts the default, -1 (wait for
+     ever), back when it ends, whatever the session had before. An error that ends the step before its
+     first attempt keeps the session's own: a plain 1222 can, when SQL Server gives up compiling the
+     step, or at its first check with XACT_ABORT on. A client that ends the step can leave 0 or 1000, and
+     its transaction open (the check after the step rolls that back).
 
    RUN ORDER
      Run every manual script in migration-id order. The prerequisite is
      202612041400001_IndexAgentProfileLookups, which must already be stamped in __MigrationHistory.
-     Without it this script creates nothing and stops with "NOT stamped".
+     Without it this script creates nothing and stops with "NOT stamped", even where this migration's own
+     row is already there.
 
    WHAT IT DOES
      Creates the governed store for Copilot conversation content: the full text of user prompts and
@@ -114,12 +158,71 @@ SET QUOTED_IDENTIFIER ON;
    "@summaries", "@reads" or "@ids") after the first error. They come from compiling four procedures
    whose parameter types were never created.
    Nothing has been changed: act on the FIRST error, then run the script again.
+
+   The check for an open transaction is a batch of its own, with the SET statements above, because it
+   reads no table. A batch that names a table has to lock it to compile, so in a session with a
+   LOCK_TIMEOUT, another session's schema change on __MigrationHistory fails the whole of the next batch
+   before any of its checks runs. Had this check been in it, the script would have carried on inside
+   the caller's transaction.
+
+   When it refuses, this check also turns XACT_ABORT off, if it is on, and a lock time-out of -1 (wait for
+   ever, the default) into 0. The batches it skips are still
+   compiled, and compiling one locks the tables it names. With XACT_ABORT on, an error compiling one (the
+   missing types above, or a lock time-out) would make SQL Server roll back the caller's transaction, which
+   the refusal leaves to its owner. Waiting for such a lock could deadlock with a session that waits for
+   the caller, and SQL Server can end a deadlock by rolling back the caller's transaction. With a time-out
+   of 0 the compile fails at once instead, with "Lock request time out period exceeded", which changes
+   nothing. A positive time-out is left as it is (SET LOCK_TIMEOUT takes only a constant, so only -1 can
+   be put back), and a deadlock can still end a wait in it: run the script from a new session at the
+   default. What to put back is kept in the session context. If it is too full for that, the check says
+   what to run when the script ends: neither the last batch nor the next run's first batch can put the
+   settings back, so run that yourself once NOEXEC is off. After a refusal that turned -1 into 0 and
+   recorded it, those batches put -1 back over a time-out of 0, even one the session set after the
+   refusal: set a 0 of your own only after the last batch has run.
+
+   A client that stops at the refusal and keeps the session (SSMS's :on error exit, for example) leaves
+   NOEXEC on, and these settings changed: the refusal says to run the last batch on its own, which puts
+   back what the refusal recorded. Until NOEXEC is off, SQL Server skips almost everything the session
+   sends, even a COMMIT (SET NOEXEC OFF and a few other SET options, such as QUOTED_IDENTIFIER, still take
+   effect), so a new run of the whole script there upgrades and stamps nothing, and can stop before its
+   last batch: SQL Server still compiles each batch it skips, and such a client stops at an error doing so
+   (the missing types above, or a lock time-out). Once NOEXEC is off, the next run's first batch puts back
+   what the refusal recorded before it does anything else.
+
+   Every read of __MigrationHistory is WITH (READCOMMITTEDLOCK), whatever the session's isolation level.
+   Under READ UNCOMMITTED, another session's unfinished stamp of the prerequisite would pass for one, and
+   the stamp at the end would copy it: if that session then rolled back, this migration would be recorded
+   without its prerequisite. The hint makes the read wait for that session instead.
    ===================================================================================================== */
+DECLARE @restore nvarchar(40) = CONVERT(nvarchar(40), SESSION_CONTEXT(N'AddCopilotConversationContent.restore'));
+IF @restore IS NOT NULL
+BEGIN
+    -- An earlier run refused a transaction in this session, and its client stopped before the last batch.
+    EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.restore', @value = NULL;
+    IF @restore LIKE N'%XACT_ABORT ON%' SET XACT_ABORT ON;
+    IF @restore LIKE N'%LOCK_TIMEOUT -1%' AND @@LOCK_TIMEOUT = 0 SET LOCK_TIMEOUT -1;
+END
+
 IF @@TRANCOUNT > 0
 BEGIN
-    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed.', 16, 1) WITH NOWAIT;
+    SET @restore = CONCAT(CASE WHEN (@@OPTIONS & 16384) = 16384 THEN N'SET XACT_ABORT ON; ' END,
+                          CASE WHEN @@LOCK_TIMEOUT = -1 THEN N'SET LOCK_TIMEOUT -1;' END);
+    SET XACT_ABORT OFF;
+    IF @@LOCK_TIMEOUT = -1 SET LOCK_TIMEOUT 0;
+    IF @restore <> N''
+    BEGIN
+        BEGIN TRY
+            EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.restore', @value = @restore;
+        END TRY
+        BEGIN CATCH
+            DECLARE @why nvarchar(2048) = ERROR_MESSAGE();
+            RAISERROR('AddCopilotConversationContent: this session''s settings could not be recorded for the script''s last batch to put back (%s). When the script ends, run this in the same session: %s', 16, 1, @why, @restore) WITH NOWAIT;
+        END CATCH;
+    END
+    RAISERROR('AddCopilotConversationContent: NOT stamped - run this script outside a transaction. This session has a transaction open (SELECT @@TRANCOUNT shows it), and a step of this upgrade that has to wait for a lock rolls back its own work, which would roll back yours with it. Commit or roll back that transaction, then run the script again. Nothing has been changed. If your client stopped at this error, first run the script''s last batch (from SET NOEXEC OFF; to the end) on its own in this session: until then SQL Server skips almost everything you run in it, even a COMMIT. Running the whole script again there upgrades and stamps nothing, and an error compiling a batch it skips can stop your client before that last batch.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
+GO
 
 IF OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
@@ -127,8 +230,7 @@ BEGIN
     SET NOEXEC ON;
 END
 
-IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
-   AND NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041500001_AddCopilotConversationContent')
+IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is not stamped in __MigrationHistory. Run the manual scripts in migration-id order. Nothing has been changed.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
@@ -337,8 +439,10 @@ SET NOCOUNT ON;
 -- only if it is free (retrying every 100 ms), then for 20 seconds it waits at most 1 second per attempt, with a
 -- 1 second pause between attempts. The two keys to dbo.copilot_interactions go in one transaction, so that lock is
 -- taken once; the key to the watermarks has a transaction of its own, so no lock on one table is held while waiting
--- for the other. After 30 seconds it stops with error 51150 and says what to do. A re-run adds whichever key is
--- still missing.
+-- for the other. 30 seconds is a retry budget, checked when an attempt fails in a way it retries (a lock time-out,
+-- a deadlock, or 1750, which a lock time-out raises and so does a key that cannot be created): past it, the batch
+-- raises its [51150] marker (SQL Server reports error 50000) and re-raises SQL Server's own error, which says why.
+-- A re-run adds whichever key is still missing.
 DECLARE @started datetime2(3) = SYSUTCDATETIME();
 WHILE NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
                   AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
@@ -393,20 +497,79 @@ END;
 SET LOCK_TIMEOUT -1;
 GO
 
-/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless the step above added all
-   three cascading keys: the content tables' to dbo.copilot_interactions, and user_reads' to
+/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless all three cascading keys
+   exist by now, whichever session added them: the content tables' to dbo.copilot_interactions, and user_reads' to
    dbo.copilot_interaction_user_watermarks. Without them, content or a read record could be stored that deleting its
-   interaction or purging its person (a user purge, data clean-up) would leave behind, so nothing after this point
-   is created until a re-run adds them. It is a batch of its own because SET NOEXEC ON inside the step above would stop that step
-   re-raising SQL Server's own error. The installer needs no such check: it stops at the first step that fails. */
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
+   interaction or purging its person (a user purge, data clean-up) would leave behind. When this check stops the
+   script, nothing after this point is created. It is a batch of its own because SET NOEXEC ON inside the step
+   above would stop that step re-raising SQL Server's own error. The installer needs no such check: it stops at
+   the first step that fails.
+   The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
+   and the next, which reads no table, stops the script unless that record says all three are there.
+   - In a session that has set a LOCK_TIMEOUT, while another session's schema change on one of these tables is
+     unfinished, the step above can fail with a plain 1222 before its first attempt: while SQL Server compiles it, or at
+     its first check. When that error ends the step before it puts the default lock time-out back, as it does when SQL
+     Server gives up compiling the step, or at the first check with XACT_ABORT on, this one keeps the session's lock
+     time-out too, which limits each wait on its own: if that change is still unfinished when this one's wait runs out,
+     it records the lock time-out where the session context has room for it, and if the change finishes first, it reads
+     the keys that change left. Otherwise this one waits for that change, as in the next point.
+   - With no lock time-out set, this one waits for that change instead, and a client's command time-out or a cancel
+     ends it without running its CATCH. So the first thing it records is that the check has not finished.
+   - The next batch goes by the record alone. So this one first clears any record that an earlier run in this session
+     left, which needs no room in the session context: in a full one, an old N'linked' could otherwise stand in for a
+     record this one has no room to write. Where there is no room even for N'unchecked', there is then no record, and
+     the next batch says the check did not finish, unless this one still has room to record what it found.
+   - A cancel can also end the step above inside its transaction, and this check would then see keys that are not
+     committed. So it rolls back an open transaction before it reads them. Only that step can have left one: the
+     script's first batch, which reads no table and so cannot be held up by a lock, refuses to start inside a
+     transaction and turns IMPLICIT_TRANSACTIONS off. */
+IF SESSION_CONTEXT(N'AddCopilotConversationContent.links') IS NOT NULL
+    EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
+EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'unchecked';
+IF @@TRANCOUNT > 0 ROLLBACK;
+DECLARE @links nvarchar(2048) = N'missing';
+BEGIN TRY
+    IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_interaction_bodies_interaction'
                AND parent_object_id = OBJECT_ID(N'conversation_content.interaction_bodies'))
-   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
-                  AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
-   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_user_reads_user'
-                  AND parent_object_id = OBJECT_ID(N'conversation_content.user_reads'))
+       AND EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_response_summaries_interaction'
+                   AND parent_object_id = OBJECT_ID(N'conversation_content.response_summaries'))
+       AND EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_conversation_content_user_reads_user'
+                   AND parent_object_id = OBJECT_ID(N'conversation_content.user_reads'))
+        SET @links = N'linked';
+END TRY
+BEGIN CATCH
+    SET @links = N'failed: ' + ERROR_MESSAGE();
+END CATCH;
+EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = @links;
+GO
+
+-- Manual script only: the decision. It reads no table, so nothing can hold it up. It clears the record first, but only
+-- when there is one: in a full session context, even clearing a key that is not there fails, and with XACT_ABORT on,
+-- that error would end this batch before it could stop the script.
+-- It compares exactly: = ignores trailing spaces under any collation, and case under the database's, so a value the
+-- check above did not write, such as N'LINKED' or N'linked ', is never taken for one it did. Nor is a value of
+-- another type, such as varchar 'linked' or the bytes of N'linked' as varbinary, which converts to the same text:
+-- the check above records only nvarchar, so anything else reads as no record at all.
+DECLARE @record sql_variant = SESSION_CONTEXT(N'AddCopilotConversationContent.links');
+IF @record IS NOT NULL
+    EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = NULL;
+DECLARE @links nvarchar(2048) =
+    CASE WHEN CONVERT(sysname, SQL_VARIANT_PROPERTY(@record, 'BaseType')) = N'nvarchar' COLLATE Latin1_General_BIN2
+         THEN CONVERT(nvarchar(2048), @record) END;
+IF DATALENGTH(@links) = DATALENGTH(N'missing') AND @links = N'missing' COLLATE Latin1_General_BIN2
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - conversation content is not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks, because the step that links it failed (its error is above). Nothing after that step has been created, so nothing can be stored that deleting its interaction or purging its person would leave behind. Act on that error, then run the script again; everything already created is kept.', 16, 1) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+ELSE IF @links LIKE N'failed: %' COLLATE Latin1_General_BIN2
+BEGIN
+    SET @links = STUFF(@links, 1, 8, N'');
+    RAISERROR('AddCopilotConversationContent: NOT stamped - could not check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks (%s), so nothing after the step that links it has been created. "Lock request time out period exceeded" means this session has a lock time-out and another session is changing one of those tables: run the script again in a session without one (SELECT @@LOCK_TIMEOUT returns -1). Everything already created is kept.', 16, 1, @links) WITH NOWAIT;
+    SET NOEXEC ON;
+END
+ELSE IF @links IS NULL OR DATALENGTH(@links) <> DATALENGTH(N'linked') OR @links <> N'linked' COLLATE Latin1_General_BIN2
+BEGIN
+    RAISERROR('AddCopilotConversationContent: NOT stamped - the check that conversation content is linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks did not finish, so nothing after the step that links it has been created. A client''s command time-out, or a cancel, ends that check without an error, and it waits while another session is changing one of those tables. Once that change has finished, run the script again in a new session with no command time-out (sqlcmd and SSMS have none by default). Everything already created is kept.', 16, 1) WITH NOWAIT;
     SET NOEXEC ON;
 END
 GO
@@ -515,7 +678,8 @@ CREATE OR ALTER PROCEDURE conversation_content.record_user_reads
  @reads conversation_content.user_read_list READONLY,
  @full_capture_enabled bit,
  @summaries_enabled bit,
- @recorded int = NULL OUTPUT
+ @recorded int = NULL OUTPUT,
+ @extend_only bit = 0
 AS
 BEGIN
  -- The interaction import calls this once it has saved the watermarks of a chunk of people, for those whose
@@ -526,7 +690,10 @@ BEGIN
  -- conversations from a person the importer has not read. @full_capture_enabled and @summaries_enabled are what the
  -- import captured: unless they match the recorded switches, and one of them is on, nothing is recorded. read_to_utc
  -- is never later than the present. A row needs the person's watermark, and deleting the watermark (a user purge,
- -- CleanDataByUser) deletes the interval with it.
+ -- CleanDataByUser) deletes the interval with it. With @extend_only, or while a user scope purge holds its lock, a read
+ -- only extends an interval whose end its window reaches: it never starts or restarts one, because a purge deletes the
+ -- watermark, and the interval with it, before it deletes the person's conversations, so an interval started in between
+ -- could vouch for conversations the purge then deletes. The import asks for it when a purge may have run while it read.
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  SET @recorded = 0;
@@ -543,6 +710,8 @@ BEGIN
   ROLLBACK;
   RETURN;
  END;
+ IF @extend_only IS NULL OR APPLOCK_TEST(N'public', N'AnalyticsInsights.UserScopePurge', N'Exclusive', N'Session') = 0
+  SET @extend_only = 1;
  UPDATE u
  SET read_from_utc = CASE WHEN r.window_from_utc <= u.read_to_utc THEN u.read_from_utc ELSE r.window_from_utc END,
      read_to_utc = CASE WHEN r.window_from_utc > u.read_to_utc OR r.read_to_utc > u.read_to_utc THEN r.read_to_utc
@@ -550,15 +719,19 @@ BEGIN
  FROM conversation_content.user_reads u WITH (UPDLOCK, HOLDLOCK)
  JOIN (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
        FROM @reads) r ON r.user_id = u.user_id
- WHERE r.window_from_utc <= r.read_to_utc;
- SET @recorded = @@ROWCOUNT;
- INSERT conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
- SELECT r.user_id, r.window_from_utc, r.read_to_utc
- FROM (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
-       FROM @reads) r
  WHERE r.window_from_utc <= r.read_to_utc
-  AND NOT EXISTS (SELECT 1 FROM conversation_content.user_reads x WITH (UPDLOCK, HOLDLOCK) WHERE x.user_id = r.user_id);
- SET @recorded += @@ROWCOUNT;
+  AND (@extend_only = 0 OR r.window_from_utc <= u.read_to_utc);
+ SET @recorded = @@ROWCOUNT;
+ IF @extend_only = 0
+ BEGIN
+  INSERT conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
+  SELECT r.user_id, r.window_from_utc, r.read_to_utc
+  FROM (SELECT user_id, window_from_utc, CASE WHEN read_to_utc > @now THEN @now ELSE read_to_utc END AS read_to_utc
+        FROM @reads) r
+  WHERE r.window_from_utc <= r.read_to_utc
+   AND NOT EXISTS (SELECT 1 FROM conversation_content.user_reads x WITH (UPDLOCK, HOLDLOCK) WHERE x.user_id = r.user_id);
+  SET @recorded += @@ROWCOUNT;
+ END;
  COMMIT;
 END;
 GO
@@ -799,13 +972,18 @@ CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @portal_user_object_id uniqueidentifier = NULL,
  @audit_id bigint = NULL OUTPUT,
  @more_available bit = NULL OUTPUT,
- @retained_from_utc datetime2(7) = NULL OUTPUT
+ @retained_from_utc datetime2(7) = NULL OUTPUT,
+ @resume_after_created_utc datetime = NULL OUTPUT,
+ @resume_after_interaction_id int = NULL OUTPUT
 AS
 BEGIN
  -- The only way to read conversation content. Pages over messages that hold content of a requested kind, in
- -- (created_utc, interaction_id) order, so a page can end between a prompt and its response: pass the last row's
- -- created_utc and interaction_id as @after_created_utc and @after_interaction_id for the next page. Content older
- -- than the retention period recorded in capture_state is never returned, even before expiry has deleted it.
+ -- (created_utc, interaction_id) order, so a page can end between a prompt and its response: while @more_available
+ -- is 1, pass @resume_after_created_utc and @resume_after_interaction_id as @after_created_utc and
+ -- @after_interaction_id for the next page. They are the last key the page kept, which is the last row returned
+ -- unless expiry or a purge deleted that row's content while the page was read: a page can even come back empty
+ -- with more to read. Content older than the retention period recorded in capture_state is never returned, even
+ -- before expiry has deleted it.
  -- The access-audit row is committed before anything is read, and completed with what was materialised before the
  -- rows leave. The audit records a reason code and an optional case reference, never message text.
  -- @kinds adds up what to return: 1 prompts, 2 responses, 4 response summaries.
@@ -818,6 +996,8 @@ BEGIN
  SET @audit_id = NULL;
  SET @more_available = 0;
  SET @retained_from_utc = NULL;
+ SET @resume_after_created_utc = NULL;
+ SET @resume_after_interaction_id = NULL;
  IF @@TRANCOUNT > 0
  BEGIN
   -- RAISERROR rather than THROW, before XACT_ABORT: the caller is refused but its transaction is left as it was.
@@ -845,7 +1025,7 @@ BEGIN
   THROW 51116, N'read_conversations: @max_rows must be between 1 and 1000.', 1;
  IF (@after_created_utc IS NULL AND @after_interaction_id IS NOT NULL)
     OR (@after_created_utc IS NOT NULL AND @after_interaction_id IS NULL)
-  THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id from the last row of the previous one.', 1;
+  THROW 51117, N'read_conversations: for the next page, pass both @after_created_utc and @after_interaction_id: the @resume_after_created_utc and @resume_after_interaction_id the previous page returned.', 1;
 
  INSERT conversation_content.read_audit (access_path, original_login, database_user, asserted_user_upn,
   asserted_user_object_id, client_app, client_host, reason_code, case_reference, scope_user_id,
@@ -916,6 +1096,12 @@ BEGIN
   DELETE FROM ranked WHERE n > ISNULL(@keep, 0);
  END;
 
+ -- The next page resumes after the last key this page kept, even when the content behind it is gone by the time the
+ -- rows are read below: a page that expiry or a purge emptied still moves the cursor on. NULL when nothing was kept.
+ SELECT TOP (1) @resume_after_created_utc = created_utc, @resume_after_interaction_id = interaction_id
+ FROM @page
+ ORDER BY created_utc DESC, interaction_id DESC;
+
  DECLARE @result TABLE (
   interaction_id int NOT NULL PRIMARY KEY,
   created_utc datetime NOT NULL,
@@ -942,6 +1128,8 @@ BEGIN
  LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = p.interaction_id
   AND ((b.kind = 1 AND (@kinds & 1) = 1) OR (b.kind = 2 AND (@kinds & 2) = 2))
  LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = p.interaction_id AND (@kinds & 4) = 4
+ -- Only messages that still hold content of a requested kind: expiry can delete it after the keys were chosen.
+ WHERE b.interaction_id IS NOT NULL OR r.interaction_id IS NOT NULL
  OPTION (RECOMPILE);
 
  UPDATE conversation_content.read_audit
@@ -949,8 +1137,8 @@ BEGIN
      rows_materialized = (SELECT COUNT(*) FROM @result),
      content_items_materialized = (SELECT ISNULL(SUM(CASE WHEN body_text IS NULL THEN 0 ELSE 1 END
                                               + CASE WHEN summary_text IS NULL THEN 0 ELSE 1 END), 0) FROM @result),
-     cursor_out_created_utc = (SELECT TOP (1) created_utc FROM @result ORDER BY created_utc DESC, interaction_id DESC),
-     cursor_out_interaction_id = (SELECT TOP (1) interaction_id FROM @result ORDER BY created_utc DESC, interaction_id DESC)
+     cursor_out_created_utc = @resume_after_created_utc,
+     cursor_out_interaction_id = @resume_after_interaction_id
  WHERE id = @audit_id;
 
  -- The content floor in force once the rows were read. This procedure runs outside any transaction (51110), and
@@ -1442,6 +1630,9 @@ GO
    reached on every path, including a re-run against a database that is already up to date. The model
    blob is copied from the predecessor's row, because this migration does not change the EF model: its
    .resx snapshot is byte-identical to the predecessor's.
+   The prerequisite is checked before "already stamped", so a stamp of this migration never hides a
+   missing predecessor: the pre-flight refuses that state too, and this batch can run on its own. Its
+   reads of __MigrationHistory are WITH (READCOMMITTEDLOCK), as the pre-flight's are.
    ===================================================================================================== */
 DECLARE @problem nvarchar(2048) = NULL;
 IF OBJECT_ID(N'conversation_content.validate_install', N'P') IS NULL
@@ -1462,22 +1653,51 @@ IF @problem IS NOT NULL
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - %s Read the errors above (sqlcmd and SSMS carry on past a failed batch, so the first error may be further up), then re-run this script as dbo or a member of db_owner; every step repairs what is missing.', 16, 1, @problem) WITH NOWAIT;
 END
-ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041500001_AddCopilotConversationContent')
-BEGIN
-    RAISERROR('AddCopilotConversationContent: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
-END
-ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
+ELSE IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202612041400001_IndexAgentProfileLookups')
 BEGIN
     RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is not stamped in __MigrationHistory. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
 END
+ELSE IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId = N'202612041500001_AddCopilotConversationContent')
+BEGIN
+    RAISERROR('AddCopilotConversationContent: __MigrationHistory is already stamped; nothing to do.', 0, 1) WITH NOWAIT;
+END
 ELSE
 BEGIN
-    INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
-    SELECT '202612041500001_AddCopilotConversationContent',ContextKey,Model,ProductVersion
-    FROM dbo.__MigrationHistory WHERE MigrationId='202612041400001_IndexAgentProfileLookups';
-    RAISERROR('AddCopilotConversationContent: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
+    -- Says "stamped" only once the row is written: with XACT_ABORT off, a failed INSERT (a DENY, say) would
+    -- otherwise be followed by the message as if it had worked. An error compiling this batch (a renamed history
+    -- column, say) stops it before it runs, so it prints neither: in output that shows informational messages, a
+    -- run that ends without "stamped" or "already stamped" did not stamp. Both are severity 0, which the ODBC sqlcmd
+    -- hides at -m 1 or any higher level; then look for the row itself, though a row an earlier run wrote stays after
+    -- a failed re-run.
+    DECLARE @stamped int = 0;
+    BEGIN TRY
+        INSERT dbo.__MigrationHistory(MigrationId,ContextKey,Model,ProductVersion)
+        SELECT '202612041500001_AddCopilotConversationContent',ContextKey,Model,ProductVersion
+        FROM dbo.__MigrationHistory WITH (READCOMMITTEDLOCK) WHERE MigrationId='202612041400001_IndexAgentProfileLookups';
+        SET @stamped = @@ROWCOUNT;
+    END TRY
+    BEGIN CATCH
+        RAISERROR('AddCopilotConversationContent: NOT stamped - the upgrade is in place, but this run could not record it in __MigrationHistory, for the reason in the error that follows. If that is a duplicate key, another run recorded it at the same time, and running the script again confirms it ("already stamped"). Otherwise act on that error, then run the script again: it changes nothing that is already there, and records the upgrade.', 16, 1) WITH NOWAIT;
+        THROW;
+    END CATCH;
+    IF @stamped > 0
+        RAISERROR('AddCopilotConversationContent: stamped __MigrationHistory.', 0, 1) WITH NOWAIT;
+    ELSE
+        RAISERROR('AddCopilotConversationContent: NOT stamped - prerequisite migration 202612041400001_IndexAgentProfileLookups is no longer stamped in __MigrationHistory: another session removed it while this script ran. Run the manual scripts in migration-id order, then re-run this script.', 16, 1) WITH NOWAIT;
 END
+GO
 
--- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so this is reached even when the
--- pre-flight above turned NOEXEC on and skipped everything in between.
+-- Restore the session. SET NOEXEC OFF still executes under NOEXEC, so when a client sends this batch, it runs
+-- even after the pre-flight above turned NOEXEC on and skipped everything in between, and what follows it in this
+-- batch runs too. It is a batch of its own, which reads no table, so that a lock time-out compiling the stamp batch
+-- above fails only that batch, not this one. Then it puts back what the first batch recorded when it refused a
+-- caller's transaction: XACT_ABORT ON if the refusal turned it off, and a lock time-out of -1 if the refusal
+-- turned -1 into 0 and the session's is 0.
 SET NOEXEC OFF;
+DECLARE @restore nvarchar(40) = CONVERT(nvarchar(40), SESSION_CONTEXT(N'AddCopilotConversationContent.restore'));
+IF @restore IS NOT NULL
+BEGIN
+    EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.restore', @value = NULL;
+    IF @restore LIKE N'%XACT_ABORT ON%' SET XACT_ABORT ON;
+    IF @restore LIKE N'%LOCK_TIMEOUT -1%' AND @@LOCK_TIMEOUT = 0 SET LOCK_TIMEOUT -1;
+END

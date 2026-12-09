@@ -37,7 +37,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.usage.notFound':
     'Ningún registro de interacción de Copilot nombra un agente con este identificador, así que no hay uso que mostrar. La facturación puede llevar un identificador que los registros de interacción no llevan: los créditos de Copilot Studio facturados con este identificador se muestran más abajo.',
   'agentProfile.usage.withheld':
-    'Menos de {count} personas usaron este agente en este periodo, o no se pudo asociar ninguna a sus turnos, así que su uso se oculta en lugar de mostrarse: unas cifras de tan pocas personas podrían identificar a alguien. Solo se muestran a quienes tienen el permiso See PII.',
+    'Menos de {count} personas usaron este agente en este periodo, o no se pudo asociar ninguna a sus turnos, así que su uso se oculta en lugar de mostrarse: unas cifras de tan pocas personas podrían identificar a alguien. Solo se muestran a quienes tienen el permiso Ver PII.',
   'agentProfile.usage.none': 'No se importó ningún turno contabilizado de este periodo.',
   'agentProfile.usage.noneScoped': 'No se importó ningún turno contabilizado de este periodo de las personas que selecciona el filtro global.',
 
@@ -56,8 +56,11 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.kpi.activeDays.how': 'Una fecha cuenta una vez, aunque varias personas usaran el agente ese día. Las fechas están en UTC.',
   'agentProfile.kpi.lastUsed': 'Último uso',
   'agentProfile.kpi.lastUsed.hint': 'Primer uso en el periodo: {date}',
+  'agentProfile.kpi.lastUsed.hintWithheld': 'Primer uso en el periodo: oculto',
+  'agentProfile.kpi.lastUsed.withheld': 'Oculto',
   'agentProfile.kpi.lastUsed.what': 'La última fecha del periodo en la que alguien usó el agente.',
-  'agentProfile.kpi.lastUsed.how': 'Solo se lee el periodo, así que la primera fecha que se muestra es la primera del periodo, no la primera de todas.',
+  'agentProfile.kpi.lastUsed.how':
+    'Solo se lee el periodo, así que la primera fecha que se muestra es la primera del periodo, no la primera de todas. Para un lector sin el permiso Ver PII, una fecha de una semana en la que todos los días en que se usó el agente tuvieron demasiado pocas personas también se oculta aquí; el gráfico muestra en gris los días de esa semana dentro del periodo.',
 
   'agentProfile.trend.title': 'Turnos contabilizados por día',
   'agentProfile.trend.bar': '{day}: turnos contabilizados: {turns}; personas: {users}',
@@ -69,7 +72,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.trend.captionShown.one': 'Del {from} al {to}. El día de más uso de los mostrados tuvo {peak} turno contabilizado.',
   'agentProfile.trend.captionShown.other': 'Del {from} al {to}. El día de más uso de los mostrados tuvo {peak} turnos contabilizados.',
   'agentProfile.trend.withheldNote':
-    'Los días en gris están ocultos: menos de {count} personas usaron el agente en ellos, o no se pudo asociar ninguna a sus turnos, o protegen un día así, que el total del periodo menos los días mostrados permitiría deducir.',
+    'Los días en gris están ocultos: menos de {count} personas usaron el agente en ellos, o no se pudo asociar ninguna a sus turnos, o protegen un día así, que el total del periodo, o el de su semana en el informe Agentes de Copilot, menos los días mostrados permitiría deducir. Cuando todos los días de una semana en que se usó el agente tuvieron demasiado pocas personas, toda la semana aparece en gris, incluidos los días sin uso, para que el gráfico no muestre de qué días de esa semana sale su total en el informe Agentes de Copilot.',
 
   // Departamentos
   'agentProfile.departments.title': 'Departamentos principales',
@@ -80,7 +83,7 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.departments.col.turns': 'Turnos contabilizados',
   'agentProfile.departments.more': 'Solo se muestran los {count} departamentos con más personas.',
   'agentProfile.departments.turnsWithheld':
-    'Los turnos contabilizados por departamento solo se muestran a quienes tienen el permiso See PII: junto a los turnos por día, permitirían deducir los turnos de un día oculto por tener muy pocas personas.',
+    'Los turnos contabilizados por departamento solo se muestran a quienes tienen el permiso Ver PII: junto a los turnos por día, permitirían deducir los turnos de un día oculto por tener muy pocas personas.',
   'agentProfile.departments.floor':
     'Se omiten los departamentos de menos de {count} personas y también el departamento más pequeño de los mostrados, para que ningún departamento omitido pueda deducirse de los totales. El departamento más pequeño también se omite cuando hay turnos que no se han podido asociar a ninguna persona.',
   'agentProfile.departments.empty': 'Ningún departamento tiene suficientes personas para mostrarlo sin identificar a alguien.',
@@ -116,9 +119,9 @@ const agentProfile: Record<keyof typeof en, string> = {
   'agentProfile.costs.studio.notImported':
     'No se ha importado ninguna facturación de Copilot Studio de este periodo, así que no hay nada con lo que asociar este agente. Un administrador configura la importación en la página {page}.',
   'agentProfile.costs.studio.withheld':
-    'Oculto. Todas las líneas de facturación de este agente en este periodo son líneas en las que Microsoft indicó menos de {count} personas, o líneas sin número de personas en un mes que tiene una línea así, de modo que sus cifras podrían identificar a alguien. Solo se muestran a quienes tienen el permiso See PII.',
+    'Oculto. Todas las líneas de facturación de este agente en este periodo son líneas en las que Microsoft indicó menos de {count} personas, o líneas sin número de personas en un mes que tiene una línea así, de modo que sus cifras podrían identificar a alguien. Solo se muestran a quienes tienen el permiso Ver PII.',
   'agentProfile.costs.studio.someWithheld':
-    'Su acceso no incluye el permiso See PII, así que estas cifras omiten las líneas de facturación de este agente en las que Microsoft indicó menos de {count} personas, y las líneas sin número de personas en un mes que tiene una línea así.',
+    'Su acceso no incluye el permiso Ver PII, así que estas cifras omiten las líneas de facturación de este agente en las que Microsoft indicó menos de {count} personas, y las líneas sin número de personas en un mes que tiene una línea así.',
   'agentProfile.costs.kpi.billed': 'Copilot Credits facturados',
   'agentProfile.costs.kpi.billed.hint': 'Uso facturable, pagado con créditos prepago o con pago por uso',
   'agentProfile.costs.kpi.billed.what': 'Los Copilot Credits que Microsoft facturó por este agente en el periodo.',

@@ -194,6 +194,8 @@ namespace Tests.UnitTests
             {
                 harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt), Row(102, 7, ConversationInteractionKind.Response));
                 harness.Source.Result.MoreAvailable = true;
+                harness.Source.Result.ResumeAfterCreatedUtc = Created(102);
+                harness.Source.Result.ResumeAfterInteractionId = 102;
                 var first = await harness.Json(await harness.Post(new { reason = "legal", caseReference = "  CASE-0001  ", from = "2026-02-02", to = "2026-02-08" }));
 
                 var request = harness.Source.LastRequest;
@@ -220,6 +222,58 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// Expiry or a purge can delete the content behind the end of a page, or behind all of it, after the page chose its
+        /// keys: the next page resumes after the last key the page kept, so an empty page with more to read still moves
+        /// on instead of ending the search (A2).
+        /// </summary>
+        [TestMethod]
+        public async Task Read_PagesOnFromTheLastKeyThePageKept_EvenWhenExpiryEmptiedThePage()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                harness.Source.Result = Page();
+                harness.Source.Result.MoreAvailable = true;
+                harness.Source.Result.ResumeAfterCreatedUtc = Created(150);
+                harness.Source.Result.ResumeAfterInteractionId = 150;
+                var empty = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }));
+
+                Assert.IsTrue((bool)empty["moreAvailable"]);
+                Assert.AreEqual(0, ((JArray)empty["messages"]).Count);
+                Assert.AreEqual(ConversationCursor.Format(Created(150), 150), (string)empty["nextCursor"], "An emptied page must still give the next page.");
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)empty["resultState"],
+                    "Covered, but with more to read: an empty page can't say the period had no activity.");
+
+                harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt));
+                harness.Source.Result.MoreAvailable = true;
+                harness.Source.Result.ResumeAfterCreatedUtc = Created(160);
+                harness.Source.Result.ResumeAfterInteractionId = 160;
+                var shortened = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", cursor = (string)empty["nextCursor"] }));
+                Assert.AreEqual(Created(150), harness.Source.LastRequest.AfterCreatedUtc);
+                Assert.AreEqual(150, harness.Source.LastRequest.AfterInteractionId);
+                Assert.AreEqual(ConversationCursor.Format(Created(160), 160), (string)shortened["nextCursor"],
+                    "The cursor is the last key kept, not the last row returned, so the keys after that row are not read again.");
+
+                harness.Source.Result = Page(Row(170, 7, ConversationInteractionKind.Prompt));
+                harness.Source.Result.ResumeAfterCreatedUtc = Created(170);
+                harness.Source.Result.ResumeAfterInteractionId = 170;
+                var last = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", cursor = (string)shortened["nextCursor"] }));
+                Assert.IsFalse((bool)last["moreAvailable"]);
+                Assert.IsNull((string)last["nextCursor"], "Nothing more to read, no next page.");
+
+                harness.Source.Result = Page();
+                var resumedEmpty = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", cursor = (string)shortened["nextCursor"] }));
+                Assert.IsFalse((bool)resumedEmpty["moreAvailable"]);
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)resumedEmpty["resultState"],
+                    "A page that resumes a read didn't read the start of the period, so it can't say the period had no activity.");
+
+                harness.Source.Result = Page();
+                var exhausted = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }));
+                Assert.AreEqual(ConversationResultStates.NoActivity, (string)exhausted["resultState"],
+                    "A first page with nothing more to read still certifies the covered period.");
+            }
+        }
+
         [DataTestMethod]
         [DataRow(null, null, "2026-02-02", "2026-02-08", null, ConversationContentErrors.ReasonRequiredCode)]
         [DataRow("curiosity", null, "2026-02-02", "2026-02-08", null, ConversationContentErrors.ReasonRequiredCode)]
@@ -230,6 +284,7 @@ namespace Tests.UnitTests
         [DataRow("investigation", null, null, "2026-02-08", null, ConversationContentErrors.RangeInvalidCode)]
         [DataRow("investigation", null, "2026-02-02", "2026-02-08", "not-a-cursor", ConversationContentErrors.CursorInvalidCode)]
         [DataRow("investigation", null, "2026-02-02", "2026-02-08", "638000000000000000.0", ConversationContentErrors.CursorInvalidCode)]
+        [DataRow("investigation", null, "2026-02-02", "2026-02-08", "3155378975999999999.1", ConversationContentErrors.CursorInvalidCode)]
         public async Task Read_RefusesABadRequest_BeforeAnythingIsRead(string reason, string caseReference, string from, string to, string cursor, string code)
         {
             if (caseReference == "x101") caseReference = new string('x', 101);
@@ -311,8 +366,8 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// A retained day earlier than the person's first read (their first window only looked back so far) has not been
-        /// read for them, so an empty search there is not "no activity". The person's read record arrives with the one
-        /// status read.
+        /// read for them, so an empty search there is not "no activity". The person's read record arrives with the status
+        /// read, which is taken again once the page has been read.
         /// </summary>
         [TestMethod]
         public async Task Read_ForAPerson_ADayBeforeTheirFirstReadIsUnavailable_NotNoActivity()
@@ -325,8 +380,11 @@ namespace Tests.UnitTests
 
                 Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"]);
                 CollectionAssert.Contains(json["coverage"]["reasons"].Select(r => (string)r).ToList(), ConversationCoverageReasons.BeforeRead);
-                Assert.AreEqual(1, harness.Source.StatusCalls);
+                Assert.AreEqual(2, harness.Source.StatusCalls, "Once before the read and once after it.");
                 Assert.AreEqual(7, harness.Source.StatusUserId, "The status read carries the person.");
+                Assert.IsNull(harness.Source.StatusFrom,
+                    "The read after the page uses only the person's read record, so it passes no dates and the procedure skips the gap sums.");
+                Assert.IsNull(harness.Source.StatusTo);
 
                 json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-05", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
                 Assert.AreEqual(ConversationResultStates.NoActivity, (string)json["resultState"], "From their first read on, an empty search is no activity.");
@@ -346,12 +404,66 @@ namespace Tests.UnitTests
 
                 Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"]);
                 CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, json["coverage"]["reasons"].Select(r => (string)r).ToList());
-                Assert.AreEqual(1, harness.Source.StatusCalls);
+                Assert.AreEqual(2, harness.Source.StatusCalls);
                 Assert.AreEqual(8, harness.Source.StatusUserId);
 
                 json = await harness.Json(await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }));
                 Assert.AreEqual(ConversationResultStates.NoActivity, (string)json["resultState"], "Everyone's coverage stands on the complete passes.");
                 Assert.IsNull(harness.Source.StatusUserId);
+                Assert.AreEqual(3, harness.Source.StatusCalls, "A read of everyone reads the status once.");
+            }
+        }
+
+        /// <summary>
+        /// A purge deletes a person's read record, then their content, and can do both while their page is read: an empty
+        /// page then says nothing about their activity. The record is read again after the page, and coverage rests on
+        /// what both reads vouch for (A10). A second read that fails vouches for nothing, and is logged.
+        /// </summary>
+        [TestMethod]
+        public async Task Read_ForAPersonWhoseReadRecordWasRevokedDuringTheRead_IsUnavailable_NotNoActivity()
+        {
+            await AssertTheSecondStatusReadVouchesForNothing("revoked", s => s.StatusAfterRead = Ready(), null);
+            await AssertTheSecondStatusReadVouchesForNothing("second status read failed",
+                s => s.StatusAfterReadFailure = new InvalidOperationException("Synthetic status failure."),
+                "Conversation content read status after the read failed (unexpected).");
+
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                harness.Source.Status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                harness.Source.Status.UserReadToUtc = Now.AddHours(-1);
+                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
+                Assert.AreEqual(ConversationResultStates.NoActivity, (string)json["resultState"], "A record that stood throughout still vouches for the period.");
+            }
+        }
+
+        /// <summary>
+        /// The second read vouches for nothing even when it fails with the role refusal that the first status read turns
+        /// into an answer. A real SQL error, raised by the configured LocalDB test database.
+        /// </summary>
+        [TestMethod]
+        public async Task Read_WhenTheRoleGuardRefusesTheSecondStatusRead_IsUnavailable_AndLogged()
+        {
+            var refusal = await LocalDbTestSql.SqlErrorAsync(ConversationContentStore.StatusNotAuthorised);
+            await AssertTheSecondStatusReadVouchesForNothing("second status read refused by the role guard",
+                s => s.StatusAfterReadFailure = refusal, "Conversation content read status after the read failed (no-content-role).");
+        }
+
+        /// <summary>One read of person1's page, with <paramref name="change"/> made to the source first: the period is
+        /// unavailable, the status is read twice, and <paramref name="report"/> is the only thing logged.</summary>
+        private static async Task AssertTheSecondStatusReadVouchesForNothing(string name, Action<FakeSource> change, string report)
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                harness.Source.Status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                harness.Source.Status.UserReadToUtc = Now.AddHours(-1);
+                change(harness.Source);
+                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
+
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"], name);
+                CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, json["coverage"]["reasons"].Select(r => (string)r).ToList(), name);
+                Assert.AreEqual(2, harness.Source.StatusCalls, name);
+                Assert.AreEqual(1, harness.Source.Reads, name);
+                CollectionAssert.AreEqual(report == null ? new string[0] : new[] { report }, harness.Reports, name);
             }
         }
 
@@ -578,6 +690,62 @@ namespace Tests.UnitTests
             Assert.AreEqual(ConversationResultStates.NoActivity, ConversationContentCoverage.ResultState(0, earlier));
         }
 
+        /// <summary>
+        /// A person's read is judged on what the read records before and after it both vouch for: the later start and the
+        /// earlier end, and nothing when either is gone or they no longer meet (A10).
+        /// </summary>
+        [TestMethod]
+        public void Coverage_IntersectsAPersonsReadRecords_FromBeforeAndAfterTheRead()
+        {
+            var cases = new (string Name, DateTime? SecondFrom, DateTime? SecondTo, DateTime? From, DateTime? To)[]
+            {
+                ("overlap", Day(3), Day(12), Day(3), Day(10)),
+                ("second absent", null, null, null, null),
+                ("second ends missing", Day(1), null, null, null),
+                ("second extended", Day(1), Day(12), Day(1), Day(10)),
+                ("second restarted later", Day(5), Day(11), Day(5), Day(10)),
+                ("disjoint", Day(11), Day(12), null, null),
+                ("restarted where the first ended", Day(10), Day(12), null, null),
+            };
+
+            foreach (var c in cases)
+            {
+                var met = ConversationContentCoverage.TryIntersectReadRecords(Day(1), Day(10), c.SecondFrom, c.SecondTo, out var from, out var to);
+                Assert.AreEqual(c.From.HasValue, met, c.Name);
+                if (!met) continue;
+                Assert.AreEqual(c.From.Value, from, c.Name);
+                Assert.AreEqual(c.To.Value, to, c.Name);
+            }
+
+            Assert.IsFalse(ConversationContentCoverage.TryIntersectReadRecords(null, null, Day(1), Day(10), out _, out _), "first absent");
+        }
+
+        [TestMethod]
+        public void Coverage_ForAPerson_RestsOnTheRecordAfterTheReadToo()
+        {
+            var status = Ready();
+            status.UserReadFromUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            status.UserReadToUtc = Now.AddHours(-1);
+
+            var unchanged = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now, forPerson: true, personStatusAfterRead: status);
+            Assert.AreEqual(ConversationCoverageStates.Covered, unchanged.Text);
+
+            var restarted = Ready();
+            restarted.UserReadFromUtc = Day(5);
+            restarted.UserReadToUtc = Now.AddMinutes(-1);
+            var shrunk = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now, forPerson: true, personStatusAfterRead: restarted);
+            Assert.AreEqual(ConversationCoverageStates.Partial, shrunk.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.BeforeRead }, shrunk.Reasons);
+
+            var revoked = ConversationContentCoverage.Evaluate(status, Day(2), Day(9), Now, forPerson: true, personStatusAfterRead: new ConversationContentStatus());
+            Assert.AreEqual(ConversationCoverageStates.NotCovered, revoked.Text);
+            CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead }, revoked.Reasons);
+            Assert.AreEqual(ConversationResultStates.Unavailable, ConversationContentCoverage.ResultState(0, revoked));
+
+            var everyone = ConversationContentCoverage.Evaluate(Ready(), Day(2), Day(9), Now, personStatusAfterRead: new ConversationContentStatus());
+            Assert.AreEqual(ConversationCoverageStates.Covered, everyone.Text, "Everyone's coverage does not rest on a person's record.");
+        }
+
         private static DateTime Day(int february) => new DateTime(2026, 2, february, 0, 0, 0, DateTimeKind.Utc);
 
         [TestMethod]
@@ -596,6 +764,13 @@ namespace Tests.UnitTests
             {
                 Assert.IsFalse(ConversationCursor.TryParse(bad, out _, out _), bad);
             }
+
+            // The store binds the cursor as a SQL Server datetime, whose last value is 9999-12-31 23:59:59.997.
+            var last = new DateTime(9999, 12, 31, 23, 59, 59, 997, DateTimeKind.Utc);
+            Assert.IsTrue(ConversationCursor.TryParse(ConversationCursor.Format(last, 1), out at, out _));
+            Assert.AreEqual(last, at);
+            Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(last.AddTicks(1), 1), out _, out _));
+            Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(DateTime.MaxValue, 1), out _, out _));
         }
 
         [TestMethod]
@@ -726,10 +901,13 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
                     new[] { typeof(ConversationContentAPIController) },
                     viewer,
                     policy ?? PortalAccessPolicy.Enforcing,
-                    _ => new ConversationContentAPIController(() => Source, () => Now));
+                    _ => new ConversationContentAPIController(() => Source, () => Now, (ex, context) => Reports.Add(ex.Message)));
             }
 
             internal FakeSource Source { get; } = new FakeSource();
+
+            /// <summary>What the controller sent to Application Insights.</summary>
+            internal List<string> Reports { get; } = new List<string>();
 
             internal PortalTestHost Host { get; }
 
@@ -750,6 +928,9 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
         private sealed class FakeSource : IConversationContentSource
         {
             internal ConversationContentStatus Status { get; set; } = Ready();
+            /// <summary>When set, the status read once the page has been read: what a purge during the read leaves.</summary>
+            internal ConversationContentStatus StatusAfterRead { get; set; }
+            internal Exception StatusAfterReadFailure { get; set; }
             internal ConversationReadResult Result { get; set; } = Page();
             internal Exception ReadFailure { get; set; }
             internal ConversationReadRequest LastRequest { get; private set; }
@@ -773,7 +954,8 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
                 StatusFrom = fromUtc;
                 StatusTo = toUtc;
                 StatusUserId = userId;
-                return Task.FromResult(Status);
+                if (Reads > 0 && StatusAfterReadFailure != null) throw StatusAfterReadFailure;
+                return Task.FromResult(Reads > 0 && StatusAfterRead != null ? StatusAfterRead : Status);
             }
 
             public Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken)

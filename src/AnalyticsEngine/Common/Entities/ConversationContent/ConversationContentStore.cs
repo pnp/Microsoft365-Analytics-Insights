@@ -85,8 +85,9 @@ namespace Common.Entities.ConversationContent
     }
 
     /// <summary>
-    /// gzip-compressed UTF-16LE: the bytes SQL Server's <c>COMPRESS()</c> writes for an <c>nvarchar</c> value, so
-    /// <c>CAST(DECOMPRESS(body) AS nvarchar(max))</c> reads a stored body back.
+    /// The text as UTF-16LE, gzip-compressed by .NET's <see cref="GZipStream"/> and stored in <c>varbinary(max)</c>. SQL
+    /// Server's <c>DECOMPRESS()</c> reads gzip, so <c>CAST(DECOMPRESS(body) AS nvarchar(max))</c> reads a stored body back.
+    /// The bytes need not match what SQL Server's <c>COMPRESS()</c> would write for the same text.
     /// </summary>
     /// <remarks>Compressed here, not in SQL: it cuts what crosses the network and what the transaction log holds, and
     /// row or page compression would not compress a value stored off-row.</remarks>
@@ -289,6 +290,16 @@ namespace Common.Entities.ConversationContent
         /// bound, and delete content, between the two.
         /// </summary>
         public DateTime? RetainedFromUtc { get; set; }
+
+        /// <summary>
+        /// The key the next page resumes after: the last message this page kept, which is the last row returned unless
+        /// expiry or a purge deleted that message's content while the page was read. Page from it whenever
+        /// <see cref="MoreAvailable"/> is true, even when <see cref="Rows"/> is empty. Null when the page kept nothing.
+        /// </summary>
+        public DateTime? ResumeAfterCreatedUtc { get; set; }
+
+        /// <inheritdoc cref="ResumeAfterCreatedUtc"/>
+        public int? ResumeAfterInteractionId { get; set; }
         public List<ConversationContentRow> Rows { get; set; } = new List<ConversationContentRow>();
     }
 
@@ -497,10 +508,12 @@ namespace Common.Entities.ConversationContent
         /// Records the periods over which the importer has read these people's conversations, for those it read completely
         /// with every message it could not keep recorded as a gap; each needs the person's watermark saved first. With the
         /// switches it captured with: the procedure records nothing unless they match the recorded ones and one is on.
-        /// Returns how many people's records it wrote.
+        /// With <paramref name="extendOnly"/>, which the procedure also assumes while a user scope purge holds its lock, it
+        /// only extends records that exist and whose end the read's window reaches. Returns how many people's records it wrote.
         /// </summary>
         public static async Task<int> RecordUserReadsAsync(string connectionString, IReadOnlyList<UserReadRow> reads,
-            bool fullCaptureEnabled, bool summariesEnabled, CancellationToken cancellationToken = default(CancellationToken))
+            bool fullCaptureEnabled, bool summariesEnabled, bool extendOnly = false,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             var table = new DataTable();
             table.Columns.Add("user_id", typeof(int));
@@ -519,6 +532,7 @@ namespace Common.Entities.ConversationContent
                 { TypeName = "conversation_content.user_read_list", Value = table });
                 Add(command, "@full_capture_enabled", SqlDbType.Bit, fullCaptureEnabled);
                 Add(command, "@summaries_enabled", SqlDbType.Bit, summariesEnabled);
+                Add(command, "@extend_only", SqlDbType.Bit, extendOnly);
                 var recorded = Output(command, "@recorded", SqlDbType.Int);
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 return recorded.Value is int n ? n : 0;
@@ -633,54 +647,63 @@ namespace Common.Entities.ConversationContent
         public static async Task<ConversationContentStatus> GetStatusAsync(string connectionString, DateTime? fromUtc = null,
             DateTime? toUtc = null, int? userId = null, CancellationToken cancellationToken = default(CancellationToken))
         {
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            {
+                return await ReadStatusAsync(connection, fromUtc, toUtc, userId, cancellationToken);
+            }
+        }
+
+        /// <summary><see cref="GetStatusAsync"/> on a connection that is already open.</summary>
+        internal static async Task<ConversationContentStatus> ReadStatusAsync(SqlConnection connection, DateTime? fromUtc, DateTime? toUtc,
+            int? userId, CancellationToken cancellationToken)
+        {
             try
             {
-                using (var connection = await OpenAsync(connectionString, cancellationToken))
+                if (!await IsStampedAsync(connection, cancellationToken)) return new ConversationContentStatus { Installed = false };
+                using (var command = connection.CreateCommand())
                 {
-                    if (!await IsStampedAsync(connection, cancellationToken)) return new ConversationContentStatus { Installed = false };
-                    using (var command = Procedure(connection, "conversation_content.get_content_status", 60))
+                    command.CommandText = StatusBatch;
+                    command.CommandTimeout = 60;
+                    Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
+                    Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
+                    Add(command, "@user_id", SqlDbType.Int, userId);
+                    using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                     {
-                        Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
-                        Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
-                        Add(command, "@user_id", SqlDbType.Int, userId);
-                        using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                        if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
+                        return new ConversationContentStatus
                         {
-                            if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
-                            return new ConversationContentStatus
-                            {
-                                Installed = true,
-                                StateRecorded = Value<bool>(reader, "state_recorded"),
-                                FullCaptureEnabled = Value<bool>(reader, "full_capture_enabled"),
-                                SummariesEnabled = Value<bool>(reader, "summaries_enabled"),
-                                RetentionDays = Nullable<int>(reader, "retention_days"),
-                                FullCaptureSinceUtc = Utc(reader, "full_capture_since_utc"),
-                                SummariesSinceUtc = Utc(reader, "summaries_since_utc"),
-                                SummaryModelDeployment = reader["summary_model_deployment"] as string,
-                                AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
-                                LastCycleUtc = Utc(reader, "last_cycle_utc"),
-                                CoveredFromUtc = Utc(reader, "covered_from_utc"),
-                                LastExpiryUtc = Utc(reader, "last_expiry_utc"),
-                                LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
-                                FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
-                                FailedSummaries = Convert.ToInt64(reader["failed_summaries"]),
-                                LastCaptureFailureUtc = Utc(reader, "last_capture_failure_utc"),
-                                RetainedFromUtc = Utc(reader, "retained_from_utc"),
-                                OldestBodyUtc = Utc(reader, "oldest_body_utc"),
-                                NewestBodyUtc = Utc(reader, "newest_body_utc"),
-                                OldestSummaryUtc = Utc(reader, "oldest_summary_utc"),
-                                NewestSummaryUtc = Utc(reader, "newest_summary_utc"),
-                                ContentOverdueHours = Convert.ToInt32(reader["content_overdue_hours"]),
-                                OldestAuditUtc = Utc(reader, "oldest_audit_utc"),
-                                AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
-                                PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
-                                PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
-                                UserReadFromUtc = Utc(reader, "user_read_from_utc"),
-                                UserReadToUtc = Utc(reader, "user_read_to_utc"),
-                                CallerIsReader = Value<bool>(reader, "caller_is_reader"),
-                                CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
-                                CallerIsService = Value<bool>(reader, "caller_is_service"),
-                            };
-                        }
+                            Installed = true,
+                            StateRecorded = Value<bool>(reader, "state_recorded"),
+                            FullCaptureEnabled = Value<bool>(reader, "full_capture_enabled"),
+                            SummariesEnabled = Value<bool>(reader, "summaries_enabled"),
+                            RetentionDays = Nullable<int>(reader, "retention_days"),
+                            FullCaptureSinceUtc = Utc(reader, "full_capture_since_utc"),
+                            SummariesSinceUtc = Utc(reader, "summaries_since_utc"),
+                            SummaryModelDeployment = reader["summary_model_deployment"] as string,
+                            AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
+                            LastCycleUtc = Utc(reader, "last_cycle_utc"),
+                            CoveredFromUtc = Utc(reader, "covered_from_utc"),
+                            LastExpiryUtc = Utc(reader, "last_expiry_utc"),
+                            LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
+                            FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
+                            FailedSummaries = Convert.ToInt64(reader["failed_summaries"]),
+                            LastCaptureFailureUtc = Utc(reader, "last_capture_failure_utc"),
+                            RetainedFromUtc = Utc(reader, "retained_from_utc"),
+                            OldestBodyUtc = Utc(reader, "oldest_body_utc"),
+                            NewestBodyUtc = Utc(reader, "newest_body_utc"),
+                            OldestSummaryUtc = Utc(reader, "oldest_summary_utc"),
+                            NewestSummaryUtc = Utc(reader, "newest_summary_utc"),
+                            ContentOverdueHours = Convert.ToInt32(reader["content_overdue_hours"]),
+                            OldestAuditUtc = Utc(reader, "oldest_audit_utc"),
+                            AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
+                            PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
+                            PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
+                            UserReadFromUtc = Utc(reader, "user_read_from_utc"),
+                            UserReadToUtc = Utc(reader, "user_read_to_utc"),
+                            CallerIsReader = Value<bool>(reader, "caller_is_reader"),
+                            CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
+                            CallerIsService = Value<bool>(reader, "caller_is_service"),
+                        };
                     }
                 }
             }
@@ -689,6 +712,24 @@ namespace Common.Entities.ConversationContent
                 return new ConversationContentStatus { Installed = false };
             }
         }
+
+        /// <summary>
+        /// Runs <c>get_content_status</c>. SQL Server refuses an identity that is in none of the content roles and has no
+        /// EXECUTE on the whole database before the procedure runs, with permission error 229, which reads as an
+        /// unexplained SQL error. The batch turns that refusal into the procedure's own (51161), so the caller reports a
+        /// missing content role. Every other error, a missing procedure (2812) included, is raised unchanged. The
+        /// permission is checked only after the call fails, because HAS_PERMS_BY_NAME returns 0, not NULL, for a procedure
+        /// that doesn't exist.
+        /// </summary>
+        private const string StatusBatch = @"
+BEGIN TRY
+    EXEC conversation_content.get_content_status @from_utc = @from_utc, @to_utc = @to_utc, @user_id = @user_id;
+END TRY
+BEGIN CATCH
+    IF ERROR_NUMBER() = 229 AND HAS_PERMS_BY_NAME(N'conversation_content.get_content_status', N'OBJECT', N'EXECUTE') = 0
+        THROW 51161, N'get_content_status: needs membership of conversation_content_reader, conversation_content_auditor or conversation_content_service.', 1;
+    THROW;
+END CATCH;";
 
         /// <summary>The migration that creates the governed store.</summary>
         public static readonly string MigrationId = ((IMigrationMetadata)new AddCopilotConversationContent()).Id;
@@ -743,6 +784,8 @@ namespace Common.Entities.ConversationContent
                 var more = Output(command, "@more_available", SqlDbType.Bit);
                 var retainedFrom = Output(command, "@retained_from_utc", SqlDbType.DateTime2);
                 retainedFrom.Scale = 7;
+                var resumeCreated = Output(command, "@resume_after_created_utc", SqlDbType.DateTime);
+                var resumeId = Output(command, "@resume_after_interaction_id", SqlDbType.Int);
                 var result = new ConversationReadResult();
                 using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 {
@@ -768,6 +811,8 @@ namespace Common.Entities.ConversationContent
                 result.AuditId = auditId.Value is long id ? id : (long?)null;
                 result.MoreAvailable = more.Value is bool m && m;
                 result.RetainedFromUtc = retainedFrom.Value is DateTime floor ? DateTime.SpecifyKind(floor, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterCreatedUtc = resumeCreated.Value is DateTime resumeUtc ? DateTime.SpecifyKind(resumeUtc, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterInteractionId = resumeId.Value is int resumeAfter ? resumeAfter : (int?)null;
                 return result;
             }
         }

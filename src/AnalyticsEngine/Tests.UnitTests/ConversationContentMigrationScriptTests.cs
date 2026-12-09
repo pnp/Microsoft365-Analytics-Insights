@@ -243,6 +243,10 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
         });
 
+        /// <summary>The store's status read, as <paramref name="user"/>.</summary>
+        private static ConversationContentStatus StatusThroughTheStore(ScratchDatabase db, string user) => AsUser(db, user, connection =>
+            ConversationContentStore.ReadStatusAsync(connection, null, null, null, CancellationToken.None).GetAwaiter().GetResult());
+
         private static SqlException Refused(ScratchDatabase db, string user, string sql) =>
             Assert.ThrowsException<SqlException>(() => AsUser(db, user, connection => Execute(connection, sql)), $"{user}: {sql}");
 
@@ -260,7 +264,15 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
         /// <summary><see cref="RunLikeSqlcmd(ScratchDatabase, string)"/> on a connection the caller opened, in whatever
         /// state the caller left it.</summary>
-        private static List<string> RunLikeSqlcmd(SqlConnection connection, string script)
+        private static List<string> RunLikeSqlcmd(SqlConnection connection, string script) =>
+            RunLikeSqlcmd(connection, script, commandTimeout: 0);
+
+        /// <summary>
+        /// <see cref="RunLikeSqlcmd(SqlConnection, string)"/> as a client with a command time-out of
+        /// <paramref name="commandTimeout"/> seconds runs it (0 for none, as sqlcmd and SSMS have by default): the client
+        /// cancels a batch still running then, which ends it without running a CATCH, and runs the next one.
+        /// </summary>
+        private static List<string> RunLikeSqlcmd(SqlConnection connection, string script, int commandTimeout)
         {
             var errors = new List<string>();
             Execute(connection, "SET QUOTED_IDENTIFIER OFF;");
@@ -269,7 +281,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                 if (string.IsNullOrWhiteSpace(batch)) continue;
                 try
                 {
-                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
+                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = commandTimeout })
                     {
                         command.ExecuteNonQuery();
                     }
@@ -281,6 +293,32 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
             return errors;
         }
+
+        /// <summary>A session like sqlcmd's or SSMS's: its own, and without MARS, under which the server rolls back a
+        /// transaction that a batch left open when the batch ends.</summary>
+        private static string LikeSqlcmd(ScratchDatabase db) =>
+            new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+
+        /// <summary>Where the manual script's linking step starts.</summary>
+        private static int LinkingStep(string script)
+        {
+            var linking = script.IndexOf("-- AddCopilotConversationContent.Up_ForeignKeys_Sql", StringComparison.Ordinal);
+            Assert.IsTrue(linking > 0, "The linking step was not found in the script.");
+            return linking;
+        }
+
+        /// <summary>Where the manual script's check after the linking step starts.</summary>
+        private static int LinkCheck(string script)
+        {
+            var check = script.IndexOf("/* Manual script only. sqlcmd and SSMS carry on past a failed batch", LinkingStep(script), StringComparison.Ordinal);
+            Assert.IsTrue(check > 0, "The check after the linking step was not found in the script.");
+            return check;
+        }
+
+        /// <summary>The read records' key to the watermarks, as the linking step adds it.</summary>
+        private const string AddReadRecordKeySql = "ALTER TABLE conversation_content.user_reads WITH CHECK ADD CONSTRAINT " +
+            "FK_conversation_content_user_reads_user FOREIGN KEY (user_id) " +
+            "REFERENCES dbo.copilot_interaction_user_watermarks (user_id) ON DELETE CASCADE;";
 
         private static int Count(ScratchDatabase db, string sql) => Convert.ToInt32(db.Scalar(sql));
 
@@ -353,6 +391,75 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
         }
 
+        /// <summary>
+        /// Stamped without its predecessor - a state only a hand edit of <c>__MigrationHistory</c> makes - the script must
+        /// still stop before it changes anything, as the predecessor's own script does, and, run as sqlcmd runs it, leave the
+        /// session usable (B-F1).
+        /// </summary>
+        [TestMethod]
+        public void StampedWithoutItsPredecessorTheScriptStillChangesNothing()
+        {
+            using (var db = NewDatabase(stampPredecessor: false))
+            {
+                db.Execute("INSERT INTO dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion) VALUES ("
+                    + $"N'{MigrationId}', N'Common.Entities.Migrations.Configuration', 0x1F8B0800AABBCCDD, N'6.5.2');");
+
+                List<string> errors;
+                bool laterStatementRan;
+                using (var connection = new SqlConnection(db.ConnectionString))
+                {
+                    connection.Open();
+                    errors = RunLikeSqlcmd(connection, Script());
+                    laterStatementRan = Equals(Scalar(connection, "SELECT 42;"), 42);
+                }
+
+                Assert.IsTrue(errors.Count > 0 && errors[0].Contains(PredecessorId) && errors[0].Contains("NOT stamped"),
+                    string.Join(Environment.NewLine, errors));
+                Assert.IsTrue(laterStatementRan, "The script's last SET NOEXEC OFF must restore the session, so a later statement runs.");
+                Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), "Nothing may be created before the predecessor is stamped.");
+                Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"));
+                Assert.AreEqual(1, StampCount(db), "Only the hand-made row.");
+            }
+        }
+
+        /// <summary>
+        /// The stamp batch checks the predecessor before it says "already stamped", so a stamp of this migration never hides
+        /// a missing predecessor, even when the batch runs on its own, without the pre-flight. With the chain intact, the
+        /// same batch on its own is a no-op.
+        /// </summary>
+        [TestMethod]
+        public void TheStampBatchRefusesAMissingPredecessor_BeforeSayingAlreadyStamped()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+                var batches = Regex.Split(Script(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                var stampBatch = batches.Single(batch => batch.Contains("INSERT dbo.__MigrationHistory"));
+                db.Execute($"DELETE dbo.__MigrationHistory WHERE MigrationId = N'{PredecessorId}';");
+
+                var messages = new List<string>();
+                SqlException error;
+                using (var connection = new SqlConnection(db.ConnectionString))
+                {
+                    connection.Open();
+                    connection.InfoMessage += (sender, e) => messages.Add(e.Message);
+                    Execute(connection, "SET QUOTED_IDENTIFIER OFF;");
+                    error = Assert.ThrowsException<SqlException>(() => Execute(connection, stampBatch));
+                }
+
+                StringAssert.Contains(error.Message, PredecessorId);
+                StringAssert.Contains(error.Message, "NOT stamped");
+                Assert.IsFalse(error.Message.Contains("already stamped") || messages.Any(m => m.Contains("already stamped")),
+                    error.Message + Environment.NewLine + string.Join(Environment.NewLine, messages));
+                Assert.AreEqual(1, StampCount(db), "The existing stamp is left as it is.");
+
+                db.Execute("INSERT INTO dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion) VALUES ("
+                    + $"N'{PredecessorId}', N'Common.Entities.Migrations.Configuration', {PredecessorModel}, N'6.5.2');");
+                db.ExecuteScript(stampBatch, quotedIdentifierOn: false);
+                Assert.AreEqual(1, StampCount(db), "With the chain intact, the batch on its own changes nothing.");
+            }
+        }
+
         [TestMethod]
         public void AnIdentityWithoutControlOnTheDatabaseChangesNothing()
         {
@@ -380,39 +487,356 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <summary>
         /// The foreign-key step rolls back its own work while it waits for its lock, which would take a caller's open
         /// transaction with it, so the script refuses to start inside one: an explicit one, or one SSMS opened because
-        /// IMPLICIT_TRANSACTIONS is on.
+        /// IMPLICIT_TRANSACTIONS is on. With XACT_ABORT on, the procedures it then compiles but does not run, whose parameter
+        /// types it never created, would make SQL Server roll the caller's transaction back, so the refusal turns XACT_ABORT
+        /// off, and records that for the script's last batch to put back.
         /// </summary>
         [TestMethod]
         public void InsideAnOpenTransactionTheScriptChangesNothingAndLeavesTheTransactionToItsOwner()
         {
             using (var db = NewDatabase())
             {
+                foreach (var xactAbort in new[] { "OFF", "ON" })
                 foreach (var opening in new[] { "BEGIN TRANSACTION;", "SET IMPLICIT_TRANSACTIONS ON; SELECT COUNT(*) FROM dbo.users;" })
                 {
+                    var caller = $"SET XACT_ABORT {xactAbort}; {opening}";
                     List<string> errors;
                     // Without MARS, like SSMS and sqlcmd: under MARS the server rolls back a transaction that a batch opened
                     // when that batch ends (error 3997), so the caller's transaction would be gone before the script ran.
-                    using (var connection = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString))
+                    using (var connection = new SqlConnection(LikeSqlcmd(db)))
                     {
                         connection.Open();
-                        Execute(connection, opening);
-                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")), opening);
+                        Execute(connection, caller + " INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
+                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")), caller);
 
                         errors = RunLikeSqlcmd(connection, Script());
 
-                        Assert.AreEqual(0, Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM sys.schemas WHERE name = N'conversation_content';")),
-                            $"{opening} Nothing may be created inside the caller's transaction.");
-                        Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT @@TRANCOUNT;")),
-                            $"{opening} The caller's transaction is still open, for the caller to end.");
+                        var all = caller + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                        // Read as objects: with NOEXEC still on, a SELECT returns nothing.
+                        Assert.AreEqual(1, Scalar(connection, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
+                        Assert.AreEqual(1, Scalar(connection, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                            "The caller's own change is still pending in it. " + all);
+                        Assert.AreEqual(0, Scalar(connection, "SELECT COUNT(*) FROM sys.schemas WHERE name = N'conversation_content';"),
+                            "Nothing may be created inside the caller's transaction. " + all);
+                        Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                        Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(connection, "SELECT @@OPTIONS & 16384;"),
+                            "XACT_ABORT is left as the caller set it. " + all);
+                        Assert.AreEqual(-1, Scalar(connection, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
+                        Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
+                            "The script clears what it recorded. " + all);
                         Execute(connection, "ROLLBACK;");
                     }
 
                     Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction") && errors[0].Contains("NOT stamped"),
-                        opening + Environment.NewLine + string.Join(Environment.NewLine, errors));
-                    Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), opening);
-                    Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"), opening);
-                    Assert.AreEqual(0, StampCount(db), opening);
+                        caller + Environment.NewLine + string.Join(Environment.NewLine, errors));
+                    Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), caller);
+                    Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"), caller);
+                    Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com'"), caller);
+                    Assert.AreEqual(0, StampCount(db), caller);
                 }
+            }
+        }
+
+        /// <summary>
+        /// The check for an open transaction is the script's first batch, which names no table. A batch that names a table
+        /// has to lock it to compile, so in a session with a lock time-out, another session's unfinished schema change on
+        /// __MigrationHistory fails the pre-flight's next batch before any of its checks runs. Had the transaction check been
+        /// in that batch, the script would have carried on inside the caller's transaction, and the linking step, which rolls
+        /// back its own work while it waits for its lock, would have rolled the caller's back with it. With XACT_ABORT on, the
+        /// batches that then fail to compile would roll it back too, unless the refusal turns XACT_ABORT off.
+        /// </summary>
+        [TestMethod]
+        public void InsideAnOpenTransactionWhileAnotherSessionChangesTheHistoryTheScriptStillChangesNothing()
+        {
+            foreach (var xactAbort in new[] { "OFF", "ON" })
+            using (var db = NewDatabase())
+            {
+                using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+                using (var holder = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    upgrade.Open();
+                    Execute(upgrade, $"SET XACT_ABORT {xactAbort}; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com'); SET LOCK_TIMEOUT 250;");
+                    holder.Open();
+                    List<string> errors;
+                    using (var change = holder.BeginTransaction())
+                    {
+                        using (var alter = new SqlCommand("ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;", holder, change))
+                        {
+                            alter.ExecuteNonQuery();
+                        }
+
+                        // The time-out is a safety net only: no batch of the script should wait that long.
+                        errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 60);
+                        change.Rollback();
+                    }
+
+                    var all = $"XACT_ABORT {xactAbort}" + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                    // Read as objects: with NOEXEC still on, a SELECT returns nothing.
+                    Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
+                    Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                    Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                        "The caller's own change is still pending in it. " + all);
+                    Assert.AreEqual(0, Scalar(upgrade, "SELECT COUNT(*) FROM sys.schemas WHERE name = N'conversation_content';"),
+                        "Nothing may be created inside the caller's transaction. " + all);
+                    Assert.AreEqual(250, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The session's lock time-out is left as the caller set it. " + all);
+                    Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
+                    Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
+                        "The script clears what it recorded. " + all);
+                    Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction") && errors[0].Contains("NOT stamped"), all);
+                    Execute(upgrade, "ROLLBACK;");
+                }
+
+                Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), xactAbort);
+                Assert.IsNull(db.Scalar("SELECT DATABASE_PRINCIPAL_ID(N'conversation_content_owner')"), xactAbort);
+                Assert.AreEqual(0, StampCount(db), xactAbort);
+
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+
+                Assert.AreEqual(1, StampCount(db), "Outside a transaction, with the history free, the script runs. " + xactAbort);
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// The batches a refusal skips are still compiled, and compiling one waits for a lock on each table it names. Waiting
+        /// for one that another session holds, while that session waits for the caller's transaction, is a deadlock, which
+        /// SQL Server can end by rolling the caller's transaction back. The refusal sets a lock time-out of 0, so those
+        /// batches fail to compile at once instead, and the last batch puts the caller's -1 back.
+        /// </summary>
+        [TestMethod]
+        public void InsideAnOpenTransactionTheScriptDoesNotDeadlockWithASessionThatWaitsForTheCaller()
+        {
+            foreach (var xactAbort in new[] { "OFF", "ON" })
+            using (var db = NewDatabase())
+            {
+                using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+                using (var holder = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    upgrade.Open();
+                    holder.Open();
+                    var upgradeSession = Convert.ToInt32(Scalar(upgrade, "SELECT @@SPID;"));
+                    var holderSession = Convert.ToInt32(Scalar(holder, "SELECT @@SPID;"));
+                    Execute(upgrade, $"SET XACT_ABORT {xactAbort}; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
+                    // The other session changes the history, then waits for the caller's row. Its deadlock priority makes the
+                    // caller the session SQL Server would roll back.
+                    Execute(holder, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;");
+                    var waiting = Task.Run(() => Scalar(holder, "SELECT COUNT(*) FROM dbo.users WITH (READCOMMITTEDLOCK);"));
+                    Assert.IsTrue(WaitsFor(db, holderSession, upgradeSession, waiting), "The other session must be waiting for the caller. " + xactAbort);
+
+                    // The time-out is a safety net only: no batch of the script should wait at all.
+                    var errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 30);
+
+                    var all = $"XACT_ABORT {xactAbort}" + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                    Assert.IsFalse(errors.Any(e => e.Contains("deadlock")), "The caller must not become a deadlock victim. " + all);
+                    Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction"), all);
+                    Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                    Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
+                    Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                        "The caller's own change is still pending in it. " + all);
+                    Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
+                    Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
+                    Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
+                        "The script clears what it recorded. " + all);
+                    Assert.IsFalse(waiting.IsCompleted, "The other session still waits for the caller. " + all);
+
+                    Execute(upgrade, "ROLLBACK;");
+                    waiting.GetAwaiter().GetResult();
+                    Execute(holder, "ROLLBACK;");
+                }
+
+                Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), xactAbort);
+                Assert.AreEqual(0, StampCount(db), xactAbort);
+            }
+        }
+
+        /// <summary>
+        /// The refusal records in the session context what the last batch must put back. Where the session context is too
+        /// full for that, the refusal still leaves the caller's transaction able to commit, and says what to run instead.
+        /// </summary>
+        [TestMethod]
+        public void InsideAnOpenTransactionWithTheSessionContextFullTheScriptSaysWhatToPutBack()
+        {
+            using (var db = NewDatabase())
+            using (var connection = new SqlConnection(LikeSqlcmd(db)))
+            {
+                connection.Open();
+                FillSessionContext(connection);
+                Execute(connection, "SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
+
+                var errors = RunLikeSqlcmd(connection, Script());
+
+                var all = string.Join(Environment.NewLine, errors);
+                StringAssert.Contains(all, "could not be recorded", all);
+                StringAssert.Contains(all, "When the script ends, run this in the same session: SET XACT_ABORT ON; SET LOCK_TIMEOUT -1;", all);
+                StringAssert.Contains(all, "run this script outside a transaction", all);
+                Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                Assert.AreEqual(1, Convert.ToInt32(Scalar(connection, "SELECT XACT_STATE();")), "The caller's transaction is still open, and can commit. " + all);
+                Assert.AreEqual(1, Scalar(connection, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"), all);
+                Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"), all);
+                Execute(connection, "ROLLBACK;");
+            }
+        }
+
+        /// <summary>
+        /// A client that stops at the refusal but keeps the session (SSMS's :on error exit) leaves NOEXEC on, with
+        /// XACT_ABORT turned off and a lock time-out of -1 turned into 0. The refusal says to run the script's last batch,
+        /// which puts both back from the refusal's record, though not over a nonzero lock time-out that the session has
+        /// set since (a 0 looks like the refusal's own, and becomes -1 too). Where only NOEXEC was turned off by hand, the
+        /// script's next run in that session puts them back first.
+        /// </summary>
+        [TestMethod]
+        public void WhenTheClientStopsAtTheRefusalTheLastBatchOrTheNextRunPutsTheSessionBack()
+        {
+            using (var db = NewDatabase())
+            {
+                var batches = Regex.Split(Script(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                    .Where(batch => !string.IsNullOrWhiteSpace(batch)).ToList();
+                foreach (var recovery in new[] { "last batch", "own lock time-out", "next run" })
+                using (var connection = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    connection.Open();
+                    Execute(connection, "SET QUOTED_IDENTIFIER OFF; SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
+
+                    var refusal = Assert.ThrowsException<SqlException>(() => Execute(connection, batches.First()), recovery);
+                    StringAssert.Contains(refusal.Message, "first run the script's last batch", recovery);
+                    Assert.IsNull(Scalar(connection, "SELECT 42;"), recovery + ": NOEXEC is still on, so a SELECT is skipped.");
+
+                    if (recovery != "next run")
+                    {
+                        if (recovery == "own lock time-out")
+                        {
+                            Execute(connection, "SET NOEXEC OFF; SET LOCK_TIMEOUT 5000;");
+                        }
+
+                        Execute(connection, batches.Last());
+                        Assert.AreEqual(1, Scalar(connection, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                            recovery + ": the caller's transaction is still open, with its change.");
+                        Execute(connection, "ROLLBACK;");
+                    }
+                    else
+                    {
+                        Execute(connection, "SET NOEXEC OFF; ROLLBACK;");
+                        Assert.AreEqual(0, Scalar(connection, "SELECT @@OPTIONS & 16384;"), recovery + ": as the refusal left it.");
+                        Assert.AreEqual(0, Scalar(connection, "SELECT @@LOCK_TIMEOUT;"), recovery + ": as the refusal left it.");
+                        Execute(connection, batches.First());
+                    }
+
+                    Assert.AreEqual(16384, Scalar(connection, "SELECT @@OPTIONS & 16384;"), recovery + ": XACT_ABORT is put back.");
+                    Assert.AreEqual(recovery == "own lock time-out" ? 5000 : -1, Scalar(connection, "SELECT @@LOCK_TIMEOUT;"),
+                        recovery + ": the lock time-out is put back, unless the session has set a nonzero one of its own since.");
+                    Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"), recovery);
+                }
+            }
+        }
+
+        /// <summary>Fills this session's context until not even a one-byte value fits.</summary>
+        private static void FillSessionContext(SqlConnection connection)
+        {
+            var key = 0;
+            foreach (var size in new[] { 8000, 1000, 100, 10, 1 })
+            {
+                while (true)
+                {
+                    try
+                    {
+                        Execute(connection, $"DECLARE @v varchar(8000) = REPLICATE('x', {size}); EXEC sys.sp_set_session_context @key = N'filler{key++}', @value = @v;");
+                    }
+                    catch (SqlException e) when (e.Number == 15665)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Under READ UNCOMMITTED, another session's unfinished stamp of the predecessor would pass for one, and the stamp
+        /// at the end would copy it, recording this migration without its predecessor once that session rolled back. Every
+        /// read of the history is WITH (READCOMMITTEDLOCK), so the script waits for that session and then refuses.
+        /// </summary>
+        [TestMethod]
+        public void UnderReadUncommittedAnotherSessionsUnfinishedPredecessorStampIsNotTakenForOne()
+        {
+            using (var db = NewDatabase(stampPredecessor: false))
+            {
+                List<string> errors;
+                bool waited;
+                using (var holder = new SqlConnection(LikeSqlcmd(db)))
+                using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    holder.Open();
+                    upgrade.Open();
+                    var holderSession = Convert.ToInt32(Scalar(holder, "SELECT @@SPID;"));
+                    var upgradeSession = Convert.ToInt32(Scalar(upgrade, "SELECT @@SPID;"));
+                    Execute(upgrade, "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;");
+                    Execute(holder, "BEGIN TRANSACTION; INSERT INTO dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion) VALUES ("
+                        + $"N'{PredecessorId}', N'Common.Entities.Migrations.Configuration', {PredecessorModel}, N'6.5.2');");
+
+                    // The time-out is a safety net only.
+                    var run = Task.Run(() => RunLikeSqlcmd(upgrade, Script(), commandTimeout: 120));
+                    waited = WaitsFor(db, upgradeSession, holderSession, run);
+                    Execute(holder, "ROLLBACK;");
+                    errors = run.GetAwaiter().GetResult();
+                }
+
+                var all = string.Join(Environment.NewLine, errors);
+                Assert.IsTrue(waited, "The script must wait for the other session's unfinished stamp, not read it. " + all);
+                Assert.IsTrue(errors.Count > 0 && errors[0].Contains(PredecessorId) && errors[0].Contains("NOT stamped"), all);
+                Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), "Nothing may be created without the predecessor. " + all);
+                Assert.AreEqual(0, StampCount(db), all);
+            }
+        }
+
+        /// <summary>
+        /// Whether session <paramref name="waiter"/> comes to wait for <paramref name="blocker"/> within 30 seconds, before
+        /// <paramref name="finished"/> completes.
+        /// </summary>
+        private static bool WaitsFor(ScratchDatabase db, int waiter, int blocker, Task finished)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow < deadline && !finished.IsCompleted)
+            {
+                if (Count(db, $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {waiter} AND blocking_session_id = {blocker}") > 0)
+                {
+                    return true;
+                }
+                Thread.Sleep(50);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The stamp says "stamped" only once its row is written. With XACT_ABORT off, as sqlcmd and SSMS run it, an INSERT
+        /// that fails (here a DENY) ends only that statement, and the message after it used to say it had worked.
+        /// </summary>
+        [TestMethod]
+        public void WhenTheStampItselfFailsTheScriptSaysNotStampedAndNeverStamped()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+                db.Execute($"DELETE dbo.__MigrationHistory WHERE MigrationId = N'{MigrationId}';");
+                db.Execute("CREATE USER u_stamper WITHOUT LOGIN; ALTER ROLE db_owner ADD MEMBER u_stamper; " +
+                    "DENY INSERT ON dbo.__MigrationHistory TO u_stamper;");
+                var stampBatch = Regex.Split(Script(), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                    .Single(batch => batch.Contains("INSERT dbo.__MigrationHistory"));
+
+                var messages = new List<string>();
+                var error = Assert.ThrowsException<SqlException>(() => AsUser(db, "u_stamper", connection =>
+                {
+                    connection.InfoMessage += (sender, e) => messages.Add(e.Message);
+                    Execute(connection, "SET QUOTED_IDENTIFIER OFF;");
+                    Execute(connection, stampBatch);
+                }));
+
+                var all = error.Message + Environment.NewLine + string.Join(Environment.NewLine, messages);
+                Assert.IsTrue(error.Errors.Cast<SqlError>().Any(e => e.Number == 229), "The DENY's own error reaches the client. " + all);
+                StringAssert.Contains(error.Message, "NOT stamped - the upgrade is in place");
+                Assert.IsFalse(all.Contains(": stamped __MigrationHistory."), all);
+                Assert.AreEqual(0, StampCount(db), all);
+
+                db.ExecuteScript(stampBatch, quotedIdentifierOn: false);
+                Assert.AreEqual(1, StampCount(db), "Run again by someone who may write the history, the same batch stamps.");
             }
         }
 
@@ -467,6 +891,38 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
                 Assert.AreEqual(2, Count(db, "SELECT COUNT(*) FROM conversation_content.interaction_bodies"));
                 Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+            }
+        }
+
+        /// <summary>
+        /// SQL Server refuses an identity without EXECUTE on the database, and in none of the content roles, before
+        /// get_content_status runs (229), so the procedure's own refusal (51161) never comes. The store's status read
+        /// reports it as a missing content role all the same, so the importer gives its ALTER ROLE advice and the portal
+        /// its 412. Once the identity is in conversation_content_service, the same read reports it as the service. Any
+        /// other refusal is still a SQL error, and a missing procedure still means the store is not installed.
+        /// </summary>
+        [TestMethod]
+        public void AStatusReadByAnIdentityWithoutExecuteOrAContentRoleIsReportedAsAMissingRole()
+        {
+            using (var db = NewDatabase())
+            {
+                db.ExecuteScript(Script(), quotedIdentifierOn: false);
+
+                var refused = Assert.ThrowsException<SqlException>(() => StatusThroughTheStore(db, "u_datareader"));
+                Assert.AreEqual("no-content-role", ConversationContentStore.Classify(refused), refused.Message);
+
+                db.Execute("ALTER ROLE conversation_content_service ADD MEMBER u_datareader;");
+                var status = StatusThroughTheStore(db, "u_datareader");
+                Assert.IsTrue(status.Installed && status.CallerIsService, "A member of conversation_content_service reads the status.");
+
+                db.Execute("DENY SELECT ON OBJECT::dbo.__MigrationHistory TO u_writer;");
+                var unreadable = Assert.ThrowsException<SqlException>(() => StatusThroughTheStore(db, "u_writer"));
+                Assert.AreEqual(229, unreadable.Number, unreadable.Message);
+                Assert.AreEqual("sql-error", ConversationContentStore.Classify(unreadable), "Any other refusal is still a SQL error.");
+
+                db.Execute("ALTER ROLE conversation_content_service DROP MEMBER u_datareader; DROP PROCEDURE conversation_content.get_content_status;");
+                Assert.IsFalse(StatusThroughTheStore(db, "u_datareader").Installed,
+                    "A missing procedure is still not installed, although HAS_PERMS_BY_NAME is 0 for it as well.");
             }
         }
 
@@ -717,11 +1173,20 @@ SELECT @captured;")));
 
         /// <summary>Records what the importer read, as the service, and returns how many people's records it wrote.</summary>
         private static int RecordReads(ScratchDatabase db, int full, int summaries, params string[] reads) =>
+            RecordReadsCore(db, full, summaries, null, reads);
+
+        /// <summary>As <see cref="RecordReads"/> with both switches on, passing <paramref name="extendOnly"/> as
+        /// <c>@extend_only</c>.</summary>
+        private static int RecordReadsWithExtendOnly(ScratchDatabase db, string extendOnly, params string[] reads) =>
+            RecordReadsCore(db, 1, 1, extendOnly, reads);
+
+        private static int RecordReadsCore(ScratchDatabase db, int full, int summaries, string extendOnly, string[] reads) =>
             AsUser(db, "u_service", connection => Convert.ToInt32(Scalar(connection,
                 "DECLARE @reads conversation_content.user_read_list; " +
                 (reads.Length == 0 ? "" : "INSERT @reads (user_id, window_from_utc, read_to_utc) VALUES " + string.Join(", ", reads) + "; ") +
                 $"DECLARE @recorded int; EXEC conversation_content.record_user_reads @reads = @reads, @full_capture_enabled = {full}, " +
-                $"@summaries_enabled = {summaries}, @recorded = @recorded OUTPUT; SELECT @recorded;")));
+                $"@summaries_enabled = {summaries}, @recorded = @recorded OUTPUT" +
+                (extendOnly == null ? "" : $", @extend_only = {extendOnly}") + "; SELECT @recorded;")));
 
         private static bool RecordPass(ScratchDatabase db, DateTime coveredTo) => AsUser(db, "u_service", connection => (bool)Scalar(connection,
             $"DECLARE @t datetime2(7) = {Literal(coveredTo)}; DECLARE @r bit; " +
@@ -809,6 +1274,75 @@ SELECT @captured;")));
                 var noWatermark = Assert.ThrowsException<SqlException>(() => RecordReads(db, 0, 1, Read(2, t0, t0.AddHours(1))));
                 Assert.AreEqual(547, noWatermark.Number, noWatermark.Message);
                 Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"));
+            }
+        }
+
+        /// <summary>
+        /// A user scope purge deletes a person's watermark, and their read record with it, before it deletes their
+        /// conversations, and the import saves a watermark that is missing. A record started in between would vouch for
+        /// conversations the purge then deletes, so a read that may overlap a purge only extends a record that exists and
+        /// whose end its window reaches. NULL is taken as a read that may.
+        /// </summary>
+        [TestMethod]
+        public void AReadThatMayOverlapAUserScopePurgeOnlyExtendsARecordThatExists()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute("INSERT dbo.users (user_name) VALUES (N'sam@contoso.com'); " +
+                    "INSERT dbo.copilot_interaction_user_watermarks (user_id) VALUES (2);");
+                var t0 = DateTime.UtcNow.AddDays(-3);
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, t0, t0.AddDays(1))));
+
+                Assert.AreEqual(1, RecordReadsWithExtendOnly(db, "1", Read(1, t0.AddDays(1).AddMinutes(-5), t0.AddDays(2)), Read(2, t0, t0.AddDays(1))),
+                    "Only the record that exists is extended.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"), "Nobody's record is started.");
+
+                Assert.AreEqual(0, RecordReadsWithExtendOnly(db, "1", Read(1, t0.AddDays(2).AddTicks(1), t0.AddDays(2.5))),
+                    "A window that starts after the record's end would start it again.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+
+                Assert.AreEqual(0, RecordReadsWithExtendOnly(db, "NULL", Read(2, t0, t0.AddDays(1))));
+                Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"));
+
+                Assert.AreEqual(1, RecordReadsWithExtendOnly(db, "0", Read(2, t0, t0.AddDays(1))), "A read that cannot overlap a purge starts one.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 2, "user_read_from_utc"));
+            }
+        }
+
+        /// <summary>
+        /// While a user scope purge holds its lock the procedure assumes a read may overlap it, whatever the import asked for,
+        /// and starts recording again once the purge lets go.
+        /// </summary>
+        [TestMethod]
+        public void WhileAUserScopePurgeHoldsItsLockAReadOnlyExtendsARecordThatExists()
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                db.Execute("INSERT dbo.users (user_name) VALUES (N'sam@contoso.com'); " +
+                    "INSERT dbo.copilot_interaction_user_watermarks (user_id) VALUES (2);");
+                var t0 = DateTime.UtcNow.AddDays(-3);
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(1, t0, t0.AddDays(1))));
+
+                var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false };
+                using (var purge = new SqlConnection(unpooled.ConnectionString))
+                {
+                    purge.Open();
+                    Assert.IsTrue(Convert.ToInt32(Scalar(purge, "DECLARE @result int; EXEC @result = sp_getapplock @Resource = N'" +
+                        Common.Entities.UserScope.Purge.UserScopePurgeDatabase.LockResource +
+                        "', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; SELECT @result;")) >= 0);
+
+                    Assert.AreEqual(1, RecordReadsWithExtendOnly(db, "0", Read(1, t0.AddDays(1).AddMinutes(-5), t0.AddDays(2)), Read(2, t0, t0.AddDays(1))));
+                    Assert.AreEqual(t0.AddDays(2), (DateTime)PersonStatus(db, 1, "user_read_to_utc"));
+                    Assert.AreEqual(DBNull.Value, PersonStatus(db, 2, "user_read_from_utc"));
+                    Assert.AreEqual(0, RecordReads(db, 1, 1, Read(1, t0.AddDays(2).AddTicks(1), t0.AddDays(2.5))));
+                    Assert.AreEqual(t0, (DateTime)PersonStatus(db, 1, "user_read_from_utc"));
+                }
+
+                Assert.AreEqual(1, RecordReads(db, 1, 1, Read(2, t0, t0.AddDays(1))), "The purge's session has ended.");
+                Assert.AreEqual(t0, (DateTime)PersonStatus(db, 2, "user_read_from_utc"));
             }
         }
 
@@ -974,6 +1508,89 @@ SELECT @captured;")));
                     "AND cursor_out_interaction_id = 2 AND rows_materialized = 1"));
                 Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE cursor_in_interaction_id = 2 " +
                     "AND cursor_out_interaction_id = 3 AND rows_materialized = 1"));
+            }
+        }
+
+        /// <summary>
+        /// Expiry or a purge can delete a message's content between the statement that picks a page's keys and the one
+        /// that reads its rows. That race cannot be staged here, so the statement that reads the rows is pinned to drop a
+        /// message with no content left, and the page is pinned to hand out the last key it kept, which moves the next page
+        /// on even when every row it picked went. Content deleted before a read is never picked, and the cursor passes it.
+        /// </summary>
+        [TestMethod]
+        public void APageHandsOutTheLastKeyItKeptAndOnlyMessagesThatStillHoldContent()
+        {
+            var procedure = AddCopilotConversationContent.ReadConversations_Sql.Replace("\r\n", "\n");
+            StringAssert.Contains(procedure, " @resume_after_created_utc datetime = NULL OUTPUT,\n @resume_after_interaction_id int = NULL OUTPUT\nAS\n",
+                "The resume key must be two OUTPUT parameters with NULL defaults at the end, so existing callers keep working.");
+            var materialise = procedure.IndexOf("INSERT @result", StringComparison.Ordinal);
+            var audited = procedure.IndexOf("UPDATE conversation_content.read_audit", materialise, StringComparison.Ordinal);
+            StringAssert.Contains(procedure.Substring(materialise, audited - materialise), "WHERE b.interaction_id IS NOT NULL OR r.interaction_id IS NOT NULL",
+                "The rows read must still hold content of a requested kind.");
+            var trimmed = procedure.IndexOf("DELETE FROM ranked", StringComparison.Ordinal);
+            var resume = procedure.IndexOf("SELECT TOP (1) @resume_after_created_utc = created_utc, @resume_after_interaction_id = interaction_id\n FROM @page\n" +
+                " ORDER BY created_utc DESC, interaction_id DESC;", StringComparison.Ordinal);
+            Assert.IsTrue(trimmed > 0 && resume > trimmed && resume < materialise, "The resume key must be the last key the page kept, after the trim.");
+            StringAssert.Contains(procedure.Substring(audited), "cursor_out_created_utc = @resume_after_created_utc,\n     cursor_out_interaction_id = @resume_after_interaction_id\n");
+
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                var first = AsUser(db, "u_reader", connection => ReadPage(connection, 3, ""));
+                CollectionAssert.AreEqual(new[] { 2 }, first.Ids);
+                Assert.IsTrue(first.More);
+                Assert.AreEqual(2, first.ResumeId);
+                Assert.AreEqual(Convert.ToString(db.Scalar("SELECT CONVERT(nvarchar(30), created_utc, 126) FROM dbo.copilot_interactions WHERE id = 2;")),
+                    first.ResumeCreated);
+
+                var second = AsUser(db, "u_reader", connection => ReadPage(connection, 3,
+                    $", @after_created_utc = '{first.ResumeCreated}', @after_interaction_id = {first.ResumeId}"));
+                CollectionAssert.AreEqual(new[] { 3 }, second.Ids);
+                Assert.IsFalse(second.More);
+                Assert.AreEqual(3, second.ResumeId);
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE cursor_in_interaction_id = 2 " +
+                    "AND cursor_out_interaction_id = 3 AND rows_materialized = 1"));
+
+                // The prompt's content goes: the first page skips it and hands out the response's key.
+                db.Execute("DELETE FROM conversation_content.interaction_bodies WHERE interaction_id = 2;");
+                var afterExpiry = AsUser(db, "u_reader", connection => ReadPage(connection, 3, ""));
+                CollectionAssert.AreEqual(new[] { 3 }, afterExpiry.Ids);
+                Assert.AreEqual(0, afterExpiry.WithoutContent);
+                Assert.IsFalse(afterExpiry.More);
+                Assert.AreEqual(3, afterExpiry.ResumeId);
+
+                // Nothing of a requested kind is left: no rows, nothing more, and no key to hand out.
+                db.Execute("DELETE FROM conversation_content.interaction_bodies WHERE interaction_id = 3;");
+                var empty = AsUser(db, "u_reader", connection => ReadPage(connection, 3, ""));
+                Assert.AreEqual(0, empty.Ids.Count);
+                Assert.IsFalse(empty.More);
+                Assert.IsNull(empty.ResumeId);
+                Assert.IsNull(empty.ResumeCreated);
+                Assert.AreEqual(1, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit WHERE cursor_in_interaction_id IS NULL " +
+                    "AND cursor_out_interaction_id IS NULL AND cursor_out_created_utc IS NULL AND rows_materialized = 0"));
+            }
+        }
+
+        /// <summary>A page of at most one message as the reader: its ids, how many hold no content, and its outputs.</summary>
+        private static (List<int> Ids, int WithoutContent, bool More, string ResumeCreated, int? ResumeId) ReadPage(
+            SqlConnection connection, int kinds, string after)
+        {
+            var sql = Window + "DECLARE @m bit, @rc datetime, @ri int;\r\n" +
+                $"EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to, @kinds = {kinds}, @max_rows = 1{after}, " +
+                "@more_available = @m OUTPUT, @resume_after_created_utc = @rc OUTPUT, @resume_after_interaction_id = @ri OUTPUT;\r\n" +
+                "SELECT CAST(@m AS int), CONVERT(nvarchar(30), @rc, 126), @ri;";
+            var ids = new List<int>();
+            var withoutContent = 0;
+            using (var command = new SqlCommand(sql, connection))
+            using (var reader = command.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    ids.Add(Convert.ToInt32(reader["interaction_id"]));
+                    if (reader["body_text"] is DBNull && reader["summary_text"] is DBNull) withoutContent++;
+                }
+                Assert.IsTrue(reader.NextResult() && reader.Read(), "The outputs were not returned.");
+                return (ids, withoutContent, reader.GetInt32(0) == 1, reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? (int?)null : reader.GetInt32(2));
             }
         }
 
@@ -1378,6 +1995,252 @@ SELECT @d;";
                 Assert.AreEqual(3, CascadingForeignKeys(db));
                 Assert.AreEqual(1, StampCount(db));
                 db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// A manual run in a session that has set a LOCK_TIMEOUT, while another session's schema change on one of the
+        /// tables is unfinished (here, the same key being added by a second run): the linking step fails with a plain
+        /// 1222 before its first attempt. When the step is compiled afresh, as here in a new database, SQL Server gives
+        /// up compiling it before any of it runs, so it never puts the default lock time-out back, and the check after
+        /// the step, which keeps that lock time-out, times out as well, because the change stays unfinished. That check
+        /// has to stop the script, or a client that carries on after an error (SSMS, sqlcmd without -b) creates the
+        /// procedures without the keys.
+        /// </summary>
+        [TestMethod]
+        public void WhenTheLinkCheckCannotReadTheKeysTheManualScriptCreatesNothingAfterIt()
+        {
+            using (var db = NewDatabase())
+            using (var upgrade = new SqlConnection(db.ConnectionString))
+            using (var holder = new SqlConnection(db.ConnectionString))
+            {
+                var script = Script();
+                var linking = LinkingStep(script);
+                upgrade.Open();
+                var errors = RunLikeSqlcmd(upgrade, script.Substring(0, linking));
+                Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+
+                holder.Open();
+                using (var change = holder.BeginTransaction())
+                {
+                    using (var addKey = new SqlCommand(AddReadRecordKeySql, holder, change))
+                    {
+                        addKey.ExecuteNonQuery();
+                    }
+                    Execute(upgrade, "SET LOCK_TIMEOUT 250;");
+                    errors = RunLikeSqlcmd(upgrade, script.Substring(linking));
+                    change.Rollback();
+                }
+
+                // Batches after the check may repeat the time-out while they are compiled, but no upgrade step after it runs.
+                var all = string.Join(Environment.NewLine, errors);
+                Assert.IsTrue(errors.Count >= 2, all);
+                StringAssert.Contains(errors[0], "Lock request time out period exceeded");
+                Assert.IsFalse(errors.Any(e => e.Contains("[51150]")), all);
+                StringAssert.Contains(errors[1], "NOT stamped - could not check that conversation content is linked");
+                StringAssert.Contains(errors[1], "Lock request time out period exceeded");
+                // Read as objects: with NOEXEC still on, a SELECT returns nothing.
+                Assert.AreEqual(0, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "No transaction may be left open.");
+                Assert.AreEqual(250, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"),
+                    "SQL Server gave up compiling the step, before any of it ran, so the session's lock time-out stays.");
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
+                    "Nothing that could store content or a read record may exist before all three keys do.");
+                Assert.AreEqual(0, CascadingForeignKeys(db));
+                Assert.AreEqual(0, StampCount(db));
+
+                db.ExecuteScript(script, quotedIdentifierOn: false);
+
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// A client with a command time-out that carries on after an error, in a session with no lock time-out, while another
+        /// session's schema change on one of the tables is unfinished: the linking step waits for that change, here
+        /// while SQL Server compiles it, and so does the check after the step, until the client cancels each of them. A
+        /// cancel ends a batch without running its CATCH, so the check has to stop the script all the same, or the
+        /// procedures are created without the keys.
+        /// </summary>
+        [TestMethod]
+        public void WhenAClientTimeOutEndsTheLinkCheckTheManualScriptCreatesNothingAfterIt()
+        {
+            using (var db = NewDatabase())
+            using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+            using (var holder = new SqlConnection(db.ConnectionString))
+            {
+                var script = Script();
+                var linking = LinkingStep(script);
+                upgrade.Open();
+                var errors = RunLikeSqlcmd(upgrade, script.Substring(0, linking));
+                Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+
+                holder.Open();
+                using (var change = holder.BeginTransaction())
+                {
+                    using (var addKey = new SqlCommand(AddReadRecordKeySql, holder, change))
+                    {
+                        addKey.ExecuteNonQuery();
+                    }
+                    errors = RunLikeSqlcmd(upgrade, script.Substring(linking), commandTimeout: 1);
+                    change.Rollback();
+                }
+
+                // Batches after the check may time out too while they are compiled, but no upgrade step after it runs.
+                var all = string.Join(Environment.NewLine, errors);
+                // Read as objects: with NOEXEC still on, a SELECT returns nothing.
+                Assert.AreEqual(0, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "No transaction may be left open. " + all);
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
+                    "Nothing that could store content or a read record may exist before all three keys do. " + all);
+                Assert.AreEqual(0, CascadingForeignKeys(db), all);
+                Assert.AreEqual(0, StampCount(db), all);
+                Assert.IsTrue(errors.Count >= 3, all);
+                StringAssert.Contains(errors[0], "Execution Timeout Expired");
+                StringAssert.Contains(errors[1], "Execution Timeout Expired");
+                StringAssert.Contains(errors[2], "NOT stamped - the check that conversation content is linked");
+                StringAssert.Contains(errors[2], "did not finish");
+                Assert.IsFalse(errors.Any(e => e.Contains("[51150]")), all);
+                Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The step was cancelled before it set a lock time-out.");
+                Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.links');"),
+                    "The check's record is cleared once it has been acted on.");
+
+                db.ExecuteScript(script, quotedIdentifierOn: false);
+
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// A cancel can also end the linking step inside its own transaction: here, just before it commits the read records'
+        /// key, the content's two being committed. The check after the step must not count a key that is not committed, nor
+        /// leave that transaction open: everything the run went on to create inside it, the stamp included, would be rolled
+        /// back when the session ended.
+        /// </summary>
+        [TestMethod]
+        public void TheLinkCheckRollsBackWhatACancelledLinkingStepLeftOpenAndCountsOnlyCommittedKeys()
+        {
+            using (var db = NewDatabase())
+            using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
+            {
+                var script = Script();
+                var check = LinkCheck(script);
+                upgrade.Open();
+                var errors = RunLikeSqlcmd(upgrade, script.Substring(0, check));
+                Assert.AreEqual(0, errors.Count, string.Join(Environment.NewLine, errors));
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+
+                Execute(upgrade, "ALTER TABLE conversation_content.user_reads DROP CONSTRAINT FK_conversation_content_user_reads_user;");
+                Execute(upgrade, "BEGIN TRANSACTION; " + AddReadRecordKeySql);
+                Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"));
+
+                errors = RunLikeSqlcmd(upgrade, script.Substring(check));
+
+                // On the upgrade's own connection first: another would wait for its locks if the transaction were still open.
+                var trancount = Scalar(upgrade, "SELECT @@TRANCOUNT;");
+                if (!Equals(trancount, 0)) Execute(upgrade, "IF @@TRANCOUNT > 0 ROLLBACK;");
+                var all = string.Join(Environment.NewLine, errors);
+                Assert.AreEqual(0, trancount, "The run left the cancelled step's transaction open. " + all);
+                Assert.IsTrue(errors.Count >= 1, all);
+                StringAssert.Contains(errors[0], "NOT stamped - conversation content is not linked to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks");
+                Assert.AreEqual(0, Count(db, "SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'conversation_content')"),
+                    "Nothing that could store content or a read record may exist before all three keys do.");
+                Assert.AreEqual(2, CascadingForeignKeys(db));
+                Assert.AreEqual(0, StampCount(db));
+
+                db.ExecuteScript(script, quotedIdentifierOn: false);
+
+                Assert.AreEqual(3, CascadingForeignKeys(db));
+                Assert.AreEqual(1, StampCount(db));
+                db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        /// <summary>
+        /// The decision after the link check carries on only on exactly what that check records when all three keys are
+        /// there. = ignores trailing spaces under any collation, and case under the database's, so a value the check did
+        /// not write must not pass for N'linked'. Nor may a value of another type that converts to the same text: varchar
+        /// 'linked', or the bytes of N'linked' as varbinary. The check records only nvarchar.
+        /// </summary>
+        [TestMethod]
+        public void TheLinkDecisionCarriesOnOnlyOnExactlyLinked()
+        {
+            var script = Script();
+            var start = script.IndexOf("-- Manual script only: the decision.", LinkCheck(script), StringComparison.Ordinal);
+            Assert.IsTrue(start > 0, "The decision after the link check was not found in the script.");
+            var decision = Regex.Split(script.Substring(start), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase)[0];
+
+            using (var db = NewDatabase())
+            using (var connection = new SqlConnection(LikeSqlcmd(db)))
+            {
+                connection.Open();
+                foreach (var value in new[] { "N'linked '", "N'LINKED'", "N'Linked'", "'linked'", "0x6C0069006E006B0065006400" })
+                {
+                    Execute(connection, $"EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = {value};");
+                    var error = Assert.ThrowsException<SqlException>(() => Execute(connection, decision), value);
+                    StringAssert.Contains(error.Message, "NOT stamped - the check that conversation content is linked", value);
+                    StringAssert.Contains(error.Message, "did not finish", value);
+                    // Read as an object: with NOEXEC on, a SELECT returns nothing.
+                    Assert.IsNull(Scalar(connection, "SELECT 42;"), value + ": the decision must stop the script.");
+                    Execute(connection, "SET NOEXEC OFF;");
+                }
+
+                Execute(connection, "EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'linked';");
+                Execute(connection, decision);
+                Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "Exactly what the check records carries on.");
+                Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.links');"),
+                    "The decision clears the record once it has acted on it.");
+            }
+        }
+
+        /// <summary>
+        /// With the session context full, the check after the linking step has no room to record what it found, and even
+        /// clearing a key that is not there fails (15665). So the decision clears the record only when there is one: with
+        /// XACT_ABORT on, that error would end it before it stops the script. And the check first clears any record that an
+        /// earlier run in the session left, or an old N'linked' would stand in for the record it has no room to write.
+        /// </summary>
+        [TestMethod]
+        public void WithTheSessionContextFullTheLinkCheckStillStopsTheScript()
+        {
+            var script = Script();
+            var batches = Regex.Split(script.Substring(LinkCheck(script)), @"^[ \t]*GO[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            StringAssert.StartsWith(batches[1].TrimStart(), "-- Manual script only: the decision.");
+            var checkThenMore = batches[0] + "\r\nGO\r\n" + batches[1] + "\r\nGO\r\nCREATE TABLE #created_after_the_check (id int);";
+
+            using (var db = NewDatabase())
+            {
+                foreach (var xactAbort in new[] { "ON", "OFF" })
+                {
+                    foreach (var earlierLinked in new[] { false, true })
+                    {
+                        var what = $"XACT_ABORT {xactAbort}, " + (earlierLinked ? "an earlier run's N'linked' in the session" : "no earlier record");
+                        using (var connection = new SqlConnection(LikeSqlcmd(db)))
+                        {
+                            connection.Open();
+                            if (earlierLinked)
+                            {
+                                Execute(connection, "EXEC sys.sp_set_session_context @key = N'AddCopilotConversationContent.links', @value = N'linked';");
+                            }
+                            FillSessionContext(connection);
+                            Execute(connection, $"SET XACT_ABORT {xactAbort};");
+
+                            var errors = RunLikeSqlcmd(connection, checkThenMore);
+
+                            // The new database has no conversation content tables, so the most the check can record is that the keys are missing.
+                            var all = what + ":" + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                            Assert.IsTrue(errors.Any(e => e.Contains("AddCopilotConversationContent: NOT stamped")), all);
+                            if (!earlierLinked)
+                            {
+                                Assert.IsTrue(errors.Any(e => e.Contains("did not finish")), "With no room for any record. " + all);
+                            }
+                            Execute(connection, "SET NOEXEC OFF;");
+                            Assert.AreEqual(DBNull.Value, Scalar(connection, "SELECT OBJECT_ID(N'tempdb..#created_after_the_check');"),
+                                "Nothing after the check may run. " + all);
+                        }
+                    }
+                }
             }
         }
 

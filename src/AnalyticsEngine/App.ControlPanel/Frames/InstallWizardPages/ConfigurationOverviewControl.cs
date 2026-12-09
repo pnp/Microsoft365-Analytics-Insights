@@ -138,7 +138,8 @@ namespace App.ControlPanel.Frames.InstallWizard
                 Tuple.Create("Storage account", Value(config.StorageAccountName)),
                 Tuple.Create("Language service", config.CognitiveServicesEnabled ? Value(config.CognitiveServiceName) : "Disabled"),
                 Tuple.Create("Prompt categorisation", config.FoundryPromptEnabled ? Value(config.FoundryPromptResourceName) : "Disabled"),
-                Tuple.Create("Conversation content", ConversationContent(config.ConversationContent)),
+                Tuple.Create("Conversation content", ConversationContent(config.ConversationContent,
+                    config.SolutionConfig?.ImportTaskSettings?.CopilotInteractionHistory == true)),
                 Tuple.Create("Conversation access", ConversationAccess(config.ConversationContent)),
                 Tuple.Create("Network", config.NetworkConfig?.Enabled == true
                     ? config.NetworkConfig.AllowPublicAccess ? "VNet enabled; public access allowed" : "Private network only - installer needs line-of-sight"
@@ -162,11 +163,16 @@ namespace App.ControlPanel.Frames.InstallWizard
         }
 
         /// <summary>Set in the config file only; shown here so an operator can see it before deploying. Switching both
-        /// capture switches off stops new capture but deletes nothing: content kept earlier stays readable until it expires.</summary>
-        internal static string ConversationContent(Common.Entities.Installer.ConversationContentInstallConfig content)
+        /// capture switches off stops new capture but deletes nothing: content kept earlier stays readable until it expires.
+        /// Capture runs only inside the Copilot AI interaction history import, so with that workload deselected nothing new
+        /// is captured, whatever the switches say; the saved switches are left as they are.</summary>
+        internal static string ConversationContent(Common.Entities.Installer.ConversationContentInstallConfig content,
+            bool historyImportSelected)
         {
             if (!IsKept(content))
                 return "New capture off (config file); earlier content readable until it expires";
+            if (!historyImportSelected)
+                return "Configured, but history import is off: no new capture";
             var kept = content.FullCaptureEnabled && content.SummariesEnabled ? "Full prompts and responses, and response summaries"
                 : content.FullCaptureEnabled ? "Full prompts and responses" : "Response summaries only";
             return $"{kept}; kept {content.RetentionDays} days";
