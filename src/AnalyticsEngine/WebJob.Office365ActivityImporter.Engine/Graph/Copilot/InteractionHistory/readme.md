@@ -549,8 +549,10 @@ schema can prevent:
 
 Where this matters, enable [Azure SQL auditing](https://learn.microsoft.com/azure/azure-sql/database/auditing-overview).
 It records administrators' activity, including schema and permission changes, outside the database.
-* With SQL authentication, the portal and importers connect as `dbo`. The portal still reads only through the
-  audited procedure, but the database can't enforce anything against the solution's own login.
+* With SQL authentication, the portal and importers connect with the installer's SQL login, as `dbo`. The portal
+  still reads only through the audited procedure, but the database can't enforce anything against that login. A less
+  privileged login that replaces it must join `conversation_content_service`, and the table above says what its other
+  roles would let it do.
 * The installer's "additional database users" are made `db_owner`. For people who report from the database but
   must not see content, grant `db_datareader` instead.
 
@@ -589,11 +591,11 @@ anything is read, then completed with what the call materialised. It never holds
      is 0, which keeps them for ever.
 
   What's left over is picked up next cycle. The two deletions fail separately: content that can't be expired this
-  cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. Unless it is kept for
-  ever, the access audit always gets one batch a cycle, even when content used the whole budget, so the budget is
-  soft: a cycle can overrun it by one content batch and one audit batch. Each batch's SQL command has a 300-second
-  (5-minute) time-out, which doesn't count connecting and signing in to SQL, nor the policy and status calls around
-  expiry.
+  cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. Unless the access
+  audit is kept for ever, the budget never skips its first batch of a cycle's expiry: it is tried even when content
+  used the whole budget. So the budget is soft: a cycle can overrun it by one content batch and one audit batch. Each
+  batch's SQL command has a 300-second (5-minute) time-out, which doesn't count connecting and signing in to SQL, nor
+  the policy and status calls around expiry.
 * **Settings take effect when the stage records them.** The database enforces the policy recorded in
   `conversation_content.capture_state`, not the importer's settings: reads apply its retention period, and every
   storing batch re-checks its switches. Step 1 records it from those settings, and steps 2 and 3 run only once it is

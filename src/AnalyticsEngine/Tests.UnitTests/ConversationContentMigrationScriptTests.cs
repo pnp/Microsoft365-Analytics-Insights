@@ -789,18 +789,27 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
         /// <summary>
         /// Whether session <paramref name="waiter"/> comes to wait for <paramref name="blocker"/> within 30 seconds, before
-        /// <paramref name="finished"/> completes.
+        /// <paramref name="finished"/> completes. Each look has a time-out of its own, so a stuck one fails the test instead of
+        /// holding it up.
         /// </summary>
         private static bool WaitsFor(ScratchDatabase db, int waiter, int blocker, Task finished)
         {
             var deadline = DateTime.UtcNow.AddSeconds(30);
-            while (DateTime.UtcNow < deadline && !finished.IsCompleted)
+            using (var observer = new SqlConnection(db.ConnectionString))
             {
-                if (Count(db, $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {waiter} AND blocking_session_id = {blocker}") > 0)
+                observer.Open();
+                while (DateTime.UtcNow < deadline && !finished.IsCompleted)
                 {
-                    return true;
+                    using (var look = new SqlCommand($"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {waiter} AND blocking_session_id = {blocker}", observer)
+                        { CommandTimeout = 30 })
+                    {
+                        if (Convert.ToInt32(look.ExecuteScalar()) > 0)
+                        {
+                            return true;
+                        }
+                    }
+                    Thread.Sleep(50);
                 }
-                Thread.Sleep(50);
             }
             return false;
         }
@@ -1725,9 +1734,9 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                 const string ninetyDays = "DECLARE @from datetime = DATEADD(DAY, -90, GETUTCDATE()), @to datetime = DATEADD(HOUR, 1, GETUTCDATE());\r\n" +
                     "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to;";
 
-                List<int> ids;
-                bool waited, finishedWhileChangeOpen;
-                int isolationAfter;
+                List<int> ids = null;
+                bool waited, finishedWhileChangeOpen, finished = false;
+                int isolationAfter = -1;
                 using (var writer = new SqlConnection(LikeSqlcmd(db)))
                 using (var reader = new SqlConnection(LikeSqlcmd(db)))
                 {
@@ -1746,16 +1755,29 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                     try
                     {
                         waited = WaitsFor(db, readerSession, writerSession, run);
-                        finishedWhileChangeOpen = !waited && run.Wait(TimeSpan.FromSeconds(30));
+                        finishedWhileChangeOpen = !waited && Task.WaitAny(new Task[] { run }, TimeSpan.FromSeconds(30)) == 0;
                     }
                     finally
                     {
-                        Execute(writer, "ROLLBACK;");
+                        try
+                        {
+                            Execute(writer, "ROLLBACK;");
+                        }
+                        finally
+                        {
+                            // Even when watching failed, the read gets to finish before its connection is closed, for a
+                            // bounded time: its own command times out after 120 seconds.
+                            finished = Task.WaitAny(new Task[] { run }, TimeSpan.FromSeconds(150)) == 0;
+                        }
                     }
-                    ids = run.GetAwaiter().GetResult();
-                    isolationAfter = Count(db, $"SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = {readerSession}");
+                    if (finished)
+                    {
+                        ids = run.GetAwaiter().GetResult();
+                        isolationAfter = Count(db, $"SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = {readerSession}");
+                    }
                 }
 
+                Assert.IsTrue(finished, "The read finishes once the other session's change is rolled back.");
                 CollectionAssert.AreEqual(new[] { 2, 3 }, ids,
                     "The committed retention period is 30 days; another session's unfinished change to it must not bring back older content.");
                 Assert.AreEqual(!readCommittedSnapshot, waited, readCommittedSnapshot

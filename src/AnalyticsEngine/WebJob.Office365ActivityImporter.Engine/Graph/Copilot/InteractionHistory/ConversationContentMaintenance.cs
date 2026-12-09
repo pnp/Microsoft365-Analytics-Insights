@@ -131,10 +131,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// other way round. <paramref name="expireAudit"/> is null when the audit is kept for ever.
         /// </summary>
         /// <remarks>
-        /// The deadline is checked after each batch, and the audit, unless it is kept for ever, always gets one batch, even
-        /// when content used the whole budget. So a run can overrun its budget by at most one content batch and one audit
-        /// batch. Each batch's command times out after 300 s; opening its connection, and signing in, come before that and
-        /// are not counted.
+        /// The deadline is checked after each batch, and unless the audit is kept for ever, the budget never skips its first
+        /// batch: it is tried even when content used the whole budget, and can still fail like any other. So a run can overrun
+        /// its budget by at most one content batch and one audit batch. Each batch's command times out after 300 s; opening
+        /// its connection, and signing in, come before that and are not counted.
         /// The line reports the budget only when the deadline ended a loop, and a failure as the failure. A shutdown noticed
         /// between batches, with more to delete, is reported as a shutdown; a batch the shutdown cancels is reported as that
         /// part's failure.

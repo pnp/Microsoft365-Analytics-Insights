@@ -74,7 +74,8 @@ namespace Tests.UnitTests
             + "people used it: its people, active days, interactions and first and last use dates in the summary, and its "
             + "users, interactions and last use date in the workbook. So an agent the profile withholds because one to four "
             + "people used it keeps those figures there, and its first or last use date can fall in a week the profile lists "
-            + "withheld, saying which of that week's dates the weekly agent report's figure was made on.";
+            + "withheld: it shows a day that week the agent was used and, when that was the week's only active day, the day "
+            + "the weekly agent report's figure for that week was made on.";
 
         /// <summary>
         /// Every Web API action a reader without See PII can call, and how it stands against the floor. Adding such an
