@@ -68,6 +68,14 @@ namespace Tests.UnitTests
             + "set against each other: a department or country row and a licence row, or a department row and a country row, "
             + "when one's people all fall inside the other's, differ by the people in one but not the other.";
 
+        private const string AgentInventoryFewPeople =
+            "#982 (final critique round 3, C2; left for a decision): the Copilot adoption agent inventory, whose figures are "
+            + "unchanged since the last stable release, gives a reader without See PII each agent's people, active days and "
+            + "interactions, and its first and last use dates (the workbook its last), however few people used it. So an agent "
+            + "the profile withholds because one to four people used it keeps those figures there, and its last use date can "
+            + "fall in a week the profile lists withheld, saying which of that week's dates the weekly agent report's figure "
+            + "was made on.";
+
         /// <summary>
         /// Every Web API action a reader without See PII can call, and how it stands against the floor. Adding such an
         /// action without classifying it fails <see cref="EveryActionAReaderWithoutSeePiiCanCall_IsClassifiedForThePrivacyFloor"/>.
@@ -168,7 +176,8 @@ namespace Tests.UnitTests
                     + "report's own figure, under its #844 gap, so every date of that week in the period is listed withheld, used "
                     + "or not, and the first or last active date is null when it falls in it, so neither the trend nor those dates "
                     + "say which of the week's dates the figure was made on (final critique round 2, C1; "
-                    + "AgentProfileFloor.WithSmallWeeksWithheldWhole), and a week cut by the period's ends is under the gap between "
+                    + "AgentProfileFloor.WithSmallWeeksWithheldWhole), though the Copilot adoption agent inventory still gives "
+                    + "each agent's first and last use dates (see that gap, #982), and a week cut by the period's ends is under the gap between "
                     + "windows (#955). The period's active days and turns stay (final critique round 2, C1), so where they leave no "
                     + "choice they still say which dates had turns: a seven-day period with seven active days had turns on every "
                     + "date, and with seven turns, one on each; that aggregate is kept on purpose (hardening critique round 5, #2). "
@@ -206,6 +215,7 @@ namespace Tests.UnitTests
                 .Refusing("from, to",
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))
                 .WithKnownGap(CreditWindows)
+                .WithKnownGap(AgentInventoryFewPeople)
                 .WithKnownGap("#955 review, not fixed: the floor holds every shown figure, and every difference between shown figures "
                     + "in one response, to five or more attributed people, but not inference from per-person lower bounds. Every "
                     + "person makes at least one turn, so the period's turns less its people are at least the turns no person was "
@@ -293,7 +303,8 @@ namespace Tests.UnitTests
                 .Refusing("emailDomain, userFilter, seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_NarrowedAggregates_RequireSeePii)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))
-                .WithKnownGap(AdoptionFurtherFindings),
+                .WithKnownGap(AdoptionFurtherFindings)
+                .WithKnownGap(AgentInventoryFewPeople),
             ["CopilotAdoptionAPIController.Rebuild"] = NoGroupedFigures(
                     "Starts or joins a rebuild of the analysis, and answers with its generation id and progress only.")
                 .ProvenBy(Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionRebuild_RejectsInvalidTokens_AndStaleTokensReturnOnlyGenerationMetadata)))
@@ -351,7 +362,8 @@ namespace Tests.UnitTests
                 .Refusing("emailDomain, userFilter, seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_NarrowedAggregates_RequireSeePii)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))
-                .WithKnownGap(AdoptionFurtherFindings),
+                .WithKnownGap(AdoptionFurtherFindings)
+                .WithKnownGap(AgentInventoryFewPeople),
 
             ["CopilotCostHealthAPIController.Get"] = NoGroupedFigures(
                 "Connection outcomes and timestamps of the two Copilot cost sources; no account or tenant identifiers."),

@@ -42,7 +42,9 @@
      sqlcmd -b stops there, with exit code 1. In a client that carries on past a failed batch (SSMS, or
      sqlcmd without -b), the check after the step then reports "NOT stamped" and stops the script,
      unless it confirms that all three links exist by then (another session can finish adding them):
-     the run then carries on with the rest of the upgrade. A run that finished ends with "stamped
+     the run then carries on with the rest of the upgrade. It finds each link by its name and table
+     only: one of the right name that is disabled, or does not cascade, lets the run carry on, and the
+     validation at the end then refuses to stamp. A run that finished ends with "stamped
      __MigrationHistory." or "__MigrationHistory is already stamped; nothing to do.", in output that
      shows informational messages: both are severity 0, which the ODBC sqlcmd hides at -m 1 or any
      higher level. Where they are hidden, look for this migration's row in __MigrationHistory, but
@@ -105,8 +107,9 @@
 
    AFTER THE UPGRADE (synthetic names)
      The installer adds the App Service's managed identity to conversation_content_service. If you upgrade
-     by hand and do not run the installer afterwards, add it yourself - with SQL authentication the
-     analytics service connects as dbo and needs nothing:
+     by hand and do not run the installer afterwards, add it yourself. With SQL authentication, the
+     installer's SQL login connects as the database's dbo and needs nothing; if the analytics service now
+     connects with a less privileged login, add that login's database user to the role instead:
        ALTER ROLE conversation_content_service ADD MEMBER [contoso-analytics-web];
      Give someone audited read access to conversation content:
        ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
@@ -130,8 +133,13 @@
 
    ROLLING BACK
      The migration has no automatic Down(): content and its access audit are never dropped by a rollback.
-     Older binaries ignore the schema, but nothing expires content while they run. To delete all content
-     at once, as dbo:
+     Older binaries ignore the schema, but nothing expires content while they run, so delete the content
+     before you go back. Deleting it does not switch capture off, and a running importer can store
+     content again straight after. So first stop the Office 365 importer WebJob, wait until it has
+     stopped, and keep it stopped until the older build is deployed. Or switch full capture and
+     summaries off, wait for a cycle's maintenance line to say "full capture off" and "summaries off"
+     (or for full_capture_enabled and summaries_enabled to be 0 in conversation_content.capture_state),
+     and keep them off. Then, to delete all content at once, as dbo:
        DECLARE @more bit = 1;
        WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 0, @more_remaining = @more OUTPUT;
 
@@ -501,9 +509,11 @@ GO
    exist by now, whichever session added them: the content tables' to dbo.copilot_interactions, and user_reads' to
    dbo.copilot_interaction_user_watermarks. Without them, content or a read record could be stored that deleting its
    interaction or purging its person (a user purge, data clean-up) would leave behind. When this check stops the
-   script, nothing after this point is created. It is a batch of its own because SET NOEXEC ON inside the step
-   above would stop that step re-raising SQL Server's own error. The installer needs no such check: it stops at
-   the first step that fails.
+   script, nothing after this point is created. Like the step above, it finds each key by its name and table only: a
+   key of the right name that is disabled, or does not cascade, passes it, so the procedures and grants after it are
+   created, and validate_install, which checks that each key is enabled and cascades, then refuses to stamp. It is
+   a batch of its own because SET NOEXEC ON inside the step above would stop that step re-raising SQL Server's own
+   error. The installer needs no such check: it stops at the first step that fails.
    The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
    and the next, which reads no table, stops the script unless that record says all three are there.
    - In a session that has set a LOCK_TIMEOUT, while another session's schema change on one of these tables is
@@ -1006,6 +1016,10 @@ BEGIN
  END;
  SET XACT_ABORT ON;
  SET IMPLICIT_TRANSACTIONS OFF;
+ -- Only committed data, whatever the caller's isolation level: under READ UNCOMMITTED, the retention period and the
+ -- content read here could be another session's change that has not committed and may yet be rolled back. SQL Server
+ -- puts the caller's isolation level back when this procedure returns.
+ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
  DECLARE @access_path tinyint = CASE WHEN @portal_user_upn IS NULL AND @portal_user_object_id IS NULL THEN 1 ELSE 2 END;
  -- dbo cannot be made a member of a role, and reads every table anyway; letting it in here at least audits it.
  IF @access_path = 1 AND ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) <> 1 AND DATABASE_PRINCIPAL_ID() <> 1

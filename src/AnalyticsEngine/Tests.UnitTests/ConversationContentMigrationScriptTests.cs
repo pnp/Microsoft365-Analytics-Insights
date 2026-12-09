@@ -1690,6 +1690,71 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
             }
         }
 
+        /// <summary>
+        /// A reader whose session is at READ UNCOMMITTED still gets only the committed retention period: another session's
+        /// change to it that has not committed, and here is rolled back, never decides what a read returns. The procedure
+        /// reads at READ COMMITTED, so with locking it waits for that session, and SQL Server puts the reader's own
+        /// isolation level back when it returns.
+        /// </summary>
+        [TestMethod]
+        public void UnderReadUncommittedAReadWaitsForAnotherSessionsUnfinishedRetentionChangeRatherThanUseIt() =>
+            ReadsOnlyTheCommittedRetentionPeriodUnderReadUncommitted(readCommittedSnapshot: false);
+
+        /// <summary>
+        /// As <see cref="UnderReadUncommittedAReadWaitsForAnotherSessionsUnfinishedRetentionChangeRatherThanUseIt"/>, on a
+        /// database with READ_COMMITTED_SNAPSHOT on, as Azure SQL Database has by default: the read takes the last committed
+        /// retention period without waiting.
+        /// </summary>
+        [TestMethod]
+        public void UnderReadUncommittedWithReadCommittedSnapshotAReadUsesTheCommittedRetentionPeriodWithoutWaiting() =>
+            ReadsOnlyTheCommittedRetentionPeriodUnderReadUncommitted(readCommittedSnapshot: true);
+
+        private static void ReadsOnlyTheCommittedRetentionPeriodUnderReadUncommitted(bool readCommittedSnapshot)
+        {
+            using (var db = UpgradedDatabaseWithContent())
+            {
+                if (readCommittedSnapshot) db.Execute("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT ON;");
+
+                // Outside the 30-day retention period and not yet expired: written straight into the tables as the owner.
+                db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
+VALUES (N'g4', 1, 1, N'r4', 2, DATEADD(DAY, -40, GETUTCDATE()));
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 2, 1, 18, COMPRESS(N'Contoso old answer') FROM dbo.copilot_interactions WHERE id = 4;
+INSERT conversation_content.response_summaries (interaction_id, created_utc, outcome, summary, model_deployment)
+SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.copilot_interactions WHERE id = 4;");
+                const string ninetyDays = "DECLARE @from datetime = DATEADD(DAY, -90, GETUTCDATE()), @to datetime = DATEADD(HOUR, 1, GETUTCDATE());\r\n" +
+                    "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to;";
+
+                List<int> ids;
+                bool waited;
+                int isolationAfter;
+                using (var writer = new SqlConnection(LikeSqlcmd(db)))
+                using (var reader = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    writer.Open();
+                    reader.Open();
+                    var writerSession = Convert.ToInt32(Scalar(writer, "SELECT @@SPID;"));
+                    var readerSession = Convert.ToInt32(Scalar(reader, "SELECT @@SPID;"));
+                    Execute(reader, "EXECUTE AS USER = N'u_reader'; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;");
+                    // Ten years, not yet committed: under READ UNCOMMITTED it would bring the 40-day-old message back.
+                    Execute(writer, "BEGIN TRANSACTION; UPDATE conversation_content.capture_state SET retention_days = 3650 WHERE singleton = 1;");
+
+                    var run = Task.Run(() => ReadIds(reader, ninetyDays));
+                    waited = WaitsFor(db, readerSession, writerSession, run);
+                    Execute(writer, "ROLLBACK;");
+                    ids = run.GetAwaiter().GetResult();
+                    isolationAfter = Count(db, $"SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = {readerSession}");
+                }
+
+                CollectionAssert.AreEqual(new[] { 2, 3 }, ids,
+                    "The committed retention period is 30 days; another session's unfinished change to it must not bring back older content.");
+                Assert.AreEqual(!readCommittedSnapshot, waited, readCommittedSnapshot
+                    ? "With READ_COMMITTED_SNAPSHOT on, the read takes the last committed retention period without waiting."
+                    : "With locking READ COMMITTED, the read waits for the other session's unfinished change.");
+                Assert.AreEqual(1, isolationAfter, "The reader's own isolation level, READ UNCOMMITTED, is back when the procedure returns.");
+            }
+        }
+
         [TestMethod]
         public void ExpiryDeletesOneOldestFirstBatchPerCallAndNeverTheAccessAudit()
         {

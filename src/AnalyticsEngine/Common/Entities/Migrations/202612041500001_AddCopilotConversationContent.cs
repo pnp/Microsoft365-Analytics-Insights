@@ -53,7 +53,9 @@ namespace Common.Entities.Migrations
     /// created is kept and a re-run carries on. No upgrade work after that step runs unless all three keys exist: EF
     /// stops at the failed step, and the manual script's check after it stops the script with <c>SET NOEXEC ON</c> in a
     /// batch of its own, unless it confirms that all three keys exist by then (another session can finish adding them),
-    /// so no procedure exists that could store content without the keys.
+    /// so no procedure exists that could store content without the keys. Both find each key by its name and table only:
+    /// one of the right name that is disabled, or does not cascade, lets the later steps run, and the validation below
+    /// then refuses to record the migration.
     /// </para>
     /// <para>
     /// <b>Validated before it is recorded.</b> The last batch runs <c>conversation_content.validate_install</c>, which
@@ -758,6 +760,10 @@ BEGIN
  END;
  SET XACT_ABORT ON;
  SET IMPLICIT_TRANSACTIONS OFF;
+ -- Only committed data, whatever the caller's isolation level: under READ UNCOMMITTED, the retention period and the
+ -- content read here could be another session's change that has not committed and may yet be rolled back. SQL Server
+ -- puts the caller's isolation level back when this procedure returns.
+ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
  DECLARE @access_path tinyint = CASE WHEN @portal_user_upn IS NULL AND @portal_user_object_id IS NULL THEN 1 ELSE 2 END;
  -- dbo cannot be made a member of a role, and reads every table anyway; letting it in here at least audits it.
  IF @access_path = 1 AND ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) <> 1 AND DATABASE_PRINCIPAL_ID() <> 1

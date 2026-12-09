@@ -589,8 +589,9 @@ anything is read, then completed with what the call materialised. It never holds
 
   What's left over is picked up next cycle. The two deletions fail separately: content that can't be expired this
   cycle doesn't stop the access audit expiring, and the maintenance line says which one failed. The access audit
-  always gets one batch a cycle, even when content used the whole budget, so a cycle can overrun the budget by at most
-  one content batch and one audit batch, each limited to 5 minutes.
+  always gets one batch a cycle, even when content used the whole budget, so the budget is soft: a cycle can overrun
+  it by one content batch and one audit batch. Each batch's SQL command has a 300-second (5-minute) time-out, which
+  doesn't count connecting and signing in to SQL, nor the policy and status calls around expiry.
 * **Settings take effect when the stage records them.** The database enforces the policy recorded in
   `conversation_content.capture_state`, not the importer's settings: reads apply its retention period, and every
   storing batch re-checks its switches. Step 1 records it from those settings, and steps 2 and 3 run only once it is
@@ -639,9 +640,14 @@ anything is read, then completed with what the call materialised. It never holds
   WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 0, @batch_size = 2000, @more_remaining = @more OUTPUT;
   ```
 
-  The schema and the access audit stay.
+  The schema and the access audit stay. Deleting doesn't switch capture off: while full capture or summaries are on,
+  the importer can store content again straight after.
 * **Rolling back.** The migration's `Down()` deliberately drops nothing. An older build ignores the schema, but also
-  stops expiring content, so use the command above if you roll back.
+  stops expiring content, so delete the content with the command above before you roll back, and make sure nothing
+  stores more before the older build is deployed. Either stop the Office 365 importer WebJob, wait until it has
+  stopped, and keep it stopped until the older build is deployed; or switch full capture and summaries off, wait for a
+  cycle's maintenance line to say `full capture off` and `summaries off` (or for `full_capture_enabled` and
+  `summaries_enabled` to be 0 in `conversation_content.capture_state`), and keep them off. Then delete the content.
 * **The upgrade needs a brief schema lock** on `dbo.copilot_interactions` and on
   `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. For the first 10 seconds it takes a lock
   only if it is free, retrying every 100 ms; after that each lock request waits at most a second, with a second's pause
@@ -674,7 +680,10 @@ anything is read, then completed with what the call materialised. It never holds
   or a deadlock), stop the Office 365 importer WebJob, let long queries finish, run the upgrade again (what it already
   created is kept), then start the importer. If they show anything else, such as 1785 (a key that would cause cycles
   or multiple cascade paths), fix that first.
-  None of these paths creates any procedure after that step while a key is missing. `sqlcmd -b` stops the manual
+  None of these paths creates any procedure after that step while a key is missing. The step and the check find each
+  key by its name and table only: a key of the right name that has been disabled, or changed so that it doesn't
+  cascade, counts as there, so the rest of the upgrade runs, and `validate_install`, which checks that each key is
+  enabled and cascades, then refuses to record it. `sqlcmd -b` stops the manual
   script at the first batch that fails with an error from SQL Server, with exit code 1, but not at its own `-t`
   time-out: that prints `Timeout expired`, runs the next batch and can exit with 0. In a client that carries on past
   a failed batch (SSMS, or `sqlcmd` without `-b`), the check after the step then reports `NOT stamped` and stops the
