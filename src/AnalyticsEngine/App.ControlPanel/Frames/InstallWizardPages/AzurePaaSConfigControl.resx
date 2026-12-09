@@ -186,7 +186,7 @@
     <value>What the minutes value means</value>
   </data>
   <data name="HealthMonitoring.Heartbeat" xml:space="preserve">
-    <value>Each expected importer normally sends a heartbeat every minute, even during a long import. For example, 15 means alert when that importer has sent no heartbeat in the last 15 minutes. Each importer is checked separately. The value changes only the missing-heartbeat threshold, not the other alert windows.</value>
+    <value>Each expected importer normally sends a heartbeat every minute, even during a long import. For example, 15 means alert when that importer has sent no heartbeat in the last 15 minutes. Each importer is checked separately. The value also sets the grace for missing health checks (at least 30 minutes). Unhealthy/expiring results still use a 30-minute freshness window; the cycle-overdue window remains 24 hours.</value>
   </data>
   <data name="HealthMonitoring.CoverageHeading" xml:space="preserve">
     <value>What is monitored</value>

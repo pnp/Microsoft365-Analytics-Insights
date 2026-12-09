@@ -210,6 +210,28 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(1, task.Deployments, "Existing owned resources must be updated, not just tagged.");
         }
 
+        [DataTestMethod]
+        [DataRow(15, 30)]
+        [DataRow(30, 30)]
+        [DataRow(120, 120)]
+        [DataRow(1440, 1440)]
+        public async Task Provisioning_MissingChecksRespectHeartbeatGrace_WithoutExtendingFailureFreshness(int minutes, int missingCheckMinutes)
+        {
+            var task = new FakeTask(true, true, true, missingMinutes: minutes);
+            task.AddOwnedResources();
+            await task.ExecuteTaskReturnResult(null);
+
+            foreach (var job in new[] { ImporterHeartbeat.ActivityJob, ImporterHeartbeat.WebTrafficJob })
+            {
+                var query = QueryByRule(task.Template, job);
+                StringAssert.Contains(query, "let Checks = customEvents | where timestamp > ago(" + missingCheckMinutes + "m)");
+                StringAssert.Contains(query, "(Checks | where timestamp > ago(30m) | where tostring(customDimensions.Status) == 'Unhealthy' "
+                    + "or (Component == 'Credential' and toint(customDimensions.DaysToExpiry) < 14)");
+                StringAssert.Contains(query, "| join kind=leftanti (Checks) on Component");
+                StringAssert.Contains(query, "(Heartbeats | where timestamp > ago(" + minutes + "m)");
+            }
+        }
+
         [TestMethod]
         public async Task Provisioning_OptOutDisablesOwnedRulesWithoutDeletingGroup_AndRerunConverges()
         {
@@ -298,6 +320,9 @@ namespace Tests.UnitTests.InstallTests
             {
                 HealthMonitoringInstallTask.ImporterHealthQuery(ImporterHeartbeat.ActivityJob, 15),
                 HealthMonitoringInstallTask.ImporterHealthQuery(ImporterHeartbeat.ActivityJob, 15, latestContentDeployed: false),
+                HealthMonitoringInstallTask.ImporterHealthQuery(ImporterHeartbeat.ActivityJob, 1440),
+                HealthMonitoringInstallTask.ImporterHealthQuery(ImporterHeartbeat.ActivityJob, 1440, latestContentDeployed: false),
+                HealthMonitoringInstallTask.ImporterHealthQuery(ImporterHeartbeat.WebTrafficJob, 15),
                 HealthMonitoringInstallTask.ImporterHealthQuery(ImporterHeartbeat.WebTrafficJob, 1440),
                 HealthMonitoringInstallTask.MissingHeartbeatQuery(ImporterHeartbeat.ActivityJob, 30),
                 HealthMonitoringInstallTask.LoggedFailuresQuery
@@ -395,9 +420,11 @@ namespace Tests.UnitTests.InstallTests
                 .OrderBy(name => name, StringComparer.Ordinal).ToArray();
         }
 
-        private static string[] RequiredByRule(JObject template, string job) => RequiredChecks((string)((JArray)template["resources"])
+        private static string[] RequiredByRule(JObject template, string job) => RequiredChecks(QueryByRule(template, job));
+
+        private static string QueryByRule(JObject template, string job) => (string)((JArray)template["resources"])
             .Single(resource => (string)resource["properties"]?["displayName"] == job + " health needs attention")
-            .SelectToken("properties.criteria.allOf[0].query"));
+            .SelectToken("properties.criteria.allOf[0].query");
 
         private sealed class InspectableJob : App.ControlPanel.Engine.InstallerTasks.AzurePaaSInstallJob
         {
@@ -618,10 +645,11 @@ namespace Tests.UnitTests.InstallTests
         private sealed class FakeTask : HealthMonitoringInstallTask
         {
             public const string GroupId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/contoso-demo";
-            public FakeTask(bool enabled, bool activity, bool web, Dictionary<string, string> tags = null, bool latestContentDeployed = true) : base(
+            public FakeTask(bool enabled, bool activity, bool web, Dictionary<string, string> tags = null, bool latestContentDeployed = true,
+                int missingMinutes = 30) : base(
                 MonitoringTaskConfig(),
                 NullLogger.Instance, new AzureLocation("westeurope"), tags ?? new Dictionary<string, string>(),
-                enabled, enabled ? "operator@contoso.example" : "", 30, activity, web, latestContentDeployed)
+                enabled, enabled ? "operator@contoso.example" : "", missingMinutes, activity, web, latestContentDeployed)
             {
             }
             public List<HealthResource> Existing { get; } = new List<HealthResource>();
