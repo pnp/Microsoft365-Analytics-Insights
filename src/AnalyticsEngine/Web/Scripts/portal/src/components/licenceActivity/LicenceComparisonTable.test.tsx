@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
+import type { ComponentProps } from 'react';
 import { screen, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../../test/renderWithProvider';
-import LicenceComparisonTable, { DEFAULT_LICENCE_SORT, sortLicences } from './LicenceComparisonTable';
+import ComparisonTable from './LicenceComparisonTable';
 import type {
   LicenceActivityAllLicences,
   LicenceActivityDistribution,
@@ -31,6 +32,15 @@ const everyone: LicenceActivityAllLicences = {
   workloads: [dist('teams', 80, 40), dist('outlook', 90, 30)],
 };
 
+function LicenceComparisonTable(props: Partial<ComponentProps<typeof ComparisonTable>>) {
+  return <ComparisonTable
+    licences={licences} visible={props.licences ?? licences} allLicences={everyone}
+    selected="all" onSelect={vi.fn()} loading={false}
+    filter="" onFilter={vi.fn()} hideEmpty onHideEmpty={vi.fn()}
+    sort={{ key: 'people', direction: 'desc' }} onSort={vi.fn()} {...props}
+  />;
+}
+
 /** The licence names in the order the table shows them (each row's selection button, minus the baseline). */
 function shownOrder(): string[] {
   return screen
@@ -41,9 +51,9 @@ function shownOrder(): string[] {
 }
 
 describe('LicenceComparisonTable', () => {
-  it('says a licence held by too few people is hidden, instead of showing those people\'s activity', () => {
+  it('hides the count and activity of a licence held by too few people', () => {
     const withheld: LicenceActivitySku = {
-      licenceTypeId: 30, name: 'Contoso Add-on', skuId: 'CONTOSO_ADDON', assignedUsers: 2, withheld: true, workloads: [],
+      licenceTypeId: 30, name: 'Contoso Add-on', skuId: 'CONTOSO_ADDON', assignedUsers: null, withheld: true, workloads: [],
     };
     renderWithProvider(
       <LicenceComparisonTable
@@ -56,11 +66,11 @@ describe('LicenceComparisonTable', () => {
     );
 
     const row = screen.getAllByRole('row').find((r) => within(r).queryByText('Contoso Add-on'))!;
-    expect(within(row).getByText('2')).toBeInTheDocument();
-    expect(within(row).getByText('Hidden: fewer than 5 people hold this licence')).toBeInTheDocument();
+    expect(within(row).queryByText('2')).not.toBeInTheDocument();
+    expect(within(row).getByText('Withheld: fewer than 5 people hold this licence')).toBeInTheDocument();
     // One cell spans the score and every service, so nothing reads as "not measured" or "no activity".
     expect(within(row).getAllByRole('cell')).toHaveLength(3);
-    expect(within(row).queryByText('\u2014')).not.toBeInTheDocument();
+    expect(within(row).getByText('\u2014')).toBeInTheDocument();
 
     const e5 = screen.getAllByRole('row').find((r) => within(r).queryByText('E5'))!;
     expect(within(e5).queryByText(/Hidden/)).not.toBeInTheDocument();
@@ -69,8 +79,8 @@ describe('LicenceComparisonTable', () => {
   /** A reader without See PII: a licence of three, and a larger one that with the rest of the table would give it back. */
   const complement: LicenceActivitySku[] = [
     ...licences,
-    { licenceTypeId: 30, name: 'Contoso B', skuId: 'CONTOSO_B', assignedUsers: 3, withheld: true, withheldReason: 'fewHolders', workloads: [] },
-    { licenceTypeId: 40, name: 'Contoso C', skuId: 'CONTOSO_C', assignedUsers: 1234, withheld: true, withheldReason: 'revealsFewPeople', workloads: [] },
+    { licenceTypeId: 30, name: 'Contoso B', skuId: 'CONTOSO_B', assignedUsers: null, withheld: true, withheldReason: 'fewHolders', workloads: [] },
+    { licenceTypeId: 40, name: 'Contoso C', skuId: 'CONTOSO_C', assignedUsers: null, withheld: true, withheldReason: 'revealsFewPeople', workloads: [] },
   ];
 
   /** The one cell spanning a withheld licence's score and services. */
@@ -87,17 +97,16 @@ describe('LicenceComparisonTable', () => {
     );
 
     expect(withheldCell('Contoso C')).toHaveTextContent(
-      /^Hidden: with the other figures in this table, it would reveal the activity of fewer than 5 people$/,
+      /^Withheld: combined with other figures in this report, it could reveal a group of fewer than 5 people$/,
     );
-    expect(withheldCell('Contoso B')).toHaveTextContent(/^Hidden: fewer than 5 people hold this licence$/);
-    // How many hold it stays.
+    expect(withheldCell('Contoso B')).toHaveTextContent(/^Withheld: fewer than 5 people hold this licence$/);
     const c = screen.getAllByRole('row').find((r) => within(r).queryByText('Contoso C'))!;
-    expect(within(c).getByText('1,234')).toBeInTheDocument();
+    expect(within(c).getByText('\u2014')).toBeInTheDocument();
     // Everyone holding a licence keeps its figures.
     expect(within(screen.getAllByRole('row')[1]).getByText('66.7%')).toBeInTheDocument();
   });
 
-  it('says the same in Spanish, with the number formatted for Spanish', async () => {
+  it('says the same in Spanish without showing the withheld assignment count', async () => {
     renderWithProvider(
       <LicenceComparisonTable licences={complement} allLicences={everyone} selected="all" onSelect={vi.fn()} minimumGroupSize={5} />,
       { language: 'es' },
@@ -106,17 +115,17 @@ describe('LicenceComparisonTable', () => {
     // The Spanish catalog arrives after the first render.
     expect(
       await screen.findByText(
-        'Oculto: junto con las demás cifras de esta tabla, revelaría la actividad de menos de 5 personas',
+        'Oculto: al combinarse con otras cifras del informe, podría revelar un grupo de menos de 5 personas',
         undefined,
         { timeout: 5000 },
       ),
     ).toBeInTheDocument();
     expect(withheldCell('Contoso C')).toHaveTextContent(
-      /^Oculto: junto con las demás cifras de esta tabla, revelaría la actividad de menos de 5 personas$/,
+      /^Oculto: al combinarse con otras cifras del informe, podría revelar un grupo de menos de 5 personas$/,
     );
     expect(withheldCell('Contoso B')).toHaveTextContent(/^Oculto: menos de 5 personas tienen esta licencia$/);
     const c = screen.getAllByRole('row').find((r) => within(r).queryByText('Contoso C'))!;
-    expect(within(c).getByText('1234')).toBeInTheDocument();
+    expect(within(c).getByText('\u2014')).toBeInTheDocument();
   });
 
   it('claims no reason it was not given when the server withholds a licence for a reason this build does not know', () => {
@@ -147,49 +156,31 @@ describe('LicenceComparisonTable', () => {
     expect(within(f3).getByText('90%')).toBeInTheDocument(); // 45 of 50 in Teams
   });
 
-  it('sorts by any column: name A-Z first, every figure highest first, and a second click reverses it', () => {
-    renderWithProvider(<LicenceComparisonTable licences={licences} allLicences={everyone} selected="all" onSelect={vi.fn()} />);
-
-    // Default: most people first.
-    expect(shownOrder()).toEqual(['E5ENTERPRISEPREMIUM', 'F3DESKLESSPACK']);
+  it('renders the server order and requests the next sort from each column', () => {
+    const onSort = vi.fn();
+    renderWithProvider(<LicenceComparisonTable visible={[...licences].reverse()} sort={{ key: 'outlook', direction: 'desc' }} onSort={onSort} />);
+    expect(shownOrder()).toEqual(['F3DESKLESSPACK', 'E5ENTERPRISEPREMIUM']);
+    expect(screen.getByRole('columnheader', { name: /Outlook/ })).toHaveAttribute('aria-sort', 'descending');
 
     fireEvent.click(screen.getByRole('button', { name: /^Adoption score/ }));
-    expect(shownOrder()).toEqual(['F3DESKLESSPACK', 'E5ENTERPRISEPREMIUM']);
-    expect(screen.getByRole('columnheader', { name: /Adoption score/ })).toHaveAttribute('aria-sort', 'descending');
-
-    // Outlook: E5 90% active, F3 20%.
+    expect(onSort).toHaveBeenLastCalledWith({ key: 'score', direction: 'desc' });
     fireEvent.click(screen.getByRole('button', { name: /^Outlook/ }));
-    expect(shownOrder()).toEqual(['E5ENTERPRISEPREMIUM', 'F3DESKLESSPACK']);
-    fireEvent.click(screen.getByRole('button', { name: /^Outlook/ }));
-    expect(shownOrder()).toEqual(['F3DESKLESSPACK', 'E5ENTERPRISEPREMIUM']);
-    expect(screen.getByRole('columnheader', { name: /Outlook/ })).toHaveAttribute('aria-sort', 'ascending');
-
+    expect(onSort).toHaveBeenLastCalledWith({ key: 'outlook', direction: 'asc' });
     fireEvent.click(screen.getByRole('button', { name: /^Licence/ }));
-    expect(shownOrder()).toEqual(['E5ENTERPRISEPREMIUM', 'F3DESKLESSPACK']);
-  });
-
-  it('always sorts licences that could not be measured last, whichever the direction', () => {
-    const withUnknown: LicenceActivitySku[] = [
-      ...licences,
-      { licenceTypeId: 30, name: 'Kiosk', skuId: null, assignedUsers: 70, adoptionScore: null, workloads: [dist('teams', 0, 0, 70)] },
-    ];
-    const names = (key: 'score' | 'teams', direction: 'asc' | 'desc') =>
-      sortLicences(withUnknown, { key, direction }).map((l) => l.name);
-    expect(names('score', 'desc')).toEqual(['F3', 'E5', 'Kiosk']);
-    expect(names('score', 'asc')).toEqual(['E5', 'F3', 'Kiosk']);
-    expect(names('teams', 'desc')).toEqual(['F3', 'E5', 'Kiosk']);
-    expect(names('teams', 'asc')).toEqual(['E5', 'F3', 'Kiosk']);
-    expect(sortLicences(withUnknown, DEFAULT_LICENCE_SORT).map((l) => l.name)).toEqual(['E5', 'Kiosk', 'F3']);
+    expect(onSort).toHaveBeenLastCalledWith({ key: 'name', direction: 'asc' });
   });
 
   it('hides licences nobody holds by default, with a switch to show them', () => {
     const withEmpty = [...licences, { licenceTypeId: 40, name: 'VISIO ONLINE PLAN 2', skuId: 'VISIOCLIENT', assignedUsers: 0, workloads: [] }];
-    renderWithProvider(<LicenceComparisonTable licences={withEmpty} allLicences={everyone} selected="all" onSelect={vi.fn()} />);
+    const onHideEmpty = vi.fn();
+    const { rerender } = renderWithProvider(<LicenceComparisonTable licences={withEmpty} visible={licences} onHideEmpty={onHideEmpty} />);
 
     expect(screen.queryByText('VISIO ONLINE PLAN 2')).not.toBeInTheDocument();
     const toggle = screen.getByRole('switch', { name: 'Hide licences nobody holds (1)' });
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
+    expect(onHideEmpty).toHaveBeenCalledWith(false);
+    rerender(<LicenceComparisonTable licences={withEmpty} visible={withEmpty} hideEmpty={false} />);
     expect(screen.getByText('VISIO ONLINE PLAN 2')).toBeInTheDocument();
   });
 
@@ -249,7 +240,7 @@ describe('LicenceComparisonTable', () => {
     expect(screen.getByText('Άδεια Καλημέρα')).toBeInTheDocument();
   });
 
-  it('scales to many licences: filters by name or code, and stays selectable', () => {
+  it('requests a search, and keeps the returned row selectable', () => {
     const many: LicenceActivitySku[] = Array.from({ length: 12 }, (_, i) => ({
       licenceTypeId: i + 1,
       name: `SKU ${i + 1}`,
@@ -260,16 +251,18 @@ describe('LicenceComparisonTable', () => {
     many.push({ licenceTypeId: 99, name: 'Άδεια σπάνια', skuId: 'RARE', assignedUsers: 1, workloads: [] });
 
     const onSelect = vi.fn();
-    renderWithProvider(<LicenceComparisonTable licences={many} allLicences={null} selected="all" onSelect={onSelect} />);
+    const onFilter = vi.fn();
+    const { rerender } = renderWithProvider(<LicenceComparisonTable licences={many} allLicences={null} onSelect={onSelect} onFilter={onFilter} />);
 
-    expect(shownOrder()[0]).toContain('SKU 12');
     fireEvent.change(screen.getByLabelText('Filter licences'), { target: { value: 'σπάνια' } });
+    expect(onFilter).toHaveBeenCalledWith('σπάνια');
+    rerender(<LicenceComparisonTable licences={many} visible={many.slice(-1)} filter="σπάνια" onSelect={onSelect} />);
     expect(screen.getByText('Άδεια σπάνια')).toBeInTheDocument();
     expect(screen.queryByText('SKU 12')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('Άδεια σπάνια'));
     expect(onSelect).toHaveBeenCalledWith(99);
 
-    fireEvent.change(screen.getByLabelText('Filter licences'), { target: { value: 'nothing like this' } });
+    rerender(<LicenceComparisonTable licences={many} visible={[]} filter="nothing like this" />);
     expect(screen.getByText('No licences match \u201cnothing like this\u201d.')).toBeInTheDocument();
   });
 });

@@ -1,11 +1,14 @@
 import { translateActive } from '../i18n/runtime';
 import type { TranslationKey } from '../i18n/catalog';
+import type { Language } from '../i18n/languages';
 import { apiFetch } from './http';
 import { filenameFromResponse, saveBlob } from './download';
 import type {
   LicenceActivityAvailability,
   LicenceActivityOverview,
   LicenceActivityUsers,
+  LicenceActivityView,
+  LicenceViewParams,
   OverviewParams,
   UsersParams,
 } from '../types/licenceActivity';
@@ -221,13 +224,28 @@ export function fetchUsers(params: UsersParams, signal?: AbortSignal): Promise<L
   return getJson<LicenceActivityUsers>(`/users?${usersQuery(params)}`, USERS_FAILURE_KEYS, signal);
 }
 
-
-export interface ExportParams {
-  /** The overview snapshot to export. Required - the export is always at least the aggregate. */
-  overviewId: string;
-  /** The current users snapshot. Omitted for an aggregate-only workbook. */
-  usersId?: string;
+export function fetchLicenceView(params: LicenceViewParams, signal?: AbortSignal): Promise<LicenceActivityView> {
+  const qs = new URLSearchParams({
+    overviewId: params.overviewId,
+    search: params.search,
+    hideUnassigned: String(params.hideUnassigned),
+    sort: params.sort,
+    direction: params.direction,
+    language: params.language,
+  });
+  if (params.licenceTypeId != null) qs.set('licenceTypeId', String(params.licenceTypeId));
+  if (params.compareWithId != null) qs.set('compareWithId', String(params.compareWithId));
+  return getJson<LicenceActivityView>(`/view?${qs}`, OVERVIEW_FAILURE_KEYS, signal);
 }
+
+export type ExportParams = {
+  overviewId: string;
+  language: Language;
+} & (
+  | { tab: 'licences'; viewId?: string }
+  | { tab: 'people'; usersId: string }
+  | { tab: 'byDemographic' }
+);
 
 /**
  * Downloads the Excel snapshot of the current report.
@@ -235,13 +253,12 @@ export interface ExportParams {
  * Fetched and saved as a blob rather than pointed at with a plain `<a href>` DELIBERATELY: the server
  * answers 410 when a referenced snapshot has expired and 409 when the users and overview snapshots no
  * longer match, and we must surface that as "refresh the page" instead of letting the browser show a
- * raw error. The backend builds the workbook from the EXACT cached overview (and, when `usersId` is
- * given, the exact cached user rows) - it does not re-run the analysis. Omit `usersId` for an
- * aggregate-only export.
+ * raw error. The backend uses the exact cached view of the selected tab and does not re-run analysis.
  */
 export async function downloadExport(params: ExportParams, signal?: AbortSignal): Promise<void> {
-  const qs = new URLSearchParams({ overviewId: params.overviewId });
-  if (params.usersId) qs.set('usersId', params.usersId);
+  const qs = new URLSearchParams({ overviewId: params.overviewId, tab: params.tab, language: params.language });
+  if (params.tab === 'people') qs.set('usersId', params.usersId);
+  if (params.tab === 'licences' && params.viewId) qs.set('viewId', params.viewId);
 
   const response = await apiFetch(`${baseUrl()}/export?${qs}`, {
     method: 'GET',

@@ -1,6 +1,8 @@
 using Common.Entities.Config;
 using Common.Entities.LicenceActivity;
+using Common.Entities.Localisation;
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -37,11 +39,14 @@ namespace Web.AnalyticsWeb.Controllers
             new LicenceActivitySnapshotCache<LicenceActivityOverview>(16, TimeSpan.FromMinutes(5));
         private static readonly LicenceActivitySnapshotCache<LicenceActivityUsers> UsersCache =
             new LicenceActivitySnapshotCache<LicenceActivityUsers>(32, TimeSpan.FromMinutes(2));
+        private static readonly LicenceActivitySnapshotCache<LicenceActivityView> ViewCache =
+            new LicenceActivitySnapshotCache<LicenceActivityView>(48, TimeSpan.FromMinutes(5), new SemaphoreSlim(4, 4));
         private static readonly LicenceActivityReadModelCache ReadModelCache = new LicenceActivityReadModelCache();
 
         private readonly Func<LicenceActivityRequestContext> _context;
         private readonly LicenceActivitySnapshotCache<LicenceActivityOverview> _overviews;
         private readonly LicenceActivitySnapshotCache<LicenceActivityUsers> _users;
+        private readonly LicenceActivitySnapshotCache<LicenceActivityView> _views;
         private readonly ReportScopeResolver _scopes;
         private readonly LicenceDataGenerationSource _licenceGeneration;
 
@@ -53,11 +58,13 @@ namespace Web.AnalyticsWeb.Controllers
             LicenceActivitySnapshotCache<LicenceActivityOverview> overviews,
             LicenceActivitySnapshotCache<LicenceActivityUsers> users,
             ReportScopeResolver scopes = null,
-            LicenceDataGenerationSource licenceGeneration = null)
+            LicenceDataGenerationSource licenceGeneration = null,
+            LicenceActivitySnapshotCache<LicenceActivityView> views = null)
         {
             _context = context;
             _overviews = overviews;
             _users = users;
+            _views = views ?? ViewCache;
             _scopes = scopes ?? new ReportScopeResolver(GlobalFilterProviders.None, CachedUserDirectorySource.Default);
             _licenceGeneration = licenceGeneration ?? LicenceDataGenerationSource.None;
         }
@@ -124,7 +131,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 var context = _context();
                 if (!context.Sources.UserMetadata) return MissingMetadata();
-                var overview = _overviews.Find(context.Scope, overviewId);
+                var overview = FindOverview(context, overviewId);
                 await RequireSamePeopleScopeAsync(overview, cancellationToken).ConfigureAwait(false);
                 // No licence = everyone holding any licence (the champions across the whole licensed population).
                 if (licenceTypeId.HasValue && !overview.Licences.Any(sku => sku.LicenceTypeId == licenceTypeId.Value))
@@ -141,37 +148,72 @@ namespace Web.AnalyticsWeb.Controllers
                     await LicenceActivitySnapshotCache<LicenceActivityUsers>.WaitForCallerAsync(task, cancellationToken));
             });
 
-        [HttpGet, Route("export")]
-        public Task<IHttpActionResult> Export(string overviewId, string usersId = null) =>
+        [HttpGet, Route("view")]
+        public Task<IHttpActionResult> View(
+            string overviewId, int? licenceTypeId = null, int? compareWithId = null, string search = null,
+            bool hideUnassigned = true, string sort = "people", string direction = "desc", string language = null,
+            CancellationToken cancellationToken = default(CancellationToken)) =>
             ExecuteAsync(async () =>
             {
-                // The totals-only workbook is for everyone. Asking for the people as well is asking for
-                // exactly what api/LicenceActivity/users refuses, so it is refused the same way - checked
-                // on every export rather than trusted from when the user list was loaded, so a snapshot
-                // taken while the permission was held cannot be exported after it is withdrawn.
-                if (usersId != null && !PortalAccess.Evaluate(Request, User).SeePii)
-                    return ResponseMessage(PortalPermissionDenied.Response(Request, PortalPermission.SeePii));
                 var context = _context();
                 if (!context.Sources.UserMetadata) return MissingMetadata();
-                var overview = _overviews.Find(context.Scope, overviewId);
-                // Likewise the people scope: figures prepared for someone the global filter treats differently
-                // - or before it changed - are not exported to this reader.
-                var scope = await RequireSamePeopleScopeAsync(overview, CancellationToken.None).ConfigureAwait(false);
-                var users = usersId == null ? null : _users.Find(context.Scope, usersId);
+                var overview = FindOverview(context, overviewId);
+                await RequireSamePeopleScopeAsync(overview, cancellationToken).ConfigureAwait(false);
+                var lang = PortalLanguages.Parse(language);
+                var view = LicenceActivityView.Project(overview, licenceTypeId, compareWithId, search, hideUnassigned, sort, direction, lang);
+                var task = _views.GetAsync(context.Scope, view.CacheKey(), (_, __) => Task.FromResult(view), overview.ExpiresUtc);
+                return Reply(HttpStatusCode.OK,
+                    await LicenceActivitySnapshotCache<LicenceActivityView>.WaitForCallerAsync(task, cancellationToken));
+            });
+
+        [HttpGet, Route("export")]
+        public Task<IHttpActionResult> Export(
+            string overviewId, string usersId = null, string viewId = null, string tab = "licences", string language = null,
+            CancellationToken cancellationToken = default(CancellationToken)) =>
+            ExecuteAsync(async () =>
+            {
+                if ((usersId != null || tab == "people") && !PortalAccess.Evaluate(Request, User).SeePii)
+                    return ResponseMessage(PortalPermissionDenied.Response(Request, PortalPermission.SeePii));
+                if (!LicenceActivityWorkbook.TryParseTab(tab, out var selectedTab)
+                    || (usersId != null && selectedTab != LicenceActivityTab.People)
+                    || (viewId != null && selectedTab != LicenceActivityTab.Licences))
+                    return InvalidRequest();
+
+                var context = _context();
+                if (!context.Sources.UserMetadata) return MissingMetadata();
+                var overview = FindOverview(context, overviewId);
+                var scope = await RequireSamePeopleScopeAsync(overview, cancellationToken).ConfigureAwait(false);
+                if (overview.Suppressed && (selectedTab != LicenceActivityTab.Licences || viewId != null))
+                    return InvalidRequest();
+                var lang = PortalLanguages.Parse(language);
+                var view = selectedTab == LicenceActivityTab.Licences && !overview.Suppressed
+                    ? _views.Find(context.Scope, viewId) : null;
+                var users = selectedTab == LicenceActivityTab.People ? _users.Find(context.Scope, usersId) : null;
+                if (view != null && (view.OverviewId != overviewId || view.Language != lang))
+                    throw new LicenceActivityExpiredException();
                 if (users != null && users.OverviewId != overviewId)
                     return Reply(HttpStatusCode.Conflict, Error("summaryUsersMismatch", "The summary and the user list are no longer from the same set of figures. Refresh the report before exporting."));
+
+                cancellationToken.ThrowIfCancellationRequested();
                 var response = Request.CreateResponse(HttpStatusCode.OK);
-                // The filter is described for this reader, not taken from the cached overview: it may have been
-                // built for someone allowed to see the sign-in names in it.
-                response.Content = new ByteArrayContent(LicenceActivityWorkbook.Build(overview, users, scope.Global?.DescribeInEnglish()));
+                response.Content = new ByteArrayContent(LicenceActivityWorkbook.Build(
+                    overview, selectedTab, lang, view, users, scope.GlobalEcho, scope.Global?.Bypassed == true));
                 response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
                 response.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment")
                 {
-                    FileName = "licence-activity-" + overview.GeneratedUtc.ToString("yyyy-MM-dd") + ".xlsx"
+                    FileName = "licence-activity-" + overview.GeneratedUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".xlsx"
                 };
                 response.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true, Private = true };
                 return (IHttpActionResult)ResponseMessage(response);
             });
+
+        private LicenceActivityOverview FindOverview(LicenceActivityRequestContext context, string overviewId)
+        {
+            var overview = _overviews.Find(context.Scope, overviewId);
+            if (context.Store is ILicenceActivitySnapshotValidator validator && !validator.IsCurrent(overview, context.Sources))
+                throw new LicenceActivityExpiredException();
+            return overview;
+        }
 
         /// <summary>
         /// Refuses figures held for a different people scope from the one that applies to this request now -
@@ -186,8 +228,7 @@ namespace Web.AnalyticsWeb.Controllers
             var current = scope.IsRestricted ? scope.Sql.Key : null;
             if (!string.Equals(overview?.Query?.PeopleScopeKey, current, StringComparison.Ordinal))
                 throw new LicenceActivityExpiredException();
-            var minimum = MinimumGroupSizeFor();
-            if (minimum.HasValue && (overview?.Query?.MinimumGroupSize ?? 0) < minimum.Value)
+            if (overview.Query.MinimumGroupSize != MinimumGroupSizeFor())
                 throw new LicenceActivityExpiredException();
             return scope;
         }
@@ -201,9 +242,13 @@ namespace Web.AnalyticsWeb.Controllers
 
         private async Task<IHttpActionResult> ExecuteAsync(Func<Task<IHttpActionResult>> action)
         {
-            if (!ModelState.IsValid) return Reply(HttpStatusCode.BadRequest, Error("invalidRequest", "That request wasn't valid. Check the selected dates and filters."));
+            if (!ModelState.IsValid) return InvalidRequest();
             try { return await action(); }
-            catch (ArgumentException ex) { return Reply(HttpStatusCode.BadRequest, Error(ValidationErrorCode(ex.Message), ex.Message)); }
+            catch (ArgumentException ex)
+            {
+                var code = ValidationErrorCode(ex.Message);
+                return code == null ? InvalidRequest() : Reply(HttpStatusCode.BadRequest, Error(code, ex.Message));
+            }
             catch (LicenceActivityExpiredException)
             {
                 return Reply(HttpStatusCode.Gone, Error("figuresExpiredForAction", "These figures are no longer being held. Refresh the report to bring back an up-to-date set before continuing or exporting."));
@@ -225,6 +270,9 @@ namespace Web.AnalyticsWeb.Controllers
                 return Reply(HttpStatusCode.ServiceUnavailable, new { code = "loadFailed", message = ex.Message, reference = ex.RunId }, true);
             }
         }
+
+        private IHttpActionResult InvalidRequest() =>
+            Reply(HttpStatusCode.BadRequest, Error("invalidRequest", "That request wasn't valid. Check the selected dates and filters."));
 
         private IHttpActionResult MissingMetadata() =>
             Reply(HttpStatusCode.PreconditionFailed, Error("userDetailsImportOff", "This report needs the user details import turned on, so that licences can be matched to the people who hold them."));

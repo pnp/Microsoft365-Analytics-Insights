@@ -1,14 +1,15 @@
-import { memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useMemo, type CSSProperties, type ReactNode } from 'react';
 import { makeStyles, tokens, Card, Text, Input, Switch } from '@fluentui/react-components';
 import { ArrowSort16Regular, ArrowSortDown16Regular, ArrowSortUp16Regular } from '@fluentui/react-icons';
 import type {
   LicenceActivityAllLicences,
   LicenceActivityDistribution,
   LicenceActivitySku,
-  WorkloadKey,
+  LicenceSortKey,
+  SortDirection,
 } from '../../types/licenceActivity';
 import { WORKLOADS } from '../../types/licenceActivity';
-import { compareStrings, useT } from '../../i18n';
+import { useT } from '../../i18n';
 import { DASH, formatCount, formatPct, licenceName, withheldText } from './format';
 import { activeRatePct } from './bands';
 import { useLaTableStyles } from './tableStyles';
@@ -19,17 +20,12 @@ import AdoptionScoreBar, { AdoptionScoreInfo } from './AdoptionScoreBar';
 /** Above this many licences, show the filter box and cap the table height so the list stays scannable. */
 const FILTER_THRESHOLD = 8;
 
-const EMPTY: LicenceActivityDistribution = { workload: '', high: 0, moderate: 0, low: 0, zero: 0, unknown: 0 };
+const EMPTY: LicenceActivityDistribution = { workload: '', high: null, moderate: null, low: null, zero: null, unknown: null };
 
-export type LicenceSortKey = 'name' | 'people' | 'score' | WorkloadKey;
-export type LicenceSortDirection = 'asc' | 'desc';
-export interface LicenceSort {
+interface LicenceSort {
   key: LicenceSortKey;
-  direction: LicenceSortDirection;
+  direction: SortDirection;
 }
-
-/** Biggest first, as the table has always opened. */
-export const DEFAULT_LICENCE_SORT: LicenceSort = { key: 'people', direction: 'desc' };
 
 const useStyles = makeStyles({
   card: {
@@ -128,43 +124,17 @@ const bareButtonStyle: CSSProperties = {
 
 const headerButtonStyle: CSSProperties = { ...bareButtonStyle, display: 'inline-flex', width: 'auto', padding: 0 };
 
-function workloadRate(sku: LicenceActivitySku, workload: WorkloadKey): number | null {
-  const d = distributionFor(sku.workloads, workload);
-  return d ? activeRatePct(d) : null;
-}
-
-/** Compares two possibly-unknown numbers so that unknown always sorts last, whichever the direction. */
-function compareKnownFirst(a: number | null, b: number | null, direction: LicenceSortDirection): number {
-  if (a == null) return b == null ? 0 : 1;
-  if (b == null) return -1;
-  return direction === 'asc' ? a - b : b - a;
-}
-
-/** Sorts licences for the table. Exported for tests. */
-export function sortLicences(licences: LicenceActivitySku[], sort: LicenceSort): LicenceActivitySku[] {
-  const byName = (a: LicenceActivitySku, b: LicenceActivitySku) => compareStrings(licenceName(a), licenceName(b));
-  const byPeople = (a: LicenceActivitySku, b: LicenceActivitySku) => b.assignedUsers - a.assignedUsers;
-  return [...licences].sort((a, b) => {
-    let compared: number;
-    switch (sort.key) {
-      case 'name':
-        compared = sort.direction === 'asc' ? byName(a, b) : byName(b, a);
-        break;
-      case 'people':
-        compared = sort.direction === 'asc' ? a.assignedUsers - b.assignedUsers : b.assignedUsers - a.assignedUsers;
-        break;
-      case 'score':
-        compared = compareKnownFirst(a.adoptionScore ?? null, b.adoptionScore ?? null, sort.direction);
-        break;
-      default:
-        compared = compareKnownFirst(workloadRate(a, sort.key), workloadRate(b, sort.key), sort.direction);
-    }
-    return compared || byPeople(a, b) || byName(a, b) || a.licenceTypeId - b.licenceTypeId;
-  });
-}
-
 interface LicenceComparisonTableProps {
   licences: LicenceActivitySku[];
+  visible: LicenceActivitySku[] | null;
+  truncated?: boolean;
+  loading: boolean;
+  filter: string;
+  onFilter: (filter: string) => void;
+  hideEmpty: boolean;
+  onHideEmpty: (hide: boolean) => void;
+  sort: LicenceSort;
+  onSort: (sort: LicenceSort) => void;
   /** Everyone holding a licence: the baseline row. Null when the server sent no all-licence figures. */
   allLicences: LicenceActivityAllLicences | null;
   selected: LicenceScope;
@@ -192,31 +162,15 @@ interface LicenceComparisonTableProps {
  * Built to stay responsive at ~50 licences of very uneven size: rendering is O(licences); the per-person
  * work stays on the server.
  */
-function LicenceComparisonTable({ licences, allLicences, selected, onSelect, minimumGroupSize = null }: LicenceComparisonTableProps) {
+function LicenceComparisonTable({
+  licences, visible, truncated, loading, filter, onFilter, hideEmpty, onHideEmpty, sort, onSort,
+  allLicences, selected, onSelect, minimumGroupSize = null,
+}: LicenceComparisonTableProps) {
   const styles = useStyles();
   const table = useLaTableStyles();
   const t = useT();
-  const [filter, setFilter] = useState('');
-  const [hideEmpty, setHideEmpty] = useState(true);
-  const [sort, setSort] = useState<LicenceSort>(DEFAULT_LICENCE_SORT);
-
   const emptyCount = useMemo(() => licences.filter((l) => l.assignedUsers === 0).length, [licences]);
-
-  const visible = useMemo(() => {
-    const q = filter.trim().toLocaleLowerCase();
-    // A selected licence stays visible even when it would be hidden, so the selection never vanishes.
-    const shown = licences.filter(
-      (l) => !hideEmpty || l.assignedUsers > 0 || l.licenceTypeId === selected,
-    );
-    const matched = q
-      ? shown.filter(
-          (s) => licenceName(s).toLocaleLowerCase().includes(q) || (s.skuId ?? '').toLocaleLowerCase().includes(q),
-        )
-      : shown;
-    return sortLicences(matched, sort);
-  }, [licences, filter, hideEmpty, sort, selected]);
-
-  const showFilter = licences.length > FILTER_THRESHOLD;
+  const showFilter = licences.length > FILTER_THRESHOLD || filter !== '';
 
   if (licences.length === 0) {
     return (
@@ -226,10 +180,10 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
     );
   }
 
-  const onSort = (key: LicenceSortKey) =>
-    setSort((current) =>
-      current.key === key
-        ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+  const sortBy = (key: LicenceSortKey) =>
+    onSort(
+      sort.key === key
+        ? { key, direction: sort.direction === 'asc' ? 'desc' : 'asc' }
         : // Names read A-Z first; every figure reads highest first.
           { key, direction: key === 'name' ? 'asc' : 'desc' },
     );
@@ -254,7 +208,7 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
           style={headerButtonStyle}
           className={styles.sortButton}
           title={t('licenceActivity.compare.sortBy', { column: label })}
-          onClick={() => onSort(key)}
+          onClick={() => sortBy(key)}
         >
           {label}
           {icon}
@@ -300,7 +254,7 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
         <td key={w.key} className={table.td}>
           <span className={styles.workloadCell}>
             <MiniDistribution distribution={dist} width={72} />
-            <Text
+            {!dist.withheld && <Text
               size={200}
               className={styles.rate}
               title={
@@ -310,7 +264,7 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
               }
             >
               {rate == null ? DASH : formatPct(rate)}
-            </Text>
+            </Text>}
           </span>
         </td>
       );
@@ -325,7 +279,7 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
           </Text>
           <Text size={200} className={styles.muted}>
             {t('licenceActivity.compare.description')}
-            {visible.length !== licences.length
+            {visible && visible.length !== licences.length
               ? ` ${t('licenceActivity.assignments.showingOf', {
                   shown: formatCount(visible.length),
                   total: formatCount(licences.length),
@@ -337,7 +291,7 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
           {emptyCount > 0 && (
             <Switch
               checked={hideEmpty}
-              onChange={(_e, d) => setHideEmpty(d.checked)}
+              onChange={(_e, d) => onHideEmpty(d.checked)}
               label={t('licenceActivity.compare.hideEmpty', { count: formatCount(emptyCount) })}
             />
           )}
@@ -347,16 +301,20 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
               value={filter}
               placeholder={t('licenceActivity.assignments.filterPlaceholder')}
               aria-label={t('licenceActivity.assignments.filterAria')}
-              onChange={(_e, d) => setFilter(d.value)}
+              maxLength={100}
+              // eslint-disable-next-line no-control-regex
+              onChange={(_e, d) => onFilter(d.value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' '))}
             />
           )}
         </div>
       </div>
 
       <BandLegend />
+      {loading && <Text size={200} role="status">{t('licenceActivity.compare.loading')}</Text>}
+      {truncated && <Text size={200} role="note">{t('licenceActivity.compare.capped')}</Text>}
 
       <div className={`${table.wrap} ${showFilter ? styles.scroll : ''}`.trim()}>
-        <table className={table.table}>
+        <table className={table.table} aria-busy={loading}>
           <thead className={showFilter ? styles.stickyHead : undefined}>
             <tr>
               {sortHeader('name', t('licenceActivity.common.licence'))}
@@ -374,12 +332,12 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
                 {nameCell(ALL_LICENCES, t('licenceActivity.scope.allLicensedUsers'), t('licenceActivity.scope.allLicensedUsersCaption'), true)}
                 <td className={`${table.td} ${table.tdNumeric}`}>{formatCount(allLicences.assignedUsers)}</td>
                 <td className={table.td}>
-                  <AdoptionScoreBar score={allLicences.adoptionScore} />
+                  <AdoptionScoreBar score={allLicences.adoptionScore} withheld={allLicences.adoptionScoreWithheld} />
                 </td>
                 {workloadCells(allLicences.workloads)}
               </tr>
             )}
-            {visible.map((sku) => (
+            {visible?.map((sku) => (
               <tr
                 key={sku.licenceTypeId}
                 className={`${table.selectableRow} ${selected === sku.licenceTypeId ? table.selectedRow : ''}`.trim()}
@@ -403,7 +361,7 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
                 ) : (
                   <>
                     <td className={table.td}>
-                      <AdoptionScoreBar score={sku.adoptionScore ?? null} />
+                      <AdoptionScoreBar score={sku.adoptionScore ?? null} withheld={sku.adoptionScoreWithheld} />
                     </td>
                     {workloadCells(sku.workloads)}
                   </>
@@ -414,13 +372,12 @@ function LicenceComparisonTable({ licences, allLicences, selected, onSelect, min
         </table>
       </div>
 
-      {visible.length === 0 && filter.trim() !== '' && (
+      {visible?.length === 0 && filter.trim() !== '' && (
         <Text className={styles.empty}>{t('licenceActivity.assignments.noMatches', { filter })}</Text>
       )}
     </Card>
   );
 }
 
-// Memoised: the page re-renders when unrelated state changes (users snapshot id, export state), and this
-// list of up to 50 rows should not re-render unless the licences or the selection actually change.
+// Avoid re-rendering the comparison when only the People snapshot or export state changes.
 export default memo(LicenceComparisonTable);

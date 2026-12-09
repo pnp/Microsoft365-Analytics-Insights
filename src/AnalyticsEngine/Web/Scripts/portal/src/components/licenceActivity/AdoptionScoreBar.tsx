@@ -69,18 +69,21 @@ export default function AdoptionScoreBar({
   score,
   baseline,
   large,
+  withheld,
 }: {
   score: number | null;
   baseline?: number | null;
   large?: boolean;
+  withheld?: boolean;
 }) {
   const styles = useStyles();
   const t = useT();
 
   if (score == null) {
     return (
-      <Text size={large ? 500 : 200} className={styles.muted} title={t('licenceActivity.common.notMeasured')}>
-        {DASH}
+      <Text size={large ? 500 : 200} className={styles.muted}
+        title={withheld ? t('licenceActivity.withheld.score') : t('licenceActivity.common.notMeasured')}>
+        {withheld ? t('licenceActivity.withheld.label') : DASH}
       </Text>
     );
   }

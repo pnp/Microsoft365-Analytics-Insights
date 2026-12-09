@@ -141,7 +141,8 @@ WHERE i.object_id = OBJECT_ID(N'dbo.user_license_type_lookups')
 
                 var empty = overview.Licences.Single(l => l.LicenceTypeId == 3);
                 Assert.IsTrue(empty.Workloads.All(w =>
-                    w.High == 0 && w.Moderate == 0 && w.Low == 0 && w.Zero == 0 && w.Unknown == 0));
+                    !w.High.HasValue && !w.Moderate.HasValue && !w.Low.HasValue && !w.Zero.HasValue && w.Unknown == 0),
+                    "An unassigned licence has no measured group.");
 
                 var coverage = overview.Coverage.Single(c => c.Workload == "teams");
                 Assert.AreEqual("available", coverage.Status);
@@ -1107,7 +1108,7 @@ VALUES (7, NULL, NULL, 0, 1, '{date}', '{date}');");
                 var distribution = overview.Licences.Single(l => l.LicenceTypeId == 1)
                     .Workloads.Single(w => w.Workload == "copilot");
                 Assert.AreEqual(5, distribution.Unknown);
-                Assert.AreEqual(0, distribution.High);
+                Assert.IsNull(distribution.High, "An unmeasured band is not a measured zero.");
 
                 var users = await fixture.Store().LoadUsersAsync(
                     overview,
@@ -1204,7 +1205,8 @@ VALUES
 
                 var sources = Sources(
                     usageReports: false, copilotReports: true, copilotAudit: true);
-                var overview = await fixture.Store().LoadOverviewAsync(
+                var store = fixture.Store();
+                var overview = await store.LoadOverviewAsync(
                     OverviewQuery(), sources,
                     NullLicenceActivityDiagnostics.Instance, CancellationToken.None);
 
@@ -1215,7 +1217,14 @@ VALUES
                 Assert.AreEqual(5, overview.Licences.Single(l => l.LicenceTypeId == 1)
                     .Workloads.Single(w => w.Workload == "copilot").Unknown);
 
-                var users = await fixture.Store().LoadUsersAsync(
+                var filteredQuery = LicenceActivityQuery.Create(overview.Query.From, overview.Query.To,
+                    LicenceActivitySqlFixture.NowUtc, departmentId: 1);
+                var filtered = await store.LoadOverviewAsync(filteredQuery, sources, null, CancellationToken.None);
+                var filteredCoverage = filtered.Coverage.Single(c => c.Workload == "copilot");
+                Assert.IsNull(filteredCoverage.UnmatchedUsers, "Unmatched identities have no known department.");
+                Assert.IsTrue(filteredCoverage.UnmatchedUsersWithheld);
+
+                var users = await store.LoadUsersAsync(
                     overview,
                     OverviewQuery().ForUsers(
                         1, "copilot", null, "activity", "desc", 5, 1, 20,

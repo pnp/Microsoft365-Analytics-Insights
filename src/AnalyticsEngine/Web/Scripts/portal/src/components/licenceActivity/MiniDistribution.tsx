@@ -47,6 +47,9 @@ const useStyles = makeStyles({
 export function MiniDistribution({ distribution, width }: { distribution: LicenceActivityDistribution; width?: number }) {
   const styles = useStyles();
   const t = useT();
+  if (distribution.withheld) {
+    return <Text size={200} title={t('licenceActivity.withheld.privacy')}>{t('licenceActivity.withheld.label')}</Text>;
+  }
   const total = distributionTotal(distribution);
   const label = ACTIVITY_BANDS.map((b) =>
     t('licenceActivity.distribution.bandLegendLabel', {
@@ -62,7 +65,7 @@ export function MiniDistribution({ distribution, width }: { distribution: Licenc
       ) : (
         ACTIVITY_BANDS.map((b) => {
           const count = distribution[b.key];
-          return count > 0 ? (
+          return count != null && count > 0 ? (
             <div
               key={b.key}
               className={styles.seg}

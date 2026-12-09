@@ -237,9 +237,9 @@ namespace Tests.UnitTests
                                 sources, NullLicenceActivityDiagnostics.Instance, CancellationToken.None);
                             var licence = diagnosticOverview.Licences.Single(l => l.LicenceTypeId == sku);
                             var distribution = licence.Workloads.Single(w => w.Workload == workload);
-                            var positive = distribution.High + distribution.Moderate + distribution.Low;
+                            var positive = distribution.High.Value + distribution.Moderate.Value + distribution.Low.Value;
                             Assert.AreEqual(licence.AssignedUsers, users.TotalUsers);
-                            Assert.AreEqual(Math.Min(100, positive + distribution.Zero), users.LeastActive.Count);
+                            Assert.AreEqual(Math.Min(100, positive + distribution.Zero.Value), users.LeastActive.Count);
                             Assert.IsTrue(users.MostActive.Count >= Math.Min(100, positive));
                             diagnosticScenario += "-sku" + sku + "-" + workload;
                         }

@@ -220,7 +220,7 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
 
             foreach (var licence in licences)
             {
-                if (licence == null) continue;
+                if (licence?.AssignedUsers == null) continue;
 
                 // SkuId carries the SKU PART NUMBER here (the licence-activity SQL selects
                 // lt.sku_id AS SkuPartNumber), not a GUID.
@@ -315,7 +315,7 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
 
             internal void Add(LicenceActivitySku licence)
             {
-                AssignedUsers += licence.AssignedUsers;
+                AssignedUsers += licence.AssignedUsers.Value;
                 SkuCount++;
 
                 if (licence.Workloads == null) return;
@@ -333,11 +333,11 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
                         _workloads[workload] = totals;
                     }
 
-                    totals[0] += w.High;
-                    totals[1] += w.Moderate;
-                    totals[2] += w.Low;
-                    totals[3] += w.Zero;
-                    totals[4] += w.Unknown;
+                    totals[0] += w.High.GetValueOrDefault();
+                    totals[1] += w.Moderate.GetValueOrDefault();
+                    totals[2] += w.Low.GetValueOrDefault();
+                    totals[3] += w.Zero.GetValueOrDefault();
+                    totals[4] += w.Unknown.GetValueOrDefault();
                 }
             }
 

@@ -209,13 +209,8 @@ namespace Common.Entities.LicenceActivity
         public string Id { get; }
 
         /// <summary>
-        /// The overview of one selection. With a <see cref="LicenceActivityQuery.MinimumGroupSize"/> - a reader
-        /// without See PII - no figure describes fewer people than that minimum: a licence held by fewer has its
-        /// activity withheld (<see cref="LicenceActivitySku.Withheld"/>), and so does any licence through which
-        /// "Everyone holding a licence", or a licence its holders all hold, would give a handful of people back
-        /// (<see cref="LicenceActivityComplements"/>); smaller departments and countries are folded into one row, and a
-        /// selection of fewer people has every figure withheld (<see cref="LicenceActivityOverview.Suppressed"/>).
-        /// Without one, every group is shown.
+        /// The overview for both the screen and its downloads. For a reader without See PII, withhold
+        /// small groups and their complements across all breakdowns before serving any part of the view.
         /// </summary>
         public LicenceActivityOverview BuildOverview(
             LicenceActivityQuery query, CancellationToken cancellationToken)
@@ -223,7 +218,9 @@ namespace Common.Entities.LicenceActivity
             ValidateRange(query);
             cancellationToken.ThrowIfCancellationRequested();
 
+            var minimum = query.MinimumGroupSize;
             var included = new bool[_users.Length];
+            var population = minimum.HasValue ? new List<int>() : null;
             var includedCount = 0;
             for (var index = 0; index < _users.Length; index++)
             {
@@ -232,39 +229,42 @@ namespace Common.Entities.LicenceActivity
                 {
                     included[index] = true;
                     includedCount++;
+                    population?.Add(index);
                 }
             }
 
-            var minimum = query.MinimumGroupSize;
+            var suppressed = IsSmall(includedCount, minimum);
             var overview = new LicenceActivityOverview
             {
                 ReadModelId = Id,
                 Query = query,
-                DistinctAssignedUsers = includedCount,
-                Suppressed = IsSmall(includedCount, minimum),
+                DistinctAssignedUsers = suppressed ? (int?)null : includedCount,
+                Suppressed = suppressed,
                 Coverage = _coverage.Select(CloneCoverage).ToList()
             };
+            overview.WithholdUnscopedCoverageCounts();
 
             // The baseline every licence is compared with: each person holding any licence, counted once.
             var everyone = NewDistributions();
             var everyoneScore = new ScoreAccumulator();
-            for (var index = 0; index < _users.Length; index++)
+            for (var index = 0; !suppressed && index < _users.Length; index++)
             {
                 if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
                 if (!included[index]) continue;
                 AddBands(everyone, index);
-                AddScore(ref everyoneScore, index);
+                if (!minimum.HasValue) AddScore(ref everyoneScore, index);
             }
             overview.AllLicences = new LicenceActivityAllLicences
             {
-                AssignedUsers = includedCount,
-                AdoptionScore = overview.Suppressed ? null : everyoneScore.Score,
-                Workloads = overview.Suppressed
+                AssignedUsers = overview.DistinctAssignedUsers,
+                AdoptionScore = everyoneScore.Score,
+                Workloads = suppressed
                     ? new List<LicenceActivityDistribution>()
                     : ToDistributions(everyone, includedCount)
             };
 
-            foreach (var licence in _licences)
+            var candidates = minimum.HasValue && !suppressed ? new List<FloorRow>() : null;
+            foreach (var licence in suppressed ? Enumerable.Empty<SkuEntry>() : _licences)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = new LicenceActivitySku
@@ -275,50 +275,55 @@ namespace Common.Entities.LicenceActivity
                 };
                 var distributions = NewDistributions();
                 var score = new ScoreAccumulator();
+                var count = 0;
+                var scopedMembers = candidates != null ? new List<int>() : null;
                 int[] members;
                 if (_membersByLicence.TryGetValue(licence.LicenceTypeId, out members))
                 {
-                    foreach (var user in members)
+                    for (var index = 0; index < members.Length; index++)
                     {
+                        if ((index & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                        var user = members[index];
                         if (!included[user]) continue;
-                        result.AssignedUsers++;
+                        count++;
+                        scopedMembers?.Add(user);
                         AddBands(distributions, user);
-                        AddScore(ref score, user);
+                        if (!minimum.HasValue) AddScore(ref score, user);
                     }
                 }
-                // How many hold a licence is not anybody's activity, so the count stays; what those few did goes.
-                if (IsSmall(result.AssignedUsers, minimum))
+                if (IsSmall(count, minimum))
                 {
                     result.Withheld = true;
                     result.WithheldReason = LicenceActivityWithheldReasons.FewHolders;
                 }
                 else
                 {
+                    result.AssignedUsers = count;
                     result.AdoptionScore = score.Score;
-                    result.Workloads = ToDistributions(distributions, result.AssignedUsers);
+                    result.Workloads = ToDistributions(distributions, count);
+                    if (count > 0) candidates?.Add(new FloorRow(scopedMembers, result, null));
                 }
                 overview.Licences.Add(result);
             }
 
-            // "Everyone holding a licence" stays beside the licences, so it must not give back what was just withheld.
-            if (minimum.HasValue && !overview.Suppressed)
-                WithholdComplements(overview.Licences, included, minimum.Value, cancellationToken);
-
-            if (!overview.Suppressed)
+            if (!suppressed)
             {
-                var departments = BuildDemographics(included, true, cancellationToken);
-                var countries = BuildDemographics(included, false, cancellationToken);
+                var departments = BuildDemographics(included, true, minimum.HasValue, cancellationToken);
+                var countries = BuildDemographics(included, false, minimum.HasValue, cancellationToken);
                 if (minimum.HasValue)
                 {
                     bool departmentsCapped, countriesCapped;
                     int otherDepartments, otherCountries;
                     overview.Departments = ProjectWithoutSmallGroups(
-                        departments, minimum.Value, out otherDepartments, out departmentsCapped, cancellationToken);
+                        departments, minimum.Value, candidates, out otherDepartments, out departmentsCapped, cancellationToken);
                     overview.Countries = ProjectWithoutSmallGroups(
-                        countries, minimum.Value, out otherCountries, out countriesCapped, cancellationToken);
+                        countries, minimum.Value, candidates, out otherCountries, out countriesCapped, cancellationToken);
                     overview.OtherDepartments = otherDepartments;
                     overview.OtherCountries = otherCountries;
                     overview.DemographicsTruncated = departmentsCapped || countriesCapped;
+                    ApplyPrivacyFloor(overview.AllLicences, population, candidates, minimum.Value, cancellationToken);
+                    SortPublishedDemographics(overview.Departments);
+                    SortPublishedDemographics(overview.Countries);
                 }
                 else
                 {
@@ -328,7 +333,7 @@ namespace Common.Entities.LicenceActivity
                 }
             }
 
-            if (overview.Licences.Count == 0)
+            if (_licences.Length == 0)
                 overview.Messages.Add(LicenceActivityRules.Notes.NoLicences);
             else if (overview.DistinctAssignedUsers == 0)
                 overview.Messages.Add(LicenceActivityRules.Notes.NobodyHoldsALicence);
@@ -431,7 +436,7 @@ namespace Common.Entities.LicenceActivity
         }
 
         private List<DemographicAccumulator> BuildDemographics(
-            bool[] included, bool department, CancellationToken cancellationToken)
+            bool[] included, bool department, bool trackMembers, CancellationToken cancellationToken)
         {
             var values = new Dictionary<int, DemographicAccumulator>();
             for (var index = 0; index < _users.Length; index++)
@@ -445,10 +450,11 @@ namespace Common.Entities.LicenceActivity
                 DemographicAccumulator value;
                 if (!values.TryGetValue(id, out value))
                 {
-                    value = new DemographicAccumulator(id, string.IsNullOrEmpty(name) ? "Unknown" : name);
+                    value = new DemographicAccumulator(id, string.IsNullOrEmpty(name) ? "Unknown" : name, trackMembers);
                     values.Add(id, value);
                 }
                 value.AssignedUsers++;
+                value.Members?.Add(index);
                 AddBands(value.Distributions, index);
             }
             return values.Values
@@ -488,7 +494,8 @@ namespace Common.Entities.LicenceActivity
         /// </summary>
         /// <param name="values">Every group, largest first.</param>
         private static List<LicenceActivityDemographic> ProjectWithoutSmallGroups(
-            List<DemographicAccumulator> values, int minimum, out int otherGroups, out bool capped,
+            List<DemographicAccumulator> values, int minimum, List<FloorRow> candidates,
+            out int otherGroups, out bool capped,
             CancellationToken cancellationToken)
         {
             var named = new List<DemographicAccumulator>(values.Count);
@@ -522,7 +529,9 @@ namespace Common.Entities.LicenceActivity
             for (var index = 0; index < named.Count && index < limit; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                result.Add(Project(named[index]));
+                var group = Project(named[index]);
+                result.Add(group);
+                candidates.Add(new FloorRow(named[index].Members, null, group));
             }
 
             otherGroups = folded.Count;
@@ -532,14 +541,16 @@ namespace Common.Entities.LicenceActivity
                 foreach (var value in folded)
                     for (var workload = 0; workload < distributions.Length; workload++)
                         distributions[workload].Add(value.Distributions[workload]);
-                result.Add(new LicenceActivityDemographic
+                var group = new LicenceActivityDemographic
                 {
                     Id = LicenceActivityDemographic.OtherId,
                     Name = null,
                     Other = true,
                     AssignedUsers = foldedPeople,
                     Workloads = ToDistributions(distributions, foldedPeople)
-                });
+                };
+                result.Add(group);
+                candidates.Add(new FloorRow(folded.SelectMany(value => value.Members).ToList(), null, group));
             }
             return result;
         }
@@ -551,48 +562,128 @@ namespace Common.Entities.LicenceActivity
         private static bool IsSmall(int people, int? minimum) =>
             minimum.HasValue && people > 0 && people < minimum.Value;
 
-        /// <summary>
-        /// Withholds, for a reader without See PII, every licence through which the figures shown beside it would give back
-        /// the activity of fewer than <paramref name="minimum"/> people (<see cref="LicenceActivityComplements"/>), with
-        /// <see cref="LicenceActivityWithheldReasons.RevealsFewPeople"/>.
-        /// </summary>
-        /// <param name="licences">The overview's licences, in slot order.</param>
-        private void WithholdComplements(
-            List<LicenceActivitySku> licences, bool[] included, int minimum, CancellationToken cancellationToken)
+        private static void SortPublishedDemographics(List<LicenceActivityDemographic> groups)
         {
-            if (licences.Count == 0) return;
-            var withheld = licences.Select(licence => licence.Withheld).ToArray();
-            var holders = licences.Select(licence => licence.AssignedUsers).ToArray();
-
-            // The people in view, grouped by which of the licences shown they hold.
-            var words = (licences.Count + 63) >> 6;
-            var groups = new Dictionary<ulong[], int>(LicenceActivityComplements.ProfileComparer.Instance);
-            var profile = new ulong[words];
-            for (var user = 0; user < _users.Length; user++)
+            groups.Sort((a, b) =>
             {
-                if ((user & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
-                if (!included[user]) continue;
-                Array.Clear(profile, 0, words);
-                for (var next = _licenceOffsetsByUser[user]; next < _licenceOffsetsByUser[user + 1]; next++)
+                var folded = a.Other.CompareTo(b.Other);
+                if (folded != 0) return folded;
+                var people = Nullable.Compare(b.AssignedUsers, a.AssignedUsers);
+                if (people != 0) return people;
+                var name = StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+                return name != 0 ? name : a.Id.CompareTo(b.Id);
+            });
+        }
+
+        private void ApplyPrivacyFloor(LicenceActivityAllLicences all, List<int> population,
+            List<FloorRow> candidates, int minimum, CancellationToken token)
+        {
+            var floor = new LicenceActivityComplements(_users.Length, population.Count, minimum);
+            var shown = new List<FloorRow>(candidates.Count);
+            foreach (var row in candidates.OrderByDescending(row => row.Members.Count))
+            {
+                if (floor.TryInclude(row.Members, token))
                 {
-                    var slot = _licenceSlotsByUser[next];
-                    if (!withheld[slot]) profile[slot >> 6] |= 1UL << (slot & 63);
+                    shown.Add(row);
+                    continue;
                 }
-                int people;
-                if (groups.TryGetValue(profile, out people)) groups[profile] = people + 1;
-                else groups.Add((ulong[])profile.Clone(), 1);
+                if (row.Licence != null)
+                {
+                    row.Licence.Withheld = true;
+                    row.Licence.WithheldReason = LicenceActivityWithheldReasons.RevealsFewPeople;
+                    row.Licence.AssignedUsers = null;
+                    row.Licence.AdoptionScore = null;
+                    row.Licence.Workloads.Clear();
+                }
+                else
+                {
+                    row.Group.Withheld = true;
+                    row.Group.AssignedUsers = null;
+                    row.Group.Workloads.Clear();
+                }
             }
 
-            var complement = LicenceActivityComplements.Withhold(
-                groups.Keys.ToList(), groups.Values.ToList(), holders, withheld, minimum, cancellationToken);
-            for (var slot = 0; slot < licences.Count; slot++)
+            var exactShares = _coverage.Select(source => SharesPerBand(source.ExpectedSamples)).ToArray();
+            FloorDistributions(floor, population, all.Workloads, token);
+            (all.AdoptionScore, all.AdoptionScoreWithheld) = PublishedScore(all.Workloads, exactShares);
+            foreach (var row in shown)
             {
-                if (!complement[slot]) continue;
-                licences[slot].Withheld = true;
-                licences[slot].WithheldReason = LicenceActivityWithheldReasons.RevealsFewPeople;
-                licences[slot].AdoptionScore = null;
-                licences[slot].Workloads = new List<LicenceActivityDistribution>();
+                var distributions = row.Licence?.Workloads ?? row.Group.Workloads;
+                FloorDistributions(floor, row.Members, distributions, token);
+                if (row.Licence != null)
+                    (row.Licence.AdoptionScore, row.Licence.AdoptionScoreWithheld) = PublishedScore(distributions, exactShares);
             }
+        }
+
+        private void FloorDistributions(LicenceActivityComplements floor, List<int> people,
+            List<LicenceActivityDistribution> distributions, CancellationToken token)
+        {
+            for (var workload = 0; workload < distributions.Count; workload++)
+            {
+                var d = distributions[workload];
+                // A single band shared by the whole row introduces no split beyond its membership.
+                var count = people.Count;
+                if (d.High == count || d.Moderate == count || d.Low == count || d.Zero == count || d.Unknown == count
+                    || floor.TryInclude(people, token, _bands[workload])) continue;
+                distributions[workload] = new LicenceActivityDistribution { Workload = d.Workload, Withheld = true };
+            }
+        }
+
+        // A score can disclose differences even between people in the same band. For readers without
+        // See PII, publish it only if the already-visible band counts fully determine it.
+        private static (double? Score, bool Withheld) PublishedScore(
+            IReadOnlyList<LicenceActivityDistribution> distributions, double?[][] shares)
+        {
+            var score = new ScoreAccumulator();
+            for (var workload = 0; workload < distributions.Count; workload++)
+            {
+                var d = distributions[workload];
+                if (d.Withheld) return (null, true);
+                if (!AddPublishedScore(ref score, d.Zero, 0)
+                    || !AddPublishedScore(ref score, d.Low, shares[workload][0])
+                    || !AddPublishedScore(ref score, d.Moderate, shares[workload][1])
+                    || !AddPublishedScore(ref score, d.High, shares[workload][2]))
+                    return (null, true);
+            }
+            return (score.Score, false);
+        }
+
+        private static bool AddPublishedScore(ref ScoreAccumulator score, int? count, double? share)
+        {
+            if (count.GetValueOrDefault() == 0) return true;
+            if (!share.HasValue) return false;
+            score.MeasuredServices += count.Value;
+            score.ActiveShare += count.Value * share.Value;
+            return true;
+        }
+
+        private static double?[] SharesPerBand(int expected)
+        {
+            var shares = new double?[3];
+            if (expected <= 0 || expected > LicenceActivityQuery.MaximumDays) return shares;
+            var possible = new int[3];
+            for (var active = 1; active <= expected; active++)
+            {
+                var band = LicenceActivityRules.Band(active, expected, expected);
+                var slot = band == "low" ? 0 : band == "moderate" ? 1 : 2;
+                possible[slot]++;
+                shares[slot] = possible[slot] == 1 ? (double?)active / expected : null;
+            }
+            return shares;
+        }
+
+        private sealed class FloorRow
+        {
+            internal FloorRow(List<int> members, LicenceActivitySku licence, LicenceActivityDemographic group)
+            {
+                Members = members;
+                Licence = licence;
+                Group = group;
+            }
+
+            internal List<int> Members { get; }
+            internal LicenceActivitySku Licence { get; }
+            internal LicenceActivityDemographic Group { get; }
         }
 
         /// <summary>The most department or country rows an overview lists.</summary>
@@ -859,15 +950,8 @@ namespace Common.Entities.LicenceActivity
             for (var workload = 0; workload < LicenceActivityQuery.Workloads.Length; workload++)
             {
                 var counts = source[workload];
-                result.Add(new LicenceActivityDistribution
-                {
-                    Workload = LicenceActivityQuery.Workloads[workload],
-                    High = counts.High,
-                    Moderate = counts.Moderate,
-                    Low = counts.Low,
-                    Zero = counts.Zero,
-                    Unknown = assignedUsers - counts.Known
-                });
+                result.Add(LicenceActivityDistribution.FromCounts(LicenceActivityQuery.Workloads[workload],
+                    counts.High, counts.Moderate, counts.Low, counts.Zero, assignedUsers - counts.Known));
             }
             return result;
         }
@@ -918,6 +1002,7 @@ namespace Common.Entities.LicenceActivity
                 ExpectedSamples = source.ExpectedSamples,
                 ObservedSamples = source.ObservedSamples,
                 UnmatchedUsers = source.UnmatchedUsers,
+                UnmatchedUsersWithheld = source.UnmatchedUsersWithheld,
                 SnapshotDates = source.SnapshotDates == null
                     ? new List<DateTime>()
                     : new List<DateTime>(source.SnapshotDates)
@@ -963,17 +1048,19 @@ namespace Common.Entities.LicenceActivity
 
         private sealed class DemographicAccumulator
         {
-            internal DemographicAccumulator(int id, string name)
+            internal DemographicAccumulator(int id, string name, bool trackMembers)
             {
                 Id = id;
                 Name = name;
                 Distributions = NewDistributions();
+                Members = trackMembers ? new List<int>() : null;
             }
 
             internal int Id { get; }
             internal string Name { get; }
             internal int AssignedUsers { get; set; }
             internal DistributionAccumulator[] Distributions { get; }
+            internal List<int> Members { get; }
         }
 
         private sealed class DistributionAccumulator

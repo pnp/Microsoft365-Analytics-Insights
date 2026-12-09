@@ -94,10 +94,10 @@ describe('DemographicBreakdown', () => {
     expect(screen.getByText(COPILOT_COVERAGE_NOTE)).not.toBeVisible();
   });
 
-  it('caps at 50 rows and says so', () => {
-    const many = Array.from({ length: 60 }, (_, i) => demo({ id: i + 1, name: `Dept ${i + 1}`, assignedUsers: 100 - i }));
+  it('explains the cap reported by the server', () => {
+    const many = Array.from({ length: 50 }, (_, i) => demo({ id: i + 1, name: `Dept ${i + 1}`, assignedUsers: 100 - i }));
     renderWithProvider(
-      <DemographicBreakdown title="By department" segmentLabel="Department" rows={many} truncated={false} />,
+      <DemographicBreakdown title="By department" segmentLabel="Department" rows={many} truncated />,
     );
     expect(screen.getByText(/Showing only the 50 largest/i)).toBeInTheDocument();
   });
@@ -108,8 +108,8 @@ describe('DemographicBreakdown', () => {
         title="By department"
         segmentLabel="Department"
         rows={[
-          demo({ id: -1, name: null, other: true, assignedUsers: 150 }),
           demo({ id: 1, name: 'Engineering', assignedUsers: 100 }),
+          demo({ id: -1, name: null, other: true, assignedUsers: 150 }),
         ]}
         truncated={false}
         otherGroups={3}

@@ -373,7 +373,7 @@ describe('UsersDrillDown', () => {
     const freshSnapshot = `snap-ov2-2-10-outlook`;
     await waitFor(() => {
       const calls = onUsersSnapshot.mock.calls;
-      expect(calls[calls.length - 1][0]).toBe(freshSnapshot);
+      expect(calls[calls.length - 1][0]).toMatchObject({ snapshotId: freshSnapshot });
     });
   });
 
@@ -409,9 +409,9 @@ describe('UsersDrillDown', () => {
     await waitFor(() => expect(lastParams()).toMatchObject({ overviewId: 'ov2', page: 1 }));
     await waitFor(() => {
       const calls = onUsersSnapshot.mock.calls;
-      expect(calls[calls.length - 1][0]).toBe('snap-ov2-1-10-teams');
+      expect(calls[calls.length - 1][0]).toMatchObject({ snapshotId: 'snap-ov2-1-10-teams' });
     });
-    expect(onUsersSnapshot.mock.calls.some(([id]) => id === 'snap-ov2-2-10-teams')).toBe(false);
+    expect(onUsersSnapshot.mock.calls.some(([snapshot]) => snapshot?.snapshotId === 'snap-ov2-2-10-teams')).toBe(false);
     expect(screen.queryByText('Page 2 of 1')).not.toBeInTheDocument();
     expect(screen.queryByText(/Showing 51/)).not.toBeInTheDocument();
     if (remaining > 0) expect(screen.getByText('Page 1 of 1')).toBeInTheDocument();

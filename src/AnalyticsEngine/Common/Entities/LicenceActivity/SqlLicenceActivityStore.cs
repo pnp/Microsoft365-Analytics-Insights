@@ -608,7 +608,8 @@ namespace Common.Entities.LicenceActivity
                         if (licence.Workloads.Count > 0)
                         {
                             licence.AssignedUsers = licence.Workloads.Max(w =>
-                                w.High + w.Moderate + w.Low + w.Zero + w.Unknown);
+                                w.High.GetValueOrDefault() + w.Moderate.GetValueOrDefault()
+                                + w.Low.GetValueOrDefault() + w.Zero.GetValueOrDefault() + w.Unknown.GetValueOrDefault());
                         }
                         foreach (var workload in LicenceActivityQuery.Workloads)
                         {
@@ -653,6 +654,7 @@ namespace Common.Entities.LicenceActivity
                     }
                     if (overview.DemographicsTruncated)
                         overview.Messages.Add(LicenceActivityRules.Notes.DemographicsCapped);
+                    overview.WithholdUnscopedCoverageCounts();
                     return overview;
                 }
 
@@ -1203,18 +1205,10 @@ namespace Common.Entities.LicenceActivity
             return columns.All(present.Contains);
         }
 
-        private static LicenceActivityDistribution ReadDistribution(SqlDataReader reader)
-        {
-            return new LicenceActivityDistribution
-            {
-                Workload = ReadString(reader, "Workload"),
-                High = ReadInt32(reader, "High"),
-                Moderate = ReadInt32(reader, "Moderate"),
-                Low = ReadInt32(reader, "Low"),
-                Zero = ReadInt32(reader, "Zero"),
-                Unknown = ReadInt32(reader, "Unknown")
-            };
-        }
+        private static LicenceActivityDistribution ReadDistribution(SqlDataReader reader) =>
+            LicenceActivityDistribution.FromCounts(ReadString(reader, "Workload"), ReadInt32(reader, "High"),
+                ReadInt32(reader, "Moderate"), ReadInt32(reader, "Low"), ReadInt32(reader, "Zero"),
+                ReadInt32(reader, "Unknown"));
 
         private static string DemographicKey(string dimension, int id)
         {
