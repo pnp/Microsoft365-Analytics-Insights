@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Configuration;
 using Microsoft.Data.SqlClient;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
 namespace Tests.UnitTests
 {
@@ -142,6 +143,15 @@ namespace Tests.UnitTests
         }
 
         public void Execute(string sql) => ExecuteOn(ConnectionString, sql);
+
+        /// <summary>Runs <paramref name="sql"/> with a command time-out of <paramref name="commandTimeoutSeconds"/>.</summary>
+        public void Execute(string sql, int commandTimeoutSeconds) => ExecuteOn(ConnectionString, sql, commandTimeoutSeconds);
+
+        /// <summary>
+        /// Opens a connection to this database that gives up after <paramref name="seconds"/>, whatever the configured
+        /// connection string says; see <see cref="OpenWithin(string, int)"/>.
+        /// </summary>
+        public SqlConnection OpenWithin(int seconds) => OpenWithin(ConnectionString, seconds);
 
         /// <summary>
         /// Runs a GO-separated script the way a DBA's client would: one connection for the whole script,
@@ -306,8 +316,46 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// Opens a connection that gives up after <paramref name="seconds"/>, whatever <paramref name="connectionString"/>
+        /// says. The connection isn't pooled, so opening it never first queues for a pool, and the caller stops waiting at
+        /// the deadline, whatever the open is doing then: an open that ends after it is closed as soon as it does, unused.
+        /// </summary>
+        private static SqlConnection OpenWithin(string connectionString, int seconds)
+        {
+            if (seconds <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(seconds), "A connection time-out of 0 means none.");
+            }
+
+            var connection = new SqlConnection(
+                new SqlConnectionStringBuilder(connectionString) { ConnectTimeout = seconds, Pooling = false }.ConnectionString);
+            var opening = Task.Run(() => connection.Open());
+            if (Task.WaitAny(new Task[] { opening }, TimeSpan.FromSeconds(seconds)) != 0)
+            {
+                opening.ContinueWith(late =>
+                {
+                    _ = late.Exception;
+                    connection.Dispose();
+                }, TaskContinuationOptions.ExecuteSynchronously);
+                throw new TimeoutException($"Connecting took longer than {seconds} seconds.");
+            }
+
+            try
+            {
+                opening.GetAwaiter().GetResult();
+            }
+            catch
+            {
+                connection.Dispose();
+                throw;
+            }
+            return connection;
+        }
+
+        /// <summary>
         /// Drops the database now, ending the sessions in it. It gives up after <paramref name="timeoutSeconds"/> seconds to
-        /// connect, whatever the configured connection string says, and after as long again for the command. Unlike
+        /// connect, whatever the configured connection string says (see <see cref="OpenWithin(string, int)"/>), and after as
+        /// long again for the command. Unlike
         /// <see cref="Dispose"/>, it throws what went wrong, naming the database, which may still exist, for a test that must
         /// neither hang nor hide it. Either way the database is not dropped a second time: <see cref="Dispose"/> then does
         /// nothing.
@@ -322,8 +370,11 @@ namespace Tests.UnitTests
 
             try
             {
-                var master = new SqlConnectionStringBuilder(_masterConnectionString) { ConnectTimeout = timeoutSeconds }.ConnectionString;
-                ExecuteOn(master, DropSql(), timeoutSeconds);
+                using (var connection = OpenWithin(_masterConnectionString, timeoutSeconds))
+                using (var command = new SqlCommand(DropSql(), connection) { CommandTimeout = timeoutSeconds })
+                {
+                    command.ExecuteNonQuery();
+                }
             }
             catch (Exception ex)
             {

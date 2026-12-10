@@ -846,15 +846,20 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
         /// <summary>
         /// Whether session <paramref name="waiter"/> comes to wait for <paramref name="blocker"/> within 30 seconds, before
-        /// <paramref name="finished"/> completes. Each look has a time-out of its own, so a stuck one fails the test instead of
-        /// holding it up.
+        /// <paramref name="finished"/> completes. Its connection gives up after 30 seconds to open, whatever the configured
+        /// connection string says, and each look has a time-out of its own, so a stuck open or look fails the test instead of
+        /// holding it up. Work that has already finished wasn't seen waiting, and no connection is opened for it.
         /// </summary>
         private static bool WaitsFor(ScratchDatabase db, int waiter, int blocker, Task finished)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(30);
-            using (var observer = new SqlConnection(db.ConnectionString))
+            if (finished.IsCompleted)
             {
-                observer.Open();
+                return false;
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            using (var observer = db.OpenWithin(30))
+            {
                 while (DateTime.UtcNow < deadline && !finished.IsCompleted)
                 {
                     using (var look = new SqlCommand($"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {waiter} AND blocking_session_id = {blocker}", observer)
@@ -913,9 +918,9 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             /// Waits up to <paramref name="seconds"/> for the work. If it is still running then, ends it by dropping
             /// <paramref name="db"/>, the test's own database, which ends the sessions in it, giving the drop 30 seconds to
             /// connect, whatever the configured connection string says, and 30 seconds for the command, and waits up to 30
-            /// seconds more for the work, after which <see cref="Outcome(Task)"/> says whether it ended. Adds what went wrong
-            /// dropping the database to <paramref name="faults"/>; disposing it then does nothing, so the test can't hang
-            /// there either. Returns whether the work ended by itself.
+            /// seconds more for the work. Adds what went wrong dropping the database to <paramref name="faults"/>; disposing it
+            /// then does nothing, so the test can't hang there either. Returns whether the work ended by itself within its
+            /// wait. How it stood after that is read only when a failure is reported (see <see cref="ThrowIfFailed"/>).
             /// </summary>
             public bool Join(ScratchDatabase db, int seconds, ICollection<Exception> faults)
             {
@@ -938,8 +943,9 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <paramref name="faults"/> from ending <paramref name="work"/>, and the work's own fault, or that it was still
         /// running. Rethrows the failure unchanged only when it is all there is to report: the work ended by itself within
         /// its wait (<paramref name="joined"/>) and finished, and nothing went wrong ending it. Otherwise the message also
-        /// says how the work stood, and when it hadn't ended within its wait, says so. With nothing to report, returns; the
-        /// caller's own check of <paramref name="joined"/> covers the rest. The work's status is read once, so that what
+        /// says how the work stood when the failure was reported, which can be after its wait ended (closing a session that
+        /// held it up can let it finish), and when it hadn't ended within its wait, says so. With nothing to report, returns;
+        /// the caller's own check of <paramref name="joined"/> covers the rest. The work's status is read once, so that what
         /// the message says and the exceptions it carries agree.
         /// </summary>
         private static void ThrowIfFailed(Exception failure, IReadOnlyList<Exception> faults, Task work, bool joined)
@@ -962,7 +968,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             var outcome = Sentence(Outcome(work, status));
             throw new AggregateException(message + (joined
                 ? " The work " + outcome
-                : " The work hadn't ended within its wait; when the test stopped waiting for it, it " + outcome), inner);
+                : " The work hadn't ended within its wait; when this was reported, it " + outcome), inner);
         }
 
         /// <summary>How <paramref name="work"/> ended, for a failure message. Reading its fault here observes it.</summary>
@@ -1890,8 +1896,11 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
         {
             using (var db = UpgradedDatabaseWithContent())
             {
-                // Set either way: a new database takes the option from model, which a test server can have changed.
-                db.Execute("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT " + (readCommittedSnapshot ? "ON" : "OFF") + ";");
+                // Set either way: a new database takes the option from model, which a test server can have changed. The option
+                // needs the database to itself, and a connection pool can keep an idle session of the test's own in it, so the
+                // change ends any other session at once, and has a time-out of its own.
+                db.Execute("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT " + (readCommittedSnapshot ? "ON" : "OFF") + " WITH ROLLBACK IMMEDIATE;",
+                    commandTimeoutSeconds: 60);
 
                 // Outside the 30-day retention period and not yet expired: written straight into the tables as the owner.
                 db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
