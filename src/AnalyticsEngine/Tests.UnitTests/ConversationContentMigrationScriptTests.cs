@@ -641,8 +641,9 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     Execute(upgrade, $"SET XACT_ABORT {xactAbort}; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
                     // The other session changes the history, then waits for the caller's row. Its deadlock priority makes the
                     // caller the session SQL Server would roll back. Once its wait ends, it rolls its own change back. The wait
-                    // gives up after 120 seconds, so it is still waiting once WaitsFor (up to 30 seconds to connect, then 30 to
-                    // look) and the script have run.
+                    // gives up after 120 seconds, a margin over WaitsFor (about 90 seconds at most; see there) and the
+                    // script, whose batches should not wait at all, though each may take up to 30. It is not a guarantee: a
+                    // wait that gives up too soon fails the test below, and can't make it pass.
                     var waiting = new SessionWork<object>(
                         OpenLikeSqlcmd(db, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;"),
                         holder =>
@@ -854,10 +855,12 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
         /// <summary>
         /// Whether session <paramref name="waiter"/> comes to wait for <paramref name="blocker"/> before
-        /// <paramref name="finished"/> completes, looking for 30 seconds from when its own connection is open, so that a slow
-        /// open doesn't use up the time to look. That connection gives up after 30 seconds to open, whatever the configured
-        /// connection string says, and each look has a time-out of its own, so a stuck open or look fails the test instead of
-        /// holding it up. Work that has already finished wasn't seen waiting, and no connection is opened for it.
+        /// <paramref name="finished"/> completes. Looks start for 30 seconds from when its own connection is open, so that a
+        /// slow open doesn't use up the time to look. That connection gives up after 30 seconds to open, whatever the
+        /// configured connection string says, and each look after 30 seconds of its own, so a stuck open or look fails the
+        /// test instead of holding it up. In all it can take about 90 seconds: 30 to open, 30 in which looks start, and up to
+        /// 30 more for a look started just before those ran out. Work that has already finished wasn't seen waiting, and no
+        /// connection is opened for it.
         /// </summary>
         private static bool WaitsFor(ScratchDatabase db, int waiter, int blocker, Task finished)
         {
@@ -1932,8 +1935,8 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                     // Ten years, not yet committed: under READ UNCOMMITTED it would bring the 40-day-old message back.
                     Execute(writer, "BEGIN TRANSACTION; UPDATE conversation_content.capture_state SET retention_days = 3650 WHERE singleton = 1;");
 
-                    // The read's time-out outlasts WaitsFor (up to 30 seconds to connect, then 30 to look), so only what WaitsFor
-                    // sees decides whether it waited.
+                    // The read's time-out, 120 seconds, outlasts WaitsFor (about 90 seconds at most; see there), so only
+                    // what WaitsFor sees decides whether it waited.
                     // And a read that finishes only after the rollback proves nothing, so the change stays open until the read
                     // has finished or was seen waiting. Then, on the same session and with a time-out of its own, the task reads
                     // the session's isolation level; REVERT doesn't change it.

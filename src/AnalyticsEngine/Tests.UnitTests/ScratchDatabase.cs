@@ -397,7 +397,7 @@ namespace Tests.UnitTests
         /// Makes <see cref="Dispose"/> drop the database as <see cref="Drop"/> does, giving up after
         /// <paramref name="seconds"/>, for a test that must not be held up by its teardown either. Dispose still throws
         /// nothing, so a test that has failed already fails with its own failure; what went wrong dropping the database is
-        /// written to the test's output instead.
+        /// written to the test's output instead, if the output can still be written to.
         /// </summary>
         /// <returns>This database.</returns>
         public ScratchDatabase DisposeWithin(int seconds)
@@ -421,7 +421,14 @@ namespace Tests.UnitTests
                 }
                 catch (InvalidOperationException ex)
                 {
-                    Console.WriteLine(ex.Message);
+                    try
+                    {
+                        Console.WriteLine(ex.Message);
+                    }
+                    catch (Exception)
+                    {
+                        // Disposal can run while the test's own failure unwinds, which a failed write must not replace.
+                    }
                 }
                 return;
             }
