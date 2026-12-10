@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Configuration;
 using Microsoft.Data.SqlClient;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Tests.UnitTests
@@ -26,6 +27,7 @@ namespace Tests.UnitTests
         private readonly string _databaseName;
         private readonly string _masterConnectionString;
         private bool _dropped;
+        private int _disposeWithinSeconds;
 
         public string ConnectionString { get; }
 
@@ -318,7 +320,8 @@ namespace Tests.UnitTests
         /// <summary>
         /// Opens a connection that gives up after <paramref name="seconds"/>, whatever <paramref name="connectionString"/>
         /// says. The connection isn't pooled, so opening it never first queues for a pool, and the caller stops waiting at
-        /// the deadline, whatever the open is doing then: an open that ends after it is closed as soon as it does, unused.
+        /// the deadline, whatever the open is doing then: an open that ends after it is closed as soon as it does, unused, on
+        /// a thread-pool thread, never the caller's, even when the open ends just as the caller gives up.
         /// </summary>
         private static SqlConnection OpenWithin(string connectionString, int seconds)
         {
@@ -335,8 +338,15 @@ namespace Tests.UnitTests
                 opening.ContinueWith(late =>
                 {
                     _ = late.Exception;
-                    connection.Dispose();
-                }, TaskContinuationOptions.ExecuteSynchronously);
+                    try
+                    {
+                        connection.Dispose();
+                    }
+                    catch (Exception)
+                    {
+                        // Nothing uses the connection, and nothing waits for it to close.
+                    }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
                 throw new TimeoutException($"Connecting took longer than {seconds} seconds.");
             }
 
@@ -383,8 +393,39 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// Makes <see cref="Dispose"/> drop the database as <see cref="Drop"/> does, giving up after
+        /// <paramref name="seconds"/>, for a test that must not be held up by its teardown either. Dispose still throws
+        /// nothing, so a test that has failed already fails with its own failure; what went wrong dropping the database is
+        /// written to the test's output instead.
+        /// </summary>
+        /// <returns>This database.</returns>
+        public ScratchDatabase DisposeWithin(int seconds)
+        {
+            if (seconds <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(seconds), "A time-out of 0 means none.");
+            }
+
+            _disposeWithinSeconds = seconds;
+            return this;
+        }
+
         public void Dispose()
         {
+            if (_disposeWithinSeconds > 0)
+            {
+                try
+                {
+                    Drop(_disposeWithinSeconds);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    Console.WriteLine(ex.Message);
+                }
+                return;
+            }
+
             if (_dropped)
             {
                 return;
