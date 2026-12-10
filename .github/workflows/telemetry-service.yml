@@ -18,21 +18,6 @@ on:
       - .github/workflows/telemetry-service.yml
       - .github/scripts/telemetry-deployment*
       - .nvmrc
-  pull_request:
-    branches:
-      - main
-      - dev
-    paths:
-      - src/TelemetryService/**
-      - src/AnalyticsEngine/Common/UsageReporting/**
-      # Importers sign uploads with DataUtils' StringUtils.GetHashedStringWithSalt, and the server refuses any
-      # signature but that exact shape (Web.Server/Auth/UploadSignature.cs). Running the tests when DataUtils
-      # changes catches a change to the client's signing before it ships. Not a push trigger: a DataUtils
-      # change alone is no reason to redeploy the service.
-      - src/AnalyticsEngine/Common/DataUtils/**
-      - .github/workflows/telemetry-service.yml
-      - .github/scripts/telemetry-deployment*
-      - .nvmrc
   workflow_dispatch:
     inputs:
       deployment:
@@ -50,11 +35,10 @@ env:
   SERVICE_DIR: src/TelemetryService
   CLIENT_DIR: src/TelemetryService/web.client
 
-# A newer push supersedes an in-flight run for the same branch, but never cancel a deploy
-# that is already under way.
+# Serialize builds for the same branch; never cancel a deployment already under way.
 concurrency:
   group: telemetry-service-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   build_and_test:
@@ -120,6 +104,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: telemetry-test-results
+          retention-days: 7
           path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
 
@@ -136,6 +121,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: telemetry-site
+          retention-days: 1
           path: ${{ runner.temp }}/publish
           if-no-files-found: error
 

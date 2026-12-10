@@ -9,6 +9,11 @@
 - The sibling wiki repo publishes its `master` as soon as it is pushed: commit freely, but push `master` only when asked.
 - The full rule, including staging only your own changes in a shared clone, is *Git workflow* in the repo-wide [`.github/copilot-instructions.md`](../../../.github/copilot-instructions.md).
 
+## Local validation before merging
+- **Every PR needs local validation against its current head before merge**, including dependency and release PRs. Build the affected C# projects in Release and run the relevant VSTest filters plus dependent SQL/migration, permission and privacy tests. Record the tested commit, exact commands, results and any skipped/inconclusive coverage in the PR; rerun affected checks after further code/dependency changes.
+- Use [`CONTRIBUTING.md`](../../../CONTRIBUTING.md#running-the-tests) for generated test-config preparation and local LocalDB/Azurite requirements. Never commit machine configuration or credentials. A missing required test environment is a blocker to resolve, not a passed test.
+- Hosted PR checks are lightweight Linux CI checks only; `test_dotnet (Release)` does **not** execute the .NET or portal suite on a PR. The complete hosted suite runs once in the stable-release pipeline on `main`, not in testing builds or the ordinary PR test/debug loop.
+
 ## Project Guidelines
 - User prefers to keep the existing InsertBatch row-by-row implementation rather than replacing it with SqlBulkCopy.
 - **Prove an external API exists before coding against it.** Cite the Graph `$metadata` or Microsoft Learn evidence in the PR body, and never treat Graph's `Resource not found for the segment` 400 as "not available on this tenant". The full rule is *External APIs: prove they exist before coding against them* in the repo-wide [`.github/copilot-instructions.md`](../../../.github/copilot-instructions.md); the incident was #588, #632 and #692.
@@ -31,7 +36,7 @@ The portal at [`Web/Scripts/portal`](../Web/Scripts/portal/README.md) ships in *
 
 Existing component tests assert English wording, and `renderWithProvider` pins the language to English, so **a translation change that breaks a test means the English text changed** — restore the English rather than editing the test.
 
-Both checks run in `tests.yml`'s parallel portal job, alongside `npm run typecheck:tests`. The required `test_dotnet (Release)` check on `dev` and `main` waits for that job and all .NET test shards. A branch that leaves a string untranslated cannot be merged. The `release-manager` agent runs the translation checks again before cutting a release and refuses to release on a failure.
+Run both checks, `npm run typecheck:tests` and the relevant component tests **locally before merging** a portal PR. A branch that leaves a string untranslated must not be merged. `tests.yml` repeats the complete portal suite only for stable releases on `main`; green legacy PR status names do not prove those tests ran. The `release-manager` agent also runs the translation checks locally before cutting a release and refuses to release on a failure.
 
 ## Portal permissions — every Web API endpoint decides who may call it
 The portal has two permissions on top of "can sign in" (issues #660, #661), granted by **Entra ID app roles** on the runtime app registration and enforced unless the `EnforcePortalRoles` app setting is `false`:
@@ -302,7 +307,7 @@ Canonical examples: `ShrinkUrlsFullUrlColumn` / `UrlFullUrlNvarchar` (`urls.full
    - `Common/Entities/Entities.csproj` is SDK-style on `net48`: `.cs` files are compiled by the SDK glob. Register `.Designer.cs` as `<Compile Update="Migrations\...Designer.cs">` with `<DependentUpon>`, and `.resx` explicitly as `<EmbeddedResource Include="Migrations\...resx">` with `<DependentUpon>`. Do not add a duplicate `<Compile Include>` for a file already covered by the glob. Default resource globbing and the SDK's new dependent-upon naming convention are disabled to preserve EF snapshot names; keep those settings, and run `EmbeddedResourceNameTests` after any resource/project change.
    - Add the manual SQL upgrade script (rule 7) and attach it to the release.
    - **If the migration backfills data, check the manual script's stamp guard checks schema only, and that it has a mop-up pass.** A guard that requires the data to be perfect will fail on any tenant that upgrades without stopping the importer (rule 7).
-   - Update any test that hard-codes the latest migration id (`UrlFullUrlMigrationPipelineTests.LatestId`). This is the easiest item on the list to miss — the class name mentions neither "migration id" nor the area you're working in, so a filtered local test run usually won't cover it. `test_dotnet (Release)` catches it, but only after you've pushed: `Assert.AreEqual failed. Expected:<...> Actual:<...>. DB should now be at the latest migration.`
+   - Update any test that hard-codes the latest migration id (`UrlFullUrlMigrationPipelineTests.LatestId`) and include that test in the **local pre-merge run**. This is the easiest item on the list to miss — the class name mentions neither "migration id" nor the area you're working in, so an area-only filter usually won't cover it. PR CI no longer runs it; waiting for the hosted stable suite would discover the error only after the release merge.
    - Some tables are created **only by migrations**, not by `Common/Entities/Resources/Create DB.sql` — check which, and update `Create DB.sql` too if the table is defined there.
 9. **C# verbatim-string gotcha:** SQL held in a C# `@"..."` string must **double every `"`** (or avoid them) — a single stray `"` (e.g. inside a SQL comment) silently terminates the string and produces confusing compile errors far from the real spot.
 

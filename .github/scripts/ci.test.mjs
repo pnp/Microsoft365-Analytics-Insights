@@ -1,31 +1,58 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { testShards } from './ci.mjs';
+import { requireReleaseValidation, testShards, validationMode } from './ci.mjs';
 
-const paths = JSON.parse(readFileSync(new URL('../ci-paths.json', import.meta.url), 'utf8'));
-const affected = path => Object.entries(paths)
-  .filter(([, patterns]) => patterns.some(pattern => posix.matchesGlob(path, pattern)))
-  .map(([name]) => name);
-
-test('toolchain and CI implementation changes exercise the dependent workloads', () => {
-  for (const path of ['.nvmrc', 'build/NodeVersion.targets', '.github/workflows/tests.yml',
-    '.github/workflows/build-packages.yml', '.github/actions/test-runtime/action.yml',
-    '.github/scripts/prepare-release.mjs', '.github/ci-paths.json']) {
-    assert.ok(affected(path).includes('dotnet'), path);
-    assert.ok(affected(path).includes('portal'), path);
-    assert.ok(affected(path).includes('aitracker'), path);
+test('PRs use local validation, including release PRs and attempted full-suite opt-ins', () => {
+  for (const ref of ['refs/pull/42/merge', 'refs/heads/main', 'refs/heads/dev']) {
+    for (const stableRelease of [false, true]) {
+      assert.equal(validationMode({ eventName: 'pull_request', ref, stableRelease }), 'local');
+    }
   }
 });
 
-test('workload changes select their own checks without dropping server-authored translation checks', () => {
-  assert.deepEqual(affected('src/AnalyticsEngine/Web/Controllers/ReportsAPIController.cs'), ['dotnet', 'portal']);
-  assert.deepEqual(affected('src/SPO/AITracker/TypeScript/src/AITracker.ts'), ['aitracker']);
-  assert.deepEqual(affected('src/SPO/ModernPagesAITrackerExtension/src/extension.ts'), ['spfx']);
-  assert.deepEqual(affected('src/SPO/AITracker/spoinsights-modern-ui-aitracker.sppkg'), ['aitracker', 'spfx']);
-  assert.deepEqual(affected('scripts/CopilotAdoption/Compare-Workbooks.ps1'), ['dotnet']);
-  assert.deepEqual(affected('README.md'), []);
+test('only an opted-in stable pipeline on main can select the complete hosted suite', () => {
+  for (const eventName of ['push', 'workflow_dispatch']) {
+    assert.equal(validationMode({ eventName, ref: 'refs/heads/main', stableRelease: true }), 'stable');
+    for (const ref of ['refs/heads/dev', 'refs/heads/net10', 'refs/heads/feature/contoso', 'refs/tags/contoso']) {
+      assert.throws(() => validationMode({ eventName, ref, stableRelease: true }), /reserved for stable releases/);
+    }
+    for (const stableRelease of [false, 'true', undefined]) {
+      assert.throws(() => validationMode({ eventName, ref: 'refs/heads/main', stableRelease }), /reserved for stable releases/);
+    }
+  }
+  assert.throws(() => validationMode({ eventName: 'schedule', ref: 'refs/heads/main', stableRelease: true }), /reserved for stable releases/);
+});
+
+test('stable publication requires a successful suite, while testing builds require it to be skipped', () => {
+  for (const result of ['success', 'failure', 'cancelled', 'skipped', '']) {
+    for (const ref of ['refs/heads/main', 'refs/heads/dev']) {
+      const expected = ref.endsWith('/main') ? 'success' : 'skipped';
+      if (result === expected) assert.doesNotThrow(() => requireReleaseValidation({ ref, result }));
+      else assert.throws(() => requireReleaseValidation({ ref, result }), /Release validation must be/);
+    }
+  }
+  for (const ref of [undefined, '', 'main']) {
+    assert.throws(() => requireReleaseValidation({ ref, result: 'skipped' }), /fully qualified branch or tag ref/);
+  }
+});
+
+test('workflow commands handle boolean inputs and fail closed before creating an unvalidated stable release', () => {
+  const script = fileURLToPath(new URL('./ci.mjs', import.meta.url));
+  const run = (command, env) => execFileSync(process.execPath, [script, command], {
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.equal(run('validation', { CI_EVENT: 'pull_request', CI_REF: 'refs/pull/42/merge', STABLE_RELEASE: 'false' }).trim(), 'full_suite=false');
+  assert.equal(run('validation', { CI_EVENT: 'push', CI_REF: 'refs/heads/main', STABLE_RELEASE: 'true' }).trim(), 'full_suite=true');
+  assert.throws(() => run('validation', { CI_EVENT: 'push', CI_REF: 'refs/heads/main', STABLE_RELEASE: 'false' }), /reserved for stable releases/);
+  assert.doesNotThrow(() => run('release', { CI_REF: 'refs/heads/main', TEST_RESULT: 'success' }));
+  assert.throws(() => run('release', { CI_REF: 'refs/heads/main', TEST_RESULT: 'skipped' }), /Release validation must be success/);
+  assert.doesNotThrow(() => run('release', { CI_REF: 'refs/heads/dev', TEST_RESULT: 'skipped' }));
+  assert.throws(() => run('release', { CI_REF: 'refs/heads/dev', TEST_RESULT: 'failure' }), /Release validation must be skipped/);
 });
 
 function matches(filter, name) {
