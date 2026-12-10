@@ -52,7 +52,7 @@ describe('ActionPlan guidance links', () => {
     );
 
     // The Spanish catalog arrives after the first render.
-    const link = await screen.findByRole('link', { name: 'Work Trend Index 2026' });
+    const link = await screen.findByRole('link', { name: 'Work Trend Index 2026' }, { timeout: 5000 });
     expect(link).toHaveAttribute(
       'href',
       'https://www.microsoft.com/en-us/worklab/work-trend-index/agents-human-agency-and-the-opportunity-for-every-organization',

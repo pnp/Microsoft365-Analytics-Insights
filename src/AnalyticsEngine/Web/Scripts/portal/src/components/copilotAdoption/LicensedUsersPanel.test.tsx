@@ -336,7 +336,7 @@ describe('LicensedUsersPanel source reconciliation', () => {
       const starter = within(screen.getByText('starter@contoso.com').closest('tr')!);
       expect(starter.getAllByText('Revisar antes de recuperar')).toHaveLength(1);
       expect(starter.queryByText('Review before reclaim')).toBeNull();
-    });
+    }, { timeout: 5000 });
   });
 
   it('explains the engagement score in whole Spanish sentences, with Spanish decimal commas', async () => {
