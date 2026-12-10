@@ -306,9 +306,11 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// Drops the database now, ending the sessions in it, with a command time-out of <paramref name="timeoutSeconds"/>
-        /// seconds. Unlike <see cref="Dispose"/>, it throws what went wrong, for a test that must neither hang nor hide it.
-        /// Either way the database is not dropped a second time: <see cref="Dispose"/> then does nothing.
+        /// Drops the database now, ending the sessions in it. It gives up after <paramref name="timeoutSeconds"/> seconds to
+        /// connect, whatever the configured connection string says, and after as long again for the command. Unlike
+        /// <see cref="Dispose"/>, it throws what went wrong, naming the database, which may still exist, for a test that must
+        /// neither hang nor hide it. Either way the database is not dropped a second time: <see cref="Dispose"/> then does
+        /// nothing.
         /// </summary>
         public void Drop(int timeoutSeconds)
         {
@@ -318,7 +320,16 @@ namespace Tests.UnitTests
             }
             _dropped = true;
 
-            ExecuteOn(_masterConnectionString, DropSql(), timeoutSeconds);
+            try
+            {
+                var master = new SqlConnectionStringBuilder(_masterConnectionString) { ConnectTimeout = timeoutSeconds }.ConnectionString;
+                ExecuteOn(master, DropSql(), timeoutSeconds);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    $"Dropping scratch database {_databaseName} failed, so it may still exist: {ex.Message}", ex);
+            }
         }
 
         public void Dispose()

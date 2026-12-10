@@ -676,7 +676,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     // say), so it is ended at once, by dropping the test's database.
                     var faults = new List<Exception>();
                     var joined = waiting.Join(db, failure == null ? 60 : 0, faults);
-                    ThrowIfFailed(failure, faults, waiting.Work);
+                    ThrowIfFailed(failure, faults, waiting.Work, joined);
                     Assert.IsTrue(joined, $"Once the caller rolls back, the other session's wait ends; it {Sentence(Outcome(waiting.Work))} XACT_ABORT {xactAbort}");
                     waiting.Work.GetAwaiter().GetResult();
                 }
@@ -832,7 +832,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     joined = run.Join(db, 60, faults);
                 }
 
-                ThrowIfFailed(failure, faults, run.Work);
+                ThrowIfFailed(failure, faults, run.Work, joined);
                 Assert.IsTrue(joined, $"The script finishes once the other session rolls back; it {Sentence(Outcome(run.Work))}");
                 var errors = run.Work.GetAwaiter().GetResult();
 
@@ -911,10 +911,11 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
             /// <summary>
             /// Waits up to <paramref name="seconds"/> for the work. If it is still running then, ends it by dropping
-            /// <paramref name="db"/>, the test's own database, which ends the sessions in it, with a command time-out of 30
-            /// seconds, and waits up to 30 seconds more for the work, after which <see cref="Outcome(Task)"/> says whether it
-            /// ended. Adds what went wrong dropping the database to <paramref name="faults"/>; disposing it then does nothing,
-            /// so the test can't hang there either. Returns whether the work ended by itself.
+            /// <paramref name="db"/>, the test's own database, which ends the sessions in it, giving the drop 30 seconds to
+            /// connect, whatever the configured connection string says, and 30 seconds for the command, and waits up to 30
+            /// seconds more for the work, after which <see cref="Outcome(Task)"/> says whether it ended. Adds what went wrong
+            /// dropping the database to <paramref name="faults"/>; disposing it then does nothing, so the test can't hang
+            /// there either. Returns whether the work ended by itself.
             /// </summary>
             public bool Join(ScratchDatabase db, int seconds, ICollection<Exception> faults)
             {
@@ -935,14 +936,17 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <summary>
         /// Fails the test with <paramref name="failure"/>, its first failure, without losing what else went wrong: the
         /// <paramref name="faults"/> from ending <paramref name="work"/>, and the work's own fault, or that it was still
-        /// running. With only the failure to report, rethrows it unchanged; with nothing to report, returns. The work's
-        /// status is read once, so that what the message says and the exceptions it carries agree.
+        /// running. Rethrows the failure unchanged only when it is all there is to report: the work ended by itself within
+        /// its wait (<paramref name="joined"/>) and finished, and nothing went wrong ending it. Otherwise the message also
+        /// says how the work stood, and when it hadn't ended within its wait, says so. With nothing to report, returns; the
+        /// caller's own check of <paramref name="joined"/> covers the rest. The work's status is read once, so that what
+        /// the message says and the exceptions it carries agree.
         /// </summary>
-        private static void ThrowIfFailed(Exception failure, IReadOnlyList<Exception> faults, Task work)
+        private static void ThrowIfFailed(Exception failure, IReadOnlyList<Exception> faults, Task work, bool joined)
         {
             if (failure == null && faults.Count == 0) return;
             var status = work.Status;
-            if (faults.Count == 0 && status == TaskStatus.RanToCompletion)
+            if (joined && faults.Count == 0 && status == TaskStatus.RanToCompletion)
             {
                 ExceptionDispatchInfo.Capture(failure).Throw();
             }
@@ -955,7 +959,10 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             var message = failure == null ? "Ending the work failed: " + ending
                 : faults.Count == 0 ? Sentence(failure.Message)
                 : Sentence(failure.Message) + " Ending the work also failed: " + ending;
-            throw new AggregateException(message + " The work " + Sentence(Outcome(work, status)), inner);
+            var outcome = Sentence(Outcome(work, status));
+            throw new AggregateException(message + (joined
+                ? " The work " + outcome
+                : " The work hadn't ended within its wait; when the test stopped waiting for it, it " + outcome), inner);
         }
 
         /// <summary>How <paramref name="work"/> ended, for a failure message. Reading its fault here observes it.</summary>
@@ -1945,7 +1952,7 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                     finished = run.Join(db, 150, faults);
                 }
 
-                ThrowIfFailed(failure, faults, run.Work);
+                ThrowIfFailed(failure, faults, run.Work, finished);
                 Assert.IsTrue(finished, $"The read finishes once the other session's change is rolled back; it {Sentence(Outcome(run.Work))}");
                 var (ids, isolationAfter) = run.Work.GetAwaiter().GetResult();
 
