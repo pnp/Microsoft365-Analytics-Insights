@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../../test/renderWithProvider';
+import { loadCatalog } from '../../i18n';
 import ImportChangesDialog from './ImportChangesDialog';
 import type { UserOrgChangeLogPage, UserOrgImportJob } from '../../types/userOrgs';
 
@@ -219,6 +220,7 @@ describe('ImportChangesDialog', () => {
       .mockResolvedValueOnce(page())
       .mockResolvedValueOnce(page({ items: [{ upn: '=cmd@contoso.com', before: null, after: 'X', kind: 'added' }], continuation: 'p2' }))
       .mockResolvedValueOnce(page({ items: [page().items[2]], continuation: null }));
+    await loadCatalog('es');
     renderWithProvider(<ImportChangesDialog job={job()} onDismiss={vi.fn()} />, { language: 'es' });
 
     await userEvent.click(await screen.findByRole('button', { name: 'Descargar todos los cambios (CSV)' }));

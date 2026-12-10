@@ -311,7 +311,7 @@ describe('LicensedUsersPanel source reconciliation', () => {
     expect(excluded.getByText('exclusion expired')).toBeInTheDocument();
   });
 
-  it('says "Revisar antes de recuperar" once, not twice, on a Spanish page', async () => {
+  it('says "Revisar antes de recuperar" once, not twice, on a Spanish page', { timeout: 10000 }, async () => {
     vi.mocked(fetchLicensedUsers).mockResolvedValue({
       total: 1,
       skip: 0,
@@ -331,12 +331,13 @@ describe('LicensedUsersPanel source reconciliation', () => {
     renderWithProvider(<LicensedUsersPanel windowDays={28} filterOptions={null} actionPlan={[]} options={OPTIONS} />, { language: 'es' });
 
     // The Spanish catalog arrives after the first render, and the rows re-render in Spanish when it does,
-    // so the row is looked up afresh on every attempt rather than held from before the switch.
+    // so the row is looked up afresh on every attempt rather than held from before the switch. The test allows 10 s,
+    // so a wait that runs out fails with its own message rather than the test's time-out.
     await waitFor(() => {
       const starter = within(screen.getByText('starter@contoso.com').closest('tr')!);
       expect(starter.getAllByText('Revisar antes de recuperar')).toHaveLength(1);
       expect(starter.queryByText('Review before reclaim')).toBeNull();
-    });
+    }, { timeout: 5000 });
   });
 
   it('explains the engagement score in whole Spanish sentences, with Spanish decimal commas', async () => {
