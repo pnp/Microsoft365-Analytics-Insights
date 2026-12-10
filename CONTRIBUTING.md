@@ -170,21 +170,46 @@ Node.
 
 ### Running the tests
 
-CI (`.github/workflows/tests.yml`) runs the whole suite for each part a pull
-request changes, so locally run the tests for the area you changed rather than
-everything.
+**Run the relevant builds, tests and linters locally before every pull-request
+merge**, including dependency updates and release PRs. Record the tested commit,
+exact commands, results and any skipped/inconclusive coverage in the PR. Rerun
+affected checks after code or dependency changes; resolve missing coverage needed
+for the change before merging.
+
+PR CI is deliberately limited to lightweight Linux workflow/helper checks and
+secret scanning, plus narrowly scoped portable checks. The legacy `test_dotnet
+(Release)` and `test_aitracker` statuses do **not** run the workload suites on PRs.
+The complete hosted suite runs once in the stable-release pipeline on the exact
+`main` commit, before creating/publishing a release; testing builds skip it.
+Do not use a full hosted run as the normal PR test/debug loop.
 
 **.NET tests.** The tests live in `src/AnalyticsEngine/Tests.UnitTests`. Build
-the project, then run a filtered subset with `vstest.console.exe` from a
-Developer PowerShell for Visual Studio (or use Test Explorer):
+the project in Release, then run a filtered subset with `vstest.console.exe`
+from a Developer PowerShell for Visual Studio (or use Test Explorer). A fresh
+checkout has `App.Release.config`; Debug requires your own untracked
+`App.Debug.config`.
 
 ```powershell
-msbuild src\AnalyticsEngine\Tests.UnitTests\Tests.UnitTests.csproj /restore /p:Configuration=Debug
-vstest.console.exe src\AnalyticsEngine\Tests.UnitTests\bin\Debug\Tests.UnitTests.dll /TestCaseFilter:"FullyQualifiedName~UserImportCheckpoint|FullyQualifiedName~GlobalFilter"
+msbuild src\AnalyticsEngine\Tests.UnitTests\Tests.UnitTests.csproj /restore /p:Configuration=Release
+```
+
+For offline tests, prepare only the **generated**
+`src\AnalyticsEngine\Tests.UnitTests\bin\Release\Tests.UnitTests.dll.config`:
+replace the `ClientID` and `TenantGUID` tokens with
+`00000000-0000-0000-0000-000000000000`, set `TenantDomain` to
+`contoso.onmicrosoft.com`, and clear `ClientSecret`, `CognitiveEndpoint` and
+`CognitiveKey`. In its connection strings, clear the `ServiceBus` token and set
+`Storage` to `UseDevelopmentStorage=true`. Placeholder GUIDs and a placeholder
+endpoint otherwise cause parsing failures before an offline test can start.
+Rebuilds overwrite this generated configuration; prepare it again afterwards.
+Never put local credentials or machine settings in tracked release configuration.
+
+```powershell
+vstest.console.exe src\AnalyticsEngine\Tests.UnitTests\bin\Release\Tests.UnitTests.dll /TestCaseFilter:"FullyQualifiedName~UserImportCheckpoint|FullyQualifiedName~GlobalFilter"
 ```
 
 * **LocalDB.** Most SQL tests use the shared `UnitTestingSPOInsights` database on
-  `(localdb)\MSSQLLocalDB`. A Debug build creates it and applies every migration
+  `(localdb)\MSSQLLocalDB`. The tests create it and apply every migration
   the first time a test opens it. Some tests create, and then drop, a database
   of their own. Don't run two test runs against the shared database at the same
   time: they interfere with each other. If its schema gets out of step with the
@@ -207,8 +232,9 @@ vstest.console.exe src\AnalyticsEngine\Tests.UnitTests\bin\Debug\Tests.UnitTests
   | `RUN_LIVE_USAGE_REPORT_IMPORT=1` | `GraphUsageReportImportTests.AllO365ActivityTests`, the whole usage-report import against your development tenant's Graph. It can wait on Graph for 20 minutes or more, so CI doesn't run it |
   | PowerShell 7 (`pwsh.exe`) | `CopilotAdoptionWorkbookComparisonScriptTests` |
 
-  CI sets `REQUIRE_AZURITE=true`, so a missing Azurite fails the Azurite tests
-  there instead.
+  Stable-release CI sets `REQUIRE_AZURITE=true`, so a missing Azurite fails the
+  Azurite tests there instead. Start the required local services for relevant
+  pre-merge tests; an unavailable required service is not a pass.
 * **Two Debug-only test groups fail without real resources.** They're compiled
   only in Debug builds, so CI never runs them: `GraphImportTests.MessageImportTests`
   calls Microsoft Graph with the runtime credentials, and three of the
@@ -217,8 +243,9 @@ vstest.console.exe src\AnalyticsEngine\Tests.UnitTests\bin\Debug\Tests.UnitTests
   a development tenant, leave them out:
   `/TestCaseFilter:"FullyQualifiedName!~VNetIntegrationTests&FullyQualifiedName!~MessageImportTests"`.
 
-**Portal tests.** In `src/AnalyticsEngine/Web/Scripts/portal`, as the
-`test_portal` CI job does:
+**Portal tests.** In `src/AnalyticsEngine/Web/Scripts/portal`, run the type and
+translation checks plus relevant component tests locally before merge. The
+stable-release `test_portal` job repeats the complete suite:
 
 ```powershell
 npm ci
@@ -229,11 +256,17 @@ npx vitest run src/i18n   # just the translation checks
 ```
 
 **SharePoint tracker tests.** In `src/SPO/AITracker/TypeScript`, run `npm ci`
-and `npm test` (jest). The SPFx extension in `src/SPO/ModernPagesAITrackerExtension`
+and `npm test` (jest), then `npm run build:prod`. The SPFx extension in `src/SPO/ModernPagesAITrackerExtension`
 needs Node 22: `npm ci`, then `npm run build`, which runs its jest tests and
 builds the package. Then run `./.github/scripts/Test-SpfxPackage.ps1` from the
 repository root, which CI also runs. See the
 [extension README](src/SPO/ModernPagesAITrackerExtension/README.md).
+
+**Workflow/release helpers.** From the repository root, run
+`node --test .github\scripts\*.test.mjs` and `actionlint -shellcheck=''`.
+For telemetry-service changes, run the local server tests and client lint/tests
+in the [service README](src/TelemetryService/README.md#tests), including when
+shared upload/signature code changes. These workloads are no longer tested on PRs.
 
 ### Running the portal or an importer locally
 
@@ -276,8 +309,9 @@ detail; read the one for the area you're changing before you start.
   in `src/i18n/catalog/en/<area>.ts` **and** `src/i18n/catalog/es/<area>.ts`, and
   is rendered with `t('<key>')`. In `src/AnalyticsEngine/Web/Scripts/portal`,
   `npm run lint` fails on a missing Spanish key and `npx vitest run src/i18n`
-  fails on text that never reached the catalog. CI runs both, and either failure
-  blocks the merge. When you reword English, re-read its Spanish.
+  fails on text that never reached the catalog. Run both locally before merging;
+  stable-release CI repeats them. Either failure must block the merge. When you
+  reword English, re-read its Spanish.
   ([Portal README: Languages](src/AnalyticsEngine/Web/Scripts/portal/README.md#languages))
 * **Every SharePoint tracker change bumps a version.** A change to `AITracker.js`
   bumps `AI_TRACKER_VER` in `src/SPO/AITracker/TypeScript/src/AiTrackerConstants.ts`.
@@ -309,8 +343,10 @@ detail; read the one for the area you're changing before you start.
 1. **Fork** the repository and create a feature branch.
 2. Base your work on, and open your pull request against, the **`dev`** branch
    (not `main`) unless a maintainer asks otherwise.
-3. Make sure the solution builds and the tests for the area you changed pass
-   (see [Running the tests](#running-the-tests)).
+3. Run the relevant builds, tests and linters **locally against the current PR
+   head before merging**, recording exact commands/results and the tested commit
+   (see [Running the tests](#running-the-tests)). Green hosted PR checks are not
+   workload-test evidence.
 4. Write a clear PR description and **link the issue(s)** it addresses
    (for example `Addresses #123`; see the rules above).
 5. Be responsive to review feedback — maintainers may request changes before

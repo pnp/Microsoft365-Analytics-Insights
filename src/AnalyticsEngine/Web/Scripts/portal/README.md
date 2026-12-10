@@ -946,10 +946,12 @@ SharePoint, Power BI…), technical identifiers (SQL, CSV, GUID, UPN, DLP), unit
 ordinary English word added there defeats the whole mechanism, so additions are expected to be
 challenged in review — and the `release-manager` agent reads every change to it in a release diff.
 
-Both checks run in CI on every applicable pull request. `tests.yml` runs `npm run lint`,
-`npm run typecheck:tests` and the complete `npm run test` suite in a parallel portal job.
-The required `test_dotnet (Release)` status on `dev` and `main` waits for that job as well as
-the .NET test shards. A branch that leaves a string untranslated cannot be merged.
+Run both checks, `npm run typecheck:tests` and the relevant component tests **locally before
+merging every portal PR**, recording the tested commit and exact commands/results in the PR.
+An untranslated string must block the merge. Hosted PR checks are lightweight only: a green
+legacy `test_dotnet (Release)` status does not mean portal or .NET workload tests ran.
+`tests.yml` repeats the complete portal suite only in the stable-release pipeline on `main`,
+before a release can be created or published.
 `typecheck:tests` uses `tsconfig.tests.json` to check test fixtures and helpers too; the production
 config excludes those files, and Vitest transpiles them without checking their types.
 
