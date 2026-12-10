@@ -1018,7 +1018,9 @@ file, so a file's first Spanish render waits for that import. On a busy machine 
 than the one second `findBy*` and `waitFor` wait by default, and the test then fails on English
 text. Load the catalog before rendering, with `await loadCatalog('es')` in the test or in a
 `beforeAll`. A test about the catalog arriving after the first render keeps that path and waits
-longer instead, with `{ timeout: 5000 }`.
+longer instead, with `{ timeout: 5000 }`. It also allows itself ten seconds, with
+`it(name, { timeout: 10000 }, fn)`, because Vitest stops a test after five: a wait that runs out
+then fails with its own message, naming what it looked for, rather than the test's time-out.
 
 ## Production build
 
