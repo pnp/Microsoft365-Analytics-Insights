@@ -621,27 +621,38 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     // caller the session SQL Server would roll back.
                     Execute(holder, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;");
                     var waiting = Task.Run(() => Scalar(holder, "SELECT COUNT(*) FROM dbo.users WITH (READCOMMITTEDLOCK);"));
-                    Assert.IsTrue(WaitsFor(db, holderSession, upgradeSession, waiting), "The other session must be waiting for the caller. " + xactAbort);
+                    try
+                    {
+                        Assert.IsTrue(WaitsFor(db, holderSession, upgradeSession, waiting), "The other session must be waiting for the caller. " + xactAbort);
 
-                    // The time-out is a safety net only: no batch of the script should wait at all.
-                    var errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 30);
+                        // The time-out is a safety net only: no batch of the script should wait at all.
+                        var errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 30);
 
-                    var all = $"XACT_ABORT {xactAbort}" + Environment.NewLine + string.Join(Environment.NewLine, errors);
-                    Assert.IsFalse(errors.Any(e => e.Contains("deadlock")), "The caller must not become a deadlock victim. " + all);
-                    Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction"), all);
-                    Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
-                    Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
-                    Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
-                        "The caller's own change is still pending in it. " + all);
-                    Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
-                    Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
-                    Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
-                        "The script clears what it recorded. " + all);
-                    Assert.IsFalse(waiting.IsCompleted, "The other session still waits for the caller. " + all);
+                        var all = $"XACT_ABORT {xactAbort}" + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                        Assert.IsFalse(errors.Any(e => e.Contains("deadlock")), "The caller must not become a deadlock victim. " + all);
+                        Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction"), all);
+                        Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                        Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
+                        Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                            "The caller's own change is still pending in it. " + all);
+                        Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
+                        Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
+                        Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
+                            "The script clears what it recorded. " + all);
+                        Assert.IsFalse(waiting.IsCompleted, "The other session still waits for the caller. " + all);
 
-                    Execute(upgrade, "ROLLBACK;");
-                    waiting.GetAwaiter().GetResult();
-                    Execute(holder, "ROLLBACK;");
+                        Execute(upgrade, "ROLLBACK;");
+                        Assert.IsTrue(Join(db, waiting, holderSession, 60), $"Once the caller rolls back, the other session's wait ends; it {Outcome(waiting)}. " + all);
+                        waiting.GetAwaiter().GetResult();
+                        Execute(holder, "ROLLBACK;");
+                    }
+                    finally
+                    {
+                        // After a failure above, the other session can still be waiting for the caller's transaction, and the
+                        // caller's session may be in no state to end it (NOEXEC on, say). So the wait is ended with KILL before
+                        // the connections are closed, rather than its connection closed under it.
+                        if (!waiting.IsCompleted) Join(db, waiting, holderSession, 0);
+                    }
                 }
 
                 Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), xactAbort);
@@ -774,8 +785,25 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
                     // The time-out is a safety net only.
                     var run = Task.Run(() => RunLikeSqlcmd(upgrade, Script(), commandTimeout: 120));
-                    waited = WaitsFor(db, upgradeSession, holderSession, run);
-                    Execute(holder, "ROLLBACK;");
+                    bool joined;
+                    try
+                    {
+                        waited = WaitsFor(db, upgradeSession, holderSession, run);
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            Execute(holder, "IF @@TRANCOUNT > 0 ROLLBACK;");
+                        }
+                        finally
+                        {
+                            // Even when watching failed, the script gets to finish before its connection is closed: once the
+                            // other session has rolled back, it runs on to its refusal. Past 60 seconds, it is ended with KILL.
+                            joined = Join(db, run, upgradeSession, 60);
+                        }
+                    }
+                    Assert.IsTrue(joined, $"The script finishes once the other session rolls back; it {Outcome(run)}.");
                     errors = run.GetAwaiter().GetResult();
                 }
 
@@ -813,6 +841,34 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             }
             return false;
         }
+
+        /// <summary>
+        /// Waits up to <paramref name="seconds"/> for <paramref name="work"/>, which runs on session <paramref name="session"/>.
+        /// If it is still running then, ends that session with KILL and waits up to 30 seconds more, so its connection is not
+        /// closed under a command still running on it, and a command that never returns does not hold the test up. Returns
+        /// whether the work ended by itself. Only a session in this test's database is killed.
+        /// </summary>
+        private static bool Join(ScratchDatabase db, Task work, int session, int seconds)
+        {
+            if (Task.WaitAny(new[] { work }, TimeSpan.FromSeconds(seconds)) == 0) return true;
+            try
+            {
+                db.Execute($"IF EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE session_id = {session} AND database_id = DB_ID()) KILL {session};");
+            }
+            catch (SqlException ex) when (ex.Number == 6104 || ex.Number == 6106)
+            {
+                // The session ended in the meantime, and its ID is no longer the work's.
+            }
+            Task.WaitAny(new[] { work }, TimeSpan.FromSeconds(30));
+            return false;
+        }
+
+        /// <summary>How <paramref name="work"/> ended, for a failure message. Reading its fault here observes it.</summary>
+        private static string Outcome(Task work) =>
+            work.IsFaulted ? "failed: " + work.Exception.GetBaseException().Message
+            : work.IsCanceled ? "was cancelled"
+            : work.IsCompleted ? "finished"
+            : "was still running";
 
         /// <summary>
         /// The stamp says "stamped" only once its row is written. With XACT_ABORT off, as sqlcmd and SSMS run it, an INSERT
@@ -1734,50 +1790,78 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                 const string ninetyDays = "DECLARE @from datetime = DATEADD(DAY, -90, GETUTCDATE()), @to datetime = DATEADD(HOUR, 1, GETUTCDATE());\r\n" +
                     "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to;";
 
-                List<int> ids = null;
-                bool waited, finishedWhileChangeOpen, finished = false;
-                int isolationAfter = -1;
+                bool waited = false, finishedWhileChangeOpen = false, finished;
+                Exception failure = null;
+                Task<(List<int> Ids, int Isolation)> run;
                 using (var writer = new SqlConnection(LikeSqlcmd(db)))
-                using (var reader = new SqlConnection(LikeSqlcmd(db)))
                 {
                     writer.Open();
-                    reader.Open();
                     var writerSession = Convert.ToInt32(Scalar(writer, "SELECT @@SPID;"));
-                    var readerSession = Convert.ToInt32(Scalar(reader, "SELECT @@SPID;"));
-                    Execute(reader, "EXECUTE AS USER = N'u_reader'; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;");
-                    // Ten years, not yet committed: under READ UNCOMMITTED it would bring the 40-day-old message back.
-                    Execute(writer, "BEGIN TRANSACTION; UPDATE conversation_content.capture_state SET retention_days = 3650 WHERE singleton = 1;");
+                    // The read's own task closes its connection when the read ends, so the connection is never closed while
+                    // the read still runs on it.
+                    var reader = new SqlConnection(LikeSqlcmd(db));
+                    int readerSession;
+                    try
+                    {
+                        reader.Open();
+                        readerSession = Convert.ToInt32(Scalar(reader, "SELECT @@SPID;"));
+                        Execute(reader, "EXECUTE AS USER = N'u_reader'; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;");
+                        // Ten years, not yet committed: under READ UNCOMMITTED it would bring the 40-day-old message back.
+                        Execute(writer, "BEGIN TRANSACTION; UPDATE conversation_content.capture_state SET retention_days = 3650 WHERE singleton = 1;");
+                    }
+                    catch
+                    {
+                        reader.Dispose();
+                        throw;
+                    }
 
                     // The read's time-out outlasts WaitsFor's 30 seconds, so only what WaitsFor sees decides whether it waited.
                     // And a read that finishes only after the rollback proves nothing, so the change stays open until the read
-                    // has finished or was seen waiting.
-                    var run = Task.Run(() => ReadIds(reader, ninetyDays, commandTimeout: 120));
+                    // has finished or was seen waiting. Then, on the same session and with a time-out of its own, the task reads
+                    // the session's isolation level; REVERT doesn't change it.
+                    run = Task.Run(() =>
+                    {
+                        using (reader)
+                        {
+                            var read = ReadIds(reader, ninetyDays, commandTimeout: 120);
+                            using (var isolation = new SqlCommand(
+                                "REVERT; SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID;", reader)
+                                { CommandTimeout = 30 })
+                            {
+                                return (Ids: read, Isolation: Convert.ToInt32(isolation.ExecuteScalar()));
+                            }
+                        }
+                    });
                     try
                     {
                         waited = WaitsFor(db, readerSession, writerSession, run);
                         finishedWhileChangeOpen = !waited && Task.WaitAny(new Task[] { run }, TimeSpan.FromSeconds(30)) == 0;
                     }
-                    finally
+                    catch (Exception ex)
                     {
-                        try
-                        {
-                            Execute(writer, "ROLLBACK;");
-                        }
-                        finally
-                        {
-                            // Even when watching failed, the read gets to finish before its connection is closed, for a
-                            // bounded time: its own command times out after 120 seconds.
-                            finished = Task.WaitAny(new Task[] { run }, TimeSpan.FromSeconds(150)) == 0;
-                        }
+                        failure = ex;
                     }
-                    if (finished)
+                    try
                     {
-                        ids = run.GetAwaiter().GetResult();
-                        isolationAfter = Count(db, $"SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = {readerSession}");
+                        Execute(writer, "ROLLBACK;");
                     }
+                    catch (Exception ex)
+                    {
+                        failure = failure == null ? ex : new AggregateException(failure, ex);
+                    }
+                    // Even when watching or the rollback failed, the test goes on only once the read has ended: its own command
+                    // times out after 120 seconds, and past 150 it is ended with KILL.
+                    finished = Join(db, run, readerSession, 150);
                 }
 
-                Assert.IsTrue(finished, "The read finishes once the other session's change is rolled back.");
+                if (failure != null)
+                {
+                    throw new AssertFailedException(
+                        $"Watching the read, or rolling back the other session's change, failed; the read {Outcome(run)}.", failure);
+                }
+                Assert.IsTrue(finished, $"The read finishes once the other session's change is rolled back; it {Outcome(run)}.");
+                var (ids, isolationAfter) = run.GetAwaiter().GetResult();
+
                 CollectionAssert.AreEqual(new[] { 2, 3 }, ids,
                     "The committed retention period is 30 days; another session's unfinished change to it must not bring back older content.");
                 Assert.AreEqual(!readCommittedSnapshot, waited, readCommittedSnapshot

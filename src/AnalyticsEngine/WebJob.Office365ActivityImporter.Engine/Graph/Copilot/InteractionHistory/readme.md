@@ -517,7 +517,7 @@ content. `db_datawriter` is not enough.
 * **With SQL authentication**, there is nothing to add. The App Service connects with the server's administrator
   login, which the installer puts in its connection string. That login is the database's `dbo`, which the
   procedures accept as a database owner. If you have replaced it with a less privileged login, add that login's
-  database user to the role instead.
+  database user to the role instead, unless it's a `db_owner` member.
 
 ### How the database enforces it
 
@@ -551,8 +551,8 @@ Where this matters, enable [Azure SQL auditing](https://learn.microsoft.com/azur
 It records administrators' activity, including schema and permission changes, outside the database.
 * With SQL authentication, the portal and importers connect with the installer's SQL login, as `dbo`. The portal
   still reads only through the audited procedure, but the database can't enforce anything against that login. A less
-  privileged login that replaces it must join `conversation_content_service`, and the table above says what its other
-  roles would let it do.
+  privileged login that replaces it needs `conversation_content_service` unless it's a `db_owner` member, and the
+  table above says what its other roles would let it do.
 * The installer's "additional database users" are made `db_owner`. For people who report from the database but
   must not see content, grant `db_datareader` instead.
 
@@ -646,12 +646,14 @@ anything is read, then completed with what the call materialised. It never holds
 
   The schema and the access audit stay. Deleting doesn't switch capture off: while full capture or summaries are on,
   the importer can store content again straight after.
-* **Rolling back.** The migration's `Down()` deliberately drops nothing. An older build ignores the schema, but also
-  stops expiring content, so delete the content with the command above before you roll back, and make sure nothing
-  stores more before the older build is deployed. Either stop the Office 365 importer WebJob, wait until it has
-  stopped, and keep it stopped until the older build is deployed; or switch full capture and summaries off, wait for a
-  cycle's maintenance line to say `full capture off` and `summaries off` (or for `full_capture_enabled` and
-  `summaries_enabled` to be 0 in `conversation_content.capture_state`), and keep them off. Then delete the content.
+* **Rolling back.** The migration's `Down()` deliberately drops nothing. A build without conversation content, such as
+  any stable release before the first that includes PR #968, ignores the schema and doesn't expire content. So before
+  you roll back to one, delete the content with the command above, and make sure nothing stores more before that
+  build is deployed. Either stop the Office 365 importer WebJob, wait until it has stopped, and keep it stopped until
+  that build is deployed; or switch full capture and summaries off, wait for a cycle's maintenance line to say
+  `full capture off` and `summaries off` (or for `full_capture_enabled` and `summaries_enabled` to be 0 in
+  `conversation_content.capture_state`), and keep them off. Then delete the content. A build that has conversation
+  content keeps expiring it, so rolling back to one needs none of this.
 * **The upgrade needs a brief schema lock** on `dbo.copilot_interactions` and on
   `dbo.copilot_interaction_user_watermarks`, to link the new tables to them. For the first 10 seconds it takes a lock
   only if it is free, retrying every 100 ms; after that each lock request waits at most a second, with a second's pause
@@ -686,8 +688,8 @@ anything is read, then completed with what the call materialised. It never holds
   or multiple cascade paths), fix that first.
   None of these paths creates any procedure after that step while a key is missing. The step and the check find each
   key by its name and table only: a key of the right name that has been disabled, or changed so that it doesn't
-  cascade, counts as there, so the rest of the upgrade runs, and `validate_install`, which checks that each key is
-  enabled and cascades, then refuses to record it. `sqlcmd -b` stops the manual
+  cascade, counts as there, so the rest of the upgrade runs, and `validate_install` then refuses to record it unless an
+  enabled, cascading key of the same shape exists, whatever its name. `sqlcmd -b` stops the manual
   script at the first batch that fails with an error from SQL Server, with exit code 1, but not at its own `-t`
   time-out: that prints `Timeout expired`, runs the next batch and can exit with 0. In a client that carries on past
   a failed batch (SSMS, or `sqlcmd` without `-b`), the check after the step then reports `NOT stamped` and stops the
@@ -698,7 +700,8 @@ anything is read, then completed with what the call materialised. It never holds
   finished ends with `stamped __MigrationHistory.` or `__MigrationHistory is already stamped; nothing to do.`, in
   output that shows informational messages (both are severity 0, which the ODBC `sqlcmd` hides at `-m 1` or any
   higher level; then look for the migration's row in `__MigrationHistory`, though a row an earlier run wrote stays
-  after a failed re-run). Until the upgrade is recorded in `__MigrationHistory`, the importer records, captures and
+  after a failed re-run, and `already stamped` says only that the row exists, not that this run's batches succeeded).
+  Until the upgrade is recorded in `__MigrationHistory`, the importer records, captures and
   expires nothing (it logs `... has not been upgraded to a version with the conversation_content schema, or that
   upgrade has not finished ...` when a switch is on) and the portal reports the store as not installed. After a
   schema-only upgrade of a deployment that uses Microsoft Entra authentication, also add the App Service's identity
