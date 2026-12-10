@@ -689,7 +689,8 @@ anything is read, then completed with what the call materialised. It never holds
   None of these paths creates any procedure after that step while a key is missing. The step and the check find each
   key by its name and table only: a key of the right name that has been disabled, or changed so that it doesn't
   cascade, counts as there, so the rest of the upgrade runs, and `validate_install` then refuses to record it unless an
-  enabled, cascading key of the same shape exists, whatever its name. `sqlcmd -b` stops the manual
+  enabled, cascading key that maps the same column to the same table and column exists, whatever its name.
+  `sqlcmd -b` stops the manual
   script at the first batch that fails with an error from SQL Server, with exit code 1, but not at its own `-t`
   time-out: that prints `Timeout expired`, runs the next batch and can exit with 0. In a client that carries on past
   a failed batch (SSMS, or `sqlcmd` without `-b`), the check after the step then reports `NOT stamped` and stops the

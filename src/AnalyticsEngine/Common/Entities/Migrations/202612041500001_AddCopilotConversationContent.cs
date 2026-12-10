@@ -55,7 +55,8 @@ namespace Common.Entities.Migrations
     /// batch of its own, unless it confirms that all three keys exist by then (another session can finish adding them),
     /// so no procedure exists that could store content without the keys. Both find each key by its name and table only:
     /// one of the right name that is disabled, or does not cascade, lets the later steps run, and the validation below
-    /// then refuses to record the migration unless an enabled, cascading key of the same shape exists, whatever its name.
+    /// then refuses to record the migration unless an enabled, cascading key that maps the same column to the same table
+    /// and column exists, whatever its name.
     /// </para>
     /// <para>
     /// <b>Validated before it is recorded.</b> The last batch runs <c>conversation_content.validate_install</c>, which

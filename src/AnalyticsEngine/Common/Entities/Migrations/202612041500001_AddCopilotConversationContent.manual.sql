@@ -44,8 +44,9 @@
      unless it confirms that all three links exist by then (another session can finish adding them):
      the run then carries on with the rest of the upgrade. It finds each link by its name and table
      only: one of the right name that is disabled, or does not cascade, lets the run carry on, and the
-     validation at the end then refuses to stamp unless an enabled, cascading link of the same shape
-     exists, whatever its name. A run that finished ends with "stamped __MigrationHistory." or
+     validation at the end then refuses to stamp unless an enabled, cascading link that maps the same
+     column to the same table and column exists, whatever its name. A run that finished ends with
+     "stamped __MigrationHistory." or
      "__MigrationHistory is already stamped; nothing to do.", in output that shows informational
      messages: both are severity 0, which the ODBC sqlcmd hides at -m 1 or any higher level. Where they
      are hidden, look for this migration's row in __MigrationHistory. Either way, judge a re-run by its
@@ -149,7 +150,9 @@
 
    SAFE TO RE-RUN
      Every step is guarded or idempotent, and repairs what an interrupted run left missing. Re-running the
-     script against an upgraded database changes nothing and leaves the stamp in place.
+     script against an upgraded database keeps the content, the readers and the stamp, and applies the
+     script's procedures and grants again. Judge a re-run by its errors and exit code: "already stamped"
+     says only that the row exists.
    ===================================================================================================== */
 
 SET NOCOUNT ON;
@@ -516,9 +519,9 @@ GO
    leave behind. When this check stops the script, nothing after this point is created. Like the step above, it finds
    each key by its name and table only: a key of the right name that is disabled, or does not cascade, passes it, so
    the procedures and grants after it are created, and validate_install then refuses to stamp unless an enabled,
-   cascading key of the same shape exists, whatever its name. It is a batch of its own because SET NOEXEC ON inside the
-   step above would stop that step re-raising SQL Server's own error. The installer needs no such check: it stops at
-   the first step that fails.
+   cascading key that maps the same column to the same table and column exists, whatever its name. It is a batch of
+   its own because SET NOEXEC ON inside the step above would stop that step re-raising SQL Server's own error. The
+   installer needs no such check: it stops at the first step that fails.
    The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
    and the next, which reads no table, stops the script unless that record says all three are there.
    - In a session that has set a LOCK_TIMEOUT, while another session's schema change on one of these tables is
@@ -1698,7 +1701,7 @@ BEGIN
         SET @stamped = @@ROWCOUNT;
     END TRY
     BEGIN CATCH
-        RAISERROR('AddCopilotConversationContent: NOT stamped - the upgrade is in place, but this run could not record it in __MigrationHistory, for the reason in the error that follows. If that is a duplicate key, another run recorded it at the same time, and running the script again confirms it ("already stamped"). Otherwise act on that error, then run the script again: it changes nothing that is already there, and records the upgrade.', 16, 1) WITH NOWAIT;
+        RAISERROR('AddCopilotConversationContent: NOT stamped - the upgrade is in place, but this run could not record it in __MigrationHistory, for the reason in the error that follows. If that is a duplicate key, another run recorded it at the same time, and running the script again confirms it ("already stamped"). Otherwise act on that error, then run the script again: it keeps what is already there, applies the procedures and grants again, and records the upgrade.', 16, 1) WITH NOWAIT;
         THROW;
     END CATCH;
     IF @stamped > 0
