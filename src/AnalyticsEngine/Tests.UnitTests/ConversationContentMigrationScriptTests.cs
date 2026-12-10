@@ -271,7 +271,8 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <summary>
         /// <see cref="RunLikeSqlcmd(SqlConnection, string)"/> as a client with a command time-out of
         /// <paramref name="commandTimeout"/> seconds runs it (0 for none, as sqlcmd and SSMS have by default): the client
-        /// cancels a batch still running then, which ends it without running a CATCH, and runs the next one.
+        /// cancels a batch still running then, which ends it without running a CATCH, and runs the next one. An error that
+        /// leaves the connection closed is thrown instead of recorded: no later batch could run, and each would only say so.
         /// </summary>
         private static List<string> RunLikeSqlcmd(SqlConnection connection, string script, int commandTimeout)
         {
@@ -287,7 +288,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                         command.ExecuteNonQuery();
                     }
                 }
-                catch (SqlException ex)
+                catch (SqlException ex) when (connection.State == ConnectionState.Open)
                 {
                     errors.Add(ex.Message);
                 }
@@ -672,7 +673,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
                     // Once the caller has rolled back, the other session's wait ends. After a failure above, it can still be
                     // waiting for the caller's transaction, and the caller's session may be in no state to end it (NOEXEC on,
-                    // say), so it is ended with KILL at once.
+                    // say), so it is ended at once, by dropping the test's database.
                     var faults = new List<Exception>();
                     var joined = waiting.Join(db, failure == null ? 60 : 0, faults);
                     ThrowIfFailed(failure, faults, waiting.Work);
@@ -826,7 +827,8 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                         faults.Add(ex);
                     }
                     // Even when watching or the rollback failed, the script gets to finish before the test goes on: once the
-                    // other session has rolled back, it runs on to its refusal. Past 60 seconds, it is ended with KILL.
+                    // other session has rolled back, it runs on to its refusal. Past 60 seconds, it is ended by dropping the
+                    // test's database.
                     joined = run.Join(db, 60, faults);
                 }
 
@@ -871,16 +873,11 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
 
         /// <summary>
         /// Work on a session of its own, on a connection that is the work's: its task closes the connection when the work
-        /// ends, so no test closes it under a command still running on it, and work that never ends keeps it. Closing the
-        /// connection and sending a KILL take the same lock, so <see cref="Join"/> sends a KILL only while the connection
-        /// is open, when its session ID can't have passed to another session. A fault of the work is always observed,
-        /// even one after the test has stopped waiting for it.
+        /// ends, so no test closes it under a command still running on it. <see cref="Join"/> ends work that doesn't end by
+        /// itself. A fault of the work is always observed, even one after the test has stopped waiting for it.
         /// </summary>
         private sealed class SessionWork<T>
         {
-            private readonly object _gate = new object();
-            private bool _closed;
-
             /// <summary>Starts <paramref name="work"/> on <paramref name="connection"/>, which is the work's from now on.</summary>
             public SessionWork(SqlConnection connection, Func<SqlConnection, T> work)
             {
@@ -901,54 +898,30 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                     }
                     finally
                     {
-                        lock (_gate)
-                        {
-                            connection.Dispose();
-                            _closed = true;
-                        }
+                        connection.Dispose();
                     }
                 });
                 Work.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
             }
 
-            /// <summary>The work's session ID.</summary>
+            /// <summary>The work's session ID, for <see cref="WaitsFor"/>.</summary>
             public int Session { get; }
 
             public Task<T> Work { get; }
 
             /// <summary>
-            /// Waits up to <paramref name="seconds"/> for the work. If it is still running then, ends its session with KILL,
-            /// sent on a connection of its own with a time-out of 30 seconds, and waits up to 30 seconds more, after which
-            /// <see cref="Outcome"/> says whether it ended. Only a session in this test's database is killed: should the
-            /// server have ended the work's session by itself, its ID could be another's, but then at worst one of this
-            /// test's. Adds what went wrong sending the KILL to <paramref name="faults"/>. Returns whether the work ended
-            /// by itself.
+            /// Waits up to <paramref name="seconds"/> for the work. If it is still running then, ends it by dropping
+            /// <paramref name="db"/>, the test's own database, which ends the sessions in it, with a command time-out of 30
+            /// seconds, and waits up to 30 seconds more for the work, after which <see cref="Outcome(Task)"/> says whether it
+            /// ended. Adds what went wrong dropping the database to <paramref name="faults"/>; disposing it then does nothing,
+            /// so the test can't hang there either. Returns whether the work ended by itself.
             /// </summary>
             public bool Join(ScratchDatabase db, int seconds, ICollection<Exception> faults)
             {
                 if (Task.WaitAny(new Task[] { Work }, TimeSpan.FromSeconds(seconds)) == 0) return true;
                 try
                 {
-                    lock (_gate)
-                    {
-                        if (!_closed)
-                        {
-                            using (var connection = new SqlConnection(db.ConnectionString))
-                            {
-                                connection.Open();
-                                using (var kill = new SqlCommand(
-                                    $"IF EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE session_id = {Session} AND database_id = DB_ID()) KILL {Session};",
-                                    connection) { CommandTimeout = 30 })
-                                {
-                                    kill.ExecuteNonQuery();
-                                }
-                            }
-                        }
-                    }
-                }
-                catch (SqlException ex) when (ex.Number == 6104 || ex.Number == 6106)
-                {
-                    // The session ended in the meantime.
+                    db.Drop(timeoutSeconds: 30);
                 }
                 catch (Exception ex)
                 {
@@ -962,12 +935,14 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <summary>
         /// Fails the test with <paramref name="failure"/>, its first failure, without losing what else went wrong: the
         /// <paramref name="faults"/> from ending <paramref name="work"/>, and the work's own fault, or that it was still
-        /// running. With only the failure to report, rethrows it unchanged; with nothing to report, returns.
+        /// running. With only the failure to report, rethrows it unchanged; with nothing to report, returns. The work's
+        /// status is read once, so that what the message says and the exceptions it carries agree.
         /// </summary>
         private static void ThrowIfFailed(Exception failure, IReadOnlyList<Exception> faults, Task work)
         {
             if (failure == null && faults.Count == 0) return;
-            if (faults.Count == 0 && work.Status == TaskStatus.RanToCompletion)
+            var status = work.Status;
+            if (faults.Count == 0 && status == TaskStatus.RanToCompletion)
             {
                 ExceptionDispatchInfo.Capture(failure).Throw();
             }
@@ -975,19 +950,22 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
             var inner = new List<Exception>();
             if (failure != null) inner.Add(failure);
             inner.AddRange(faults);
-            if (work.IsFaulted) inner.Add(work.Exception.GetBaseException());
+            if (status == TaskStatus.Faulted) inner.Add(work.Exception.GetBaseException());
             var ending = string.Join(" ", faults.Select(fault => Sentence(fault.Message)));
             var message = failure == null ? "Ending the work failed: " + ending
                 : faults.Count == 0 ? Sentence(failure.Message)
                 : Sentence(failure.Message) + " Ending the work also failed: " + ending;
-            throw new AggregateException(message + " The work " + Sentence(Outcome(work)), inner);
+            throw new AggregateException(message + " The work " + Sentence(Outcome(work, status)), inner);
         }
 
         /// <summary>How <paramref name="work"/> ended, for a failure message. Reading its fault here observes it.</summary>
-        private static string Outcome(Task work) =>
-            work.IsFaulted ? "failed: " + work.Exception.GetBaseException().Message
-            : work.IsCanceled ? "was cancelled"
-            : work.IsCompleted ? "finished"
+        private static string Outcome(Task work) => Outcome(work, work.Status);
+
+        /// <summary>How <paramref name="work"/> had ended when its status was <paramref name="status"/>.</summary>
+        private static string Outcome(Task work, TaskStatus status) =>
+            status == TaskStatus.Faulted ? "failed: " + work.Exception.GetBaseException().Message
+            : status == TaskStatus.Canceled ? "was cancelled"
+            : status == TaskStatus.RanToCompletion ? "finished"
             : "was still running";
 
         /// <summary><paramref name="text"/> as a sentence for a failure message: trimmed, and ending with a full stop.</summary>
@@ -1905,7 +1883,8 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
         {
             using (var db = UpgradedDatabaseWithContent())
             {
-                if (readCommittedSnapshot) db.Execute("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT ON;");
+                // Set either way: a new database takes the option from model, which a test server can have changed.
+                db.Execute("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT " + (readCommittedSnapshot ? "ON" : "OFF") + ";");
 
                 // Outside the 30-day retention period and not yet expired: written straight into the tables as the owner.
                 db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
@@ -1962,7 +1941,7 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                         faults.Add(ex);
                     }
                     // Even when watching or the rollback failed, the test goes on only once the read has ended: its own command
-                    // times out after 120 seconds, and past 150 it is ended with KILL.
+                    // times out after 120 seconds, and past 150 it is ended by dropping the test's database.
                     finished = run.Join(db, 150, faults);
                 }
 
@@ -1971,7 +1950,7 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                 var (ids, isolationAfter) = run.Work.GetAwaiter().GetResult();
 
                 CollectionAssert.AreEqual(new[] { 2, 3 }, ids,
-                    "The committed retention period is 30 days; another session's unfinished change to it must not bring back older content.");
+                    "The committed retention period is 30 days; another session's unfinished change to it must not bring back older content");
                 Assert.AreEqual(!readCommittedSnapshot, waited, readCommittedSnapshot
                     ? "With READ_COMMITTED_SNAPSHOT on, the read takes the last committed retention period without waiting."
                     : "With locking READ COMMITTED, the read waits for the other session's unfinished change.");

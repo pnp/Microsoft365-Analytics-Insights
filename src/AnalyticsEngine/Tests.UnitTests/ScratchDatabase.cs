@@ -293,16 +293,32 @@ namespace Tests.UnitTests
             }
         }
 
-        private static void ExecuteOn(string connectionString, string sql)
+        private static void ExecuteOn(string connectionString, string sql, int commandTimeout = 0)
         {
             using (var connection = new SqlConnection(connectionString))
             {
                 connection.Open();
-                using (var command = new SqlCommand(sql, connection) { CommandTimeout = 0 })
+                using (var command = new SqlCommand(sql, connection) { CommandTimeout = commandTimeout })
                 {
                     command.ExecuteNonQuery();
                 }
             }
+        }
+
+        /// <summary>
+        /// Drops the database now, ending the sessions in it, with a command time-out of <paramref name="timeoutSeconds"/>
+        /// seconds. Unlike <see cref="Dispose"/>, it throws what went wrong, for a test that must neither hang nor hide it.
+        /// Either way the database is not dropped a second time: <see cref="Dispose"/> then does nothing.
+        /// </summary>
+        public void Drop(int timeoutSeconds)
+        {
+            if (_dropped)
+            {
+                return;
+            }
+            _dropped = true;
+
+            ExecuteOn(_masterConnectionString, DropSql(), timeoutSeconds);
         }
 
         public void Dispose()
@@ -315,18 +331,19 @@ namespace Tests.UnitTests
 
             try
             {
-                ExecuteOn(
-                    _masterConnectionString,
-                    $@"IF DB_ID(N'{_databaseName}') IS NOT NULL
-                       BEGIN
-                           ALTER DATABASE [{_databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                           DROP DATABASE [{_databaseName}];
-                       END");
+                ExecuteOn(_masterConnectionString, DropSql());
             }
             catch (SqlException)
             {
                 // A scratch database left behind by an aborted run is noise, not a test failure.
             }
         }
+
+        private string DropSql() =>
+            $@"IF DB_ID(N'{_databaseName}') IS NOT NULL
+                       BEGIN
+                           ALTER DATABASE [{_databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                           DROP DATABASE [{_databaseName}];
+                       END";
     }
 }
