@@ -9,8 +9,8 @@ const listItem = line => /^-(?:\s|$)/.test(line.trim());
 const mappingKey = line => /^(?:"[^"]*"|'[^']*'|[^\s"'#][^#]*?)[ \t]*:(?:[ \t]|$)/.test(line.trim());
 // A line that opens a list or a mapping, block or flow, rather than a scalar.
 const opensCollection = line => listItem(line) || mappingKey(line) || /^(?:[[{]|\?(?:\s|$))/.test(line.trim());
-const unquote = value => value.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
-const flowList = value => value.replace(/^\[|\]$/g, '').split(',').map(unquote).filter(Boolean);
+// A plain item of a flow list: no blank, quote, comment, colon or bracket in it, and no YAML indicator before it.
+const flowItem = /^[^\s'"#,:[\]{}&*!|>%@`?-][^\s'"#,:[\]{}]*$/;
 // A key's inline value without its comment: "push: # every push" has none.
 const inline = value => value.replace(/(^|\s+)#.*$/, '').trim();
 
@@ -32,12 +32,15 @@ function children(lines, range) {
       if (listItem(lines[i])) continue;
       throw new Error(`This check doesn't read the line ${lines[i].trim()}`);
     }
+    const key = match[2] ?? match[3];
+    // YAML allows a key once. Read twice, the first would be checked and parsers could take either.
+    if (found.some(child => child.key === key)) throw new Error(`This check doesn't read a key given twice: ${key}`);
     let end = i + 1;
     // A list may sit at its key's own indentation, so a list item there, a bare dash included, still belongs to the key.
     while (end < range.end && (!meaningful(lines[end]) || indentOf(lines[end]) > indent
       || (indentOf(lines[end]) === indent && listItem(lines[end])))) end++;
     // raw keeps trailing whitespace, which an escape at the end of a quoted line can make part of the value.
-    found.push({ key: match[2] ?? match[3], value: match[4].trim(), raw: match[4].trimStart(), indent, start: i + 1, end });
+    found.push({ key, value: match[4].trim(), raw: match[4].trimStart(), indent, start: i + 1, end });
   }
   return found;
 }
@@ -65,6 +68,30 @@ function listItems(lines, range) {
     if (opensCollection(first)) throw new Error(`This check doesn't read a list or a mapping as a list item: ${first.trim()}`);
     return scalar(below, indent, raw);
   });
+}
+
+/**
+ * A flow list written on one line, such as [main] or [a, b], whose items are plain. YAML reads more than that (a list
+ * continued on the lines below, a comment inside it, quoted or nested items), and a reader that half understands one
+ * reads the wrong list, so anything else fails the checks.
+ */
+function flowList(lines, range) {
+  const written = /^\[([^\]]*)\](?:[ \t]+#.*)?$/.exec(range.value);
+  const items = written ? written[1].split(',').map(item => item.trim()) : [];
+  // [] has no items, and YAML allows a comma after the last one.
+  if (items.at(-1) === '') items.pop();
+  if (!written || items.some(item => !flowItem.test(item)) || lines.slice(range.start, range.end).some(meaningful)) {
+    throw new Error(`This check doesn't read ${range.key}: ${range.value}; write it as a block list, or as a flow list of plain items on one line.`);
+  }
+  return items;
+}
+
+// A list, written as a block list or a flow list, or as a single scalar, which GitHub reads as a list of one.
+function list(lines, range) {
+  const head = inline(range.value);
+  if (head.startsWith('[')) return flowList(lines, range);
+  if (head.startsWith('{')) throw new Error(`This check doesn't read ${range.key}: ${head}; write it as a block list.`);
+  return head ? [decoded(lines, range)] : listItems(lines, range);
 }
 
 // A workflow's lines. A document may open with ---, which adds nothing; a second document, or any other marker or
@@ -266,6 +293,10 @@ function steps(lines, job) {
     const own = Object.fromEntries(fields.map(field => [field.key, decoded(body, field)]));
     const env = values(body, fields.find(field => field.key === 'env'));
     const input = values(body, fields.find(field => field.key === 'with'));
+    // Everything the step says, read separately so that a quote left open in one can't swallow the next: its lines as
+    // written, comments aside, and each value as YAML reads it, so that a command folded over several lines, or a
+    // script passed as an input, is read whole.
+    const parts = [body.filter(meaningful).join('\n'), ...Object.values(own), ...Object.values(env), ...Object.values(input)];
     return {
       ...own,
       fields: own,
@@ -273,14 +304,17 @@ function steps(lines, job) {
       run: own.run ?? '',
       env,
       with: input,
-      // Everything the step says, comments aside, and each value as YAML reads it, so that a command folded over
-      // several lines, or a script passed as an input, is read whole.
-      text: [...body.filter(meaningful), ...Object.values(own), ...Object.values(env), ...Object.values(input)].join('\n'),
+      parts,
+      text: parts.join('\n'),
     };
   });
 }
 
-/** Event paths and branches, including whether a required PR workflow is path-filtered. */
+/**
+ * The events a workflow starts on, each with the names of its filters and its branches, paths and types. An event's
+ * filters must be a block mapping: an event written inline, such as push: {branches: [main]}, fails the checks, unless
+ * it is empty (push:, push: ~ or push: {}). So does a list where the filters belong, except schedule's list of crons.
+ */
 export function triggers(text) {
   const lines = split(text);
   const on = section(lines, { start: 0, end: lines.length }, 'on');
@@ -288,16 +322,22 @@ export function triggers(text) {
   if (refuseInline(lines, on, '{}')) return {};
   refuseList(lines, on);
   return Object.fromEntries(children(lines, on).map(event => {
-    const paths = section(lines, event, 'paths');
-    const ignored = section(lines, event, 'paths-ignore');
-    const branches = section(lines, event, 'branches');
     const flow = inline(event.value);
+    const configured = lines.slice(event.start, event.end).some(meaningful);
+    if (flow && (configured || !['~', 'null', 'Null', 'NULL', '{}'].includes(flow))) {
+      throw new Error(`This check doesn't read the event ${event.key}: ${flow}; write its filters as a block mapping.`);
+    }
+    if (event.key !== 'schedule') refuseList(lines, event);
+    const filters = children(lines, event);
+    const filter = key => filters.find(child => child.key === key);
+    const listed = key => filter(key) ? list(lines, filter(key)) : null;
     return [event.key, {
-      paths: paths ? listItems(lines, paths) : null,
-      filtered: Boolean(paths || ignored) || /(?:^|[{,\s])paths(?:-ignore)?\s*:/.test(flow),
-      branches: !branches ? null : branches.value ? flowList(branches.value) : listItems(lines, branches),
-      // Anything in the event's body, or on its own line, as in the flow mapping push: {branches: [main]}.
-      configured: !['', '~', 'null', '{}'].includes(flow) || lines.slice(event.start, event.end).some(meaningful),
+      keys: filters.map(child => child.key),
+      paths: listed('paths'),
+      branches: listed('branches'),
+      types: listed('types'),
+      filtered: Boolean(filter('paths') || filter('paths-ignore')),
+      configured,
     }];
   }));
 }
@@ -316,7 +356,7 @@ export function jobs(text) {
     return [job.key, {
       check: fields.name || job.key,
       condition: fields.if ?? '',
-      needs: !needs ? [] : needs.value.startsWith('[') ? flowList(needs.value) : needs.value ? [unquote(needs.value)] : listItems(lines, needs),
+      needs: needs ? list(lines, needs) : [],
       runner: fields['runs-on'] ?? '',
       uses: fields.uses ?? '',
       inputs: values(lines, field('with')),
@@ -337,37 +377,133 @@ const script = step => step.run.split('\n').filter(meaningful).map(line => line.
 // The shells GitHub knows by name. It runs any other shell: value as a command template.
 const builtInShells = ['bash', 'pwsh', 'python', 'sh', 'cmd', 'powershell'];
 
+// bash's redirection operators, longest first. The word after one is its target, not an argument.
+const redirections = ['&>>', '<<<', '<<-', '>>', '>|', '>&', '<&', '<<', '<>', '&>', '<', '>'];
+// The characters bash's $'...' quoting writes for a backslash and a letter.
+const ansiEscapes = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"',
+  '?': '?',
+};
+
 /**
- * A shell command's words, as bash splits and unquotes them, up to the end of the command: an unquoted ;, |, &, (, ),
- * backtick, or a # that starts a word. Expansions such as $VAR are left as written.
+ * The index just after the quoted string, substitution or expansion that starts at text[i]: '...', "...", `...`,
+ * $(...), $((...)), ${...}, <(...) or >(...). Inside the last five, quotes and substitutions nest as bash reads them.
+ * One that never ends runs to the end of the text.
  */
-function commandWords(line) {
+function spanEnd(text, i) {
+  if (text[i] === "'") return text.indexOf("'", i + 1) < 0 ? text.length : text.indexOf("'", i + 1) + 1;
+  if (text[i] === '"' || text[i] === '`') {
+    for (let j = i + 1; j < text.length; j++) {
+      if (text[j] === '\\') j++;
+      else if (text[j] === text[i]) return j + 1;
+      else if (text[i] === '"' && /^(?:`|\$[({])/.test(text.slice(j, j + 2))) j = spanEnd(text, j) - 1;
+    }
+    return text.length;
+  }
+  const [open, close] = text[i + 1] === '{' ? ['{', '}'] : ['(', ')'];
+  let depth = 0;
+  for (let j = i + 1; j < text.length; j++) {
+    if (text[j] === '\\') j++;
+    else if (/^(?:['"`]|\$[({]|[<>]\()/.test(text.slice(j, j + 2)) && j > i + 1) j = spanEnd(text, j) - 1;
+    else if (text[j] === open) depth++;
+    else if (text[j] === close && --depth === 0) return j + 1;
+  }
+  return text.length;
+}
+
+/**
+ * A shell command's words, as bash splits and unquotes them, from the start of text to the end of the command: an
+ * unquoted line break, ;, |, &, ( or ), or a # that starts a word. A quoted word may run over several lines, and a
+ * backslash at the end of a line joins it to the next. A redirection and its target are not words. A substitution or
+ * expansion, such as $(...), ${...} or `...`, is kept as written, as part of its word, and $VAR is left as written.
+ */
+function commandWords(text) {
   const words = [];
   let word = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === "'") {
-      const end = line.indexOf("'", i + 1) < 0 ? line.length : line.indexOf("'", i + 1);
-      word = (word ?? '') + line.slice(i + 1, end);
-      i = end;
-    } else if (ch === '"') {
-      word ??= '';
-      for (i++; i < line.length && line[i] !== '"'; i++) {
-        if (line[i] === '\\' && i + 1 < line.length && '$`"\\\n'.includes(line[i + 1])) i++;
-        word += line[i];
-      }
+  // Whether the word so far is written without quotes, escapes or substitutions, as a file descriptor must be.
+  let plain = true;
+  // Whether the next word is a redirection's target.
+  let target = false;
+  const add = (part, literal = false) => {
+    word = (word ?? '') + part;
+    plain &&= literal;
+  };
+  const finish = () => {
+    if (word !== null && !target) words.push(word);
+    else if (word !== null) target = false;
+    word = null;
+    plain = true;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const two = text.slice(i, i + 2);
+    const operator = redirections.find(op => text.startsWith(op, i));
+    if (two === '\\\n') {
+      i++;
     } else if (ch === '\\') {
-      word = (word ?? '') + (line[++i] ?? '');
-    } else if (/\s/.test(ch)) {
-      if (word !== null) words.push(word);
-      word = null;
-    } else if (/[;|&()`]/.test(ch) || (ch === '#' && word === null)) {
+      add(text[++i] ?? '');
+    } else if (two === "$'") {
+      let value = '';
+      for (i += 2; i < text.length && text[i] !== "'"; i++) {
+        if (text[i] !== '\\') {
+          value += text[i];
+          continue;
+        }
+        const code = /^(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/.exec(text.slice(i + 1));
+        if (code) {
+          const point = parseInt(code[1] ?? code[2] ?? code[3] ?? code[4], code[4] ? 8 : 16);
+          value += point <= 0x10ffff ? String.fromCodePoint(point) : '\ufffd';
+          i += code[0].length;
+        } else if (text[i + 1] === 'c' && i + 2 < text.length) {
+          value += String.fromCharCode(text.charCodeAt(i + 2) & 31);
+          i += 2;
+        } else if (i + 1 < text.length && Object.hasOwn(ansiEscapes, text[i + 1])) {
+          value += ansiEscapes[text[++i]];
+        } else {
+          value += '\\';
+        }
+      }
+      add(value);
+    } else if (two === '$"') {
+      // A $"..." string is a double-quoted one, translated for the locale.
+      plain = false;
+    } else if (ch === "'") {
+      const end = spanEnd(text, i);
+      add(text.slice(i + 1, text[end - 1] === "'" && end > i + 1 ? end - 1 : end));
+      i = end - 1;
+    } else if (ch === '"') {
+      let value = '';
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (/^\\[$`"\\\n]/.test(text.slice(i, i + 2))) {
+          if (text[++i] !== '\n') value += text[i];
+        } else if (/^(?:`|\$[({])/.test(text.slice(i, i + 2))) {
+          const end = spanEnd(text, i);
+          value += text.slice(i, end);
+          i = end - 1;
+        } else {
+          value += text[i];
+        }
+      }
+      add(value);
+    } else if (/^(?:`|\$[({]|[<>]\()/.test(two)) {
+      const end = spanEnd(text, i);
+      add(text.slice(i, end));
+      i = end - 1;
+    } else if (operator) {
+      // A word of digits, or {name}, written against the operator names the file descriptor it redirects.
+      if (plain && /^(?:\d+|\{[A-Za-z_]\w*\})$/.test(word ?? '')) word = null;
+      finish();
+      target = true;
+      i += operator.length - 1;
+    } else if (ch === ' ' || ch === '\t') {
+      finish();
+    } else if (/[\n;|&()]/.test(ch) || (ch === '#' && word === null && !target)) {
       break;
     } else {
-      word = (word ?? '') + ch;
+      add(ch, true);
     }
   }
-  if (word !== null) words.push(word);
+  finish();
   return words;
 }
 
@@ -551,15 +687,16 @@ const mentions = (words, pattern = /\breleases\b/i) => words.some(word => patter
 const reads = method => ['GET', 'HEAD'].includes(method);
 
 /**
- * Whether a line runs a gh or curl command that creates, changes or deletes a release. A command is found wherever gh
- * or curl starts a word, in any case, as gh.exe or quoted, and read as the shell words that follow, by the rules of the
- * program it runs: a gh release subcommand other than download, list, view, verify or verify-asset; a gh api request,
- * or a curl transfer, by any method but GET or HEAD to an endpoint that mentions releases. A command this can't read in
- * full, such as gh with an option before its subcommand, is a write if any of its words mentions a release.
+ * Whether a script runs a gh or curl command that creates, changes or deletes a release. A command is found wherever
+ * gh or curl starts a word, in any case, as gh.exe or quoted, comments included, and read as the shell words that
+ * follow, by the rules of the program it runs: a gh release subcommand other than download, list, view, verify or
+ * verify-asset; a gh api request, or a curl transfer, by any method but GET or HEAD to an endpoint that mentions
+ * releases. A command this can't read in full, such as gh with an option before its subcommand, is a write if any of
+ * its words mentions a release.
  */
-function writesRelease(line) {
-  return [...line.matchAll(/\b(gh|curl)(?:\.exe)?\b["']?/gi)].some(found => {
-    const words = commandWords(line.slice(found.index + found[0].length));
+function writesRelease(script) {
+  return [...script.matchAll(/\b(gh|curl)(?:\.exe)?\b["']?/gi)].some(found => {
+    const words = commandWords(script.slice(found.index + found[0].length));
     if (found[1].toLowerCase() === 'curl') {
       const transfers = curlTransfers(words);
       return transfers ? transfers.some(({ method, endpoint }) => !reads(method) && mentions(endpoint))
@@ -574,21 +711,21 @@ function writesRelease(line) {
 
 /**
  * Whether a step creates, changes or deletes a GitHub release: a release action, an Octokit release call or route, or
- * a gh or curl command that writesRelease() reads as one. Each value is read as YAML decodes it, and the step is read
- * four ways, for the shells' line continuations: as bash and sh read it (a backslash at the end of a line joins it to
- * the next, even inside a word), as PowerShell reads it (a backtick there is a break between words), as cmd reads it (a
- * caret there joins the lines), and as written. A release change in any reading counts.
+ * a gh or curl command that writesRelease() reads as one. Each value is read as YAML decodes it, whole, so a quoted
+ * word may run over several lines, and the step is read four ways, for the shells' line continuations: as bash and sh
+ * read it (a backslash at the end of a line joins it to the next, even inside a word), as PowerShell reads it (a
+ * backtick there is a break between words), as cmd reads it (a caret there joins the lines), and as written. A release
+ * change in any reading counts. A comment is read too, since cmd has none: a command it names counts.
  *
  * A static check can't see what is assembled at run time or read from a file, nor an Octokit request whose method is
  * set in an options object; the README lists what else it doesn't read.
  */
 export function changesRelease(step) {
   if (/release/i.test(step.uses?.split('@')[0] ?? '')) return true;
-  const text = step.text.split('\n').filter(meaningful).join('\n');
-  return [text.replace(/\\\n/g, ''), text.replace(/`\n/g, ' '), text.replace(/\^\n/g, ''), text].some(reading =>
-    /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(reading)
-    || /\b(?:POST|PATCH|PUT|DELETE)\s+\/\S*\breleases\b/i.test(reading)
-    || reading.split('\n').some(writesRelease));
+  return step.parts.some(text => [text.replace(/\\\n/g, ''), text.replace(/`\n/g, ' '), text.replace(/\^\n/g, ''), text]
+    .some(reading => /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(reading)
+      || /\b(?:POST|PATCH|PUT|DELETE)\s+\/\S*\breleases\b/i.test(reading)
+      || writesRelease(reading)));
 }
 
 /**
@@ -613,13 +750,35 @@ export const requiredChecks = [
 ];
 
 /**
+ * A job name's literal text, split around its expressions. GitHub ends an expression at the first }} outside a
+ * string, where a string is quoted with ' (and '' is a quote inside one), as in ${{ format('}}{0}', x) }}. One that
+ * never ends runs to the end of the name.
+ */
+function nameParts(name) {
+  const parts = [];
+  let from = 0;
+  for (let start = name.indexOf('${{'); start >= 0; start = name.indexOf('${{', from)) {
+    parts.push(name.slice(from, start));
+    let inString = false;
+    let end = start + 3;
+    for (; end < name.length; end++) {
+      if (name[end] === "'") inString = !inString;
+      else if (!inString && name.startsWith('}}', end)) break;
+    }
+    from = Math.min(end + 2, name.length);
+  }
+  parts.push(name.slice(from));
+  return parts;
+}
+
+/**
  * Whether a job's check run could be named check: its name, or its id, where an expression may render as anything and
  * blanks may render as more or fewer, and which GitHub follows with the matrix values of a matrix job. A job that calls
  * a reusable workflow reports none of its own: its check runs are named after the caller and the called job.
  */
 function mayReport(job, check) {
   if (job.uses) return false;
-  const name = job.check.split(/\$\{\{[\s\S]*?\}\}/)
+  const name = nameParts(job.check)
     .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*')).join('[\\s\\S]*');
   return new RegExp(`^\\s*${name}${'strategy' in job.fields ? '(?:\\s*\\(.*\\))?' : ''}\\s*$`, 'i').test(check);
 }
@@ -629,7 +788,9 @@ export function contractProblems({ workflows }) {
   const problems = [];
   const release = triggers(workflows['ci.yml']).push;
   if (!release) problems.push('ci.yml does not start on a push, so merging to main would build no release.');
-  else if (release.branches?.join(',') !== 'main') problems.push('ci.yml automatic releases must be restricted to main.');
+  else if (release.branches?.join(',') !== 'main' || release.keys.some(key => !['branches', 'paths', 'paths-ignore'].includes(key))) {
+    problems.push('ci.yml automatic releases must be restricted to main: its push trigger must take branches: [main], and may filter by path, but must have no tags, tags-ignore or branches-ignore, since a pushed tag would build a testing release.');
+  }
   for (const file of ['pr.yml', 'usage-report-coverage-benchmark.yml']) {
     const events = Object.keys(triggers(workflows[file]));
     if (events.length !== 1 || events[0] !== 'workflow_dispatch') {
@@ -657,8 +818,10 @@ export function contractProblems({ workflows }) {
     }
   }
   for (const [file, check] of requiredChecks) {
-    if (!Object.values(jobs(workflows[file])).some(job => job.check === check)) {
-      problems.push(`${file} no longer reports the required status check "${check}". Branch protection waits for that exact name.`);
+    // GitHub adds the matrix values to a matrix job's name, and names a reusable workflow's check runs after the
+    // caller and the called job, so only a single job of exactly this name reports it.
+    if (!Object.values(jobs(workflows[file])).some(job => job.check === check && !job.uses && !('strategy' in job.fields))) {
+      problems.push(`${file} no longer reports the required status check "${check}". Branch protection waits for that exact name, from a single job with no matrix that doesn't call a reusable workflow.`);
     }
     const reporters = Object.entries(workflows).flatMap(([where, text]) => Object.entries(jobs(text))
       .filter(([, job]) => mayReport(job, check)).map(([id]) => `${where} job "${id}"`));
@@ -668,8 +831,16 @@ export function contractProblems({ workflows }) {
   }
   for (const file of new Set(requiredChecks.map(([name]) => name))) {
     const onPullRequest = triggers(workflows[file]).pull_request;
-    if (!onPullRequest) problems.push(`${file} does not run on pull_request, so its required checks would never report.`);
-    else if (onPullRequest.filtered) problems.push(`${file} filters its pull_request trigger by path, so its required checks would never report on an unrelated pull request and would block it for ever. Gate the work inside the workflow instead.`);
+    if (!onPullRequest) {
+      problems.push(`${file} does not run on pull_request, so its required checks would never report.`);
+      continue;
+    }
+    if (onPullRequest.filtered) problems.push(`${file} filters its pull_request trigger by path, so its required checks would never report on an unrelated pull request and would block it for ever. Gate the work inside the workflow instead.`);
+    // With no types, GitHub runs on opened, synchronize and reopened.
+    if (onPullRequest.keys.some(key => ['branches', 'branches-ignore'].includes(key))
+      || (onPullRequest.types && !['opened', 'synchronize', 'reopened'].every(type => onPullRequest.types.includes(type)))) {
+      problems.push(`${file} filters its pull_request trigger by branch, or runs on fewer activity types than opened, synchronize and reopened, so its required checks would never report on some pull requests and would block them for ever. Gate the work inside the workflow instead.`);
+    }
   }
 
   const aggregator = Object.values(tests).find(job => job.check === 'test_dotnet (Release)');
@@ -724,11 +895,13 @@ export function contractProblems({ workflows }) {
   // A tag called main has the short name main too, and skips the hosted suite: classified by its short name, it would
   // build a "Stable" release, and publish it as latest, without running a test.
   const candidate = publish?.steps.find(step => step.uses?.startsWith('ncipollo/release-action@'));
+  // GitHub reads an action's input names in any capitalisation: it passes each as INPUT_<NAME>, upper-cased.
+  const candidateWith = Object.fromEntries(Object.entries(candidate?.with ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
   const published = publish?.steps.find(step => /\bgh release edit\b/.test(step.run));
   if (split(workflows['ci.yml']).some(line => meaningful(line) && /\bgithub\.ref_name\b|\bGITHUB_REF_NAME\b/.test(line))
     || publish?.steps.find(step => step.id === 'gate')?.run !== gateCommand
-    || candidate?.with.prerelease !== "${{ steps.gate.outputs.stable != 'true' }}"
-    || !candidate?.with.name?.startsWith("${{ steps.gate.outputs.stable == 'true' && 'Stable' || 'Testing' }} build ")
+    || candidateWith.prerelease !== "${{ steps.gate.outputs.stable != 'true' }}"
+    || !candidateWith.name?.startsWith("${{ steps.gate.outputs.stable == 'true' && 'Stable' || 'Testing' }} build ")
     || published?.env.IS_STABLE !== "${{ steps.gate.outputs.stable == 'true' }}") {
     problems.push('A release\'s name, prerelease flag and latest must all come from the gate\'s stable output (id: gate), never github.ref_name, which is also "main" for a tag called main.');
   }
@@ -740,13 +913,13 @@ export function contractProblems({ workflows }) {
   if (publish?.steps.some(step => tolerant(step.fields))) {
     problems.push('No release job step may set continue-on-error: a failed gate, package check or verification must stop the release.');
   }
-  // GitHub reads an action's input names in any capitalisation. These are all the candidate needs: another could change
-  // what it creates, as allowUpdates with omitDraftDuringUpdate would update a release that is already published, and
-  // owner or repo would create it in another repository.
+  // These are all the candidate needs: another input could change what it creates, as allowUpdates with
+  // omitDraftDuringUpdate would update a release that is already published, and owner or repo would create it in
+  // another repository.
   const candidateInputs = ['artifactErrorsFailBuild', 'artifacts', 'commit', 'draft', 'generateReleaseNotes',
     'generateReleaseNotesPreviousTag', 'makeLatest', 'name', 'prerelease', 'tag'];
   const candidateKeys = Object.keys(candidate?.with ?? {}).map(key => key.toLowerCase());
-  if (candidate?.with.draft !== 'true' || candidate.with.makeLatest !== 'false'
+  if (candidateWith.draft !== 'true' || candidateWith.makelatest !== 'false'
     || [...new Set(candidateKeys)].sort().join() !== candidateInputs.map(key => key.toLowerCase()).sort().join()) {
     problems.push(`The release candidate must be created as a new draft that is not marked latest, so nothing is public before every asset is verified, with exactly the inputs ${candidateInputs.join(', ')}: another input could change that, as allowUpdates with omitDraftDuringUpdate would update an existing, published release, and owner or repo would create the release in another repository.`);
   }
@@ -785,7 +958,7 @@ export function contractProblems({ workflows }) {
   // An input repeated under another capitalisation leaves GitHub to choose between the two values.
   if (publish && (!exactly(publish.env, releaseEnv) || section(ciLines, { start: 0, end: ciLines.length }, 'env')
     || Object.keys(published?.env ?? {}).join() !== 'IS_STABLE'
-    || candidate?.with.tag !== '${{ env.RELEASE_TAG }}' || candidate.with.commit !== '${{ github.sha }}'
+    || candidateWith.tag !== '${{ env.RELEASE_TAG }}' || candidateWith.commit !== '${{ github.sha }}'
     || new Set(candidateKeys).size !== candidateKeys.length
     || 'env' in candidate.fields
     || releaseSteps.some(step => /\bGITHUB_(?:ENV|PATH)\b/.test(step.text)))) {

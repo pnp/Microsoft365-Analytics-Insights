@@ -177,16 +177,23 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   CI-helper check fails or is cancelled. `workflow-contract.test.mjs` protects the legacy names (and
   `gitleaks`), always-reporting PR checks, stable-only workload eligibility, on-demand packaging and
   fail-closed release validation, including deliberately skipped testing-build tests, and a release
-  channel that only `refs/heads/main` makes stable. Each required check can come from one job only,
+  channel that only `refs/heads/main` makes stable. `ci.yml`'s push trigger may take only
+  `branches: [main]` and a path filter, so no tag or other branch starts an automatic release build
+  (a pushed tag would build a testing release). Each required check can come from one job only,
   in any workflow, because branch protection accepts a check run of that name from any of them. A
   job counts if its check run could have that name, taking an expression in the job's name to render
-  as anything and allowing for the matrix values GitHub adds to a matrix job's name. A job that
-  calls a reusable workflow doesn't report under its own name. The job that reports `gitleaks` must
-  be the one that runs the scan. No release-job step can be skipped or carried past on failure, and
-  in every workflow only two steps can create or change a release: the release job's draft
-  candidate, and its publication, which runs after the assets are verified. The candidate is a new
-  draft, not marked latest, with exactly the ten inputs it uses, whatever their capitalisation, so
-  no other input can change what it creates: `allowUpdates` with `omitDraftDuringUpdate` would
+  as anything (as GitHub reads it, an expression ends at the first `}}` outside a quoted string) and
+  allowing for the matrix values GitHub adds to a matrix job's name. A job that calls a reusable
+  workflow doesn't report under its own name, so the job that owns a required check must have no
+  `uses` and no matrix, and report exactly that name. A required workflow's `pull_request` trigger
+  has no path or branch filter and runs at least on `opened`, `synchronize` and `reopened` (GitHub's
+  default), or its checks would never report on some pull requests and would block them for ever.
+  The job that reports `gitleaks` must be the one that runs the scan. No release-job step can be
+  skipped or carried past on failure, and in every workflow only two steps can create or change a
+  release: the release job's draft candidate, and its publication, which runs after the assets are
+  verified. The candidate is a new draft, not marked latest, with exactly the ten inputs it uses,
+  each read whatever its capitalisation, as GitHub reads them, so no other input can change what it
+  creates: `allowUpdates` with `omitDraftDuringUpdate` would
   update a release that is already published, and `owner` or `repo` would create it in another
   repository. The verification must be exactly the download of the candidate and the check of every
   downloaded asset's SHA-256 against the staged manifest, after the candidate is created. It and the
@@ -203,10 +210,14 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   reads each merge commit's own changes and fails on a finding.
   * The test reads every workflow GitHub runs (`.yml` and `.yaml`) and decodes each value as YAML
     does: plain, quoted, literal (`|`) and folded (`>`), including a list item whose value starts
-    on the line below its dash. A workflow may open with `---`. What it can't decode, such as an
-    anchor, alias, tag, merge key, flow collection (`steps: [...]`, `env: {...}`), a second
-    document, a list where it expects a mapping, a list or mapping as a list item, or a line it
-    can't read as a key, fails the test rather than going unread.
+    on the line below its dash. A workflow may open with `---`. A list, such as `branches`, `types`
+    or `needs`, may also be a flow list of plain items on one line (`[main, dev]`), and an event's
+    filters must be a block mapping unless it has none (`push:`, `push: ~` or `push: {}`). What it
+    can't decode, such as an anchor, alias, tag, merge key, any other flow collection
+    (`steps: [...]`, `env: {...}`, `push: {branches: [main]}`, or a flow list over several lines or
+    with a quoted item), a key given twice, a second document, a list where it expects a mapping, a
+    list or mapping as a list item, or a line it can't read as a key, fails the test rather than
+    going unread.
   * It reads each `gh` and `curl` command as shell words, by that program's own rules, using the
     option tables of gh 2.95 and of curl 7.81, 8.5 and 8.13 (Ubuntu 22.04's and 24.04's curl among
     them): which options take a value, which booleans `--no-` turns off, and which start a new
@@ -220,8 +231,15 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
     missing from those tables (`--name=value`, which curl rejects, or an abbreviation, which curl
     8.13 rejects and 7.81 and 8.5 accept when it begins only one option), reads curl's options from
     a file (`-K`), leaves an option without its value, or puts an option before gh's subcommand.
+    Each value is read whole, as YAML decodes it, so a quoted word may run over several lines. A
+    redirection and its target (`2>&1`, `&>/dev/null`, `>out.json`) are not words, wherever they
+    are written; a substitution (`$(...)`, `` `...` ``) or expansion is part of the word it is in,
+    so a `|` inside one ends no command; and `$'...'` is decoded.
     Each step is read as written, and as bash, PowerShell and cmd read a line continued with `\`, a
-    backtick or `^`, so a command continued over several lines is read whole.
+    backtick or `^`, so a command continued over several lines is read whole. It errs on the side
+    of reporting: a command named in a comment counts, since cmd has no comments, and so does a
+    release URL anywhere in a `curl -T` command, although curl uploads the file to the first URL
+    only.
   * It checks what a workflow says. It can't see what is assembled at run time (a URL, method or
     option built from variables or command substitution, curl's URL globbing, a redirect), options
     read from a file (`-K`, `.curlrc`, `--url @file`), an endpoint spelled other than as

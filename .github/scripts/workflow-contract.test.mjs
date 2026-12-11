@@ -45,6 +45,8 @@ test('the parser reads what the contract relies on from the real files', () => {
   const { workflows } = real();
   assert.ok(triggers(workflows['ci.yml']).push.paths.includes('.nvmrc'));
   assert.deepEqual(triggers(workflows['ci.yml']).push.branches, ['main']);
+  assert.deepEqual(triggers(workflows['ci.yml']).push.keys, ['branches', 'paths']);
+  assert.deepEqual(triggers(workflows['tests.yml']).pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review']);
   assert.deepEqual(Object.keys(triggers(workflows['pr.yml'])), ['workflow_dispatch']);
   assert.equal(triggers(workflows['tests.yml']).pull_request.filtered, false);
   assert.equal(triggers(workflows['secret-scan.yml']).pull_request.filtered, false);
@@ -112,6 +114,29 @@ test('the parser refuses a flow collection or a line it can\'t read as a key, ra
   assert.throws(() => contractProblems(drifted('tests.yml', /^( {4}steps:\r?\n)/m, '$1      - { uses: softprops/action-gh-release@v2 }\n')), /doesn't read the line \{ uses: /);
 });
 
+test('a list is read only as a block list or a plain flow list on one line, and an event\'s filters only as a block mapping', () => {
+  // YAML reads [main, dev] here: a flow list may run on to the lines below, past a comment.
+  assert.throws(() => contractProblems(drifted('ci.yml', 'branches: [main]', 'branches: [main, # stable\n      dev]')), /doesn't read branches: \[main, # stable;/);
+  assert.throws(() => contractProblems(drifted('tests.yml', ', test_portal]', ',\n      test_portal]')), /doesn't read needs: /);
+  // A quoted item may hold a comma, a bracket or a comment sign.
+  for (const branches of ["branches: ['main']", 'branches: [main, "dev"]', 'branches: {main: stable}']) {
+    assert.throws(() => contractProblems(drifted('ci.yml', 'branches: [main]', branches)), /doesn't read branches: /, branches);
+  }
+  // An inline event's filters may sit under quoted keys.
+  for (const file of ['tests.yml', 'secret-scan.yml']) {
+    assert.throws(() => contractProblems(drifted(file, /^ {2}pull_request:\r?\n(?: {4}types: .*\r?\n)?/m, '  pull_request: {"paths": ["src/**"]}\n')),
+      /doesn't read the event pull_request: \{"paths"/, file);
+  }
+  // schedule takes a list of crons, and every other event a block mapping.
+  assert.deepEqual(triggers('on:\n  schedule:\n    - cron: "0 3 * * 1"\n').schedule.keys, []);
+  assert.throws(() => triggers('on:\n  push:\n    - main\n'), /doesn't read push as a list/);
+  // YAML allows a key once, and parsers disagree on which of two to keep.
+  assert.throws(() => contractProblems(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, '  push:\n  push:\n    branches: [main]\n')), /doesn't read a key given twice: push/);
+  // A comment after the list, an empty list and a comma after the last item read as they do in YAML.
+  assert.deepEqual(contractProblems(drifted('ci.yml', 'branches: [main]', 'branches: [ main, ] # stable only')), []);
+  assert.deepEqual(triggers('on:\n  push:\n    branches: []\n').push.branches, []);
+});
+
 test('a workflow may open with ---, and anything else that isn\'t a key fails the checks', () => {
   for (const marker of ['---\n', '--- # the release workflow\n', '# the release workflow\n---\n']) {
     assert.deepEqual(contractProblems(drifted('ci.yml', /^/, marker)), [], marker);
@@ -136,6 +161,12 @@ test('manual tests and non-stable reusable calls cannot start the full suite', (
   onlyProblem(drifted('ci.yml', 'branches: [main]', 'branches: [main, dev]'), /automatic releases must be restricted to main/);
   // A list item's value may start on the line below its dash, and the list may sit at its key's indentation.
   onlyProblem(drifted('ci.yml', 'branches: [main]', 'branches:\n    - main\n    -\n      dev'), /automatic releases must be restricted to main/);
+  // A pushed tag would build a testing release.
+  for (const filter of ["tags: ['v*']", 'tags-ignore: [v0*]', 'branches-ignore: [dev]']) {
+    onlyProblem(drifted('ci.yml', /branches: \[main\](\r?\n)/, `branches: [main]$1    ${filter}$1`), /automatic releases must be restricted to main/);
+  }
+  // A path filter only narrows the pushes to main that build.
+  assert.deepEqual(contractProblems(drifted('ci.yml', /^( {4})paths:/m, '$1paths-ignore:')), []);
 });
 
 test('workload runners and tracker steps cannot bypass the event/ref eligibility decision', () => {
@@ -195,6 +226,12 @@ test('a candidate is a draft that is not latest, and only a verified draft is pu
     onlyProblem(drifted('ci.yml', tag, `$1          ${input}\n`), draft);
   }
   onlyProblem(drifted('ci.yml', /^ {10}artifactErrorsFailBuild: true\r?\n/m, ''), draft);
+  // So each input is read in any capitalisation too.
+  for (const [from, to] of [['draft: true', 'Draft: true'], ['makeLatest: false', 'makelatest: false'],
+    ['prerelease: ${{', 'Prerelease: ${{'], ["name: ${{ steps.gate.outputs.stable == 'true'", "NAME: ${{ steps.gate.outputs.stable == 'true'"]]) {
+    assert.deepEqual(contractProblems(drifted('ci.yml', from, to)), [], to);
+  }
+  onlyProblem(drifted('ci.yml', 'draft: true', 'Draft: false'), draft);
   const publication = /Publication must run exactly gh release edit/;
   onlyProblem(drifted('ci.yml', '--latest="$IS_STABLE"', '--latest=true'), publication);
   onlyProblem(drifted('ci.yml', '--draft=false --latest', '--draft=false --prerelease=false --latest'), publication);
@@ -259,13 +296,18 @@ test('the candidate, its verification and publication all name one release, set 
   ]) {
     onlyProblem(input, one);
   }
+  for (const [from, to] of [['tag: ${{ env.RELEASE_TAG }}', 'Tag: ${{ env.RELEASE_TAG }}'], ['commit: ${{ github.sha }}', 'COMMIT: ${{ github.sha }}']]) {
+    assert.deepEqual(contractProblems(drifted('ci.yml', from, to)), [], to);
+  }
+  onlyProblem(drifted('ci.yml', 'tag: ${{ env.RELEASE_TAG }}', 'Tag: v${{ env.RELEASE_TAG }}'), one);
 });
 
 test('only the release job\'s candidate and publication steps can create or change a release, in any workflow', () => {
   const only = /^Only the release job's draft candidate and its publication step may create or change a GitHub release/;
+  // Each step is inserted as written: a $' in it is shell quoting, not a replacement pattern.
   const added = (file, step) => file === 'pr.yml'
-    ? drifted(file, /^(jobs:\r?\n)/m, `$1  stray:\n    runs-on: ubuntu-latest\n    steps:\n${step}`)
-    : drifted(file, /^( {4}steps:\r?\n)/m, `$1${step}`);
+    ? drifted(file, /^(jobs:\r?\n)/m, jobs => `${jobs}  stray:\n    runs-on: ubuntu-latest\n    steps:\n${step}`)
+    : drifted(file, /^( {4}steps:\r?\n)/m, steps => `${steps}${step}`);
   for (const [file, step] of [
     ['build-packages.yml', '      - run: gh release create "v$BUILD" --draft\n'],
     ['pr.yml', '      - run: gh release upload "$TAG" package.zip --clobber\n'],
@@ -336,6 +378,33 @@ test('only the release job\'s candidate and publication steps can create or chan
     ['pr.yml', '      - shell: cmd\n        run: |\n          gh api --method PATCH ^\n            repos/%GITHUB_REPOSITORY%/releases/1\n'],
     // A step whose dash stands alone, at the indentation of steps:, with the step below it.
     ['pr.yml', '    -\n      run: gh release edit "$TAG" --draft=false\n'],
+    // A quoted word may run over several lines, past a line that starts with #, and the words after it are read.
+    ['pr.yml', "      - run: |\n          curl --request PATCH --json '{\n            \"draft\": false\n          }' https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n"],
+    ['tests.yml', "      - run: |\n          curl -H 'X-Notes: line one\n          ## Fixed' -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n"],
+    // A redirection and its target are not words of the command, wherever they are written.
+    ['build-packages.yml', '      - run: curl 2>&1 -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['secret-scan.yml', '      - run: curl &>/dev/null -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['infra-drift.yml', '      - run: curl >"$RUNNER_TEMP/out.json" -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['pr.yml', '      - run: gh 2>/dev/null release delete "$TAG" --yes\n'],
+    ['tests.yml', '      - run: gh {log}>"$RUNNER_TEMP/gh.log" release delete "$TAG" --yes\n'],
+    // A substitution is part of one word, whatever is inside it, so a pipe, a bracket or a quote there ends nothing.
+    ['usage-report-coverage-benchmark.yml', '      - run: curl $(cat opts.txt | head -n 1) -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['copilot-adoption-guidance-links.yml', '      - run: curl `cat opts.txt | head -n 1` -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['build-packages.yml', "      - run: curl $(printf ')') -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n"],
+    ['secret-scan.yml', "      - run: |\n          curl -H \"X-Quote: $(printf '\"')\" -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n"],
+    // Inside a substitution, a quote, an escape or a substitution of its own hides a ) or a " as bash reads it.
+    ['tests.yml', '      - run: curl $(printf ")") -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['pr.yml', '      - run: curl $(printf \\)) -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['usage-report-coverage-benchmark.yml', '      - run: |\n          curl $(echo "\\")") -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['copilot-adoption-guidance-links.yml', "      - run: |\n          curl $(echo \"$(printf '\"')\") -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n"],
+    // $'...' decodes its escapes: \x2d is -. And $"..." is a double-quoted string.
+    ['telemetry-service.yml', "      - run: curl $'\\x2dX' PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n"],
+    ['infra-drift.yml', '      - run: gh $"release" delete "$TAG" --yes\n'],
+    // cmd reads ' as an ordinary character, so the quote the bash reading opens at it's must not run on into the next
+    // value, where -X GET would read as an option: each value is read on its own.
+    ['telemetry-service.yml', "      - shell: cmd\n        run: gh api -X PATCH repos/%GITHUB_REPOSITORY%/releases/1 -f body=it's\n        env:\n          NOTE: x' -X GET\n"],
+    // A comment is read too, since cmd has none.
+    ['build-packages.yml', '      - run: |\n          # gh release delete "$TAG" --yes\n          echo done\n'],
   ]) {
     const problems = contractProblems(added(file, step));
     assert.equal(problems.length, 1, `${file}: ${problems.join('\n')}`);
@@ -364,6 +433,10 @@ test('only the release job\'s candidate and publication steps can create or chan
     '      - run: curl -H "X-Topic: releases" -X POST https://example.com/hook\n',
     // Nor does a gh command other than release or api, whatever its words say.
     '      - run: gh issue create --title "Plan the next releases"\n',
+    // A redirection after a read, and a quoted filter over several lines with pipes in it, start nothing.
+    '      - run: gh release view "$TAG" --json assets > "$RUNNER_TEMP/assets.json"\n',
+    '      - run: curl -sS https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest 2>/dev/null >latest.json\n',
+    "      - run: |\n          gh api \"repos/$GITHUB_REPOSITORY/releases\" --jq '.[]\n            | select(.draft) | .id'\n",
   ]) {
     assert.deepEqual(contractProblems(added('build-packages.yml', step)), [], step);
   }
@@ -375,9 +448,9 @@ test('secret scans cover every push, and never discard a queued commit range', (
     onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, `  push:\n    ${filter}\n`), every);
   }
   onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, ''), every);
-  // A filter in a flow mapping, or under quoted keys, filters just the same.
-  onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, '  push: {branches: [main]}\n'), every);
+  // A filter under quoted keys filters just the same, and one in a flow mapping fails the check.
   onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, "  'push':\n    'branches': [main]\n"), every);
+  assert.throws(() => contractProblems(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, '  push: {branches: [main]}\n')), /doesn't read the event push: \{branches: \[main\]\}/);
   for (const unfiltered of ['  "push":\n', '  push: # every branch and tag\n', '  push: {}\n', '  push: ~\n']) {
     assert.deepEqual(contractProblems(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, unfiltered)), [], unfiltered);
   }
@@ -427,6 +500,11 @@ test('a renamed required check is reported, because branch protection waits for 
   // Renaming a job's id renames its check, and leaves the job outside the aggregate's needs as well.
   problemsMatching(drifted('tests.yml', /^ {2}test_aitracker:/m, '  test_ai_tracker:'), /required status check "test_aitracker"/, 2);
   onlyProblem(drifted('secret-scan.yml', 'name: gitleaks', 'name: secret scan'), /required status check "gitleaks"/);
+  // A matrix job's checks are named with its matrix values, and a job that calls a reusable workflow reports none of
+  // its own.
+  const aitracker = /^( {2}test_aitracker:\r?\n)/m;
+  onlyProblem(drifted('tests.yml', aitracker, '$1    strategy:\n      matrix:\n        node: [20, 22]\n'), /no longer reports the required status check "test_aitracker"/);
+  onlyProblem(drifted('tests.yml', aitracker, '$1    uses: ./.github/workflows/build-packages.yml\n'), /no longer reports the required status check "test_aitracker"/);
 });
 
 test('each required check can come from one job only, and the gitleaks check from the job that scans', () => {
@@ -437,6 +515,10 @@ test('each required check can come from one job only, and the gitleaks check fro
   onlyProblem(stray('  test_aitracker:\n'), twice('test_aitracker'));
   // An expression may render as the required name, and GitHub follows a matrix job's name with its matrix values.
   onlyProblem(stray("  scan:\n    name: git${{ 'leaks' }}\n"), twice('gitleaks'));
+  // GitHub ends an expression at the first }} outside a quoted string, and one never closed runs to the end of the name.
+  onlyProblem(stray("  scan:\n    name: git${{ '}}' }}leaks\n"), twice('gitleaks'));
+  onlyProblem(stray("  scan:\n    name: git${{ 'leaks'\n"), twice('gitleaks'));
+  problemsMatching(stray("  scan:\n    name: ${{ fromJSON('{\"outer\":{\"name\":\"gitleaks\"}}').outer.name }}\n"), /^More than one job may report the required status check/, 3);
   onlyProblem(stray('  test_dotnet:\n    strategy:\n      matrix:\n        configuration: [Release]\n'), twice('test_dotnet (Release)'));
   // A job that calls a reusable workflow reports "caller / called job", never a name of its own.
   assert.deepEqual(contractProblems(drifted('pr.yml', /^ {2}packages:/m, '  test_aitracker:')), []);
@@ -449,12 +531,23 @@ test('each required check can come from one job only, and the gitleaks check fro
   onlyProblem(renamed, /^The job that reports the required gitleaks check must be the one that runs gitleaks git /);
 });
 
-test('a path filter on a required workflow is reported, because the check would never report on other pull requests', () => {
+test('a path or branch filter, or fewer activity types, on a required workflow is reported, because its checks would never report on some pull requests', () => {
   const filtered = drifted('tests.yml', /(^ {2}pull_request:\r?\n {4}types: .*\r?\n)/m, '$1    paths:\n      - src/**\n');
   onlyProblem(filtered, /^tests\.yml filters its pull_request trigger by path/);
   onlyProblem(drifted('secret-scan.yml', /^ {2}pull_request:/m, '  pull_request:\n    paths-ignore:\n      - docs/**'), /^secret-scan\.yml filters its pull_request trigger by path/);
-  onlyProblem(drifted('secret-scan.yml', /^ {2}pull_request:\r?\n/m, '  pull_request: {paths-ignore: [docs/**]}\n'), /^secret-scan\.yml filters its pull_request trigger by path/);
+  assert.throws(() => contractProblems(drifted('secret-scan.yml', /^ {2}pull_request:\r?\n/m, '  pull_request: {paths-ignore: [docs/**]}\n')), /doesn't read the event pull_request: /);
   problemsMatching(drifted('tests.yml', /^ {2}pull_request:/m, '  pull_request_target:'), /^tests\.yml does not run on pull_request/, 2);
+  const narrowed = /filters its pull_request trigger by branch, or runs on fewer activity types than opened, synchronize and reopened/;
+  onlyProblem(drifted('tests.yml', /(^ {2}pull_request:\r?\n {4}types: .*\r?\n)/m, '$1    branches: [dev]\n'), narrowed);
+  onlyProblem(drifted('secret-scan.yml', /^ {2}pull_request:\r?\n/m, '  pull_request:\n    branches-ignore: [release/**]\n'), narrowed);
+  const types = 'types: [opened, synchronize, reopened, ready_for_review]';
+  for (const type of ['opened', 'synchronize', 'reopened']) {
+    onlyProblem(drifted('tests.yml', types, types.replace(`${type}, `, '')), narrowed);
+  }
+  onlyProblem(drifted('secret-scan.yml', /^ {2}pull_request:\r?\n/m, '  pull_request:\n    types: opened\n'), narrowed);
+  // Without types, GitHub runs on opened, synchronize and reopened, and more types than those report more often.
+  assert.deepEqual(contractProblems(drifted('tests.yml', /^ {4}types: .*\r?\n/m, '')), []);
+  assert.deepEqual(contractProblems(drifted('tests.yml', 'types: [opened, synchronize, reopened, ready_for_review]', 'types:\n      - opened\n      - synchronize\n      - reopened\n      - labeled')), []);
 });
 
 test('the aggregate check cannot be skipped into a pass, and waits for every job', () => {
