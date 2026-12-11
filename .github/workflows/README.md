@@ -30,6 +30,10 @@ Note that .NET build jobs also need Node:
 * Builds/signs with `build-packages.yml`. Before creating any release, `ci.mjs` requires
   successful full validation on `main`, or an intentionally skipped suite for testing builds.
   A failed/cancelled/skipped stable suite cannot create or publish a release.
+* Only the `main` branch itself (`refs/heads/main`) builds a stable release. `ci.mjs` decides the
+  channel from the full ref, and the release's name, prerelease flag and "latest" all read that
+  decision, never the short ref name, which is also `main` for a tag called `main`. A run on any
+  other branch or tag is a testing build.
 * Validates all five ZIPs, including portal assets and singleton WebJob settings.
 * Compares against the last published stable tag and exports matching migration manual SQL
   and changed `repair_*.sql` directly from git blobs, preserving LF and Unicode bytes.
@@ -135,8 +139,10 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   version of SQL Server supports ([Learn](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/database-file-operations/troubleshoot-os-4kb-disk-sector-size)).
   On those, it moves LocalDB's instances, its default database location and the test binaries'
   folder to a virtual disk, which reports 4 KB sectors, before LocalDB starts. If it can't, the
-  step fails at once and says to re-run the job. Set `LOCALDB_FORCE_RELOCATION=true` to move the
-  files on any runner, to test the move.
+  step fails at once and says to re-run the job. **Re-run failed jobs** works only while the run's
+  test binaries still exist, which is one day (see *Release packages*); after that, use **Re-run
+  all jobs**, which builds them again from the same commit. Set `LOCALDB_FORCE_RELOCATION=true` to
+  move the files on any runner, to test the move.
 * Runs the `TimeZone` test category again in Romance Standard Time (UTC+1, or UTC+2 in summer) at
   the end of the `migrations` shard, which finishes well before `core`. The runners' clock is UTC,
   where a local and a UTC timestamp have the same ticks, so in the main run these tests are
@@ -146,21 +152,26 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   every step limited to one shard names a shard that exists, so such a step can't silently stop running.
 * Downloadable test binaries contain synthetic configuration only. Credentials are substituted
   into the executing runner's config after download, and that config is never re-uploaded.
-* Sets `REQUIRE_LIVE_CREDENTIALS=true`, so a missing live-test credential fails rather than silently
-  skipping coverage. Offline tests must still work without credentials
-  (`OfflineSqlActivityPersistence` for the audit-event SQL path); locally, a live test starts with
-  `LiveCredentials.RequireGraphClientSecret` and reports Inconclusive when not configured. Record
-  such local skips honestly. Never add repository secrets as Dependabot secrets.
+* Sets `REQUIRE_LIVE_CREDENTIALS=true`. That turns one kind of skip into a failure: a live Graph test
+  that starts with `LiveCredentials.RequireGraphClientSecret` fails, rather than reporting
+  Inconclusive, when no Graph client secret is configured. Every other test that needs a live service
+  still reports Inconclusive without it, whatever the setting: `CommentsCognitiveTests`, for example,
+  needs a real Azure AI Language endpoint. Offline tests must still work without credentials
+  (`OfflineSqlActivityPersistence` for the audit-event SQL path). Record local skips honestly. Never
+  add repository secrets as Dependabot secrets.
 * Runs portal production/test type checks and the complete Vitest suite independently on Linux.
   The i18n suite is included. `npm run typecheck:tests` uses `tsconfig.tests.json`, because
   production TypeScript excludes test files and Vitest alone does not type-check them.
 * Uploads per-shard TRX and portal JUnit results. Each shard's job summary lists its slowest .NET
-  tests and every test that did not run, with the reason it gave, and warns when a test that needs
-  a live credential was skipped, so a green run doesn't overstate what ran.
+  tests and every test that did not run, with the reason it gave, so a green run doesn't overstate
+  what ran. It also warns when a live Graph test was skipped for want of its client secret (the
+  `Needs a live credential:` message that `LiveCredentials` writes); other live-service skips are
+  listed but not warned about.
 * `test_dotnet (Release)` is a final gate that fails if any build, shard, tracker, portal or
   CI-helper check fails or is cancelled. `workflow-contract.test.mjs` protects the legacy names
   (and `gitleaks`), always-reporting PR checks, stable-only workload eligibility, on-demand
-  packaging and fail-closed release validation, including deliberately skipped testing-build tests.
+  packaging and fail-closed release validation, including deliberately skipped testing-build tests,
+  and a release channel that only `refs/heads/main` makes stable.
 * Jobs have explicit timeouts. CI helpers and actionlint run without
   tenant credentials. NuGet caches are keyed on dependency manifests, not build outputs.
 * Downloaded tools are pinned by SHA-256 and their downloads retry a transient failure: actionlint
@@ -212,9 +223,11 @@ actionlint -shellcheck=''
 
 ## Other low-cost checks
 
-* `secret-scan.yml` scans PRs and pushes to `main`, `dev` and `net10`, not feature-branch pushes
-  followed by a duplicate PR scan. Only superseded PR scans are cancelled; protected push ranges
-  have unique concurrency groups so pending scans cannot discard an earlier range.
+* `secret-scan.yml` scans every PR and every push, to any branch: a pushed commit is public the
+  moment it lands, whether or not it ever reaches a PR. A feature branch with a PR is scanned
+  twice, once for the push and once for the PR; that duplicate is the price of scanning branches
+  that never get one. Only superseded PR scans are cancelled; each push has its own concurrency
+  group, so a pending scan can't discard an earlier commit range.
 * Copilot-adoption guidance links are checked on Linux, weekly or for narrowly related PRs.
 * The Windows usage-report coverage benchmark is manual-only.
 

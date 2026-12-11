@@ -61,6 +61,7 @@ function steps(lines, job) {
       condition: unquote(field('if')?.value ?? ''),
       run: !run ? '' : ['|', '>'].includes(run.value) ? body.slice(run.start, run.end).join('\n') : unquote(run.value),
       env: values(body, field('env')),
+      with: values(body, field('with')),
     };
   });
 }
@@ -78,6 +79,7 @@ export function triggers(text) {
       paths: paths ? listItems(lines, paths) : null,
       filtered: Boolean(paths || ignored),
       branches: !branches ? null : branches.value ? flowList(branches.value) : listItems(lines, branches),
+      filters: children(lines, event).map(child => child.key),
     }];
   }));
 }
@@ -208,7 +210,8 @@ export function contractProblems({ workflows }) {
     || !['setup_build', 'tests', 'packages'].every(id => publish.needs.includes(id))) {
     problems.push('The release job must handle skipped testing-build validation explicitly without ignoring failed packages or cancelled builds.');
   }
-  const gateIndex = publish?.steps.findIndex(step => step.run === 'node .github/scripts/ci.mjs release') ?? -1;
+  const gateCommand = 'node .github/scripts/ci.mjs release >> "$GITHUB_OUTPUT"';
+  const gateIndex = publish?.steps.findIndex(step => step.run === gateCommand) ?? -1;
   const gate = publish?.steps[gateIndex];
   const mutations = publish?.steps.flatMap((step, index) =>
     step.uses?.startsWith('ncipollo/release-action@') || /\bgh release (create|upload|edit)\b/.test(step.run) ? [index] : []) ?? [];
@@ -216,12 +219,24 @@ export function contractProblems({ workflows }) {
     || gate?.env.CI_REF !== '${{ github.ref }}' || gate?.env.TEST_RESULT !== '${{ needs.tests.result }}') {
     problems.push('Release creation/publication must first require ci.mjs validation of the actual branch and hosted test result.');
   }
+  // A tag called main has the short name main too, and skips the hosted suite: classified by its short name, it would
+  // build a "Stable" release, and publish it as latest, without running a test.
+  const candidate = publish?.steps.find(step => step.uses?.startsWith('ncipollo/release-action@'));
+  const published = publish?.steps.find(step => /\bgh release edit\b/.test(step.run));
+  if (split(workflows['ci.yml']).some(line => meaningful(line) && /\bgithub\.ref_name\b|\bGITHUB_REF_NAME\b/.test(line))
+    || publish?.steps.find(step => step.id === 'gate')?.run !== gateCommand
+    || candidate?.with.prerelease !== "${{ steps.gate.outputs.stable != 'true' }}"
+    || !candidate?.with.name?.startsWith("${{ steps.gate.outputs.stable == 'true' && 'Stable' || 'Testing' }} build ")
+    || published?.env.IS_STABLE !== "${{ steps.gate.outputs.stable == 'true' }}") {
+    problems.push('A release\'s name, prerelease flag and latest must all come from the gate\'s stable output (id: gate), never github.ref_name, which is also "main" for a tag called main.');
+  }
 
   const scan = workflows['secret-scan.yml'];
-  if (triggers(scan).push?.branches?.join(',') !== 'main,dev,net10'
+  const pushScan = triggers(scan).push;
+  if (!pushScan || pushScan.filters.length
     || !scan.includes("group: secret-scan-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}")
     || !scan.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}")) {
-    problems.push('Secret scans must avoid feature-push duplicates and cancel only superseded PRs, never queue away a protected push range.');
+    problems.push('Secret scans must run on every push, unfiltered, because a pushed commit is public at once, and cancel only superseded PR scans, never queue away a pushed commit range.');
   }
   if (Object.values(jobs(workflows['copilot-adoption-guidance-links.yml'])).some(job => job.runner !== 'ubuntu-latest')) {
     problems.push('The portable guidance-link check must run on Linux.');

@@ -84,16 +84,29 @@ test('testing-build skips are explicit and a release cannot mutate assets before
   onlyProblem(drifted('ci.yml', 'TEST_RESULT: ${{ needs.tests.result }}', 'TEST_RESULT: success'), /actual branch and hosted test result/);
   const input = real();
   const text = input.workflows['ci.yml'];
-  const guard = text.match(/^ {6}- name: Require stable-release validation\r?\n[\s\S]*?run: node \.github\/scripts\/ci\.mjs release\r?\n/m)?.[0];
+  const guard = text.match(/^ {6}- name: Require stable-release validation\r?\n[\s\S]*?run: node \.github\/scripts\/ci\.mjs release >> "\$GITHUB_OUTPUT"\r?\n/m)?.[0];
   assert.ok(guard, 'The fixture no longer matches ci.yml.');
   input.workflows['ci.yml'] = text.replace(guard, '').replace('      - name: Download candidate', `${guard}      - name: Download candidate`);
   onlyProblem(input, /Release creation\/publication must first require/);
 });
 
-test('secret scans do not duplicate feature pushes or discard queued protected-branch commit ranges', () => {
-  onlyProblem(drifted('secret-scan.yml', /^ {4}branches: \[main, dev, net10\]\r?\n/m, ''), /never queue away a protected push range/);
-  onlyProblem(drifted('secret-scan.yml', 'github.event.pull_request.number || github.run_id', 'github.event.pull_request.number || github.ref'), /never queue away a protected push range/);
-  onlyProblem(drifted('secret-scan.yml', "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", 'cancel-in-progress: true'), /cancel only superseded PRs/);
+test('a release\'s channel comes from the gate\'s full-ref decision, never the short ref name a tag can share', () => {
+  const channel = /never github\.ref_name/;
+  onlyProblem(drifted('ci.yml', "prerelease: ${{ steps.gate.outputs.stable != 'true' }}", "prerelease: ${{ github.ref_name != 'main' }}"), channel);
+  onlyProblem(drifted('ci.yml', "name: ${{ steps.gate.outputs.stable == 'true' && 'Stable' || 'Testing' }} build", "name: ${{ github.ref_name == 'main' && 'Stable' || 'Testing' }} build"), channel);
+  onlyProblem(drifted('ci.yml', "IS_STABLE: ${{ steps.gate.outputs.stable == 'true' }}", "IS_STABLE: ${{ github.ref == 'refs/heads/main' }}"), channel);
+  onlyProblem(drifted('ci.yml', 'run: gh release edit', 'run: test "$GITHUB_REF_NAME" = main && gh release edit'), channel);
+  onlyProblem(drifted('ci.yml', 'id: gate', 'id: validation'), channel);
+  problemsMatching(drifted('ci.yml', 'run: node .github/scripts/ci.mjs release >> "$GITHUB_OUTPUT"', 'run: node .github/scripts/ci.mjs release'), channel, 2);
+});
+
+test('secret scans cover every push, and never discard a queued commit range', () => {
+  for (const filter of ['branches: [main, dev, net10]', 'branches-ignore: [dependabot/**]', 'tags: [v*]', 'paths-ignore: [docs/**]']) {
+    onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, `  push:\n    ${filter}\n`), /must run on every push, unfiltered/);
+  }
+  onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, ''), /must run on every push, unfiltered/);
+  onlyProblem(drifted('secret-scan.yml', 'github.event.pull_request.number || github.run_id', 'github.event.pull_request.number || github.ref'), /never queue away a pushed commit range/);
+  onlyProblem(drifted('secret-scan.yml', "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", 'cancel-in-progress: true'), /cancel only superseded PR scans/);
 });
 
 test('losing a build trigger altogether is reported', () => {
