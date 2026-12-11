@@ -3,6 +3,12 @@
 
 const meaningful = line => line.trim() !== '' && !line.trimStart().startsWith('#');
 const indentOf = line => line.length - line.trimStart().length;
+// A list item: a dash followed by a blank or by nothing, as in a bare - whose value is on the lines below.
+const listItem = line => /^-(?:\s|$)/.test(line.trim());
+// A line that starts a block mapping: a key, plain or quoted, then a colon and a blank or the end of the line.
+const mappingKey = line => /^(?:"[^"]*"|'[^']*'|[^\s"'#][^#]*?)[ \t]*:(?:[ \t]|$)/.test(line.trim());
+// A line that opens a list or a mapping, block or flow, rather than a scalar.
+const opensCollection = line => listItem(line) || mappingKey(line) || /^(?:[[{]|\?(?:\s|$))/.test(line.trim());
 const unquote = value => value.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
 const flowList = value => value.replace(/^\[|\]$/g, '').split(',').map(unquote).filter(Boolean);
 // A key's inline value without its comment: "push: # every push" has none.
@@ -23,13 +29,13 @@ function children(lines, range) {
     if (!match) {
       // A list item belongs to the key above it. Anything else here, such as a flow mapping, an explicit ? key or a
       // key with an escape in it, would hide its content from every check, so it fails them instead.
-      if (/^-(?:\s|$)/.test(lines[i].trim())) continue;
+      if (listItem(lines[i])) continue;
       throw new Error(`This check doesn't read the line ${lines[i].trim()}`);
     }
     let end = i + 1;
-    // A list may sit at its key's own indentation, so a "- " line there still belongs to the key.
+    // A list may sit at its key's own indentation, so a list item there, a bare dash included, still belongs to the key.
     while (end < range.end && (!meaningful(lines[end]) || indentOf(lines[end]) > indent
-      || (indentOf(lines[end]) === indent && lines[end].trim().startsWith('- ')))) end++;
+      || (indentOf(lines[end]) === indent && listItem(lines[end])))) end++;
     // raw keeps trailing whitespace, which an escape at the end of a quoted line can make part of the value.
     found.push({ key: match[2] ?? match[3], value: match[4].trim(), raw: match[4].trimStart(), indent, start: i + 1, end });
   }
@@ -38,16 +44,44 @@ function children(lines, range) {
 
 const section = (lines, range, key) => children(lines, range).find(child => child.key === key) ?? null;
 
+/**
+ * A block list's items, each as YAML reads its scalar: quoted, over several lines, or below a bare dash. A nested list
+ * or mapping, or a line that isn't an item of this list, fails the checks rather than going unread.
+ */
 function listItems(lines, range) {
-  const items = [];
+  const starts = [];
+  let indent = null;
   for (let i = range.start; i < range.end; i++) {
-    const match = /^\s*-\s+(.+)$/.exec(lines[i]);
-    if (match) items.push(unquote(match[1]));
+    if (!meaningful(lines[i])) continue;
+    indent ??= indentOf(lines[i]);
+    if (indentOf(lines[i]) > indent) continue;
+    if (indentOf(lines[i]) < indent || !listItem(lines[i])) throw new Error(`This check doesn't read the list line ${lines[i].trim()}`);
+    starts.push(i);
   }
-  return items;
+  return starts.map((start, index) => {
+    const below = lines.slice(start + 1, starts[index + 1] ?? range.end);
+    const raw = lines[start].trimStart().slice(1).trimStart();
+    const first = inline(raw) ? raw : below.find(meaningful) ?? '';
+    if (opensCollection(first)) throw new Error(`This check doesn't read a list or a mapping as a list item: ${first.trim()}`);
+    return scalar(below, indent, raw);
+  });
 }
 
-const split = text => text.split(/\r?\n/);
+// A workflow's lines. A document may open with ---, which adds nothing; a second document, or any other marker or
+// directive, fails the checks, because children() reads no such line as a key.
+function split(text) {
+  const lines = text.split(/\r?\n/);
+  const first = lines.findIndex(meaningful);
+  if (first >= 0 && /^---(?:[ \t]+#.*)?[ \t]*$/.test(lines[first])) lines[first] = '';
+  return lines;
+}
+
+// children() reads a mapping and passes over list items, which belong to the key above them, so a list where a
+// mapping belongs, such as on: with a list of events, would read as empty. It fails the checks instead.
+function refuseList(lines, range) {
+  const first = lines.slice(range.start, range.end).find(meaningful);
+  if (first !== undefined && listItem(first)) throw new Error(`This check doesn't read ${range.key} as a list; write it as a block mapping.`);
+}
 
 /**
  * A scalar value as YAML reads it, from the text after its key's colon (raw, without leading whitespace) and the lines
@@ -70,7 +104,7 @@ function scalar(body, keyIndent, raw) {
     const first = body.findIndex(meaningful);
     if (first < 0) return '';
     const line = body[first].trim();
-    if (/^-(?:\s|$)/.test(line) || /^(?:"[^"]*"|'[^']*'|[^\s"'#][^#]*?)[ \t]*:(?:[ \t]|$)/.test(line)) return '';
+    if (listItem(line) || mappingKey(line)) return '';
     return scalar(body.slice(first + 1), keyIndent, body[first].trimStart());
   }
   return plain(body, keyIndent, head);
@@ -204,8 +238,11 @@ function refuseInline(lines, range, empty) {
   throw new Error(`This check doesn't read ${range.key}: ${flow}; write it as a block ${empty === '[]' ? 'list' : 'mapping'}.`);
 }
 
-const values = (lines, range) => !range || refuseInline(lines, range, '{}') ? {}
-  : Object.fromEntries(children(lines, range).map(field => [field.key, decoded(lines, field)]));
+function values(lines, range) {
+  if (!range || refuseInline(lines, range, '{}')) return {};
+  refuseList(lines, range);
+  return Object.fromEntries(children(lines, range).map(field => [field.key, decoded(lines, field)]));
+}
 
 function steps(lines, job) {
   const range = section(lines, job, 'steps');
@@ -216,13 +253,15 @@ function steps(lines, job) {
     if (!meaningful(lines[i])) continue;
     indent ??= indentOf(lines[i]);
     if (indentOf(lines[i]) !== indent) continue;
-    if (!/^-(?:\s|$)/.test(lines[i].trim())) throw new Error(`This check doesn't read the step line ${lines[i].trim()}`);
+    if (!listItem(lines[i])) throw new Error(`This check doesn't read the step line ${lines[i].trim()}`);
     starts.push(i);
   }
   return starts.map((start, index) => {
     const body = lines.slice(start, starts[index + 1] ?? range.end);
     if (/^-\s*[*&!]/.test(body[0].trim())) throw new Error(`This check doesn't decode YAML aliases, anchors or tags: ${body[0].trim()}`);
     body[0] = body[0].replace(/^(\s*)-/, '$1 ');
+    const content = body.find(meaningful);
+    if (content !== undefined && listItem(content)) throw new Error(`This check doesn't read a list as a step: ${content.trim()}`);
     const fields = children(body, { start: 0, end: body.length });
     const own = Object.fromEntries(fields.map(field => [field.key, decoded(body, field)]));
     const env = values(body, fields.find(field => field.key === 'env'));
@@ -247,6 +286,7 @@ export function triggers(text) {
   const on = section(lines, { start: 0, end: lines.length }, 'on');
   if (!on) throw new Error('Could not find a block-style "on:" in the workflow.');
   if (refuseInline(lines, on, '{}')) return {};
+  refuseList(lines, on);
   return Object.fromEntries(children(lines, on).map(event => {
     const paths = section(lines, event, 'paths');
     const ignored = section(lines, event, 'paths-ignore');
@@ -268,6 +308,7 @@ export function jobs(text) {
   const all = section(lines, { start: 0, end: lines.length }, 'jobs');
   if (!all) throw new Error('Could not find "jobs:" in the workflow.');
   if (refuseInline(lines, all, '{}')) return {};
+  refuseList(lines, all);
   return Object.fromEntries(children(lines, all).map(job => {
     const field = key => section(lines, job, key);
     const needs = field('needs');
@@ -330,131 +371,223 @@ function commandWords(line) {
   return words;
 }
 
+// gh api's flags in gh 2.95, with whether each takes a value, and their short letters. gh reads them with pflag:
+// --name=value works for any flag, a short flag's value may follow it in the same word (-XGET, -X=GET) or the next,
+// switches may be grouped (-iX GET), and operands may come anywhere before --.
+const ghFlags = new Map([
+  ...['cache', 'field', 'header', 'hostname', 'input', 'jq', 'method', 'preview', 'raw-field', 'template']
+    .map(name => [name, true]),
+  ...['help', 'include', 'paginate', 'silent', 'slurp', 'verbose'].map(name => [name, false]),
+]);
+const ghShort = new Map(Object.entries({
+  F: 'field', H: 'header', X: 'method', f: 'raw-field', h: 'help', i: 'include', p: 'preview', q: 'jq', t: 'template',
+}));
+// The gh release subcommands that only read.
+const ghReleaseReads = ['download', 'list', 'view', 'verify', 'verify-asset'];
+
 /**
- * A command's options in order, as [name, value] pairs, up to --. Short options may be grouped, as in -sSX DELETE, and
- * take their value from the rest of the word or the next one; a long option takes --name=value, or the next word if
- * it is one that has a value. Names are matched in full: neither gh nor curl accepts an abbreviated option.
+ * A gh api request's method and the words that name its endpoint (its operands), as gh reads its arguments, or null if
+ * it uses a flag gh api doesn't have or leaves a flag without its value. The method is the last --method, upper-cased,
+ * else POST if a field or --input is given, else GET.
  */
-function optionsOf(words, shortValued, longValued) {
+function ghRequest(words) {
   const options = [];
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
-    if (word === '--') break;
-    if (word.startsWith('--')) {
-      const equals = word.indexOf('=');
-      if (equals > 0) options.push([word.slice(2, equals), word.slice(equals + 1)]);
-      else options.push([word.slice(2), longValued.includes(word.slice(2)) ? words[++i] ?? '' : '']);
-    } else if (/^-[^-]/.test(word)) {
-      for (let j = 1; j < word.length; j++) {
-        if (!shortValued.includes(word[j])) {
-          options.push([word[j], '']);
-          continue;
-        }
-        // The rest of the word is the value, = and all, as curl reads it. gh would drop the =, so -X=GET is a read
-        // there, but reading it as a write only errs on the safe side.
-        options.push([word[j], j + 1 < word.length ? word.slice(j + 1) : words[++i] ?? '']);
-        break;
-      }
-    }
-  }
-  return options;
-}
-
-const ghValued = ['method', 'input', 'field', 'raw-field', 'header', 'jq', 'template', 'preview', 'cache', 'hostname'];
-const curlData = ['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'json'];
-const curlValued = [...curlData, 'request', 'form', 'form-string', 'upload-file', 'header', 'output', 'url', 'user',
-  'write-out', 'max-time', 'retry', 'retry-delay', 'retry-max-time', 'connect-timeout', 'config', 'user-agent', 'cookie',
-  'cookie-jar', 'referer', 'proxy'];
-// curl's short options that take a value.
-const curlShortValued = 'AbcCdDeEFHKmoPQrtTuUwxXyYz';
-
-/**
- * A curl command's words, after curl itself, split into its transfers. --next, or -: alone or in a group of short
- * options, starts a new transfer with options of its own, so each transfer's method is decided by its own options.
- */
-function curlTransfers(words) {
-  const transfers = [[]];
-  const add = word => transfers.at(-1).push(word);
+  const operands = [];
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     if (word === '--') {
-      words.slice(i).forEach(add);
+      operands.push(...words.slice(i + 1));
       break;
     }
-    if (word === '--next') {
-      transfers.push([]);
+    if (word.length < 2 || !word.startsWith('-')) {
+      operands.push(word);
     } else if (word.startsWith('--')) {
-      add(word);
-      if (!word.includes('=') && curlValued.includes(word.slice(2)) && i + 1 < words.length) add(words[++i]);
-    } else if (/^-[^-]/.test(word)) {
-      let group = '-';
-      const flush = () => {
-        if (group !== '-') add(group);
-        group = '-';
-      };
+      const [name, ...value] = word.slice(2).split('=');
+      if (!ghFlags.has(name)) return null;
+      if (value.length) options.push([name, value.join('=')]);
+      else if (!ghFlags.get(name)) options.push([name, '']);
+      else if (i + 1 < words.length) options.push([name, words[++i]]);
+      else return null;
+    } else {
       for (let j = 1; j < word.length; j++) {
-        if (word[j] === ':') {
-          flush();
-          transfers.push([]);
+        const name = ghShort.get(word[j]);
+        const rest = word.slice(j + 1);
+        if (!name) return null;
+        if (rest.length > 1 && rest[0] === '=') {
+          options.push([name, rest.slice(1)]);
+          break;
+        }
+        if (!ghFlags.get(name)) {
+          options.push([name, '']);
           continue;
         }
-        group += word[j];
-        if (!curlShortValued.includes(word[j])) continue;
-        // The rest of the word, or else the next word, is this option's value, colons and all.
-        group += word.slice(j + 1);
-        flush();
-        if (j + 1 === word.length && i + 1 < words.length) add(words[++i]);
+        if (rest) options.push([name, rest]);
+        else if (i + 1 < words.length) options.push([name, words[++i]]);
+        else return null;
         break;
       }
-      flush();
-    } else {
-      add(word);
     }
   }
-  return transfers;
+  const method = options.filter(([name]) => name === 'method').at(-1)?.[1].toUpperCase()
+    ?? (options.some(([name]) => ['field', 'raw-field', 'input'].includes(name)) ? 'POST' : 'GET');
+  return { method, endpoint: operands };
 }
 
-// The HTTP method a gh api or curl command's own options give it, upper-cased.
-function methodOf(words) {
-  if (words[0] === 'gh' && words[1] === 'api') {
-    const options = optionsOf(words.slice(2), 'fFHXpqt', ghValued);
-    const named = options.filter(([name]) => ['X', 'method'].includes(name)).at(-1);
-    if (named) return named[1].toUpperCase();
-    return options.some(([name]) => ['f', 'F', 'field', 'raw-field', 'input'].includes(name)) ? 'POST' : 'GET';
+// curl's options, from tool_getparam.c in curl 7.81 (Ubuntu 22.04's), 8.5 (Ubuntu 24.04's) and 8.13: those that take a
+// value, the booleans, which --no- turns off, and the rest, which take none. A short option is its letter followed by
+// its long name.
+const curlValued = new Set(`
+  abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config connect-timeout connect-to
+  continue-at cookie cookie-jar create-file-mode crlfile curves data data-ascii data-binary data-raw data-urlencode
+  delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers dump-header ech egd-file engine etag-compare
+  etag-save expect100-timeout form form-string ftp-account ftp-alternative-to-user ftp-method ftp-port
+  ftp-ssl-ccc-mode happy-eyeballs-timeout-ms haproxy-clientip header hostpubmd5 hostpubsha256 hsts interface ip-tos
+  ipfs-gateway json keepalive-cnt keepalive-time key key-type krb krb4 libcurl limit-rate local-port login-options
+  mail-auth mail-from mail-rcpt max-filesize max-redirs max-time netrc-file noproxy oauth2-bearer output output-dir
+  parallel-max pass pinnedpubkey preproxy proto proto-default proto-redir proxy proxy-cacert proxy-capath proxy-cert
+  proxy-cert-type proxy-ciphers proxy-crlfile proxy-header proxy-key proxy-key-type proxy-pass proxy-pinnedpubkey
+  proxy-service-name proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword proxy-tlsuser proxy-user proxy1.0 pubkey
+  quote random-file range rate referer request request-target resolve retry retry-delay retry-max-time sasl-authzid
+  service-name socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time ssl-sessions stderr
+  telnet-option tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii
+  trace-config unix-socket upload-file upload-flags url url-query user user-agent variable vlan-priority write-out
+`.trim().split(/\s+/));
+const curlBooleans = new Set(`
+  alpn anyauth append basic buffer ca-native cert-status clobber compressed compressed-ssh create-dirs crlf digest
+  disable disable-eprt disable-epsv disallow-username-in-url doh-cert-status doh-insecure eprt epsv fail fail-early
+  fail-with-body false-start form-escape ftp-create-dirs ftp-pasv ftp-pret ftp-skip-pasv-ip ftp-ssl ftp-ssl-ccc
+  ftp-ssl-control ftp-ssl-reqd get globoff haproxy-protocol head help http0.9 ignore-content-length include insecure
+  junk-session-cookies keepalive list-only location location-trusted mail-rcpt-allowfails manual metalink mptcp
+  negotiate netrc netrc-optional npn ntlm ntlm-wb parallel parallel-immediate path-as-is post301 post302 post303
+  progress-bar progress-meter proxy-anyauth proxy-basic proxy-ca-native proxy-digest proxy-http2 proxy-insecure
+  proxy-negotiate proxy-ntlm proxy-ssl-allow-beast proxy-ssl-auto-client-cert proxytunnel raw remote-header-name
+  remote-name remote-name-all remote-time remove-on-error retry-all-errors retry-connrefused sasl-ir sessionid
+  show-error show-headers silent skip-existing socks5-basic socks5-gssapi socks5-gssapi-nec ssl ssl-allow-beast
+  ssl-auto-client-cert ssl-no-revoke ssl-reqd ssl-revoke-best-effort styled-output suppress-connect-headers
+  tcp-fastopen tcp-nodelay test-duphandle test-event tftp-no-options tls-earlydata tr-encoding trace-ids trace-time
+  use-ascii verbose version wdebug xattr
+`.trim().split(/\s+/));
+const curlOthers = new Set(`
+  dump-ca-embed http1.0 http1.1 http2 http2-prior-knowledge http3 http3-only ipv4 ipv6 next proxy-tlsv1 sslv2 sslv3
+  tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3
+`.trim().split(/\s+/));
+const curlShort = new Map(`
+  #progress-bar 0http1.0 1tlsv1 2sslv2 3sslv3 4ipv4 6ipv6 :next Auser-agent Buse-ascii Ccontinue-at Ddump-header Ecert
+  Fform Gget Hheader Ihead Jremote-header-name Kconfig Llocation Mmanual Nbuffer Oremote-name Pftp-port Qquote
+  Rremote-time Sshow-error Tupload-file Uproxy-user Vversion Xrequest Yspeed-limit Zparallel aappend bcookie
+  ccookie-jar ddata ereferer ffail ggloboff hhelp iinclude jjunk-session-cookies kinsecure llist-only mmax-time nnetrc
+  ooutput pproxytunnel qdisable rrange ssilent ttelnet-option uuser vverbose wwrite-out xproxy yspeed-time ztime-cond
+`.trim().split(/\s+/).map(entry => [entry[0], entry.slice(1)]));
+const curlData = ['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'json'];
+// Options whose value is only data, a header, a credential or a local file, never part of the endpoint.
+const curlDataOnly = new Set([...curlData, 'form', 'form-string', 'url-query', 'header', 'proxy-header', 'user-agent',
+  'referer', 'cookie', 'cookie-jar', 'user', 'proxy-user', 'oauth2-bearer', 'output', 'output-dir', 'dump-header',
+  'write-out', 'trace', 'trace-ascii', 'stderr', 'etag-save', 'etag-compare']);
+
+/**
+ * A curl command's transfers, as curl reads its arguments, each with its method and the words that could name its
+ * endpoint: its URLs and the value of every option not in curlDataOnly, so --url, --request-target, -T (which a URL
+ * ending in / takes as its last segment) and a proxy all count. --next, or -: anywhere in a group of short options,
+ * starts a transfer with options of its own, and -- makes every later word a URL. The method is the last -X, else PUT
+ * for -T, POST for a form, GET for --get (which sends data as a query), POST for data, HEAD for --head, else GET.
+ *
+ * Null if curl would read options from a file (-K), or the command uses an option curl doesn't have (an abbreviation,
+ * or --name=value, which curl rejects), --no- on an option that isn't a boolean, or an option without its value.
+ */
+function curlTransfers(words) {
+  const transfers = [];
+  let current;
+  const next = () => transfers.push(current = { options: [], urls: [] });
+  next();
+  let reading = true;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (!reading || !word.startsWith('-')) {
+      current.urls.push(word);
+    } else if (word === '--') {
+      reading = false;
+    } else if (word === '-') {
+      return null;
+    } else if (word.startsWith('--')) {
+      const negated = word.startsWith('--no-');
+      const name = word.slice(negated ? 5 : 2);
+      if (negated ? !curlBooleans.has(name)
+        : name === 'config' || ![curlValued, curlBooleans, curlOthers].some(names => names.has(name))) return null;
+      if (name === 'next') next();
+      else if (!curlValued.has(name)) current.options.push([name, !negated]);
+      else if (i + 1 < words.length) current.options.push([name, words[++i]]);
+      else return null;
+    } else {
+      for (let j = 1; j < word.length; j++) {
+        const name = curlShort.get(word[j]);
+        if (!name || name === 'config') return null;
+        if (name === 'next') {
+          next();
+          break;
+        }
+        if (!curlValued.has(name)) {
+          current.options.push([name, true]);
+          continue;
+        }
+        if (j + 1 < word.length) current.options.push([name, word.slice(j + 1)]);
+        else if (i + 1 < words.length) current.options.push([name, words[++i]]);
+        else return null;
+        break;
+      }
+    }
   }
-  const options = optionsOf(words.slice(1), curlShortValued, curlValued);
-  const has = names => options.some(([name]) => names.includes(name));
-  const named = options.filter(([name]) => ['X', 'request'].includes(name)).at(-1);
-  if (named) return named[1].toUpperCase();
-  if (has(['T', 'upload-file'])) return 'PUT';
-  // --get sends -d and --json data as a query string, but can't do that with a form.
-  if (has(['F', 'form', 'form-string'])) return 'POST';
-  if (has(['G', 'get'])) return 'GET';
-  if (has(['d', ...curlData])) return 'POST';
-  return has(['I', 'head']) ? 'HEAD' : 'GET';
+  return transfers.map(({ options, urls }) => {
+    const last = name => options.filter(([option]) => option === name).at(-1)?.[1];
+    const given = names => options.some(([option]) => names.includes(option));
+    const method = last('request')?.toUpperCase() ?? (given(['upload-file']) ? 'PUT' : given(['form', 'form-string']) ? 'POST'
+      : last('get') ? 'GET' : given(curlData) ? 'POST' : last('head') ? 'HEAD' : 'GET');
+    const values = options.filter(([name, value]) => typeof value === 'string' && !curlDataOnly.has(name));
+    return { method, endpoint: [...urls, ...values.map(([, value]) => value)] };
+  });
+}
+
+const mentions = (words, pattern = /\breleases\b/i) => words.some(word => pattern.test(word));
+const reads = method => ['GET', 'HEAD'].includes(method);
+
+/**
+ * Whether a line runs a gh or curl command that creates, changes or deletes a release. A command is found wherever gh
+ * or curl starts a word, in any case, as gh.exe or quoted, and read as the shell words that follow, by the rules of the
+ * program it runs: a gh release subcommand other than download, list, view, verify or verify-asset; a gh api request,
+ * or a curl transfer, by any method but GET or HEAD to an endpoint that mentions releases. A command this can't read in
+ * full, such as gh with an option before its subcommand, is a write if any of its words mentions a release.
+ */
+function writesRelease(line) {
+  return [...line.matchAll(/\b(gh|curl)(?:\.exe)?\b["']?/gi)].some(found => {
+    const words = commandWords(line.slice(found.index + found[0].length));
+    if (found[1].toLowerCase() === 'curl') {
+      const transfers = curlTransfers(words);
+      return transfers ? transfers.some(({ method, endpoint }) => !reads(method) && mentions(endpoint))
+        : mentions(words, /\breleases?\b/i);
+    }
+    if (words[0] === 'release') return words.length > 1 && !ghReleaseReads.includes(words[1]);
+    if (words[0] && words[0] !== 'api' && !words[0].startsWith('-')) return false;
+    const request = words[0] === 'api' ? ghRequest(words.slice(1)) : null;
+    return request ? !reads(request.method) && mentions(request.endpoint) : mentions(words, /\breleases?\b/i);
+  });
 }
 
 /**
- * Whether a step creates, changes or deletes a GitHub release: a release action, a gh release command other than
- * download, list, view or verify, an Octokit release call or route, or a gh api request, or a curl transfer, to a
- * releases endpoint by any method but GET or HEAD. Each value is read as YAML decodes it and shell continuation lines
- * are joined, so a command folded or split over several lines is read whole; each gh api or curl command is then split
- * into words as the shell would, and a curl command into its transfers, so that their own options decide each method.
+ * Whether a step creates, changes or deletes a GitHub release: a release action, an Octokit release call or route, or
+ * a gh or curl command that writesRelease() reads as one. Each value is read as YAML decodes it, and the step is read
+ * four ways, for the shells' line continuations: as bash and sh read it (a backslash at the end of a line joins it to
+ * the next, even inside a word), as PowerShell reads it (a backtick there is a break between words), as cmd reads it (a
+ * caret there joins the lines), and as written. A release change in any reading counts.
  *
- * A static check can't see a URL, method or option that is built at run time, read from a file (curl -K) or passed
- * through another program, nor an Octokit request whose method is set in an options object.
+ * A static check can't see what is assembled at run time or read from a file, nor an Octokit request whose method is
+ * set in an options object; the README lists what else it doesn't read.
  */
 export function changesRelease(step) {
-  const text = step.text.split('\n').filter(meaningful).join('\n').replace(/\\\r?\n\s*/g, ' ');
-  const writes = words => words.some(word => /\breleases\b/.test(word)) && !['GET', 'HEAD'].includes(methodOf(words));
-  return /release/i.test(step.uses?.split('@')[0] ?? '')
-    || /\bgh\s+release\s+(?!(?:download|list|view|verify)\b)[\w-]/.test(text)
-    || /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(text)
-    || /\b(?:POST|PATCH|PUT|DELETE)\s+\/\S*\breleases\b/i.test(text)
-    || text.split('\n').some(line => [...line.matchAll(/\bgh\s+api\b|\bcurl\b/g)].some(found => {
-      const words = commandWords(line.slice(found.index));
-      return words[0] === 'gh' ? writes(words) : curlTransfers(words.slice(1)).some(transfer => writes([words[0], ...transfer]));
-    }));
+  if (/release/i.test(step.uses?.split('@')[0] ?? '')) return true;
+  const text = step.text.split('\n').filter(meaningful).join('\n');
+  return [text.replace(/\\\n/g, ''), text.replace(/`\n/g, ' '), text.replace(/\^\n/g, ''), text].some(reading =>
+    /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(reading)
+    || /\b(?:POST|PATCH|PUT|DELETE)\s+\/\S*\breleases\b/i.test(reading)
+    || reading.split('\n').some(writesRelease));
 }
 
 /**
@@ -477,6 +610,18 @@ export const requiredChecks = [
   ['tests.yml', 'test_aitracker'],
   ['secret-scan.yml', 'gitleaks'],
 ];
+
+/**
+ * Whether a job's check run could be named check: its name, or its id, where an expression may render as anything and
+ * blanks may render as more or fewer, and which GitHub follows with the matrix values of a matrix job. A job that calls
+ * a reusable workflow reports none of its own: its check runs are named after the caller and the called job.
+ */
+function mayReport(job, check) {
+  if (job.uses) return false;
+  const name = job.check.split(/\$\{\{[\s\S]*?\}\}/)
+    .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*')).join('[\\s\\S]*');
+  return new RegExp(`^\\s*${name}${'strategy' in job.fields ? '(?:\\s*\\(.*\\))?' : ''}\\s*$`, 'i').test(check);
+}
 
 /** Every way the lightweight-PR / stable-only workload policy has drifted. */
 export function contractProblems({ workflows }) {
@@ -513,6 +658,11 @@ export function contractProblems({ workflows }) {
   for (const [file, check] of requiredChecks) {
     if (!Object.values(jobs(workflows[file])).some(job => job.check === check)) {
       problems.push(`${file} no longer reports the required status check "${check}". Branch protection waits for that exact name.`);
+    }
+    const reporters = Object.entries(workflows).flatMap(([where, text]) => Object.entries(jobs(text))
+      .filter(([, job]) => mayReport(job, check)).map(([id]) => `${where} job "${id}"`));
+    if (reporters.length > 1) {
+      problems.push(`More than one job may report the required status check "${check}" (${reporters.join(', ')}). Branch protection accepts a check run of that name from any workflow, so a job other than the one that does the work could pass it.`);
     }
   }
   for (const file of new Set(requiredChecks.map(([name]) => name))) {
@@ -589,8 +739,15 @@ export function contractProblems({ workflows }) {
   if (publish?.steps.some(step => tolerant(step.fields))) {
     problems.push('No release job step may set continue-on-error: a failed gate, package check or verification must stop the release.');
   }
-  if (candidate?.with.draft !== 'true' || candidate.with.makeLatest !== 'false') {
-    problems.push('The release candidate must be created as a draft that is not marked latest, so nothing is public before every asset is verified.');
+  // GitHub reads an action's input names in any capitalisation. These are all the candidate needs: another could change
+  // what it creates, as allowUpdates with omitDraftDuringUpdate would update a release that is already published, and
+  // owner or repo would create it in another repository.
+  const candidateInputs = ['artifactErrorsFailBuild', 'artifacts', 'commit', 'draft', 'generateReleaseNotes',
+    'generateReleaseNotesPreviousTag', 'makeLatest', 'name', 'prerelease', 'tag'];
+  const candidateKeys = Object.keys(candidate?.with ?? {}).map(key => key.toLowerCase());
+  if (candidate?.with.draft !== 'true' || candidate.with.makeLatest !== 'false'
+    || [...new Set(candidateKeys)].sort().join() !== candidateInputs.map(key => key.toLowerCase()).sort().join()) {
+    problems.push(`The release candidate must be created as a new draft that is not marked latest, so nothing is public before every asset is verified, with exactly the inputs ${candidateInputs.join(', ')}: another input could change that, as allowUpdates with omitDraftDuringUpdate would update an existing, published release, and owner or repo would create the release in another repository.`);
   }
   const publishCommand = 'gh release edit "$RELEASE_TAG" --draft=false --latest="$IS_STABLE"';
   const download = 'gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/downloaded-assets"';
@@ -624,15 +781,14 @@ export function contractProblems({ workflows }) {
   };
   const exactly = (found, expected) => Object.keys(found).length === Object.keys(expected).length
     && Object.entries(expected).every(([key, value]) => Object.hasOwn(found, key) && found[key] === value);
-  // GitHub reads an action's inputs in any case.
-  const candidateInputs = Object.keys(candidate?.with ?? {}).map(key => key.toLowerCase());
+  // An input repeated under another capitalisation leaves GitHub to choose between the two values.
   if (publish && (!exactly(publish.env, releaseEnv) || section(ciLines, { start: 0, end: ciLines.length }, 'env')
     || Object.keys(published?.env ?? {}).join() !== 'IS_STABLE'
     || candidate?.with.tag !== '${{ env.RELEASE_TAG }}' || candidate.with.commit !== '${{ github.sha }}'
-    || new Set(candidateInputs).size !== candidateInputs.length || candidateInputs.some(key => ['owner', 'repo'].includes(key))
+    || new Set(candidateKeys).size !== candidateKeys.length
     || 'env' in candidate.fields
     || releaseSteps.some(step => /\bGITHUB_(?:ENV|PATH)\b/.test(step.text)))) {
-    problems.push(`The release job must name one release, in one place: its env must be exactly ${Object.entries(releaseEnv).map(([key, value]) => `${key}: ${value}`).join(', ')}, with no workflow-level env; the candidate takes tag \${{ env.RELEASE_TAG }} and commit \${{ github.sha }}, with no owner, repo or env of its own; publication's env is IS_STABLE alone; and no release step writes GITHUB_ENV or GITHUB_PATH. Otherwise the release published could differ from the one verified.`);
+    problems.push(`The release job must name one release, in one place: its env must be exactly ${Object.entries(releaseEnv).map(([key, value]) => `${key}: ${value}`).join(', ')}, with no workflow-level env; the candidate takes tag \${{ env.RELEASE_TAG }} and commit \${{ github.sha }}, with no env of its own and no input repeated under another capitalisation; publication's env is IS_STABLE alone; and no release step writes GITHUB_ENV or GITHUB_PATH. Otherwise the release published could differ from the one verified.`);
   }
   const elsewhere = Object.entries(workflows).flatMap(([file, text]) => Object.entries(jobs(text))
     .filter(([id]) => file !== 'ci.yml' || id !== 'release')
@@ -662,10 +818,15 @@ export function contractProblems({ workflows }) {
     }
   }
   const scanCommand = 'gitleaks git . --redact --config .gitleaks.toml --log-opts "--diff-merges=first-parent $range"';
-  const scans = Object.values(scanJobs).flatMap(job => job.steps).flatMap(step => step.run.split('\n'))
+  const historyScans = job => job.steps.flatMap(step => step.run.split('\n'))
     .filter(line => meaningful(line) && /\bgitleaks\s+(?:git|detect)\b/.test(line)).map(line => line.trim());
+  const scans = Object.values(scanJobs).flatMap(historyScans);
   if (!scans.length || scans.some(line => line !== scanCommand)) {
     problems.push(`Every gitleaks scan of git history must be exactly ${scanCommand}: git log -p shows no changes for a merge commit, so a secret added in a merge would go unseen, and any other option, such as --exit-code 0, or || true, could pass a scan that found a secret.`);
+  }
+  // Branch protection waits for the gitleaks check, so the scan must be what reports it, not a job beside it.
+  if (scans.length && Object.values(scanJobs).some(job => job.check === 'gitleaks' && !historyScans(job).length)) {
+    problems.push(`The job that reports the required gitleaks check must be the one that runs ${scanCommand}: a check run with that name from any other job would pass the branch's protection without a scan.`);
   }
   if (Object.values(jobs(workflows['copilot-adoption-guidance-links.yml'])).some(job => job.runner !== 'ubuntu-latest')) {
     problems.push('The portable guidance-link check must run on Linux.');

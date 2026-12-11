@@ -465,7 +465,7 @@ function allowlistProblems(text, tracked) {
       return Array.isArray(found) ? found.filter(item => typeof item === 'string') : [];
     };
     if (get(table, 'commits') !== undefined) {
-      problems.push(`${label} is keyed on commits: that hides every finding in those commits, of any rule in any file, and none in a merge commit that carries the same change.`);
+      problems.push(`${label} is keyed on commits: it covers those commits alone, not a merge commit that carries the same change, which the scan also reads, and unless targetRules, and condition = "AND" with paths, narrow it, it hides other findings in them too.`);
     }
     for (const regex of listed('regexes')) {
       if (!regex) {

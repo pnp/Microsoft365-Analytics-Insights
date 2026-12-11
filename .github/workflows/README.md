@@ -174,34 +174,63 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   `Needs a live credential:` message that `LiveCredentials` writes); other live-service skips are
   listed but not warned about.
 * `test_dotnet (Release)` is a final gate that fails if any build, shard, tracker, portal or
-  CI-helper check fails or is cancelled. `workflow-contract.test.mjs` protects the legacy names
-  (and `gitleaks`), always-reporting PR checks, stable-only workload eligibility, on-demand
-  packaging and fail-closed release validation, including deliberately skipped testing-build tests,
-  and a release channel that only `refs/heads/main` makes stable. No release-job step can be skipped
-  or carried past on failure, and in every workflow only two steps can create or change a release:
-  the release job's draft candidate, and its publication, which runs after the assets are verified.
-  That verification must be exactly the download of the candidate and the check of every downloaded
-  asset's SHA-256 against the staged manifest, after the candidate is created. It and the gate
-  run in the default shell, no release step names a custom shell command, and neither the release
-  job nor `ci.yml` sets `defaults:`. The candidate, the verification and publication name the same
-  release, set in one place: the release job's `env` is exactly `GH_TOKEN`, `GH_REPO`,
+  CI-helper check fails or is cancelled. `workflow-contract.test.mjs` protects the legacy names (and
+  `gitleaks`), always-reporting PR checks, stable-only workload eligibility, on-demand packaging and
+  fail-closed release validation, including deliberately skipped testing-build tests, and a release
+  channel that only `refs/heads/main` makes stable. Each required check can come from one job only,
+  in any workflow, because branch protection accepts a check run of that name from any of them. A
+  job counts if its check run could have that name, taking an expression in the job's name to render
+  as anything and allowing for the matrix values GitHub adds to a matrix job's name. A job that
+  calls a reusable workflow doesn't report under its own name. The job that reports `gitleaks` must
+  be the one that runs the scan. No release-job step can be skipped or carried past on failure, and
+  in every workflow only two steps can create or change a release: the release job's draft
+  candidate, and its publication, which runs after the assets are verified. The candidate is a new
+  draft, not marked latest, with exactly the ten inputs it uses, whatever their capitalisation, so
+  no other input can change what it creates: `allowUpdates` with `omitDraftDuringUpdate` would
+  update a release that is already published, and `owner` or `repo` would create it in another
+  repository. The verification must be exactly the download of the candidate and the check of every
+  downloaded asset's SHA-256 against the staged manifest, after the candidate is created. It and the
+  gate run in the default shell, no release step names a custom shell command, and neither the
+  release job nor `ci.yml` sets `defaults:`. The candidate, the verification and publication name
+  the same release, set in one place: the release job's `env` is exactly `GH_TOKEN`, `GH_REPO`,
   `RELEASE_TAG` and `RELEASE_COMMIT` (the run's token, repository, build number and commit),
-  `ci.yml` has no workflow-level `env`, the candidate takes that tag and commit and names no owner,
-  repo or `env` of its own, publication's only `env` is `IS_STABLE`, and no release step writes to
-  `GITHUB_ENV` or `GITHUB_PATH`. The same test checks that no secret scan can be skipped (by an
-  `if:`, or by a `needs:` whose job fails, since GitHub counts a skipped required check as passed),
-  carried past or run in another shell, that only a superseded PR scan is ever cancelled, and that
-  every gitleaks scan of history is exactly the committed command, which reads each merge commit's
-  own changes and fails on a finding.
+  `ci.yml` has no workflow-level `env`, the candidate takes that tag and commit, has no `env` of its
+  own and repeats no input under another capitalisation, publication's only `env` is `IS_STABLE`,
+  and no release step writes to `GITHUB_ENV` or `GITHUB_PATH`. The same test checks that no secret
+  scan can be skipped (by an `if:`, or by a `needs:` whose job fails, since GitHub counts a skipped
+  required check as passed), carried past or run in another shell, that only a superseded PR scan is
+  ever cancelled, and that every gitleaks scan of history is exactly the committed command, which
+  reads each merge commit's own changes and fails on a finding.
   * The test reads every workflow GitHub runs (`.yml` and `.yaml`) and decodes each value as YAML
-    does: plain, quoted, literal (`|`) and folded (`>`). It reads each `gh api` and `curl` command
-    as shell words, so a release write folded over several lines, or behind a grouped or `=`
-    option, is still seen, and `curl --get` is still a read. A `curl` command is split into its
-    transfers at `--next` or `-:`, and each transfer's own options decide its method. What it can't
-    decode, such as an anchor, alias, tag, merge key, flow collection (`steps: [...]`,
-    `env: {...}`) or a line it can't read as a key, fails the test rather than going unread. It
-    checks what a workflow says, not what a script the workflow calls does, and it guards against
-    accidental drift, not a workflow author who sets out to hide a change from it.
+    does: plain, quoted, literal (`|`) and folded (`>`), including a list item whose value starts
+    on the line below its dash. A workflow may open with `---`. What it can't decode, such as an
+    anchor, alias, tag, merge key, flow collection (`steps: [...]`, `env: {...}`), a second
+    document, a list where it expects a mapping, a list or mapping as a list item, or a line it
+    can't read as a key, fails the test rather than going unread.
+  * It reads each `gh` and `curl` command as shell words, by that program's own rules, using the
+    option tables of gh 2.95 and of curl 7.81, 8.5 and 8.13 (Ubuntu 22.04's and 24.04's curl among
+    them): which options take a value, which booleans `--no-` turns off, and which start a new
+    `curl` transfer (`--next`, `-:`). A release write is a `gh release` subcommand other than
+    `download`, `list`, `view`, `verify` and `verify-asset`, or a `gh api` request or `curl`
+    transfer whose method isn't GET or HEAD and whose endpoint mentions releases. A `gh api`
+    endpoint is its operands. A `curl` endpoint is its URLs and every option value except data,
+    headers, credentials and output files, so `--url`, `--request-target`, a proxy and the file
+    `-T` uploads (which curl adds to a URL that ends in `/`) all count. A command it can't read in
+    full counts as a release write if any of its words mentions a release: one that uses an option
+    missing from those tables (an abbreviation, say, or `--name=value`, which curl rejects), reads
+    curl's options from a file (`-K`), leaves an option without its value, or puts an option before
+    gh's subcommand. Each step is read as written, and as bash, PowerShell and cmd read a line
+    continued with `\`, a backtick or `^`, so a command continued over several lines is read whole.
+  * It checks what a workflow says. It can't see what is assembled at run time (a URL, method or
+    option built from variables or command substitution, curl's URL globbing, a redirect), options
+    read from a file (`-K`, `.curlrc`, `--url @file`), an endpoint spelled other than as
+    `releases` (percent-encoded, say), gh aliases and extensions, other HTTP clients
+    (`Invoke-RestMethod`, `Invoke-WebRequest` and Windows PowerShell's `curl` alias for it,
+    `wget`, script libraries), PowerShell's and cmd's escapes inside a word, a release's tag
+    pushed, moved or deleted with git, a commit status or check run with a required check's name
+    that the API or an app posts, an Octokit request whose method is set in an options object, or
+    what a called script, an action or a composite action does. It guards against accidental
+    drift, not a workflow author who sets out to hide a change from it.
 * Jobs have explicit timeouts. CI helpers and actionlint run without
   tenant credentials. NuGet caches are keyed on dependency manifests, not build outputs.
 * Downloaded tools are pinned by SHA-256 and their downloads retry a transient failure: actionlint
@@ -290,11 +319,13 @@ would push.
   * Every scan also reads each merge commit's own changes (`--diff-merges=first-parent`). A secret
     added while resolving a merge appears nowhere else, and a plain `git log -p` doesn't show it.
   * `.gitleaks.toml` exempts only confirmed false positives, each limited to named rules or to its
-    exact value in one file. None is keyed on a commit: that would hide everything in the commit,
-    of every rule, but not the merges that repeat it. `secret-scan.test.mjs` runs the scan script
-    against synthetic repositories for each of these cases, including one where gitleaks reports a
-    finding, which must fail the job. It also reads `.gitleaks.toml` as gitleaks 8.30.1 does, with
-    a strict TOML reader that fails on syntax it doesn't know, and checks that:
+    exact value in one file. None is keyed on a commit. Such an exception covers that commit alone:
+    a merge commit that brings the same line in has a SHA of its own, and the scan reads it too, so
+    the finding comes back. Unless `targetRules`, and `condition = "AND"` with `paths`, narrow it,
+    it also hides other findings in its commit. `secret-scan.test.mjs` runs the scan script against
+    synthetic repositories for each of these cases, including one where gitleaks reports a finding,
+    which must fail the job. It also reads `.gitleaks.toml` as gitleaks 8.30.1 does, with a strict
+    TOML reader that fails on syntax it doesn't know, and checks that:
     * the file extends the default rules with exactly `[extend] useDefault = true`, and defines or
       disables no rule;
     * every allowlist sets only keys gitleaks reads, because gitleaks ignores any other key without

@@ -83,16 +83,43 @@ test('the parser refuses a flow collection or a line it can\'t read as a key, ra
     '    env: {GH_REPO: contoso/releases}\n    steps:\n      - run: echo\n',
     '    steps:\n      - uses: actions/checkout@v4\n        with: {repository: contoso/releases}\n',
     '    steps:\n      - run: echo\n        env: {GH_REPO: contoso/releases}\n',
+    // A step that is itself a list, or a list below a dash of its own, and a list where a mapping belongs.
+    '    steps:\n      - - run: gh release edit x\n',
+    '    steps:\n      -\n        - run: gh release edit x\n',
+    '    steps:\n      - run: gh release edit x\n        env:\n          - GH_REPO=contoso/releases\n',
   ]) {
     assert.throws(() => jobs(job(body)), /^Error: This check doesn't read /, body);
   }
   assert.throws(() => jobs('on:\n  push:\njobs: {j: {runs-on: ubuntu-latest, steps: [{run: gh release edit x}]}}\n'), /doesn't read jobs: /);
   assert.throws(() => triggers('on: [push]\njobs:\n  j:\n    runs-on: ubuntu-latest\n'), /doesn't read on: \[push\]/);
+  // A list where a mapping belongs would read as empty, at its key's indentation or below it.
+  for (const on of ['on:\n  - push\n', 'on:\n- push\n']) {
+    assert.throws(() => triggers(`${on}jobs:\n  j:\n    runs-on: ubuntu-latest\n`), /doesn't read on as a list/, on);
+  }
+  assert.throws(() => jobs('on:\n  push:\njobs:\n  - runs-on: ubuntu-latest\n'), /doesn't read jobs as a list/);
+  // A list item is a scalar here, so a list or a mapping in one fails the check.
+  for (const branches of ['branches:\n      - name: main', 'branches:\n      - - main', 'branches:\n      -\n        name: main']) {
+    assert.throws(() => contractProblems(drifted('ci.yml', 'branches: [main]', branches)), /doesn't read a list or a mapping as a list item/, branches);
+  }
+  // Nor is a line in a list that isn't one of its items, or an item less indented than the first.
+  for (const branches of ['branches:\n      - main\n      dev', 'branches:\n        - main\n      - dev']) {
+    assert.throws(() => contractProblems(drifted('ci.yml', 'branches: [main]', branches)), /doesn't read the list line (?:dev|- dev)$/, branches);
+  }
   // An empty flow collection says nothing, and the contract reads it as such.
   assert.deepEqual(jobs(job('    env: {}\n    steps: []\n')).j.steps, []);
   // Every workflow is read, so a step the reader can't read fails the contract rather than hiding a release change.
   assert.throws(() => contractProblems(drifted('pr.yml', /^(jobs:\r?\n)/m, '$1  stray:\n    runs-on: ubuntu-latest\n    steps: [{run: gh release edit x}]\n')), /doesn't read steps: /);
   assert.throws(() => contractProblems(drifted('tests.yml', /^( {4}steps:\r?\n)/m, '$1      - { uses: softprops/action-gh-release@v2 }\n')), /doesn't read the line \{ uses: /);
+});
+
+test('a workflow may open with ---, and anything else that isn\'t a key fails the checks', () => {
+  for (const marker of ['---\n', '--- # the release workflow\n', '# the release workflow\n---\n']) {
+    assert.deepEqual(contractProblems(drifted('ci.yml', /^/, marker)), [], marker);
+  }
+  assert.deepEqual(Object.keys(jobs('---\non:\n  push:\njobs:\n  j:\n    runs-on: ubuntu-latest\n')), ['j']);
+  // A second document, which GitHub doesn't read, or a directive.
+  assert.throws(() => contractProblems(drifted('ci.yml', /$/, '\n---\nname: second\n')), /doesn't read the line ---/);
+  assert.throws(() => contractProblems(drifted('ci.yml', /^/, '%YAML 1.2\n---\n')), /doesn't read the line %YAML 1\.2/);
 });
 
 test('automatic packaging, benchmarks and telemetry PR tests cannot creep back in', () => {
@@ -107,6 +134,8 @@ test('manual tests and non-stable reusable calls cannot start the full suite', (
   onlyProblem(drifted('ci.yml', 'stable_release: true', 'stable_release: false'), /stable_release=true/);
   onlyProblem(drifted('pr.yml', './.github/workflows/build-packages.yml', './.github/workflows/tests.yml'), /outside the stable release pipeline/);
   onlyProblem(drifted('ci.yml', 'branches: [main]', 'branches: [main, dev]'), /automatic releases must be restricted to main/);
+  // A list item's value may start on the line below its dash, and the list may sit at its key's indentation.
+  onlyProblem(drifted('ci.yml', 'branches: [main]', 'branches:\n    - main\n    -\n      dev'), /automatic releases must be restricted to main/);
 });
 
 test('workload runners and tracker steps cannot bypass the event/ref eligibility decision', () => {
@@ -155,9 +184,17 @@ test('nothing can skip, or carry on past, the gate, the package checks or the as
 });
 
 test('a candidate is a draft that is not latest, and only a verified draft is published, as the gate decided', () => {
-  const draft = /must be created as a draft that is not marked latest/;
+  const draft = /must be created as a new draft that is not marked latest/;
   onlyProblem(drifted('ci.yml', 'draft: true', 'draft: false'), draft);
   onlyProblem(drifted('ci.yml', 'makeLatest: false', 'makeLatest: legacy'), draft);
+  // Any other input could change what is created: allowUpdates with omitDraftDuringUpdate updates a release that is
+  // already published, and owner or repo creates it in another repository. GitHub reads an input's name in any
+  // capitalisation.
+  const tag = /( {10}tag: \$\{\{ env\.RELEASE_TAG \}\}\r?\n)/;
+  for (const input of ['allowUpdates: true\n          omitDraftDuringUpdate: true', 'allowupdates: true', 'owner: contoso', 'Repo: releases']) {
+    onlyProblem(drifted('ci.yml', tag, `$1          ${input}\n`), draft);
+  }
+  onlyProblem(drifted('ci.yml', /^ {10}artifactErrorsFailBuild: true\r?\n/m, ''), draft);
   const publication = /Publication must run exactly gh release edit/;
   onlyProblem(drifted('ci.yml', '--latest="$IS_STABLE"', '--latest=true'), publication);
   onlyProblem(drifted('ci.yml', '--draft=false --latest', '--draft=false --prerelease=false --latest'), publication);
@@ -213,9 +250,7 @@ test('the candidate, its verification and publication all name one release, set 
     drifted('ci.yml', /( {10}IS_STABLE: [^\r\n]+\r?\n)/, '$1          RELEASE_TAG: 1\n'),
     drifted('ci.yml', 'tag: ${{ env.RELEASE_TAG }}', 'tag: v${{ env.RELEASE_TAG }}'),
     drifted('ci.yml', 'commit: ${{ github.sha }}', 'commit: ${{ github.event.before }}'),
-    drifted('ci.yml', tag, '$1          owner: contoso\n'),
-    // GitHub reads an action's inputs in any case.
-    drifted('ci.yml', tag, '$1          Repo: releases\n'),
+    // An input repeated under another capitalisation leaves GitHub to choose between the two values.
     drifted('ci.yml', tag, '$1          Tag: v1\n'),
     drifted('ci.yml', /( {8}uses: ncipollo\/release-action@[^\r\n]+\r?\n)/, '$1        env:\n          GITHUB_REPOSITORY: contoso/releases\n'),
     // A later step would read the value written to GITHUB_ENV, or run a gh found first on GITHUB_PATH.
@@ -246,6 +281,7 @@ test('only the release job\'s candidate and publication steps can create or chan
     ['tests.yml', '      - run: "gh api --method PATCH\n          repos/$GITHUB_REPOSITORY/releases/1 -F draft=false"\n'],
     // Grouped short options, a value joined to its option, and --option=value.
     ['telemetry-service.yml', '      - run: |\n          curl -sSX DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1"\n'],
+    ['secret-scan.yml', '      - run: gh api -iX DELETE "repos/$GITHUB_REPOSITORY/releases/1"\n'],
     ['tests.yml', '      - run: curl -XPATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
     ['infra-drift.yml', '      - run: curl -d@body.json https://api.github.com/repos/$GITHUB_REPOSITORY/releases\n'],
     // --json sends its data with POST, as -d does.
@@ -268,6 +304,36 @@ test('only the release job\'s candidate and publication steps can create or chan
     // An option's value is never read as an option: curl sends -: and --next here as headers, in a single transfer.
     ['usage-report-coverage-benchmark.yml', '      - run: |\n          curl -X PATCH -H -: https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
     ['copilot-adoption-guidance-links.yml', '      - run: curl -X PATCH --header --next https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    // An option takes the next word as its value, whatever it looks like: --url-query takes --next here.
+    ['tests.yml', '      - run: curl -X PATCH --url-query --next https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    // After --, curl reads every word as a URL, so -X GET there sets no method.
+    ['usage-report-coverage-benchmark.yml', '      - run: curl -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1 -- -X GET\n'],
+    // --no-get turns --get off again, so --json data goes with POST.
+    ['infra-drift.yml', "      - run: curl --get --no-get --json '{}' https://api.github.com/repos/$GITHUB_REPOSITORY/releases\n"],
+    // A command this can't read in full is a write if any of its words mentions a release: here an abbreviated option,
+    // --name=value and --no- on an option that takes a value, which curl rejects, an option it doesn't know, options
+    // read from a file, and a gh api flag that gh 2.95 doesn't have, which might take a value or set the method.
+    ['build-packages.yml', '      - run: curl --req PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['secret-scan.yml', '      - run: curl --request=PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['tests.yml', '      - run: curl --no-data https://api.github.com/repos/$GITHUB_REPOSITORY/releases -X POST\n'],
+    ['usage-report-coverage-benchmark.yml', "      - run: curl --variable u=https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1 -X PATCH --expand-url '{{u}}'\n"],
+    ['copilot-adoption-guidance-links.yml', '      - run: curl -K patch.txt https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
+    ['telemetry-service.yml', '      - run: gh api --from-file body.json "repos/$GITHUB_REPOSITORY/releases"\n'],
+    // -T sends a PUT, to the URL with the file's name added when the URL ends in /; --request-target names the path.
+    ['telemetry-service.yml', '      - run: curl -T releases https://api.github.com/repos/$GITHUB_REPOSITORY/\n'],
+    ['tests.yml', '      - run: curl -X PATCH --request-target /repos/$GITHUB_REPOSITORY/releases/1 https://api.github.com\n'],
+    // gh as gh.exe, quoted, or in capitals, which Windows runs as gh, and gh with an option before its subcommand, which
+    // it accepts.
+    ['pr.yml', '      - run: gh.exe api -X PATCH "repos/$GITHUB_REPOSITORY/releases/1" -F draft=false\n'],
+    ['copilot-adoption-guidance-links.yml', '      - shell: pwsh\n        run: |\n          & "gh" release create v1\n'],
+    ['pr.yml', '      - shell: cmd\n        run: GH release create v1\n'],
+    ['infra-drift.yml', '      - run: gh -R contoso/releases release create v1\n'],
+    // A line continued in PowerShell, in bash (even inside a word) or in cmd is one command.
+    ['pr.yml', '      - shell: pwsh\n        run: |\n          gh api `\n            --method PATCH `\n            "repos/$env:GITHUB_REPOSITORY/releases/1"\n'],
+    ['build-packages.yml', '      - run: |\n          gh api --method PATCH repos/$GITHUB_REPOSITORY/rel\\\n          eases/1\n'],
+    ['pr.yml', '      - shell: cmd\n        run: |\n          gh api --method PATCH ^\n            repos/%GITHUB_REPOSITORY%/releases/1\n'],
+    // A step whose dash stands alone, at the indentation of steps:, with the step below it.
+    ['pr.yml', '    -\n      run: gh release edit "$TAG" --draft=false\n'],
   ]) {
     const problems = contractProblems(added(file, step));
     assert.equal(problems.length, 1, `${file}: ${problems.join('\n')}`);
@@ -290,6 +356,12 @@ test('only the release job\'s candidate and publication steps can create or chan
     // --get sends --json data as a query string, and data sent in one transfer isn't sent in the next.
     "      - run: curl --get --json '{}' https://api.github.com/repos/$GITHUB_REPOSITORY/releases\n",
     '      - run: curl -d x=1 https://example.com/health --next https://api.github.com/repos/$GITHUB_REPOSITORY/releases\n',
+    // Nor does a request to another endpoint, whose data or headers mention releases.
+    "      - run: gh api \"repos/$GITHUB_REPOSITORY/issues\" -f title='Review releases'\n",
+    "      - run: curl -d '{\"note\":\"releases\"}' -X POST https://example.com/hook\n",
+    '      - run: curl -H "X-Topic: releases" -X POST https://example.com/hook\n',
+    // Nor does a gh command other than release or api, whatever its words say.
+    '      - run: gh issue create --title "Plan the next releases"\n',
   ]) {
     assert.deepEqual(contractProblems(added('build-packages.yml', step)), [], step);
   }
@@ -353,6 +425,26 @@ test('a renamed required check is reported, because branch protection waits for 
   // Renaming a job's id renames its check, and leaves the job outside the aggregate's needs as well.
   problemsMatching(drifted('tests.yml', /^ {2}test_aitracker:/m, '  test_ai_tracker:'), /required status check "test_aitracker"/, 2);
   onlyProblem(drifted('secret-scan.yml', 'name: gitleaks', 'name: secret scan'), /required status check "gitleaks"/);
+});
+
+test('each required check can come from one job only, and the gitleaks check from the job that scans', () => {
+  const twice = check => new RegExp(`^More than one job may report the required status check "${check.replace(/[()]/g, '\\$&')}"`);
+  const stray = head => drifted('pr.yml', /^(jobs:\r?\n)/m, `$1${head}    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n\n`);
+  // Branch protection accepts a check run of the required name from any workflow.
+  onlyProblem(stray('  scan:\n    name: gitleaks\n'), twice('gitleaks'));
+  onlyProblem(stray('  test_aitracker:\n'), twice('test_aitracker'));
+  // An expression may render as the required name, and GitHub follows a matrix job's name with its matrix values.
+  onlyProblem(stray("  scan:\n    name: git${{ 'leaks' }}\n"), twice('gitleaks'));
+  onlyProblem(stray('  test_dotnet:\n    strategy:\n      matrix:\n        configuration: [Release]\n'), twice('test_dotnet (Release)'));
+  // A job that calls a reusable workflow reports "caller / called job", never a name of its own.
+  assert.deepEqual(contractProblems(drifted('pr.yml', /^ {2}packages:/m, '  test_aitracker:')), []);
+  // A job beside the scan, with the required name, would pass the check without one.
+  const renamed = drifted('secret-scan.yml', /^( {4}name: )gitleaks(\r?\n)/m, '$1gitleaks (history)$2');
+  const text = renamed.workflows['secret-scan.yml'];
+  renamed.workflows['secret-scan.yml'] = text.replace(/^(jobs:\r?\n)/m,
+    '$1  config:\n    name: gitleaks\n    runs-on: ubuntu-latest\n    steps:\n      - run: test -f .gitleaks.toml\n\n');
+  assert.notEqual(renamed.workflows['secret-scan.yml'], text, 'The fixture no longer matches secret-scan.yml.');
+  onlyProblem(renamed, /^The job that reports the required gitleaks check must be the one that runs gitleaks git /);
 });
 
 test('a path filter on a required workflow is reported, because the check would never report on other pull requests', () => {
