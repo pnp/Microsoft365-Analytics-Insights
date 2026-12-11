@@ -96,6 +96,19 @@ test('unexpected downloaded assets are rejected even when every expected checksu
   assert.throws(() => verifyRelease(f.output, downloaded), /unexpected asset set/);
 });
 
+test('the verify command the release job runs fails when a downloaded asset differs from the staged one', t => {
+  const f = fixture(t);
+  prepareRelease({ ...f, commit: 'HEAD' });
+  const downloaded = join(f.root, 'downloaded');
+  mkdirSync(downloaded);
+  for (const name of readdirSync(f.output)) copyFileSync(join(f.output, name), join(downloaded, name));
+  const verify = () => execFileSync(process.execPath,
+    [fileURLToPath(new URL('./prepare-release.mjs', import.meta.url)), 'verify', f.output, downloaded], { stdio: 'pipe' });
+  verify();
+  writeFileSync(join(downloaded, 'Website.zip'), 'Altered');
+  assert.throws(verify, /checksum mismatch: Website\.zip/);
+});
+
 test('PowerShell package and TRX helpers reject incomplete results', () => {
   execFileSync('pwsh', ['-NoLogo', '-NoProfile', '-File', fileURLToPath(new URL('./Test-CIHelpers.ps1', import.meta.url))], {
     stdio: 'pipe',

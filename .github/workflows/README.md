@@ -180,8 +180,19 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   and a release channel that only `refs/heads/main` makes stable. No release-job step can be skipped
   or carried past on failure, and in every workflow only two steps can create or change a release:
   the release job's draft candidate, and its publication, which runs after the assets are verified.
-  The same test checks that no secret scan can be skipped or carried past, that only a superseded
-  PR scan is ever cancelled, and that every scan reads each merge commit's own changes.
+  That verification must be exactly the download of the candidate and the check of every downloaded
+  asset's SHA-256 against the staged manifest, after the candidate is created. It and the gate
+  run in the default shell, no release step names a custom shell command, and neither the release
+  job nor `ci.yml` sets `defaults:`. The same test checks that no secret scan can be skipped,
+  carried past or run in another shell, that only a superseded PR scan is ever cancelled, and that
+  every gitleaks scan of history is exactly the committed command, which reads each merge commit's
+  own changes and fails on a finding.
+  * The test reads every workflow GitHub runs (`.yml` and `.yaml`) and decodes each value as YAML
+    does: plain, quoted, literal (`|`) and folded (`>`). It reads each `gh api` and `curl` command
+    as shell words, so a release write folded over several lines, or behind a grouped or `=`
+    option, is still seen, and `curl --get` is still a read. What it can't decode, such as an
+    anchor, alias, tag or merge key, fails the test rather than going unread. It checks what a
+    workflow says, not what a script the workflow calls does.
 * Jobs have explicit timeouts. CI helpers and actionlint run without
   tenant credentials. NuGet caches are keyed on dependency manifests, not build outputs.
 * Downloaded tools are pinned by SHA-256 and their downloads retry a transient failure: actionlint
@@ -252,19 +263,30 @@ would push.
   group, so a pending scan can't discard an earlier commit range.
   * A push is scanned for the commits it added after the branch's previous tip. If a force-push
     left that tip on no branch, the scan fetches it by SHA; if even that fails, it warns and scans
-    every commit the default branch lacks instead. A new branch, and a manual run, are scanned for
-    what the default branch lacks; a manual run on a commit the default branch already has scans that
-    commit. A new tag on such a commit, or a deleted branch, adds nothing to scan, and a branch with
-    no history in common with the default branch is scanned in full.
+    every commit the default branch lacks instead or, when the default branch already has the new
+    tip (as after a force-push to the default branch itself), every commit the tip reaches. A new
+    branch, and a manual run, are scanned for what the default branch lacks; a manual run on a
+    commit the default branch already has scans that commit. A new tag on such a commit, or a
+    deleted branch, adds nothing to scan, and a branch with no history in common with the default
+    branch is scanned in full. The default branch is always named by its full ref, so a tag called
+    `main` or `origin/main` can't stand in for it.
   * Every scan also reads each merge commit's own changes (`--diff-merges=first-parent`). A secret
     added while resolving a merge appears nowhere else, and a plain `git log -p` doesn't show it.
   * `.gitleaks.toml` exempts only confirmed false positives, each limited to named rules or to its
     exact value in one file. None is keyed on a commit: that would hide everything in the commit,
     of every rule, but not the merges that repeat it. `secret-scan.test.mjs` runs the scan script
-    against synthetic repositories for each of these cases. It also checks that every allowlist sets
-    only keys gitleaks reads, because gitleaks ignores any other key without a word (a misspelt
-    `targetRules` once left an allowlist exempting every rule), and that no allowlist exempting
-    whole files covers a file git tracks.
+    against synthetic repositories for each of these cases, including one where gitleaks reports a
+    finding, which must fail the job. It also reads `.gitleaks.toml` as gitleaks 8.30.1 does, with
+    a strict TOML reader that fails on syntax it doesn't know, and checks that:
+    * the file extends the default rules with exactly `[extend] useDefault = true`, and defines or
+      disables no rule;
+    * every allowlist sets only keys gitleaks reads, because gitleaks ignores any other key without
+      a word (a misspelt `targetRules` once left an allowlist exempting every rule), and names at
+      least one path, regex or stopword;
+    * no regex, stopword or path is empty, or matches a generic value or file name;
+    * an allowlist whose paths cover a file git tracks is narrowed, by a non-empty `targetRules` or
+      by `condition = "AND"` with regexes or stopwords. gitleaks reads an empty `targetRules` as
+      every rule, and an AND allowlist checks only the criteria it names.
 * Copilot-adoption guidance links are checked on Linux, weekly or for narrowly related PRs.
 * The Windows usage-report coverage benchmark is manual-only.
 

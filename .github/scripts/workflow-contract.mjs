@@ -16,14 +16,17 @@ function children(lines, range) {
     if (!meaningful(lines[i])) continue;
     indent ??= indentOf(lines[i]);
     if (indentOf(lines[i]) !== indent) continue;
-    // A quoted key means the same as a bare one: 'push': is push:.
-    const match = /^(?:(['"])([\w.-]+)\1|([\w.-]+)):(.*)$/.exec(lines[i].trim());
+    if (/^<<\s*:/.test(lines[i].trim())) throw new Error(`This check doesn't decode YAML merge keys: ${lines[i].trim()}`);
+    // A quoted key means the same as a bare one: 'push': is push:. YAML allows blanks before the colon, and needs one
+    // after it: run:echo is a string, not a key.
+    const match = /^(?:(['"])([\w.-]+)\1|([\w.-]+))[ \t]*:(?=[ \t]|$)(.*)$/.exec(lines[i].trimStart());
     if (!match) continue;
     let end = i + 1;
     // A list may sit at its key's own indentation, so a "- " line there still belongs to the key.
     while (end < range.end && (!meaningful(lines[end]) || indentOf(lines[end]) > indent
       || (indentOf(lines[end]) === indent && lines[end].trim().startsWith('- ')))) end++;
-    found.push({ key: match[2] ?? match[3], value: match[4].trim(), start: i + 1, end });
+    // raw keeps trailing whitespace, which an escape at the end of a quoted line can make part of the value.
+    found.push({ key: match[2] ?? match[3], value: match[4].trim(), raw: match[4].trimStart(), indent, start: i + 1, end });
   }
   return found;
 }
@@ -41,7 +44,154 @@ function listItems(lines, range) {
 
 const split = text => text.split(/\r?\n/);
 
-const values = (lines, range) => range ? Object.fromEntries(children(lines, range).map(field => [field.key, unquote(field.value)])) : {};
+/**
+ * A scalar value as YAML reads it, from the text after its key's colon (raw, without leading whitespace) and the lines
+ * below the key (body): plain, single- or double-quoted, literal (|) or folded (>), with its final line breaks
+ * dropped. A flow collection is returned as written, and a block mapping or sequence below the key as ''. What this
+ * reader doesn't decode (anchors, aliases and tags) throws, rather than hiding a value from the checks.
+ */
+function scalar(body, keyIndent, raw) {
+  const head = raw.trim();
+  if (/^[[{]/.test(head)) return inline(head);
+  if (/^[*&!]/.test(head)) throw new Error(`This check doesn't decode YAML aliases, anchors or tags: ${head}`);
+  if (/^[|>]/.test(head)) {
+    const header = /^([|>])(?:([1-9])[-+]?|[-+]([1-9])?)?(?:[ \t]+#.*)?$/.exec(head);
+    if (!header) throw new Error(`This check doesn't read the block scalar header ${head}`);
+    return block(body, keyIndent, header[1], Number(header[2] ?? header[3] ?? 0));
+  }
+  if (/^["']/.test(head)) return quoted(body, raw);
+  if (inline(head) === '') {
+    // The value starts on a line of its own, unless that line starts a mapping or a sequence.
+    const first = body.findIndex(meaningful);
+    if (first < 0) return '';
+    const line = body[first].trim();
+    if (/^-(?:\s|$)/.test(line) || /^(?:"[^"]*"|'[^']*'|[^\s"'#][^#]*?)[ \t]*:(?:[ \t]|$)/.test(line)) return '';
+    return scalar(body.slice(first + 1), keyIndent, body[first].trimStart());
+  }
+  return plain(body, keyIndent, head);
+}
+
+// A literal or folded block scalar: its lines, less their common indentation, joined or folded as YAML does.
+function block(body, keyIndent, style, digit) {
+  const first = body.find(line => line.trim() !== '');
+  const indent = digit ? keyIndent + digit : first === undefined ? 0 : indentOf(first);
+  if (indent <= keyIndent) return '';
+  const lines = [];
+  for (const raw of body) {
+    if (raw.trim() !== '' && indentOf(raw) < indent) break;
+    lines.push(raw.length > indent ? raw.slice(indent) : '');
+  }
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  if (style === '|') return lines.join('\n');
+  // Folding joins lines with a space, keeps the breaks around a more-indented line, and turns n empty lines into n breaks.
+  let out = '';
+  let empty = 0;
+  let read = false;
+  let more = false;
+  for (const line of lines) {
+    if (line === '') {
+      empty++;
+      continue;
+    }
+    if (/^[ \t]/.test(line)) {
+      more = true;
+      out += '\n'.repeat(read ? 1 + empty : empty);
+    } else if (more) {
+      more = false;
+      out += '\n'.repeat(empty + 1);
+    } else if (empty === 0) {
+      if (read) out += ' ';
+    } else {
+      out += '\n'.repeat(empty);
+    }
+    out += line;
+    read = true;
+    empty = 0;
+  }
+  return out;
+}
+
+const escapes = {
+  0: '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b', ' ': ' ', '"': '"',
+  '/': '/', '\\': '\\', N: '\x85', _: '\xa0', L: '\u2028', P: '\u2029',
+};
+
+// A single- or double-quoted scalar, which may run over several lines: each line break folds to a space, and each
+// empty line to a break.
+function quoted(body, head) {
+  const quote = head[0];
+  const text = [head.slice(1), ...body].join('\n');
+  let out = '';
+  // Whitespace an escape wrote is content; other whitespace before a line break is not.
+  let keep = 0;
+  let i = 0;
+  const breaks = () => {
+    let count = 1;
+    while (i + 1 < text.length && /[ \t\n]/.test(text[i + 1])) if (text[++i] === '\n') count++;
+    return count;
+  };
+  for (; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === quote && quote === "'" && text[i + 1] === "'") {
+      out += "'";
+      i++;
+    } else if (ch === quote) {
+      const rest = text.slice(i + 1).split('\n');
+      if (!/^(?:[ \t]+#.*|[ \t]*)$/.test(rest[0]) || rest.slice(1).some(meaningful)) {
+        throw new Error(`This check doesn't read text after a quoted value: ${head}`);
+      }
+      return out;
+    } else if (ch === '\n') {
+      out = out.slice(0, keep) + out.slice(keep).replace(/[ \t]+$/, '');
+      const count = breaks();
+      out += count === 1 ? ' ' : '\n'.repeat(count - 1);
+    } else if (ch === '\\' && quote === '"') {
+      const next = text[++i];
+      const digits = { x: 2, u: 4, U: 8 }[next];
+      if (next === '\n') {
+        // YAML reads an empty line after an escaped line break as a break, but parsers disagree, so refuse it.
+        if (breaks() > 1) throw new Error(`This check doesn't read an empty line after an escaped line break in ${head}`);
+      } else if (digits) {
+        const code = text.slice(i + 1, i + 1 + digits);
+        if (!new RegExp(`^[0-9A-Fa-f]{${digits}}$`).test(code)) throw new Error(`Bad escape \\${next}${code} in ${head}`);
+        out += String.fromCodePoint(parseInt(code, 16));
+        i += digits;
+      } else if (next !== undefined && Object.hasOwn(escapes, next)) {
+        out += escapes[next];
+      } else {
+        throw new Error(`This check doesn't read the escape \\${next ?? ''} in ${head}`);
+      }
+      keep = out.length;
+    } else {
+      out += ch;
+    }
+  }
+  throw new Error(`Unterminated quoted value: ${head}`);
+}
+
+// A plain scalar: its first line and any more-indented lines that continue it, up to a comment.
+function plain(body, keyIndent, head) {
+  let text = inline(head);
+  if (text !== head) return text;
+  let empty = 0;
+  for (const line of body) {
+    if (line.trim() === '') {
+      empty++;
+      continue;
+    }
+    if (indentOf(line) <= keyIndent || line.trimStart().startsWith('#')) break;
+    const part = inline(line.trim());
+    text += (empty ? '\n'.repeat(empty) : ' ') + part;
+    empty = 0;
+    if (part !== line.trim()) break;
+  }
+  return text;
+}
+
+// A field's value as YAML reads it, or undefined if there is no such field.
+const decoded = (lines, field) => field ? scalar(lines.slice(field.start, field.end), field.indent, field.raw) : undefined;
+
+const values = (lines, range) => range ? Object.fromEntries(children(lines, range).map(field => [field.key, decoded(lines, field)])) : {};
 
 function steps(lines, job) {
   const range = section(lines, job, 'steps');
@@ -51,25 +201,26 @@ function steps(lines, job) {
   for (let i = range.start; i < range.end; i++) {
     if (!meaningful(lines[i])) continue;
     indent ??= indentOf(lines[i]);
-    if (indentOf(lines[i]) === indent && lines[i].trimStart().startsWith('- ')) starts.push(i);
+    if (indentOf(lines[i]) === indent && /^-(?:\s|$)/.test(lines[i].trim())) starts.push(i);
   }
   return starts.map((start, index) => {
     const body = lines.slice(start, starts[index + 1] ?? range.end);
-    body[0] = body[0].replace(/^(\s*)- /, '$1  ');
+    if (/^-\s*[*&!]/.test(body[0].trim())) throw new Error(`This check doesn't decode YAML aliases, anchors or tags: ${body[0].trim()}`);
+    body[0] = body[0].replace(/^(\s*)-/, '$1 ');
     const fields = children(body, { start: 0, end: body.length });
-    const field = key => fields.find(item => item.key === key);
-    const run = field('run');
-    const own = Object.fromEntries(fields.map(item => [item.key, unquote(item.value)]));
+    const own = Object.fromEntries(fields.map(field => [field.key, decoded(body, field)]));
+    const env = values(body, fields.find(field => field.key === 'env'));
+    const input = values(body, fields.find(field => field.key === 'with'));
     return {
       ...own,
       fields: own,
-      condition: unquote(field('if')?.value ?? ''),
-      // A block scalar (|, >, |-, >+2 and so on) holds the script on the lines below.
-      run: !run ? '' : /^[|>][-+1-9]*$/.test(inline(run.value)) ? body.slice(run.start, run.end).join('\n') : unquote(run.value),
-      env: values(body, field('env')),
-      with: values(body, field('with')),
-      // Everything the step says, comments aside, including a script passed as an input.
-      text: body.filter(meaningful).join('\n'),
+      condition: own.if ?? '',
+      run: own.run ?? '',
+      env,
+      with: input,
+      // Everything the step says, comments aside, and each value as YAML reads it, so that a command folded over
+      // several lines, or a script passed as an input, is read whole.
+      text: [...body.filter(meaningful), ...Object.values(own), ...Object.values(env), ...Object.values(input)].join('\n'),
     };
   });
 }
@@ -102,15 +253,16 @@ export function jobs(text) {
   return Object.fromEntries(children(lines, all).map(job => {
     const field = key => section(lines, job, key);
     const needs = field('needs');
+    const fields = values(lines, job);
     return [job.key, {
-      check: unquote(field('name')?.value ?? '') || job.key,
-      condition: unquote(field('if')?.value ?? ''),
+      check: fields.name || job.key,
+      condition: fields.if ?? '',
       needs: !needs ? [] : needs.value.startsWith('[') ? flowList(needs.value) : needs.value ? [unquote(needs.value)] : listItems(lines, needs),
-      runner: unquote(field('runs-on')?.value ?? ''),
-      uses: unquote(field('uses')?.value ?? ''),
+      runner: fields['runs-on'] ?? '',
+      uses: fields.uses ?? '',
       inputs: values(lines, field('with')),
       outputs: values(lines, field('outputs')),
-      fields: values(lines, job),
+      fields,
       steps: steps(lines, job),
     }];
   }));
@@ -119,24 +271,122 @@ export function jobs(text) {
 // A step or job that sets continue-on-error to anything but false carries on past a failure.
 const tolerant = fields => 'continue-on-error' in fields && !['false', 'False', 'FALSE'].includes(fields['continue-on-error']);
 
-// The method a gh api or curl command names, upper-cased, or undefined if it names none.
-const methodOf = (line, flags) => new RegExp(`(?:^|\\s)(?:${flags})[\\s=]*['"]?([A-Za-z]+)`).exec(line)?.[1]?.toUpperCase();
+// A step's script as the commands it runs: each line trimmed, without comments or blank lines.
+const script = step => step.run.split('\n').filter(meaningful).map(line => line.trim()).join('\n');
+
+// The shells GitHub knows by name. It runs any other shell: value as a command template.
+const builtInShells = ['bash', 'pwsh', 'python', 'sh', 'cmd', 'powershell'];
+
+/**
+ * A shell command's words, as bash splits and unquotes them, up to the end of the command: an unquoted ;, |, &, (, ),
+ * backtick, or a # that starts a word. Expansions such as $VAR are left as written.
+ */
+function commandWords(line) {
+  const words = [];
+  let word = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "'") {
+      const end = line.indexOf("'", i + 1) < 0 ? line.length : line.indexOf("'", i + 1);
+      word = (word ?? '') + line.slice(i + 1, end);
+      i = end;
+    } else if (ch === '"') {
+      word ??= '';
+      for (i++; i < line.length && line[i] !== '"'; i++) {
+        if (line[i] === '\\' && i + 1 < line.length && '$`"\\\n'.includes(line[i + 1])) i++;
+        word += line[i];
+      }
+    } else if (ch === '\\') {
+      word = (word ?? '') + (line[++i] ?? '');
+    } else if (/\s/.test(ch)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else if (/[;|&()`]/.test(ch) || (ch === '#' && word === null)) {
+      break;
+    } else {
+      word = (word ?? '') + ch;
+    }
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/**
+ * A command's options in order, as [name, value] pairs, up to --. Short options may be grouped, as in -sSX DELETE, and
+ * take their value from the rest of the word or the next one; a long option takes --name=value, or the next word if
+ * it is one that has a value. Names are matched in full: neither gh nor curl accepts an abbreviated option.
+ */
+function optionsOf(words, shortValued, longValued) {
+  const options = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === '--') break;
+    if (word.startsWith('--')) {
+      const equals = word.indexOf('=');
+      if (equals > 0) options.push([word.slice(2, equals), word.slice(equals + 1)]);
+      else options.push([word.slice(2), longValued.includes(word.slice(2)) ? words[++i] ?? '' : '']);
+    } else if (/^-[^-]/.test(word)) {
+      for (let j = 1; j < word.length; j++) {
+        if (!shortValued.includes(word[j])) {
+          options.push([word[j], '']);
+          continue;
+        }
+        // The rest of the word is the value, = and all, as curl reads it. gh would drop the =, so -X=GET is a read
+        // there, but reading it as a write only errs on the safe side.
+        options.push([word[j], j + 1 < word.length ? word.slice(j + 1) : words[++i] ?? '']);
+        break;
+      }
+    }
+  }
+  return options;
+}
+
+const ghValued = ['method', 'input', 'field', 'raw-field', 'header', 'jq', 'template', 'preview', 'cache', 'hostname'];
+const curlData = ['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode'];
+const curlValued = [...curlData, 'request', 'json', 'form', 'form-string', 'upload-file', 'header', 'output', 'url', 'user',
+  'write-out', 'max-time', 'retry', 'retry-delay', 'retry-max-time', 'connect-timeout', 'config', 'user-agent', 'cookie',
+  'cookie-jar', 'referer', 'proxy'];
+
+// The HTTP method a gh api or curl command's own options give it, upper-cased.
+function methodOf(words) {
+  if (words[0] === 'gh' && words[1] === 'api') {
+    const options = optionsOf(words.slice(2), 'fFHXpqt', ghValued);
+    const named = options.filter(([name]) => ['X', 'method'].includes(name)).at(-1);
+    if (named) return named[1].toUpperCase();
+    return options.some(([name]) => ['f', 'F', 'field', 'raw-field', 'input'].includes(name)) ? 'POST' : 'GET';
+  }
+  const options = optionsOf(words.slice(1), 'AbcCdDeEFHKmoPQrtTuUwxXyYz', curlValued);
+  const has = names => options.some(([name]) => names.includes(name));
+  const named = options.filter(([name]) => ['X', 'request'].includes(name)).at(-1);
+  if (named) return named[1].toUpperCase();
+  if (has(['T', 'upload-file'])) return 'PUT';
+  // --get sends -d data as a query string, but can't do that with a form or JSON.
+  if (has(['F', 'form', 'form-string', 'json'])) return 'POST';
+  if (has(['G', 'get'])) return 'GET';
+  if (has(['d', ...curlData])) return 'POST';
+  return has(['I', 'head']) ? 'HEAD' : 'GET';
+}
 
 /**
  * Whether a step creates, changes or deletes a GitHub release: a release action, a gh release command other than
- * download, list, view or verify, a gh api or curl request to a releases endpoint that isn't a GET, or an Octokit
- * release call. Shell continuation lines are joined first, so a command split over several lines is read whole.
+ * download, list, view or verify, an Octokit release call or route, or a gh api or curl request to a releases
+ * endpoint by any method but GET or HEAD. Each value is read as YAML decodes it and shell continuation lines are
+ * joined, so a command folded or split over several lines is read whole; each gh api or curl command is then split
+ * into words as the shell would, so that its own options decide its method.
+ *
+ * A static check can't see a URL, method or option that is built at run time, read from a file (curl -K) or passed
+ * through another program, nor an Octokit request whose method is set in an options object.
  */
 export function changesRelease(step) {
-  const text = step.text.replace(/\\\n\s*/g, ' ');
-  const lines = text.split('\n');
+  const text = step.text.split('\n').filter(meaningful).join('\n').replace(/\\\r?\n\s*/g, ' ');
   return /release/i.test(step.uses?.split('@')[0] ?? '')
     || /\bgh\s+release\s+(?!(?:download|list|view|verify)\b)[\w-]/.test(text)
-    || lines.some(line => /\bgh\s+api\b/.test(line) && /\breleases\b/.test(line)
-      && (methodOf(line, '-X|--method') ?? (/(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)/.test(line) ? 'POST' : 'GET')) !== 'GET')
-    || lines.some(line => /\bcurl\b/.test(line) && /\breleases\b/.test(line)
-      && (methodOf(line, '-X|--request') ?? (/(?:^|\s)(?:-d|--data[\w-]*|-F|--form|-T|--upload-file|--json)(?:[\s=]|$)/.test(line) ? 'POST' : 'GET')) !== 'GET')
-    || /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(text);
+    || /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(text)
+    || /\b(?:POST|PATCH|PUT|DELETE)\s+\/\S*\breleases\b/i.test(text)
+    || text.split('\n').some(line => [...line.matchAll(/\bgh\s+api\b|\bcurl\b/g)].some(found => {
+      const words = commandWords(line.slice(found.index));
+      return words.some(word => /\breleases\b/.test(word)) && !['GET', 'HEAD'].includes(methodOf(words));
+    }));
 }
 
 /**
@@ -275,11 +525,26 @@ export function contractProblems({ workflows }) {
     problems.push('The release candidate must be created as a draft that is not marked latest, so nothing is public before every asset is verified.');
   }
   const publishCommand = 'gh release edit "$RELEASE_TAG" --draft=false --latest="$IS_STABLE"';
-  const verifyIndex = publish?.steps.findIndex(step => step.run.split('\n')
-    .some(line => line.trim().startsWith('node .github/scripts/prepare-release.mjs verify '))) ?? -1;
+  const download = 'gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/downloaded-assets"';
+  const verifyCommand = 'node .github/scripts/prepare-release.mjs verify "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/downloaded-assets"';
+  const releaseSteps = publish?.steps ?? [];
+  const candidateIndex = releaseSteps.indexOf(candidate);
+  // A condition, continue-on-error or shell on this step breaks a rule of its own, below or above.
+  const verifyIndex = releaseSteps.findIndex(step => script(step) === `${download}\n${verifyCommand}`
+    && Object.keys(step.fields).every(key => ['name', 'id', 'run', 'if', 'continue-on-error', 'timeout-minutes', 'shell'].includes(key)));
+  if (verifyIndex < 0 || (candidateIndex >= 0 && verifyIndex < candidateIndex)) {
+    problems.push(`The asset verification must run exactly ${download} and then ${verifyCommand}, with no env of its own, under the default shell, after the draft candidate is created: anything else, such as || true or comparing the staged assets with themselves, would publish assets nobody checked.`);
+  }
   if (published?.run !== publishCommand || published.condition !== "vars.PUBLISH_RELEASES == 'true'"
-    || verifyIndex < 0 || publish.steps.indexOf(published) < verifyIndex) {
+    || (verifyIndex >= 0 && releaseSteps.indexOf(published) < verifyIndex)) {
     problems.push(`Publication must run exactly ${publishCommand}, only when PUBLISH_RELEASES is 'true', and only after the step that verifies every downloaded asset.`);
+  }
+  // GitHub runs a shell: it doesn't know as a template, so true {0} runs nothing and fails nothing.
+  const ciLines = split(workflows['ci.yml']);
+  if ([gate, releaseSteps[verifyIndex]].some(step => step && 'shell' in step.fields)
+    || (publish && 'defaults' in publish.fields) || section(ciLines, { start: 0, end: ciLines.length }, 'defaults')
+    || releaseSteps.some(step => 'shell' in step.fields && !builtInShells.includes(step.fields.shell))) {
+    problems.push('The gate and the asset verification must run in the default shell, with no shell: on either step and no defaults: on the release job or the workflow, and no release job step may use a custom shell: one such as `true {0}` would run nothing and fail nothing.');
   }
   const elsewhere = Object.entries(workflows).flatMap(([file, text]) => Object.entries(jobs(text))
     .filter(([id]) => file !== 'ci.yml' || id !== 'release')
@@ -300,16 +565,18 @@ export function contractProblems({ workflows }) {
     problems.push('Secret scans must run on every push, unfiltered, because a pushed commit is public at once, and cancel only superseded PR scans, never queue away a pushed commit range.');
   }
   const scanJobs = jobs(scan);
+  const scanDefaults = section(scanLines, { start: 0, end: scanLines.length }, 'defaults');
   for (const [id, job] of Object.entries(scanJobs)) {
-    if ('if' in job.fields || 'concurrency' in job.fields || tolerant(job.fields)
-      || job.steps.some(step => 'if' in step.fields || tolerant(step.fields))) {
-      problems.push(`secret-scan.yml job "${id}" must run every step unconditionally and fail when one fails: no if:, continue-on-error or concurrency of its own.`);
+    if (scanDefaults || 'defaults' in job.fields || 'if' in job.fields || 'concurrency' in job.fields || tolerant(job.fields)
+      || job.steps.some(step => 'if' in step.fields || 'shell' in step.fields || tolerant(step.fields))) {
+      problems.push(`secret-scan.yml job "${id}" must run every step unconditionally, in the default shell, and fail when one fails: no if:, continue-on-error, shell: or concurrency of its own, and no defaults: in the job or the workflow.`);
     }
   }
+  const scanCommand = 'gitleaks git . --redact --config .gitleaks.toml --log-opts "--diff-merges=first-parent $range"';
   const scans = Object.values(scanJobs).flatMap(job => job.steps).flatMap(step => step.run.split('\n'))
-    .filter(line => /\bgitleaks\s+(?:git|detect)\b/.test(line));
-  if (!scans.length || scans.some(line => !line.includes('--log-opts "--diff-merges=first-parent '))) {
-    problems.push('Every gitleaks scan of git history must pass --log-opts "--diff-merges=first-parent <range>": git log -p shows no changes for a merge commit, so a secret added in a merge would go unseen.');
+    .filter(line => meaningful(line) && /\bgitleaks\s+(?:git|detect)\b/.test(line)).map(line => line.trim());
+  if (!scans.length || scans.some(line => line !== scanCommand)) {
+    problems.push(`Every gitleaks scan of git history must be exactly ${scanCommand}: git log -p shows no changes for a merge commit, so a secret added in a merge would go unseen, and any other option, such as --exit-code 0, or || true, could pass a scan that found a secret.`);
   }
   if (Object.values(jobs(workflows['copilot-adoption-guidance-links.yml'])).some(job => job.runner !== 'ubuntu-latest')) {
     problems.push('The portable guidance-link check must run on Linux.');
