@@ -34,6 +34,11 @@ Note that .NET build jobs also need Node:
   channel from the full ref, and the release's name, prerelease flag and "latest" all read that
   decision, never the short ref name, which is also `main` for a tag called `main`. A run on any
   other branch or tag is a testing build.
+* Known limitation: GitHub compares strings in workflow expressions without regard to case, so a
+  manual run on a branch named like `main` in another case (`Main`, say) starts the full test suite
+  as if it were `main`. `ci.mjs` then rejects the ref, the suite fails, and no release is created,
+  not even a testing build. That fails safe, so it is left alone: fixing it would mean deciding the
+  channel before the suite starts.
 * Validates all five ZIPs, including portal assets and singleton WebJob settings.
 * Compares against the last published stable tag and exports matching migration manual SQL
   and changed `repair_*.sql` directly from git blobs, preserving LF and Unicode bytes.
@@ -152,11 +157,12 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   every step limited to one shard names a shard that exists, so such a step can't silently stop running.
 * Downloadable test binaries contain synthetic configuration only. Credentials are substituted
   into the executing runner's config after download, and that config is never re-uploaded.
-* Sets `REQUIRE_LIVE_CREDENTIALS=true`. That turns one kind of skip into a failure: a live Graph test
-  that starts with `LiveCredentials.RequireGraphClientSecret` fails, rather than reporting
-  Inconclusive, when no Graph client secret is configured. Every other test that needs a live service
-  still reports Inconclusive without it, whatever the setting: `CommentsCognitiveTests`, for example,
-  needs a real Azure AI Language endpoint. Offline tests must still work without credentials
+* Sets `REQUIRE_LIVE_CREDENTIALS=true`, which changes one outcome only. When the tests sign in with a
+  client secret and none is configured, a live Graph test that starts with
+  `LiveCredentials.RequireGraphClientSecret` fails instead of reporting Inconclusive. In certificate
+  mode, or with the secret set, the setting changes nothing, and it never decides how any other test
+  behaves without its service: `CommentsCognitiveTests`, for example, is Inconclusive without a real
+  Azure AI Language endpoint whatever the setting. Offline tests must still work without credentials
   (`OfflineSqlActivityPersistence` for the audit-event SQL path). Record local skips honestly. Never
   add repository secrets as Dependabot secrets.
 * Runs portal production/test type checks and the complete Vitest suite independently on Linux.
@@ -171,7 +177,11 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   CI-helper check fails or is cancelled. `workflow-contract.test.mjs` protects the legacy names
   (and `gitleaks`), always-reporting PR checks, stable-only workload eligibility, on-demand
   packaging and fail-closed release validation, including deliberately skipped testing-build tests,
-  and a release channel that only `refs/heads/main` makes stable.
+  and a release channel that only `refs/heads/main` makes stable. No release-job step can be skipped
+  or carried past on failure, and in every workflow only two steps can create or change a release:
+  the release job's draft candidate, and its publication, which runs after the assets are verified.
+  The same test checks that no secret scan can be skipped or carried past, that only a superseded
+  PR scan is ever cancelled, and that every scan reads each merge commit's own changes.
 * Jobs have explicit timeouts. CI helpers and actionlint run without
   tenant credentials. NuGet caches are keyed on dependency manifests, not build outputs.
 * Downloaded tools are pinned by SHA-256 and their downloads retry a transient failure: actionlint
@@ -204,6 +214,18 @@ node --test .github\scripts\*.test.mjs
 actionlint -shellcheck=''
 ```
 
+`secret-scan.test.mjs` runs the scan script under bash, which on Windows means Git for Windows'
+bash; without it, those cases are skipped. To check your branch's commits for secrets as CI does,
+with the gitleaks version `secret-scan.yml` pins:
+
+```powershell
+gitleaks git . --redact --config .gitleaks.toml --log-opts "--diff-merges=first-parent origin/dev..HEAD"
+```
+
+A `gitleaks dir` scan of a working tree also reads files git ignores, such as your generated
+`App.config` and `Web.config`, and reports any secrets in them; the commit scan reads only what you
+would push.
+
 ## telemetry-service
 
 * Builds, tests and deploys the maintainer-side telemetry dashboard (`src/TelemetryService`).
@@ -228,6 +250,21 @@ actionlint -shellcheck=''
   twice, once for the push and once for the PR; that duplicate is the price of scanning branches
   that never get one. Only superseded PR scans are cancelled; each push has its own concurrency
   group, so a pending scan can't discard an earlier commit range.
+  * A push is scanned for the commits it added after the branch's previous tip. If a force-push
+    left that tip on no branch, the scan fetches it by SHA; if even that fails, it warns and scans
+    every commit the default branch lacks instead. A new branch, and a manual run, are scanned for
+    what the default branch lacks; a manual run on a commit the default branch already has scans that
+    commit. A new tag on such a commit, or a deleted branch, adds nothing to scan, and a branch with
+    no history in common with the default branch is scanned in full.
+  * Every scan also reads each merge commit's own changes (`--diff-merges=first-parent`). A secret
+    added while resolving a merge appears nowhere else, and a plain `git log -p` doesn't show it.
+  * `.gitleaks.toml` exempts only confirmed false positives, each limited to named rules or to its
+    exact value in one file. None is keyed on a commit: that would hide everything in the commit,
+    of every rule, but not the merges that repeat it. `secret-scan.test.mjs` runs the scan script
+    against synthetic repositories for each of these cases. It also checks that every allowlist sets
+    only keys gitleaks reads, because gitleaks ignores any other key without a word (a misspelt
+    `targetRules` once left an allowlist exempting every rule), and that no allowlist exempting
+    whole files covers a file git tracks.
 * Copilot-adoption guidance links are checked on Linux, weekly or for narrowly related PRs.
 * The Windows usage-report coverage benchmark is manual-only.
 

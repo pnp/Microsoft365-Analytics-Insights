@@ -5,6 +5,8 @@ const meaningful = line => line.trim() !== '' && !line.trimStart().startsWith('#
 const indentOf = line => line.length - line.trimStart().length;
 const unquote = value => value.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
 const flowList = value => value.replace(/^\[|\]$/g, '').split(',').map(unquote).filter(Boolean);
+// A key's inline value without its comment: "push: # every push" has none.
+const inline = value => value.replace(/(^|\s+)#.*$/, '').trim();
 
 /** The direct children of a block ({ start, end } line indexes), each with the extent of its own body. */
 function children(lines, range) {
@@ -14,13 +16,14 @@ function children(lines, range) {
     if (!meaningful(lines[i])) continue;
     indent ??= indentOf(lines[i]);
     if (indentOf(lines[i]) !== indent) continue;
-    const match = /^([\w.-]+):(.*)$/.exec(lines[i].trim());
+    // A quoted key means the same as a bare one: 'push': is push:.
+    const match = /^(?:(['"])([\w.-]+)\1|([\w.-]+)):(.*)$/.exec(lines[i].trim());
     if (!match) continue;
     let end = i + 1;
     // A list may sit at its key's own indentation, so a "- " line there still belongs to the key.
     while (end < range.end && (!meaningful(lines[end]) || indentOf(lines[end]) > indent
       || (indentOf(lines[end]) === indent && lines[end].trim().startsWith('- ')))) end++;
-    found.push({ key: match[1], value: match[2].trim(), start: i + 1, end });
+    found.push({ key: match[2] ?? match[3], value: match[4].trim(), start: i + 1, end });
   }
   return found;
 }
@@ -56,12 +59,17 @@ function steps(lines, job) {
     const fields = children(body, { start: 0, end: body.length });
     const field = key => fields.find(item => item.key === key);
     const run = field('run');
+    const own = Object.fromEntries(fields.map(item => [item.key, unquote(item.value)]));
     return {
-      ...Object.fromEntries(fields.map(item => [item.key, unquote(item.value)])),
+      ...own,
+      fields: own,
       condition: unquote(field('if')?.value ?? ''),
-      run: !run ? '' : ['|', '>'].includes(run.value) ? body.slice(run.start, run.end).join('\n') : unquote(run.value),
+      // A block scalar (|, >, |-, >+2 and so on) holds the script on the lines below.
+      run: !run ? '' : /^[|>][-+1-9]*$/.test(inline(run.value)) ? body.slice(run.start, run.end).join('\n') : unquote(run.value),
       env: values(body, field('env')),
       with: values(body, field('with')),
+      // Everything the step says, comments aside, including a script passed as an input.
+      text: body.filter(meaningful).join('\n'),
     };
   });
 }
@@ -75,11 +83,13 @@ export function triggers(text) {
     const paths = section(lines, event, 'paths');
     const ignored = section(lines, event, 'paths-ignore');
     const branches = section(lines, event, 'branches');
+    const flow = inline(event.value);
     return [event.key, {
       paths: paths ? listItems(lines, paths) : null,
-      filtered: Boolean(paths || ignored),
+      filtered: Boolean(paths || ignored) || /(?:^|[{,\s])paths(?:-ignore)?\s*:/.test(flow),
       branches: !branches ? null : branches.value ? flowList(branches.value) : listItems(lines, branches),
-      filters: children(lines, event).map(child => child.key),
+      // Anything in the event's body, or on its own line, as in the flow mapping push: {branches: [main]}.
+      configured: !['', '~', 'null', '{}'].includes(flow) || lines.slice(event.start, event.end).some(meaningful),
     }];
   }));
 }
@@ -100,9 +110,33 @@ export function jobs(text) {
       uses: unquote(field('uses')?.value ?? ''),
       inputs: values(lines, field('with')),
       outputs: values(lines, field('outputs')),
+      fields: values(lines, job),
       steps: steps(lines, job),
     }];
   }));
+}
+
+// A step or job that sets continue-on-error to anything but false carries on past a failure.
+const tolerant = fields => 'continue-on-error' in fields && !['false', 'False', 'FALSE'].includes(fields['continue-on-error']);
+
+// The method a gh api or curl command names, upper-cased, or undefined if it names none.
+const methodOf = (line, flags) => new RegExp(`(?:^|\\s)(?:${flags})[\\s=]*['"]?([A-Za-z]+)`).exec(line)?.[1]?.toUpperCase();
+
+/**
+ * Whether a step creates, changes or deletes a GitHub release: a release action, a gh release command other than
+ * download, list, view or verify, a gh api or curl request to a releases endpoint that isn't a GET, or an Octokit
+ * release call. Shell continuation lines are joined first, so a command split over several lines is read whole.
+ */
+export function changesRelease(step) {
+  const text = step.text.replace(/\\\n\s*/g, ' ');
+  const lines = text.split('\n');
+  return /release/i.test(step.uses?.split('@')[0] ?? '')
+    || /\bgh\s+release\s+(?!(?:download|list|view|verify)\b)[\w-]/.test(text)
+    || lines.some(line => /\bgh\s+api\b/.test(line) && /\breleases\b/.test(line)
+      && (methodOf(line, '-X|--method') ?? (/(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)/.test(line) ? 'POST' : 'GET')) !== 'GET')
+    || lines.some(line => /\bcurl\b/.test(line) && /\breleases\b/.test(line)
+      && (methodOf(line, '-X|--request') ?? (/(?:^|\s)(?:-d|--data[\w-]*|-F|--form|-T|--upload-file|--json)(?:[\s=]|$)/.test(line) ? 'POST' : 'GET')) !== 'GET')
+    || /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(text);
 }
 
 /**
@@ -213,8 +247,7 @@ export function contractProblems({ workflows }) {
   const gateCommand = 'node .github/scripts/ci.mjs release >> "$GITHUB_OUTPUT"';
   const gateIndex = publish?.steps.findIndex(step => step.run === gateCommand) ?? -1;
   const gate = publish?.steps[gateIndex];
-  const mutations = publish?.steps.flatMap((step, index) =>
-    step.uses?.startsWith('ncipollo/release-action@') || /\bgh release (create|upload|edit)\b/.test(step.run) ? [index] : []) ?? [];
+  const mutations = publish?.steps.flatMap((step, index) => changesRelease(step) ? [index] : []) ?? [];
   if (gateIndex < 0 || mutations.some(index => index < gateIndex)
     || gate?.env.CI_REF !== '${{ github.ref }}' || gate?.env.TEST_RESULT !== '${{ needs.tests.result }}') {
     problems.push('Release creation/publication must first require ci.mjs validation of the actual branch and hosted test result.');
@@ -230,13 +263,53 @@ export function contractProblems({ workflows }) {
     || published?.env.IS_STABLE !== "${{ steps.gate.outputs.stable == 'true' }}") {
     problems.push('A release\'s name, prerelease flag and latest must all come from the gate\'s stable output (id: gate), never github.ref_name, which is also "main" for a tag called main.');
   }
+  // A skipped step fails nothing, so a condition on the gate, a package check or the asset verification would let the
+  // release go ahead without it. Only publication waits for a setting.
+  if (publish?.steps.some(step => step !== published && 'if' in step.fields)) {
+    problems.push('Every release job step except publication must run unconditionally (no if:): a skipped gate, package check or asset verification fails nothing, so the release would go ahead without it.');
+  }
+  if (publish?.steps.some(step => tolerant(step.fields))) {
+    problems.push('No release job step may set continue-on-error: a failed gate, package check or verification must stop the release.');
+  }
+  if (candidate?.with.draft !== 'true' || candidate.with.makeLatest !== 'false') {
+    problems.push('The release candidate must be created as a draft that is not marked latest, so nothing is public before every asset is verified.');
+  }
+  const publishCommand = 'gh release edit "$RELEASE_TAG" --draft=false --latest="$IS_STABLE"';
+  const verifyIndex = publish?.steps.findIndex(step => step.run.split('\n')
+    .some(line => line.trim().startsWith('node .github/scripts/prepare-release.mjs verify '))) ?? -1;
+  if (published?.run !== publishCommand || published.condition !== "vars.PUBLISH_RELEASES == 'true'"
+    || verifyIndex < 0 || publish.steps.indexOf(published) < verifyIndex) {
+    problems.push(`Publication must run exactly ${publishCommand}, only when PUBLISH_RELEASES is 'true', and only after the step that verifies every downloaded asset.`);
+  }
+  const elsewhere = Object.entries(workflows).flatMap(([file, text]) => Object.entries(jobs(text))
+    .filter(([id]) => file !== 'ci.yml' || id !== 'release')
+    .flatMap(([id, job]) => job.steps.filter(changesRelease).map(step => `${file} job "${id}" step "${step.name ?? step.uses ?? step.run}"`)));
+  const releaseChanges = publish?.steps.filter(changesRelease) ?? [];
+  if (elsewhere.length || releaseChanges.length !== 2 || !releaseChanges.includes(candidate) || !releaseChanges.includes(published)) {
+    problems.push(`Only the release job's draft candidate and its publication step may create or change a GitHub release${elsewhere.length ? `, but so does ${elsewhere.join(', ')}` : ''}.`);
+  }
 
   const scan = workflows['secret-scan.yml'];
+  const scanLines = split(scan);
   const pushScan = triggers(scan).push;
-  if (!pushScan || pushScan.filters.length
-    || !scan.includes("group: secret-scan-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}")
-    || !scan.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}")) {
+  const concurrency = section(scanLines, { start: 0, end: scanLines.length }, 'concurrency');
+  const queue = values(scanLines, concurrency);
+  if (!pushScan || pushScan.configured || !concurrency || inline(concurrency.value) || Object.keys(queue).length !== 2
+    || queue.group !== 'secret-scan-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}'
+    || queue['cancel-in-progress'] !== "${{ github.event_name == 'pull_request' }}") {
     problems.push('Secret scans must run on every push, unfiltered, because a pushed commit is public at once, and cancel only superseded PR scans, never queue away a pushed commit range.');
+  }
+  const scanJobs = jobs(scan);
+  for (const [id, job] of Object.entries(scanJobs)) {
+    if ('if' in job.fields || 'concurrency' in job.fields || tolerant(job.fields)
+      || job.steps.some(step => 'if' in step.fields || tolerant(step.fields))) {
+      problems.push(`secret-scan.yml job "${id}" must run every step unconditionally and fail when one fails: no if:, continue-on-error or concurrency of its own.`);
+    }
+  }
+  const scans = Object.values(scanJobs).flatMap(job => job.steps).flatMap(step => step.run.split('\n'))
+    .filter(line => /\bgitleaks\s+(?:git|detect)\b/.test(line));
+  if (!scans.length || scans.some(line => !line.includes('--log-opts "--diff-merges=first-parent '))) {
+    problems.push('Every gitleaks scan of git history must pass --log-opts "--diff-merges=first-parent <range>": git log -p shows no changes for a merge commit, so a secret added in a merge would go unseen.');
   }
   if (Object.values(jobs(workflows['copilot-adoption-guidance-links.yml'])).some(job => job.runner !== 'ubuntu-latest')) {
     problems.push('The portable guidance-link check must run on Linux.');

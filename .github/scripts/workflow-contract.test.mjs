@@ -46,15 +46,6 @@ test('the parser reads what the contract relies on from the real files', () => {
   assert.equal(jobs(workflows['secret-scan.yml']).gitleaks.check, 'gitleaks');
 });
 
-test('the secret scan covers commits introduced by the push or pull request', () => {
-  const workflow = real().workflows['secret-scan.yml'];
-  assert.match(workflow, /PR_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
-  assert.match(workflow, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
-  assert.match(workflow, /base_sha="\$BEFORE_SHA"/);
-  assert.match(workflow, /git merge-base "origin\/\$DEFAULT_BRANCH" "\$GITHUB_SHA"/);
-  assert.match(workflow, /--log-opts "\$base_sha\.\.\$head_sha"/);
-});
-
 test('automatic packaging, benchmarks and telemetry PR tests cannot creep back in', () => {
   onlyProblem(drifted('pr.yml', '  workflow_dispatch:', '  pull_request:'), /pr\.yml must run on demand only/);
   onlyProblem(drifted('usage-report-coverage-benchmark.yml', '  workflow_dispatch:', '  push:\n  workflow_dispatch:'), /benchmark\.yml must run on demand only/);
@@ -95,18 +86,113 @@ test('a release\'s channel comes from the gate\'s full-ref decision, never the s
   onlyProblem(drifted('ci.yml', "prerelease: ${{ steps.gate.outputs.stable != 'true' }}", "prerelease: ${{ github.ref_name != 'main' }}"), channel);
   onlyProblem(drifted('ci.yml', "name: ${{ steps.gate.outputs.stable == 'true' && 'Stable' || 'Testing' }} build", "name: ${{ github.ref_name == 'main' && 'Stable' || 'Testing' }} build"), channel);
   onlyProblem(drifted('ci.yml', "IS_STABLE: ${{ steps.gate.outputs.stable == 'true' }}", "IS_STABLE: ${{ github.ref == 'refs/heads/main' }}"), channel);
-  onlyProblem(drifted('ci.yml', 'run: gh release edit', 'run: test "$GITHUB_REF_NAME" = main && gh release edit'), channel);
   onlyProblem(drifted('ci.yml', 'id: gate', 'id: validation'), channel);
   problemsMatching(drifted('ci.yml', 'run: node .github/scripts/ci.mjs release >> "$GITHUB_OUTPUT"', 'run: node .github/scripts/ci.mjs release'), channel, 2);
+  // The publication command must be exact as well, so this drift breaks two rules.
+  problemsMatching(drifted('ci.yml', 'run: gh release edit', 'run: test "$GITHUB_REF_NAME" = main && gh release edit'), channel, 2);
+});
+
+test('nothing can skip, or carry on past, the gate, the package checks or the asset verification', () => {
+  const unconditional = /must run unconditionally \(no if:\)/;
+  onlyProblem(drifted('ci.yml', /( {8}id: gate\r?\n)/, "$1        if: github.event_name == 'push'\n"), unconditional);
+  onlyProblem(drifted('ci.yml', /(- name: Create verified release candidate\r?\n)/, '$1        if: always()\n'), unconditional);
+  onlyProblem(drifted('ci.yml', /(- name: Download candidate and verify every asset\r?\n)/, '$1        if: false\n'), unconditional);
+  onlyProblem(drifted('ci.yml', /(- name: Verify package contents\r?\n)/, "$1        if: vars.SKIP_PACKAGE_CHECK != 'true'\n"), unconditional);
+  const tolerant = /may set continue-on-error/;
+  onlyProblem(drifted('ci.yml', /( {8}id: gate\r?\n)/, '$1        continue-on-error: true\n'), tolerant);
+  onlyProblem(drifted('ci.yml', /(- name: Download candidate and verify every asset\r?\n)/, "$1        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}\n"), tolerant);
+  assert.deepEqual(contractProblems(drifted('ci.yml', /( {8}id: gate\r?\n)/, '$1        continue-on-error: false\n')), []);
+});
+
+test('a candidate is a draft that is not latest, and only a verified draft is published, as the gate decided', () => {
+  const draft = /must be created as a draft that is not marked latest/;
+  onlyProblem(drifted('ci.yml', 'draft: true', 'draft: false'), draft);
+  onlyProblem(drifted('ci.yml', 'makeLatest: false', 'makeLatest: legacy'), draft);
+  const publication = /Publication must run exactly gh release edit/;
+  onlyProblem(drifted('ci.yml', '--latest="$IS_STABLE"', '--latest=true'), publication);
+  onlyProblem(drifted('ci.yml', '--draft=false --latest', '--draft=false --prerelease=false --latest'), publication);
+  onlyProblem(drifted('ci.yml', "if: vars.PUBLISH_RELEASES == 'true'", "if: always() && vars.PUBLISH_RELEASES == 'true'"), publication);
+  const input = real();
+  const text = input.workflows['ci.yml'];
+  const publish = text.match(/^ {6}- name: Publish only after verification\r?\n[\s\S]*$/m)?.[0];
+  assert.ok(publish, 'The fixture no longer matches ci.yml.');
+  input.workflows['ci.yml'] = text.replace(publish, '').replace('      - name: Download candidate', `${publish.trimEnd()}\n      - name: Download candidate`);
+  onlyProblem(input, publication);
+});
+
+test('only the release job\'s candidate and publication steps can create or change a release, in any workflow', () => {
+  const only = /^Only the release job's draft candidate and its publication step may create or change a GitHub release/;
+  const added = (file, step) => file === 'pr.yml'
+    ? drifted(file, /^(jobs:\r?\n)/m, `$1  stray:\n    runs-on: ubuntu-latest\n    steps:\n${step}`)
+    : drifted(file, /^( {4}steps:\r?\n)/m, `$1${step}`);
+  for (const [file, step] of [
+    ['build-packages.yml', '      - run: gh release create "v$BUILD" --draft\n'],
+    ['pr.yml', '      - run: gh release upload "$TAG" package.zip --clobber\n'],
+    ['telemetry-service.yml', '      - run: gh release delete "$TAG" --yes\n'],
+    ['tests.yml', '      - uses: softprops/action-gh-release@v2\n'],
+    ['infra-drift.yml', '      - run: |\n          gh api --method PATCH \\\n            "repos/$GITHUB_REPOSITORY/releases/1" -f draft=false\n'],
+    ['secret-scan.yml', '      - run: gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name=v1\n'],
+    ['usage-report-coverage-benchmark.yml', '      - run: curl -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1"\n'],
+    ['copilot-adoption-guidance-links.yml', '      - uses: actions/github-script@v8\n        with:\n          script: |\n            await github.rest.repos.updateRelease({ ...context.repo, release_id: 1, draft: false });\n'],
+  ]) {
+    const problems = contractProblems(added(file, step));
+    assert.equal(problems.length, 1, `${file}: ${problems.join('\n')}`);
+    assert.match(problems[0], only);
+    assert.ok(problems[0].includes(`but so does ${file} job`), problems[0]);
+  }
+  onlyProblem(drifted('ci.yml', /^( {6}- name: Download candidate and verify every asset\r?\n)/m, '      - run: gh release upload "$RELEASE_TAG" extra.zip\n$1'), only);
+  // Reading a release changes nothing.
+  for (const step of [
+    '      - run: gh release view "$TAG" --json assets\n',
+    '      - run: gh release download "$TAG" --pattern "*.zip"\n',
+    '      - run: gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name\n',
+    '      - run: gh api -X GET "repos/$GITHUB_REPOSITORY/releases" -f per_page=100\n',
+    '      - run: curl --fail --location "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint.tar.gz" -o actionlint.tar.gz\n',
+  ]) {
+    assert.deepEqual(contractProblems(added('build-packages.yml', step)), [], step);
+  }
 });
 
 test('secret scans cover every push, and never discard a queued commit range', () => {
+  const every = /must run on every push, unfiltered/;
   for (const filter of ['branches: [main, dev, net10]', 'branches-ignore: [dependabot/**]', 'tags: [v*]', 'paths-ignore: [docs/**]']) {
-    onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, `  push:\n    ${filter}\n`), /must run on every push, unfiltered/);
+    onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, `  push:\n    ${filter}\n`), every);
   }
-  onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, ''), /must run on every push, unfiltered/);
-  onlyProblem(drifted('secret-scan.yml', 'github.event.pull_request.number || github.run_id', 'github.event.pull_request.number || github.ref'), /never queue away a pushed commit range/);
-  onlyProblem(drifted('secret-scan.yml', "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", 'cancel-in-progress: true'), /cancel only superseded PR scans/);
+  onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, ''), every);
+  // A filter in a flow mapping, or under quoted keys, filters just the same.
+  onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, '  push: {branches: [main]}\n'), every);
+  onlyProblem(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, "  'push':\n    'branches': [main]\n"), every);
+  for (const unfiltered of ['  "push":\n', '  push: # every branch and tag\n', '  push: {}\n', '  push: ~\n']) {
+    assert.deepEqual(contractProblems(drifted('secret-scan.yml', /^ {2}push:\r?\n/m, unfiltered)), [], unfiltered);
+  }
+  onlyProblem(drifted('secret-scan.yml', 'github.event.pull_request.number || github.run_id', 'github.event.pull_request.number || github.ref'), every);
+  onlyProblem(drifted('secret-scan.yml', "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", 'cancel-in-progress: true'), every);
+  // A comment that quotes the right group doesn't make the real one right.
+  const group = 'group: secret-scan-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}';
+  onlyProblem(drifted('secret-scan.yml', group, `group: secret-scan-\${{ github.ref }} # ${group.slice('group: '.length)}`), every);
+  onlyProblem(drifted('secret-scan.yml', /^(concurrency:\r?\n)/m, '$1  queue: max\n'), every);
+  onlyProblem(drifted('secret-scan.yml', /^concurrency:\r?\n(?: {2}.*\r?\n)+/m, 'concurrency: secret-scan-${{ github.ref }}\n'), every);
+});
+
+test('no secret-scan job or step can be skipped, carried past or queued away', () => {
+  const job = /secret-scan\.yml job "gitleaks" must run every step unconditionally/;
+  onlyProblem(drifted('secret-scan.yml', /^( {4}runs-on: ubuntu-latest\r?\n)/m, "$1    if: github.actor != 'dependabot[bot]'\n"), job);
+  onlyProblem(drifted('secret-scan.yml', /^( {4}runs-on: ubuntu-latest\r?\n)/m, '$1    concurrency: secret-scan-${{ github.ref }}\n'), job);
+  onlyProblem(drifted('secret-scan.yml', /^( {4}runs-on: ubuntu-latest\r?\n)/m, '$1    continue-on-error: true\n'), job);
+  onlyProblem(drifted('secret-scan.yml', /(- name: Scan commits introduced by this ref for secrets\r?\n)/, "$1        if: github.event_name != 'push'\n"), job);
+  onlyProblem(drifted('secret-scan.yml', /(- name: Install gitleaks\r?\n)/, '$1        continue-on-error: true\n'), job);
+  for (const off of ['false', 'False']) {
+    assert.deepEqual(contractProblems(drifted('secret-scan.yml', /(- name: Install gitleaks\r?\n)/, `$1        continue-on-error: ${off}\n`)), [], off);
+  }
+});
+
+test('every gitleaks scan of history includes the changes each merge commit makes', () => {
+  const merges = /must pass --log-opts "--diff-merges=first-parent <range>"/;
+  onlyProblem(drifted('secret-scan.yml', '--log-opts "--diff-merges=first-parent $range"', '--log-opts "$range"'), merges);
+  onlyProblem(drifted('secret-scan.yml', '          gitleaks git . --redact', '          gitleaks git . --log-opts "$range"\n          gitleaks git . --redact'), merges);
+  onlyProblem(drifted('secret-scan.yml', 'gitleaks git . --redact', 'echo gitleaks skipped --redact'), merges);
+  // A block scalar with a chomping indicator holds the script just the same.
+  assert.deepEqual(contractProblems(drifted('secret-scan.yml', /(- name: Scan commits introduced by this ref for secrets\r?\n[\s\S]*?\n {8}run: )\|/, '$1|-')), []);
 });
 
 test('losing a build trigger altogether is reported', () => {
@@ -124,6 +210,7 @@ test('a path filter on a required workflow is reported, because the check would 
   const filtered = drifted('tests.yml', /(^ {2}pull_request:\r?\n {4}types: .*\r?\n)/m, '$1    paths:\n      - src/**\n');
   onlyProblem(filtered, /^tests\.yml filters its pull_request trigger by path/);
   onlyProblem(drifted('secret-scan.yml', /^ {2}pull_request:/m, '  pull_request:\n    paths-ignore:\n      - docs/**'), /^secret-scan\.yml filters its pull_request trigger by path/);
+  onlyProblem(drifted('secret-scan.yml', /^ {2}pull_request:\r?\n/m, '  pull_request: {paths-ignore: [docs/**]}\n'), /^secret-scan\.yml filters its pull_request trigger by path/);
   problemsMatching(drifted('tests.yml', /^ {2}pull_request:/m, '  pull_request_target:'), /^tests\.yml does not run on pull_request/, 2);
 });
 
