@@ -42,16 +42,20 @@
      sqlcmd -b stops there, with exit code 1. In a client that carries on past a failed batch (SSMS, or
      sqlcmd without -b), the check after the step then reports "NOT stamped" and stops the script,
      unless it confirms that all three links exist by then (another session can finish adding them):
-     the run then carries on with the rest of the upgrade. A run that finished ends with "stamped
-     __MigrationHistory." or "__MigrationHistory is already stamped; nothing to do.", in output that
-     shows informational messages: both are severity 0, which the ODBC sqlcmd hides at -m 1 or any
-     higher level. Where they are hidden, look for this migration's row in __MigrationHistory, but
-     judge a re-run by its errors and exit code: a row that an earlier run wrote stays after a failed
-     one. If SQL Server's errors show lock contention ("Lock request time out period exceeded", or a
-     deadlock), stop the Office 365 importer WebJob, let long queries finish and run the script again
-     (everything already created is kept). If they show anything else, such as 1785 (a key that would
-     cause cycles or multiple cascade paths), fix that first. Then deploy the matching binaries and
-     start the importer.
+     the run then carries on with the rest of the upgrade. It finds each link by its name and table
+     only: one of the right name that is disabled, or does not cascade, lets the run carry on, and the
+     validation at the end then refuses to stamp unless an enabled, cascading link that maps the same
+     column to the same table and column exists, whatever its name. A run that finished ends with
+     "stamped __MigrationHistory." or
+     "__MigrationHistory is already stamped; nothing to do.", in output that shows informational
+     messages: both are severity 0, which the ODBC sqlcmd hides at -m 1 or any higher level. Where they
+     are hidden, look for this migration's row in __MigrationHistory. Either way, judge a re-run by its
+     errors and exit code: a row that an earlier run wrote stays after a failed one, and "already
+     stamped" says only that the row exists, not that this run's batches succeeded. If SQL Server's
+     errors show lock contention ("Lock request time out period exceeded", or a deadlock), stop the
+     Office 365 importer WebJob, let long queries finish and run the script again (everything already
+     created is kept). If they show anything else, such as 1785 (a key that would cause cycles or
+     multiple cascade paths), fix that first. Then deploy the matching binaries and start the importer.
 
    RUN IT OUTSIDE A TRANSACTION
      Each step commits on its own, and the step that links the new tables to dbo.copilot_interactions and
@@ -105,8 +109,10 @@
 
    AFTER THE UPGRADE (synthetic names)
      The installer adds the App Service's managed identity to conversation_content_service. If you upgrade
-     by hand and do not run the installer afterwards, add it yourself - with SQL authentication the
-     analytics service connects as dbo and needs nothing:
+     by hand and do not run the installer afterwards, add it yourself. With SQL authentication, the
+     installer's SQL login connects as the database's dbo and needs nothing; if the analytics service now
+     connects with a less privileged login that isn't a db_owner member, add that login's database user
+     to the role instead:
        ALTER ROLE conversation_content_service ADD MEMBER [contoso-analytics-web];
      Give someone audited read access to conversation content:
        ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
@@ -130,14 +136,23 @@
 
    ROLLING BACK
      The migration has no automatic Down(): content and its access audit are never dropped by a rollback.
-     Older binaries ignore the schema, but nothing expires content while they run. To delete all content
-     at once, as dbo:
+     A build without conversation content, such as any stable release before the first that includes
+     PR #968, ignores the schema and doesn't expire content. So before you roll back to one, delete the
+     content. Deleting it does not switch capture off, and a running importer can store content again
+     straight after. So first stop the Office 365 importer WebJob, wait until it has stopped, and keep
+     it stopped until that build is deployed. Or switch full capture and summaries off, wait for a
+     cycle's maintenance line to say "full capture off" and "summaries off" (or for
+     full_capture_enabled and summaries_enabled to be 0 in conversation_content.capture_state), and
+     keep them off. Then, to delete all content at once, as dbo:
        DECLARE @more bit = 1;
        WHILE @more = 1 EXEC conversation_content.expire_content @retention_days = 0, @more_remaining = @more OUTPUT;
+     A build that has conversation content keeps expiring it, so rolling back to one needs none of this.
 
    SAFE TO RE-RUN
      Every step is guarded or idempotent, and repairs what an interrupted run left missing. Re-running the
-     script against an upgraded database changes nothing and leaves the stamp in place.
+     script against an upgraded database keeps the content, the readers and the stamp, and applies the
+     script's procedures and grants again. Judge a re-run by its errors and exit code: "already stamped"
+     says only that the row exists.
    ===================================================================================================== */
 
 SET NOCOUNT ON;
@@ -497,13 +512,16 @@ END;
 SET LOCK_TIMEOUT -1;
 GO
 
-/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless all three cascading keys
-   exist by now, whichever session added them: the content tables' to dbo.copilot_interactions, and user_reads' to
-   dbo.copilot_interaction_user_watermarks. Without them, content or a read record could be stored that deleting its
-   interaction or purging its person (a user purge, data clean-up) would leave behind. When this check stops the
-   script, nothing after this point is created. It is a batch of its own because SET NOEXEC ON inside the step
-   above would stop that step re-raising SQL Server's own error. The installer needs no such check: it stops at
-   the first step that fails.
+/* Manual script only. sqlcmd and SSMS carry on past a failed batch, so stop here unless all three foreign keys exist
+   by now, each by its expected name on its expected table, whichever session added them: the content tables' to
+   dbo.copilot_interactions, and user_reads' to dbo.copilot_interaction_user_watermarks. Without them, content or a
+   read record could be stored that deleting its interaction or purging its person (a user purge, data clean-up) would
+   leave behind. When this check stops the script, nothing after this point is created. Like the step above, it finds
+   each key by its name and table only: a key of the right name that is disabled, or does not cascade, passes it, so
+   the procedures and grants after it are created, and validate_install then refuses to stamp unless an enabled,
+   cascading key that maps the same column to the same table and column exists, whatever its name. It is a batch of
+   its own because SET NOEXEC ON inside the step above would stop that step re-raising SQL Server's own error. The
+   installer needs no such check: it stops at the first step that fails.
    The check fails closed, in two batches: this one reads the keys and records what it found in the session context,
    and the next, which reads no table, stops the script unless that record says all three are there.
    - In a session that has set a LOCK_TIMEOUT, while another session's schema change on one of these tables is
@@ -1006,6 +1024,10 @@ BEGIN
  END;
  SET XACT_ABORT ON;
  SET IMPLICIT_TRANSACTIONS OFF;
+ -- Only committed data, whatever the caller's isolation level: under READ UNCOMMITTED, the retention period and the
+ -- content read here could be another session's change that has not committed and may yet be rolled back. SQL Server
+ -- puts the caller's isolation level back when this procedure returns.
+ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
  DECLARE @access_path tinyint = CASE WHEN @portal_user_upn IS NULL AND @portal_user_object_id IS NULL THEN 1 ELSE 2 END;
  -- dbo cannot be made a member of a role, and reads every table anyway; letting it in here at least audits it.
  IF @access_path = 1 AND ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) <> 1 AND DATABASE_PRINCIPAL_ID() <> 1
@@ -1624,10 +1646,12 @@ GO
    Record the migration in __MigrationHistory - only if the store passes validation.
 
    conversation_content.validate_install checks the schema owner, the roles, the DENY to public, every
-   column of every table and table type, the indexes, the three cascading foreign keys, every procedure
-   and every grant. It runs again here because sqlcmd and SSMS carry on past a failed batch, so the
-   validation batch above failing does not by itself stop this one. It never checks data, and it is
-   reached on every path, including a re-run against a database that is already up to date. The model
+   column of every table and table type, the indexes, the three cascading foreign keys, that every
+   procedure exists (not its definition) and every grant. It runs again here because sqlcmd and SSMS
+   carry on past a failed batch, so the validation batch above failing does not by itself stop this
+   one. It never checks data, and it is reached on every path, including a re-run against a database
+   that is already up to date. A re-run in which a CREATE OR ALTER failed, leaving the old definition,
+   can still pass it and end "already stamped": that line says only that the row exists. The model
    blob is copied from the predecessor's row, because this migration does not change the EF model: its
    .resx snapshot is byte-identical to the predecessor's.
    The prerequisite is checked before "already stamped", so a stamp of this migration never hides a
@@ -1677,7 +1701,7 @@ BEGIN
         SET @stamped = @@ROWCOUNT;
     END TRY
     BEGIN CATCH
-        RAISERROR('AddCopilotConversationContent: NOT stamped - the upgrade is in place, but this run could not record it in __MigrationHistory, for the reason in the error that follows. If that is a duplicate key, another run recorded it at the same time, and running the script again confirms it ("already stamped"). Otherwise act on that error, then run the script again: it changes nothing that is already there, and records the upgrade.', 16, 1) WITH NOWAIT;
+        RAISERROR('AddCopilotConversationContent: NOT stamped - the upgrade is in place, but this run could not record it in __MigrationHistory, for the reason in the error that follows. If that is a duplicate key, another run recorded it at the same time, and running the script again confirms it ("already stamped"). Otherwise act on that error, then run the script again: it keeps what is already there, applies the procedures and grants again, and records the upgrade.', 16, 1) WITH NOWAIT;
         THROW;
     END CATCH;
     IF @stamped > 0

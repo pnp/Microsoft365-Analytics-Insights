@@ -19,6 +19,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -191,27 +192,33 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         private static void AsUser(ScratchDatabase db, string user, Action<SqlConnection> action) =>
             AsUser(db, user, connection => { action(connection); return 0; });
 
-        private static int Execute(SqlConnection connection, string sql)
+        /// <summary>
+        /// Runs <paramref name="sql"/> on <paramref name="connection"/>, giving up after <paramref name="commandTimeout"/>
+        /// seconds (by default 30, SqlClient's own default), whatever the connection string says, so that no command a test
+        /// runs itself, a rollback after a failure say, can hold the test up without end.
+        /// </summary>
+        private static int Execute(SqlConnection connection, string sql, int commandTimeout = 30)
         {
-            using (var command = new SqlCommand(sql, connection))
+            using (var command = new SqlCommand(sql, connection) { CommandTimeout = commandTimeout })
             {
                 return command.ExecuteNonQuery();
             }
         }
 
-        private static object Scalar(SqlConnection connection, string sql)
+        /// <summary>Runs a scalar query on <paramref name="connection"/>, with a time-out as <see cref="Execute"/> has.</summary>
+        private static object Scalar(SqlConnection connection, string sql, int commandTimeout = 30)
         {
-            using (var command = new SqlCommand(sql, connection))
+            using (var command = new SqlCommand(sql, connection) { CommandTimeout = commandTimeout })
             {
                 return command.ExecuteScalar();
             }
         }
 
         /// <summary>The interaction_id column of every result set the batch returns, in order.</summary>
-        private static List<int> ReadIds(SqlConnection connection, string sql)
+        private static List<int> ReadIds(SqlConnection connection, string sql, int commandTimeout = 30)
         {
             var ids = new List<int>();
-            using (var command = new SqlCommand(sql, connection))
+            using (var command = new SqlCommand(sql, connection) { CommandTimeout = commandTimeout })
             using (var reader = command.ExecuteReader())
             {
                 do
@@ -270,7 +277,8 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// <summary>
         /// <see cref="RunLikeSqlcmd(SqlConnection, string)"/> as a client with a command time-out of
         /// <paramref name="commandTimeout"/> seconds runs it (0 for none, as sqlcmd and SSMS have by default): the client
-        /// cancels a batch still running then, which ends it without running a CATCH, and runs the next one.
+        /// cancels a batch still running then, which ends it without running a CATCH, and runs the next one. An error that
+        /// leaves the connection closed is thrown instead of recorded: no later batch could run, and each would only say so.
         /// </summary>
         private static List<string> RunLikeSqlcmd(SqlConnection connection, string script, int commandTimeout)
         {
@@ -286,7 +294,7 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
                         command.ExecuteNonQuery();
                     }
                 }
-                catch (SqlException ex)
+                catch (SqlException ex) when (connection.State == ConnectionState.Open)
                 {
                     errors.Add(ex.Message);
                 }
@@ -298,6 +306,23 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         /// transaction that a batch left open when the batch ends.</summary>
         private static string LikeSqlcmd(ScratchDatabase db) =>
             new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
+
+        /// <summary>Opens a session like sqlcmd's (<see cref="LikeSqlcmd"/>) and runs <paramref name="setup"/> on it.</summary>
+        private static SqlConnection OpenLikeSqlcmd(ScratchDatabase db, string setup)
+        {
+            var connection = new SqlConnection(LikeSqlcmd(db));
+            try
+            {
+                connection.Open();
+                Execute(connection, setup);
+                return connection;
+            }
+            catch
+            {
+                connection.Dispose();
+                throw;
+            }
+        }
 
         /// <summary>Where the manual script's linking step starts.</summary>
         private static int LinkingStep(string script)
@@ -607,41 +632,62 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         public void InsideAnOpenTransactionTheScriptDoesNotDeadlockWithASessionThatWaitsForTheCaller()
         {
             foreach (var xactAbort in new[] { "OFF", "ON" })
-            using (var db = NewDatabase())
+            using (var db = NewDatabase().DisposeWithin(30))
             {
                 using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
-                using (var holder = new SqlConnection(LikeSqlcmd(db)))
                 {
                     upgrade.Open();
-                    holder.Open();
                     var upgradeSession = Convert.ToInt32(Scalar(upgrade, "SELECT @@SPID;"));
-                    var holderSession = Convert.ToInt32(Scalar(holder, "SELECT @@SPID;"));
                     Execute(upgrade, $"SET XACT_ABORT {xactAbort}; BEGIN TRANSACTION; INSERT dbo.users (user_name) VALUES (N'pending@contoso.com');");
                     // The other session changes the history, then waits for the caller's row. Its deadlock priority makes the
-                    // caller the session SQL Server would roll back.
-                    Execute(holder, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;");
-                    var waiting = Task.Run(() => Scalar(holder, "SELECT COUNT(*) FROM dbo.users WITH (READCOMMITTEDLOCK);"));
-                    Assert.IsTrue(WaitsFor(db, holderSession, upgradeSession, waiting), "The other session must be waiting for the caller. " + xactAbort);
+                    // caller the session SQL Server would roll back. Once its wait ends, it rolls its own change back. The wait
+                    // gives up after 120 seconds, a margin over WaitsFor (about 90 seconds at most; see there) and the
+                    // script, whose batches should not wait at all, though each may take up to 30. It is not a guarantee: a
+                    // wait that gives up too soon fails the test below, and can't make it pass.
+                    var waiting = new SessionWork<object>(
+                        OpenLikeSqlcmd(db, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; ALTER TABLE dbo.__MigrationHistory ADD held_by_another_session int NULL;"),
+                        holder =>
+                        {
+                            var count = Scalar(holder, "SELECT COUNT(*) FROM dbo.users WITH (READCOMMITTEDLOCK);", commandTimeout: 120);
+                            Execute(holder, "ROLLBACK;");
+                            return count;
+                        });
+                    Exception failure = null;
+                    try
+                    {
+                        Assert.IsTrue(WaitsFor(db, waiting.Session, upgradeSession, waiting.Work), "The other session must be waiting for the caller. " + xactAbort);
 
-                    // The time-out is a safety net only: no batch of the script should wait at all.
-                    var errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 30);
+                        // The time-out is a safety net only: no batch of the script should wait at all.
+                        var errors = RunLikeSqlcmd(upgrade, Script(), commandTimeout: 30);
 
-                    var all = $"XACT_ABORT {xactAbort}" + Environment.NewLine + string.Join(Environment.NewLine, errors);
-                    Assert.IsFalse(errors.Any(e => e.Contains("deadlock")), "The caller must not become a deadlock victim. " + all);
-                    Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction"), all);
-                    Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
-                    Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
-                    Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
-                        "The caller's own change is still pending in it. " + all);
-                    Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
-                    Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
-                    Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
-                        "The script clears what it recorded. " + all);
-                    Assert.IsFalse(waiting.IsCompleted, "The other session still waits for the caller. " + all);
+                        var all = $"XACT_ABORT {xactAbort}" + Environment.NewLine + string.Join(Environment.NewLine, errors);
+                        Assert.IsFalse(errors.Any(e => e.Contains("deadlock")), "The caller must not become a deadlock victim. " + all);
+                        Assert.IsTrue(errors.Count > 0 && errors[0].Contains("run this script outside a transaction"), all);
+                        Assert.AreEqual(42, Scalar(upgrade, "SELECT 42;"), "The script's last SET NOEXEC OFF must restore the session. " + all);
+                        Assert.AreEqual(1, Scalar(upgrade, "SELECT @@TRANCOUNT;"), "The caller's transaction is still open, for the caller to end. " + all);
+                        Assert.AreEqual(1, Scalar(upgrade, "SELECT COUNT(*) FROM dbo.users WHERE user_name = N'pending@contoso.com';"),
+                            "The caller's own change is still pending in it. " + all);
+                        Assert.AreEqual(xactAbort == "ON" ? 16384 : 0, Scalar(upgrade, "SELECT @@OPTIONS & 16384;"), "XACT_ABORT is left as the caller set it. " + all);
+                        Assert.AreEqual(-1, Scalar(upgrade, "SELECT @@LOCK_TIMEOUT;"), "The lock time-out is put back as the caller had it. " + all);
+                        Assert.AreEqual(DBNull.Value, Scalar(upgrade, "SELECT SESSION_CONTEXT(N'AddCopilotConversationContent.restore');"),
+                            "The script clears what it recorded. " + all);
+                        Assert.IsFalse(waiting.Work.IsCompleted, "The other session still waits for the caller. " + all);
 
-                    Execute(upgrade, "ROLLBACK;");
-                    waiting.GetAwaiter().GetResult();
-                    Execute(holder, "ROLLBACK;");
+                        Execute(upgrade, "ROLLBACK;");
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                    }
+
+                    // Once the caller has rolled back, the other session's wait ends. After a failure above, it can still be
+                    // waiting for the caller's transaction, and the caller's session may be in no state to end it (NOEXEC on,
+                    // say), so it is ended at once, by dropping the test's database.
+                    var faults = new List<Exception>();
+                    var joined = waiting.Join(db, failure == null ? 60 : 0, faults);
+                    ThrowIfFailed(failure, faults, waiting.Work, joined);
+                    Assert.IsTrue(joined, $"Once the caller rolls back, the other session's wait ends; it {Sentence(Outcome(waiting.Work))} XACT_ABORT {xactAbort}");
+                    waiting.Work.GetAwaiter().GetResult();
                 }
 
                 Assert.IsNull(db.Scalar("SELECT SCHEMA_ID(N'conversation_content')"), xactAbort);
@@ -757,27 +803,47 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         [TestMethod]
         public void UnderReadUncommittedAnotherSessionsUnfinishedPredecessorStampIsNotTakenForOne()
         {
-            using (var db = NewDatabase(stampPredecessor: false))
+            using (var db = NewDatabase(stampPredecessor: false).DisposeWithin(30))
             {
-                List<string> errors;
-                bool waited;
+                bool waited = false, joined;
+                Exception failure = null;
+                var faults = new List<Exception>();
+                SessionWork<List<string>> run;
                 using (var holder = new SqlConnection(LikeSqlcmd(db)))
-                using (var upgrade = new SqlConnection(LikeSqlcmd(db)))
                 {
                     holder.Open();
-                    upgrade.Open();
                     var holderSession = Convert.ToInt32(Scalar(holder, "SELECT @@SPID;"));
-                    var upgradeSession = Convert.ToInt32(Scalar(upgrade, "SELECT @@SPID;"));
-                    Execute(upgrade, "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;");
                     Execute(holder, "BEGIN TRANSACTION; INSERT INTO dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion) VALUES ("
                         + $"N'{PredecessorId}', N'Common.Entities.Migrations.Configuration', {PredecessorModel}, N'6.5.2');");
 
                     // The time-out is a safety net only.
-                    var run = Task.Run(() => RunLikeSqlcmd(upgrade, Script(), commandTimeout: 120));
-                    waited = WaitsFor(db, upgradeSession, holderSession, run);
-                    Execute(holder, "ROLLBACK;");
-                    errors = run.GetAwaiter().GetResult();
+                    run = new SessionWork<List<string>>(OpenLikeSqlcmd(db, "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;"),
+                        upgrade => RunLikeSqlcmd(upgrade, Script(), commandTimeout: 120));
+                    try
+                    {
+                        waited = WaitsFor(db, run.Session, holderSession, run.Work);
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                    }
+                    try
+                    {
+                        Execute(holder, "IF @@TRANCOUNT > 0 ROLLBACK;");
+                    }
+                    catch (Exception ex)
+                    {
+                        faults.Add(ex);
+                    }
+                    // Even when watching or the rollback failed, the script gets to finish before the test goes on: once the
+                    // other session has rolled back, it runs on to its refusal. Past 60 seconds, it is ended by dropping the
+                    // test's database.
+                    joined = run.Join(db, 60, faults);
                 }
+
+                ThrowIfFailed(failure, faults, run.Work, joined);
+                Assert.IsTrue(joined, $"The script finishes once the other session rolls back; it {Sentence(Outcome(run.Work))}");
+                var errors = run.Work.GetAwaiter().GetResult();
 
                 var all = string.Join(Environment.NewLine, errors);
                 Assert.IsTrue(waited, "The script must wait for the other session's unfinished stamp, not read it. " + all);
@@ -788,21 +854,150 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         }
 
         /// <summary>
-        /// Whether session <paramref name="waiter"/> comes to wait for <paramref name="blocker"/> within 30 seconds, before
-        /// <paramref name="finished"/> completes.
+        /// Whether session <paramref name="waiter"/> comes to wait for <paramref name="blocker"/> before
+        /// <paramref name="finished"/> completes. Looks start for 30 seconds from when its own connection is open, so that a
+        /// slow open doesn't use up the time to look. That connection gives up after 30 seconds to open, whatever the
+        /// configured connection string says, and each look after 30 seconds of its own, so a stuck open or look fails the
+        /// test instead of holding it up. In all it can take about 90 seconds: 30 to open, 30 in which looks start, and up to
+        /// 30 more for a look started just before those ran out. Work that has already finished wasn't seen waiting, and no
+        /// connection is opened for it.
         /// </summary>
         private static bool WaitsFor(ScratchDatabase db, int waiter, int blocker, Task finished)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(30);
-            while (DateTime.UtcNow < deadline && !finished.IsCompleted)
+            if (finished.IsCompleted)
             {
-                if (Count(db, $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {waiter} AND blocking_session_id = {blocker}") > 0)
+                return false;
+            }
+
+            using (var observer = db.OpenWithin(30))
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(30);
+                while (DateTime.UtcNow < deadline && !finished.IsCompleted)
                 {
-                    return true;
+                    using (var look = new SqlCommand($"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {waiter} AND blocking_session_id = {blocker}", observer)
+                        { CommandTimeout = 30 })
+                    {
+                        if (Convert.ToInt32(look.ExecuteScalar()) > 0)
+                        {
+                            return true;
+                        }
+                    }
+                    Thread.Sleep(50);
                 }
-                Thread.Sleep(50);
             }
             return false;
+        }
+
+        /// <summary>
+        /// Work on a session of its own, on a connection that is the work's: its task closes the connection when the work
+        /// ends, so no test closes it under a command still running on it. <see cref="Join"/> ends work that doesn't end by
+        /// itself. A fault of the work is always observed, even one after the test has stopped waiting for it.
+        /// </summary>
+        private sealed class SessionWork<T>
+        {
+            /// <summary>Starts <paramref name="work"/> on <paramref name="connection"/>, which is the work's from now on.</summary>
+            public SessionWork(SqlConnection connection, Func<SqlConnection, T> work)
+            {
+                try
+                {
+                    Session = Convert.ToInt32(Scalar(connection, "SELECT @@SPID;"));
+                }
+                catch
+                {
+                    connection.Dispose();
+                    throw;
+                }
+                Work = Task.Run(() =>
+                {
+                    try
+                    {
+                        return work(connection);
+                    }
+                    finally
+                    {
+                        connection.Dispose();
+                    }
+                });
+                Work.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            }
+
+            /// <summary>The work's session ID, for <see cref="WaitsFor"/>.</summary>
+            public int Session { get; }
+
+            public Task<T> Work { get; }
+
+            /// <summary>
+            /// Waits up to <paramref name="seconds"/> for the work. If it is still running then, ends it by dropping
+            /// <paramref name="db"/>, the test's own database, which ends the sessions in it, giving the drop 30 seconds to
+            /// connect, whatever the configured connection string says, and 30 seconds for the command, and waits up to 30
+            /// seconds more for the work. Adds what went wrong dropping the database to <paramref name="faults"/>; disposing it
+            /// then does nothing, so the test can't hang there either. Returns whether the work ended by itself within its
+            /// wait. How it stood after that is read only when a failure is reported (see <see cref="ThrowIfFailed"/>).
+            /// </summary>
+            public bool Join(ScratchDatabase db, int seconds, ICollection<Exception> faults)
+            {
+                if (Task.WaitAny(new Task[] { Work }, TimeSpan.FromSeconds(seconds)) == 0) return true;
+                try
+                {
+                    db.Drop(timeoutSeconds: 30);
+                }
+                catch (Exception ex)
+                {
+                    faults.Add(ex);
+                }
+                Task.WaitAny(new Task[] { Work }, TimeSpan.FromSeconds(30));
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Fails the test with <paramref name="failure"/>, its first failure, without losing what else went wrong: the
+        /// <paramref name="faults"/> from ending <paramref name="work"/>, and the work's own fault, or that it was still
+        /// running. Rethrows the failure unchanged only when it is all there is to report: the work ended by itself within
+        /// its wait (<paramref name="joined"/>) and finished, and nothing went wrong ending it. Otherwise the message also
+        /// says how the work stood when the failure was reported, which can be after its wait ended (closing a session that
+        /// held it up can let it finish), and when it hadn't ended within its wait, says so. With nothing to report, returns;
+        /// the caller's own check of <paramref name="joined"/> covers the rest. The work's status is read once, so that what
+        /// the message says and the exceptions it carries agree.
+        /// </summary>
+        private static void ThrowIfFailed(Exception failure, IReadOnlyList<Exception> faults, Task work, bool joined)
+        {
+            if (failure == null && faults.Count == 0) return;
+            var status = work.Status;
+            if (joined && faults.Count == 0 && status == TaskStatus.RanToCompletion)
+            {
+                ExceptionDispatchInfo.Capture(failure).Throw();
+            }
+
+            var inner = new List<Exception>();
+            if (failure != null) inner.Add(failure);
+            inner.AddRange(faults);
+            if (status == TaskStatus.Faulted) inner.Add(work.Exception.GetBaseException());
+            var ending = string.Join(" ", faults.Select(fault => Sentence(fault.Message)));
+            var message = failure == null ? "Ending the work failed: " + ending
+                : faults.Count == 0 ? Sentence(failure.Message)
+                : Sentence(failure.Message) + " Ending the work also failed: " + ending;
+            var outcome = Sentence(Outcome(work, status));
+            throw new AggregateException(message + (joined
+                ? " The work " + outcome
+                : " The work hadn't ended within its wait; when this was reported, it " + outcome), inner);
+        }
+
+        /// <summary>How <paramref name="work"/> ended, for a failure message. Reading its fault here observes it.</summary>
+        private static string Outcome(Task work) => Outcome(work, work.Status);
+
+        /// <summary>How <paramref name="work"/> had ended when its status was <paramref name="status"/>.</summary>
+        private static string Outcome(Task work, TaskStatus status) =>
+            status == TaskStatus.Faulted ? "failed: " + work.Exception.GetBaseException().Message
+            : status == TaskStatus.Canceled ? "was cancelled"
+            : status == TaskStatus.RanToCompletion ? "finished"
+            : "was still running";
+
+        /// <summary><paramref name="text"/> as a sentence for a failure message: trimmed, and ending with a full stop.</summary>
+        private static string Sentence(string text)
+        {
+            text = text.TrimEnd();
+            return text.EndsWith(".") ? text : text + ".";
         }
 
         /// <summary>
@@ -1687,6 +1882,113 @@ SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.c
                     "EXEC conversation_content.record_capture_state @full_capture_enabled = 0, @summaries_enabled = 0, @retention_days = 3650;"));
                 CollectionAssert.AreEqual(new[] { 4, 2, 3 }, AsUser(db, "u_reader", connection => ReadIds(connection, ninetyDays)),
                     "The 40-day-old message was hidden by the retention period, not by anything else.");
+            }
+        }
+
+        /// <summary>
+        /// A reader whose session is at READ UNCOMMITTED still gets only the committed retention period: another session's
+        /// change to it that has not committed, and here is rolled back, never decides what a read returns. The procedure
+        /// reads at READ COMMITTED, so with locking it waits for that session, and SQL Server puts the reader's own
+        /// isolation level back when it returns.
+        /// </summary>
+        [TestMethod]
+        public void UnderReadUncommittedAReadWaitsForAnotherSessionsUnfinishedRetentionChangeRatherThanUseIt() =>
+            ReadsOnlyTheCommittedRetentionPeriodUnderReadUncommitted(readCommittedSnapshot: false);
+
+        /// <summary>
+        /// As <see cref="UnderReadUncommittedAReadWaitsForAnotherSessionsUnfinishedRetentionChangeRatherThanUseIt"/>, on a
+        /// database with READ_COMMITTED_SNAPSHOT on, as Azure SQL Database has by default: the read takes the last committed
+        /// retention period without waiting.
+        /// </summary>
+        [TestMethod]
+        public void UnderReadUncommittedWithReadCommittedSnapshotAReadUsesTheCommittedRetentionPeriodWithoutWaiting() =>
+            ReadsOnlyTheCommittedRetentionPeriodUnderReadUncommitted(readCommittedSnapshot: true);
+
+        private static void ReadsOnlyTheCommittedRetentionPeriodUnderReadUncommitted(bool readCommittedSnapshot)
+        {
+            using (var db = UpgradedDatabaseWithContent().DisposeWithin(30))
+            {
+                // Set either way: a new database takes the option from model, which a test server can have changed. The option
+                // needs the database to itself, and a connection pool can keep an idle session of the test's own in it, so the
+                // change ends any other session at once, and has a time-out of its own.
+                db.Execute("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT " + (readCommittedSnapshot ? "ON" : "OFF") + " WITH ROLLBACK IMMEDIATE;",
+                    commandTimeoutSeconds: 60);
+
+                // Outside the 30-day retention period and not yet expired: written straight into the tables as the owner.
+                db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, created_utc)
+VALUES (N'g4', 1, 1, N'r4', 2, DATEADD(DAY, -40, GETUTCDATE()));
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 2, 1, 18, COMPRESS(N'Contoso old answer') FROM dbo.copilot_interactions WHERE id = 4;
+INSERT conversation_content.response_summaries (interaction_id, created_utc, outcome, summary, model_deployment)
+SELECT id, created_utc, 1, N'Contoso old summary', N'contoso-summary' FROM dbo.copilot_interactions WHERE id = 4;");
+                const string ninetyDays = "DECLARE @from datetime = DATEADD(DAY, -90, GETUTCDATE()), @to datetime = DATEADD(HOUR, 1, GETUTCDATE());\r\n" +
+                    "EXEC conversation_content.read_conversations @reason_code = 1, @from_utc = @from, @to_utc = @to;";
+
+                bool waited = false, finishedWhileChangeOpen = false, finished;
+                Exception failure = null;
+                var faults = new List<Exception>();
+                SessionWork<(List<int> Ids, int Isolation)> run;
+                using (var writer = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    writer.Open();
+                    var writerSession = Convert.ToInt32(Scalar(writer, "SELECT @@SPID;"));
+                    // Ten years, not yet committed: under READ UNCOMMITTED it would bring the 40-day-old message back.
+                    Execute(writer, "BEGIN TRANSACTION; UPDATE conversation_content.capture_state SET retention_days = 3650 WHERE singleton = 1;");
+
+                    // The read's time-out, 120 seconds, outlasts WaitsFor (about 90 seconds at most; see there), so only
+                    // what WaitsFor sees decides whether it waited.
+                    // And a read that finishes only after the rollback proves nothing, so the change stays open until the read
+                    // has finished or was seen waiting. Then, on the same session and with a time-out of its own, the task reads
+                    // the session's isolation level; REVERT doesn't change it.
+                    run = new SessionWork<(List<int> Ids, int Isolation)>(
+                        OpenLikeSqlcmd(db, "EXECUTE AS USER = N'u_reader'; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;"),
+                        reader =>
+                        {
+                            var read = ReadIds(reader, ninetyDays, commandTimeout: 120);
+                            using (var isolation = new SqlCommand(
+                                "REVERT; SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID;", reader)
+                                { CommandTimeout = 30 })
+                            {
+                                return (Ids: read, Isolation: Convert.ToInt32(isolation.ExecuteScalar()));
+                            }
+                        });
+                    try
+                    {
+                        waited = WaitsFor(db, run.Session, writerSession, run.Work);
+                        finishedWhileChangeOpen = !waited && Task.WaitAny(new Task[] { run.Work }, TimeSpan.FromSeconds(30)) == 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                    }
+                    try
+                    {
+                        Execute(writer, "ROLLBACK;");
+                    }
+                    catch (Exception ex)
+                    {
+                        faults.Add(ex);
+                    }
+                    // Even when watching or the rollback failed, the test goes on only once the read has ended: its own command
+                    // times out after 120 seconds, and past 150 it is ended by dropping the test's database.
+                    finished = run.Join(db, 150, faults);
+                }
+
+                ThrowIfFailed(failure, faults, run.Work, finished);
+                Assert.IsTrue(finished, $"The read finishes once the other session's change is rolled back; it {Sentence(Outcome(run.Work))}");
+                var (ids, isolationAfter) = run.Work.GetAwaiter().GetResult();
+
+                CollectionAssert.AreEqual(new[] { 2, 3 }, ids,
+                    "The committed retention period is 30 days; another session's unfinished change to it must not bring back older content");
+                Assert.AreEqual(!readCommittedSnapshot, waited, readCommittedSnapshot
+                    ? "With READ_COMMITTED_SNAPSHOT on, the read takes the last committed retention period without waiting."
+                    : "With locking READ COMMITTED, the read waits for the other session's unfinished change.");
+                if (readCommittedSnapshot)
+                {
+                    Assert.IsTrue(finishedWhileChangeOpen,
+                        "With READ_COMMITTED_SNAPSHOT on, the read finishes while the other session's change is still unfinished.");
+                }
+                Assert.AreEqual(1, isolationAfter, "The reader's own isolation level, READ UNCOMMITTED, is back when the procedure returns.");
             }
         }
 
