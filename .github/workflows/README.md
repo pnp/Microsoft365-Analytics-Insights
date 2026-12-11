@@ -183,16 +183,25 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   That verification must be exactly the download of the candidate and the check of every downloaded
   asset's SHA-256 against the staged manifest, after the candidate is created. It and the gate
   run in the default shell, no release step names a custom shell command, and neither the release
-  job nor `ci.yml` sets `defaults:`. The same test checks that no secret scan can be skipped,
+  job nor `ci.yml` sets `defaults:`. The candidate, the verification and publication name the same
+  release, set in one place: the release job's `env` is exactly `GH_TOKEN`, `GH_REPO`,
+  `RELEASE_TAG` and `RELEASE_COMMIT` (the run's token, repository, build number and commit),
+  `ci.yml` has no workflow-level `env`, the candidate takes that tag and commit and names no owner,
+  repo or `env` of its own, publication's only `env` is `IS_STABLE`, and no release step writes to
+  `GITHUB_ENV` or `GITHUB_PATH`. The same test checks that no secret scan can be skipped (by an
+  `if:`, or by a `needs:` whose job fails, since GitHub counts a skipped required check as passed),
   carried past or run in another shell, that only a superseded PR scan is ever cancelled, and that
   every gitleaks scan of history is exactly the committed command, which reads each merge commit's
   own changes and fails on a finding.
   * The test reads every workflow GitHub runs (`.yml` and `.yaml`) and decodes each value as YAML
     does: plain, quoted, literal (`|`) and folded (`>`). It reads each `gh api` and `curl` command
     as shell words, so a release write folded over several lines, or behind a grouped or `=`
-    option, is still seen, and `curl --get` is still a read. What it can't decode, such as an
-    anchor, alias, tag or merge key, fails the test rather than going unread. It checks what a
-    workflow says, not what a script the workflow calls does.
+    option, is still seen, and `curl --get` is still a read. A `curl` command is split into its
+    transfers at `--next` or `-:`, and each transfer's own options decide its method. What it can't
+    decode, such as an anchor, alias, tag, merge key, flow collection (`steps: [...]`,
+    `env: {...}`) or a line it can't read as a key, fails the test rather than going unread. It
+    checks what a workflow says, not what a script the workflow calls does, and it guards against
+    accidental drift, not a workflow author who sets out to hide a change from it.
 * Jobs have explicit timeouts. CI helpers and actionlint run without
   tenant credentials. NuGet caches are keyed on dependency manifests, not build outputs.
 * Downloaded tools are pinned by SHA-256 and their downloads retry a transient failure: actionlint
@@ -263,13 +272,21 @@ would push.
   group, so a pending scan can't discard an earlier commit range.
   * A push is scanned for the commits it added after the branch's previous tip. If a force-push
     left that tip on no branch, the scan fetches it by SHA; if even that fails, it warns and scans
-    every commit the default branch lacks instead or, when the default branch already has the new
-    tip (as after a force-push to the default branch itself), every commit the tip reaches. A new
-    branch, and a manual run, are scanned for what the default branch lacks; a manual run on a
-    commit the default branch already has scans that commit. A new tag on such a commit, or a
-    deleted branch, adds nothing to scan, and a branch with no history in common with the default
-    branch is scanned in full. The default branch is always named by its full ref, so a tag called
-    `main` or `origin/main` can't stand in for it.
+    every commit the new tip reaches. Nothing narrower is safe: by the time the scan runs, a later
+    push may already have put one of this push's commits on the default branch, so "what the
+    default branch lacks" could leave that commit out of every scan. A new branch, and a manual
+    run, are scanned for what the default branch lacks; a manual run on a commit the default
+    branch already has scans that commit. A new tag on such a commit adds nothing to scan, and a
+    branch with no history in common with the default branch is scanned in full. A deleted branch
+    or tag adds nothing either, and the log names the ref that was deleted (GitHub runs a deletion
+    on the default branch's ref and commit). The default branch is always named by its full ref,
+    so a tag called `main` or `origin/main` can't stand in for it.
+  * GitHub starts no push workflow for a push whose head commit's message contains `[skip ci]`,
+    `[ci skip]`, `[no ci]`, `[skip actions]` or `[actions skip]`, or ends with a `skip-checks: true`
+    trailer, nor for a push of more than three tags at once. The next push scan of that branch
+    starts from the skipped push's tip, so it doesn't cover those commits. They are scanned when they
+    reach a PR, and a PR whose head commit says to skip can't merge, because the required `gitleaks`
+    check never reports.
   * Every scan also reads each merge commit's own changes (`--diff-merges=first-parent`). A secret
     added while resolving a merge appears nowhere else, and a plain `git log -p` doesn't show it.
   * `.gitleaks.toml` exempts only confirmed false positives, each limited to named rules or to its
@@ -282,11 +299,18 @@ would push.
       disables no rule;
     * every allowlist sets only keys gitleaks reads, because gitleaks ignores any other key without
       a word (a misspelt `targetRules` once left an allowlist exempting every rule), and names at
-      least one path, regex or stopword;
-    * no regex, stopword or path is empty, or matches a generic value or file name;
+      least one path or regex;
+    * every regex names exact values: `^`, then literal characters (punctuation may be escaped) and
+      groups of alternatives written the same way, then `$`, with no flags, classes, `.`,
+      quantifiers or other escapes, and none of those values is empty or generic. gitleaks matches
+      a regex anywhere in the secret, so anything looser could match a real one;
+    * no allowlist has stopwords, because gitleaks exempts every secret that contains one, or sets
+      `regexTarget` to anything but `secret`, the default, which tests each regex against the
+      secret alone, as the exact-value check assumes;
+    * no path is empty or matches a generic file name;
     * an allowlist whose paths cover a file git tracks is narrowed, by a non-empty `targetRules` or
-      by `condition = "AND"` with regexes or stopwords. gitleaks reads an empty `targetRules` as
-      every rule, and an AND allowlist checks only the criteria it names.
+      by `condition = "AND"` with regexes. gitleaks reads an empty `targetRules` as every rule, and
+      an AND allowlist checks only the criteria it names.
 * Copilot-adoption guidance links are checked on Linux, weekly or for narrowly related PRs.
 * The Windows usage-report coverage benchmark is manual-only.
 

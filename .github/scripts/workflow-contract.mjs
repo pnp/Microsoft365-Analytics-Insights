@@ -20,7 +20,12 @@ function children(lines, range) {
     // A quoted key means the same as a bare one: 'push': is push:. YAML allows blanks before the colon, and needs one
     // after it: run:echo is a string, not a key.
     const match = /^(?:(['"])([\w.-]+)\1|([\w.-]+))[ \t]*:(?=[ \t]|$)(.*)$/.exec(lines[i].trimStart());
-    if (!match) continue;
+    if (!match) {
+      // A list item belongs to the key above it. Anything else here, such as a flow mapping, an explicit ? key or a
+      // key with an escape in it, would hide its content from every check, so it fails them instead.
+      if (/^-(?:\s|$)/.test(lines[i].trim())) continue;
+      throw new Error(`This check doesn't read the line ${lines[i].trim()}`);
+    }
     let end = i + 1;
     // A list may sit at its key's own indentation, so a "- " line there still belongs to the key.
     while (end < range.end && (!meaningful(lines[end]) || indentOf(lines[end]) > indent
@@ -191,17 +196,28 @@ function plain(body, keyIndent, head) {
 // A field's value as YAML reads it, or undefined if there is no such field.
 const decoded = (lines, field) => field ? scalar(lines.slice(field.start, field.end), field.indent, field.raw) : undefined;
 
-const values = (lines, range) => range ? Object.fromEntries(children(lines, range).map(field => [field.key, decoded(lines, field)])) : {};
+// A key whose value is written inline has no body: steps: [{run: ...}] reads as no steps, and env: {A: b} as no env.
+function refuseInline(lines, range, empty) {
+  const flow = inline(range.value);
+  if (!flow) return false;
+  if (flow === empty && !lines.slice(range.start, range.end).some(meaningful)) return true;
+  throw new Error(`This check doesn't read ${range.key}: ${flow}; write it as a block ${empty === '[]' ? 'list' : 'mapping'}.`);
+}
+
+const values = (lines, range) => !range || refuseInline(lines, range, '{}') ? {}
+  : Object.fromEntries(children(lines, range).map(field => [field.key, decoded(lines, field)]));
 
 function steps(lines, job) {
   const range = section(lines, job, 'steps');
-  if (!range) return [];
+  if (!range || refuseInline(lines, range, '[]')) return [];
   const starts = [];
   let indent = null;
   for (let i = range.start; i < range.end; i++) {
     if (!meaningful(lines[i])) continue;
     indent ??= indentOf(lines[i]);
-    if (indentOf(lines[i]) === indent && /^-(?:\s|$)/.test(lines[i].trim())) starts.push(i);
+    if (indentOf(lines[i]) !== indent) continue;
+    if (!/^-(?:\s|$)/.test(lines[i].trim())) throw new Error(`This check doesn't read the step line ${lines[i].trim()}`);
+    starts.push(i);
   }
   return starts.map((start, index) => {
     const body = lines.slice(start, starts[index + 1] ?? range.end);
@@ -230,6 +246,7 @@ export function triggers(text) {
   const lines = split(text);
   const on = section(lines, { start: 0, end: lines.length }, 'on');
   if (!on) throw new Error('Could not find a block-style "on:" in the workflow.');
+  if (refuseInline(lines, on, '{}')) return {};
   return Object.fromEntries(children(lines, on).map(event => {
     const paths = section(lines, event, 'paths');
     const ignored = section(lines, event, 'paths-ignore');
@@ -250,6 +267,7 @@ export function jobs(text) {
   const lines = split(text);
   const all = section(lines, { start: 0, end: lines.length }, 'jobs');
   if (!all) throw new Error('Could not find "jobs:" in the workflow.');
+  if (refuseInline(lines, all, '{}')) return {};
   return Object.fromEntries(children(lines, all).map(job => {
     const field = key => section(lines, job, key);
     const needs = field('needs');
@@ -262,6 +280,7 @@ export function jobs(text) {
       uses: fields.uses ?? '',
       inputs: values(lines, field('with')),
       outputs: values(lines, field('outputs')),
+      env: values(lines, field('env')),
       fields,
       steps: steps(lines, job),
     }];
@@ -342,10 +361,58 @@ function optionsOf(words, shortValued, longValued) {
 }
 
 const ghValued = ['method', 'input', 'field', 'raw-field', 'header', 'jq', 'template', 'preview', 'cache', 'hostname'];
-const curlData = ['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode'];
-const curlValued = [...curlData, 'request', 'json', 'form', 'form-string', 'upload-file', 'header', 'output', 'url', 'user',
+const curlData = ['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'json'];
+const curlValued = [...curlData, 'request', 'form', 'form-string', 'upload-file', 'header', 'output', 'url', 'user',
   'write-out', 'max-time', 'retry', 'retry-delay', 'retry-max-time', 'connect-timeout', 'config', 'user-agent', 'cookie',
   'cookie-jar', 'referer', 'proxy'];
+// curl's short options that take a value.
+const curlShortValued = 'AbcCdDeEFHKmoPQrtTuUwxXyYz';
+
+/**
+ * A curl command's words, after curl itself, split into its transfers. --next, or -: alone or in a group of short
+ * options, starts a new transfer with options of its own, so each transfer's method is decided by its own options.
+ */
+function curlTransfers(words) {
+  const transfers = [[]];
+  const add = word => transfers.at(-1).push(word);
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === '--') {
+      words.slice(i).forEach(add);
+      break;
+    }
+    if (word === '--next') {
+      transfers.push([]);
+    } else if (word.startsWith('--')) {
+      add(word);
+      if (!word.includes('=') && curlValued.includes(word.slice(2)) && i + 1 < words.length) add(words[++i]);
+    } else if (/^-[^-]/.test(word)) {
+      let group = '-';
+      const flush = () => {
+        if (group !== '-') add(group);
+        group = '-';
+      };
+      for (let j = 1; j < word.length; j++) {
+        if (word[j] === ':') {
+          flush();
+          transfers.push([]);
+          continue;
+        }
+        group += word[j];
+        if (!curlShortValued.includes(word[j])) continue;
+        // The rest of the word, or else the next word, is this option's value, colons and all.
+        group += word.slice(j + 1);
+        flush();
+        if (j + 1 === word.length && i + 1 < words.length) add(words[++i]);
+        break;
+      }
+      flush();
+    } else {
+      add(word);
+    }
+  }
+  return transfers;
+}
 
 // The HTTP method a gh api or curl command's own options give it, upper-cased.
 function methodOf(words) {
@@ -355,13 +422,13 @@ function methodOf(words) {
     if (named) return named[1].toUpperCase();
     return options.some(([name]) => ['f', 'F', 'field', 'raw-field', 'input'].includes(name)) ? 'POST' : 'GET';
   }
-  const options = optionsOf(words.slice(1), 'AbcCdDeEFHKmoPQrtTuUwxXyYz', curlValued);
+  const options = optionsOf(words.slice(1), curlShortValued, curlValued);
   const has = names => options.some(([name]) => names.includes(name));
   const named = options.filter(([name]) => ['X', 'request'].includes(name)).at(-1);
   if (named) return named[1].toUpperCase();
   if (has(['T', 'upload-file'])) return 'PUT';
-  // --get sends -d data as a query string, but can't do that with a form or JSON.
-  if (has(['F', 'form', 'form-string', 'json'])) return 'POST';
+  // --get sends -d and --json data as a query string, but can't do that with a form.
+  if (has(['F', 'form', 'form-string'])) return 'POST';
   if (has(['G', 'get'])) return 'GET';
   if (has(['d', ...curlData])) return 'POST';
   return has(['I', 'head']) ? 'HEAD' : 'GET';
@@ -369,23 +436,24 @@ function methodOf(words) {
 
 /**
  * Whether a step creates, changes or deletes a GitHub release: a release action, a gh release command other than
- * download, list, view or verify, an Octokit release call or route, or a gh api or curl request to a releases
- * endpoint by any method but GET or HEAD. Each value is read as YAML decodes it and shell continuation lines are
- * joined, so a command folded or split over several lines is read whole; each gh api or curl command is then split
- * into words as the shell would, so that its own options decide its method.
+ * download, list, view or verify, an Octokit release call or route, or a gh api request, or a curl transfer, to a
+ * releases endpoint by any method but GET or HEAD. Each value is read as YAML decodes it and shell continuation lines
+ * are joined, so a command folded or split over several lines is read whole; each gh api or curl command is then split
+ * into words as the shell would, and a curl command into its transfers, so that their own options decide each method.
  *
  * A static check can't see a URL, method or option that is built at run time, read from a file (curl -K) or passed
  * through another program, nor an Octokit request whose method is set in an options object.
  */
 export function changesRelease(step) {
   const text = step.text.split('\n').filter(meaningful).join('\n').replace(/\\\r?\n\s*/g, ' ');
+  const writes = words => words.some(word => /\breleases\b/.test(word)) && !['GET', 'HEAD'].includes(methodOf(words));
   return /release/i.test(step.uses?.split('@')[0] ?? '')
     || /\bgh\s+release\s+(?!(?:download|list|view|verify)\b)[\w-]/.test(text)
     || /\b(?:createRelease|updateRelease|deleteRelease|uploadReleaseAsset|updateReleaseAsset|deleteReleaseAsset)\b/.test(text)
     || /\b(?:POST|PATCH|PUT|DELETE)\s+\/\S*\breleases\b/i.test(text)
     || text.split('\n').some(line => [...line.matchAll(/\bgh\s+api\b|\bcurl\b/g)].some(found => {
       const words = commandWords(line.slice(found.index));
-      return words.some(word => /\breleases\b/.test(word)) && !['GET', 'HEAD'].includes(methodOf(words));
+      return words[0] === 'gh' ? writes(words) : curlTransfers(words.slice(1)).some(transfer => writes([words[0], ...transfer]));
     }));
 }
 
@@ -546,6 +614,26 @@ export function contractProblems({ workflows }) {
     || releaseSteps.some(step => 'shell' in step.fields && !builtInShells.includes(step.fields.shell))) {
     problems.push('The gate and the asset verification must run in the default shell, with no shell: on either step and no defaults: on the release job or the workflow, and no release job step may use a custom shell: one such as `true {0}` would run nothing and fail nothing.');
   }
+  // The candidate, the verification and publication must all name the same release in the same repository: an env
+  // anywhere else, or a value written to GITHUB_ENV, could publish a release other than the one that was verified.
+  const releaseEnv = {
+    GH_TOKEN: '${{ github.token }}',
+    GH_REPO: '${{ github.repository }}',
+    RELEASE_TAG: '${{ needs.setup_build.outputs.build_number }}',
+    RELEASE_COMMIT: '${{ github.sha }}',
+  };
+  const exactly = (found, expected) => Object.keys(found).length === Object.keys(expected).length
+    && Object.entries(expected).every(([key, value]) => Object.hasOwn(found, key) && found[key] === value);
+  // GitHub reads an action's inputs in any case.
+  const candidateInputs = Object.keys(candidate?.with ?? {}).map(key => key.toLowerCase());
+  if (publish && (!exactly(publish.env, releaseEnv) || section(ciLines, { start: 0, end: ciLines.length }, 'env')
+    || Object.keys(published?.env ?? {}).join() !== 'IS_STABLE'
+    || candidate?.with.tag !== '${{ env.RELEASE_TAG }}' || candidate.with.commit !== '${{ github.sha }}'
+    || new Set(candidateInputs).size !== candidateInputs.length || candidateInputs.some(key => ['owner', 'repo'].includes(key))
+    || 'env' in candidate.fields
+    || releaseSteps.some(step => /\bGITHUB_(?:ENV|PATH)\b/.test(step.text)))) {
+    problems.push(`The release job must name one release, in one place: its env must be exactly ${Object.entries(releaseEnv).map(([key, value]) => `${key}: ${value}`).join(', ')}, with no workflow-level env; the candidate takes tag \${{ env.RELEASE_TAG }} and commit \${{ github.sha }}, with no owner, repo or env of its own; publication's env is IS_STABLE alone; and no release step writes GITHUB_ENV or GITHUB_PATH. Otherwise the release published could differ from the one verified.`);
+  }
   const elsewhere = Object.entries(workflows).flatMap(([file, text]) => Object.entries(jobs(text))
     .filter(([id]) => file !== 'ci.yml' || id !== 'release')
     .flatMap(([id, job]) => job.steps.filter(changesRelease).map(step => `${file} job "${id}" step "${step.name ?? step.uses ?? step.run}"`)));
@@ -558,7 +646,8 @@ export function contractProblems({ workflows }) {
   const scanLines = split(scan);
   const pushScan = triggers(scan).push;
   const concurrency = section(scanLines, { start: 0, end: scanLines.length }, 'concurrency');
-  const queue = values(scanLines, concurrency);
+  // An inline value, such as a group name alone, has no cancel-in-progress to read.
+  const queue = concurrency && !inline(concurrency.value) ? values(scanLines, concurrency) : {};
   if (!pushScan || pushScan.configured || !concurrency || inline(concurrency.value) || Object.keys(queue).length !== 2
     || queue.group !== 'secret-scan-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}'
     || queue['cancel-in-progress'] !== "${{ github.event_name == 'pull_request' }}") {
@@ -567,9 +656,9 @@ export function contractProblems({ workflows }) {
   const scanJobs = jobs(scan);
   const scanDefaults = section(scanLines, { start: 0, end: scanLines.length }, 'defaults');
   for (const [id, job] of Object.entries(scanJobs)) {
-    if (scanDefaults || 'defaults' in job.fields || 'if' in job.fields || 'concurrency' in job.fields || tolerant(job.fields)
-      || job.steps.some(step => 'if' in step.fields || 'shell' in step.fields || tolerant(step.fields))) {
-      problems.push(`secret-scan.yml job "${id}" must run every step unconditionally, in the default shell, and fail when one fails: no if:, continue-on-error, shell: or concurrency of its own, and no defaults: in the job or the workflow.`);
+    if (scanDefaults || 'defaults' in job.fields || 'if' in job.fields || 'needs' in job.fields || 'concurrency' in job.fields
+      || tolerant(job.fields) || job.steps.some(step => 'if' in step.fields || 'shell' in step.fields || tolerant(step.fields))) {
+      problems.push(`secret-scan.yml job "${id}" must run every step unconditionally, in the default shell, and fail when one fails: no if:, needs:, continue-on-error, shell: or concurrency of its own, and no defaults: in the job or the workflow. A job whose needs fail is skipped, and GitHub counts a skipped required check as passed.`);
     }
   }
   const scanCommand = 'gitleaks git . --redact --config .gitleaks.toml --log-opts "--diff-merges=first-parent $range"';

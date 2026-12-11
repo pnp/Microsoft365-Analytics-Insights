@@ -88,7 +88,7 @@ function fixture(t) {
 
   let runs = 0;
   /** Clones origin as the checkout would after the event, then runs the scan script there. */
-  const scan = ({ event = 'push', before = zero, deleted = 'false', head, ref = 'refs/heads/feature', base = '', prHead = '', beforeScan, fail = false }) => {
+  const scan = ({ event = 'push', before = zero, deleted = 'false', head, ref = 'refs/heads/feature', eventRef = ref, base = '', prHead = '', beforeScan, fail = false }) => {
     const clone = join(root, `clone-${++runs}`);
     // A file URL makes git transfer only what the refs reach, as a fetch from GitHub does; a plain path copies every object.
     git(root, 'clone', '--quiet', pathToFileURL(origin).href, clone);
@@ -101,7 +101,7 @@ function fixture(t) {
       cwd: clone,
       encoding: 'utf8',
       env: {
-        ...env, EVENT_NAME: event, BEFORE_SHA: before, DELETED: deleted, DEFAULT_BRANCH: 'main',
+        ...env, EVENT_NAME: event, EVENT_REF: eventRef, BEFORE_SHA: before, DELETED: deleted, DEFAULT_BRANCH: 'main',
         PR_BASE_SHA: base, PR_HEAD_SHA: prHead, GITHUB_SHA: head, GITHUB_REF: ref, SCAN_RECORD: slash(record),
         SCAN_EXIT: fail ? '1' : '0',
       },
@@ -132,6 +132,7 @@ test('the scan step reads exactly the event fields the script relies on', () => 
   assert.deepEqual(scanStep.env, {
     GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}',
     EVENT_NAME: '${{ github.event_name }}',
+    EVENT_REF: '${{ github.event.ref }}',
     BEFORE_SHA: '${{ github.event.before }}',
     DELETED: '${{ github.event.deleted }}',
     DEFAULT_BRANCH: '${{ github.event.repository.default_branch }}',
@@ -343,16 +344,80 @@ function parseToml(source) {
   return root;
 }
 
-// Values a real secret could take. A regex or stopword that matches one would hide that secret wherever it applies.
+// Values a real secret could take. A regex that matches one would hide that secret wherever it applies.
 const alphanumerics = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const genericValues = ['', 'x', alphanumerics.repeat(2), alphanumerics.toUpperCase().repeat(2),
   `${[...alphanumerics.repeat(2)].map((character, at) => at % 2 ? character.toUpperCase() : character).join('')}+/=-_.`];
 const genericPaths = ['', 'x', 'contoso.json', 'src/contoso/app.json', 'src/contoso/App.config'];
 
 /**
+ * The exact values an allowlist regex matches: ^, then literal characters (punctuation may be escaped) and groups of
+ * alternatives written the same way, then $. Anything else throws, with the reason: a regex that can match a value no
+ * one wrote down could match a real secret.
+ */
+function exactValues(regex) {
+  const end = /(\\*)\$$/.exec(regex);
+  if (/^\(\?[^:]/.test(regex)) throw new Error('it sets flags');
+  if (!regex.startsWith('^') || !end || end[1].length % 2) throw new Error('it must start with ^ and end with $');
+  const body = regex.slice(1, -1);
+  let i = 0;
+  const sequence = () => {
+    let found = [''];
+    while (i < body.length && body[i] !== '|' && body[i] !== ')') {
+      const next = atom();
+      found = found.flatMap(prefix => next.map(suffix => prefix + suffix));
+      if (found.length > 1000) throw new Error('it matches more than 1000 values');
+    }
+    return found;
+  };
+  const alternatives = () => {
+    const found = sequence();
+    while (body[i] === '|') {
+      i++;
+      found.push(...sequence());
+    }
+    return found;
+  };
+  const atom = () => {
+    const character = body[i];
+    if (character === '(') {
+      i++;
+      if (body[i] === '?') {
+        if (body[i + 1] !== ':') throw new Error('it has a group other than (...) or (?:...)');
+        i += 2;
+      }
+      const found = alternatives();
+      if (body[i] !== ')') throw new Error('it has a ( without a )');
+      i++;
+      return found;
+    }
+    if (character === '\\') {
+      const escaped = body[i + 1];
+      // Go reads a backslash before punctuation as that character, and before a letter or digit as a class, an
+      // assertion or a code.
+      if (escaped === undefined || !/^[!-/:-@[-`{-~]$/.test(escaped)) throw new Error(`it has the escape \\${escaped ?? ''}, which is not a literal character`);
+      i += 2;
+      return [escaped];
+    }
+    if (character === '[') throw new Error('it has a character class');
+    if (character === '.') throw new Error('it has a . that matches any character');
+    if ('*+?{'.includes(character)) throw new Error('it has a quantifier');
+    if ('^$'.includes(character)) throw new Error('it has an anchor inside the value');
+    if (']}'.includes(character)) throw new Error(`it has an unescaped ${character}`);
+    i++;
+    return [character];
+  };
+  const found = sequence();
+  if (body[i] === '|') throw new Error('it has a | outside a group, so it is not one anchored value');
+  if (body[i] === ')') throw new Error('it has a ) without a (');
+  return found;
+}
+
+/**
  * Every way .gitleaks.toml could exempt more than a specific value or an untracked file, as gitleaks 8.30.1 reads it
- * (config/config.go and config/allowlist.go): it reads keys in any case, drops a key it doesn't know without a word,
- * treats an empty targetRules as every rule, and has an AND allowlist check only the criteria it names.
+ * (config/config.go, config/allowlist.go and detect/detect.go): it reads keys in any case, drops a key it doesn't know
+ * without a word, treats an empty targetRules as every rule, has an AND allowlist check only the criteria it names,
+ * matches regexes against the whole line or match if regexTarget says so, and exempts any secret containing a stopword.
  */
 function allowlistProblems(text, tracked) {
   const config = parseToml(text);
@@ -407,25 +472,28 @@ function allowlistProblems(text, tracked) {
         problems.push(`${label} has an empty regex, which matches every finding.`);
         continue;
       }
+      let values;
       try {
-        const pattern = compile(regex);
-        if (genericValues.some(probe => pattern.test(probe))) problems.push(`${label}'s regex '${regex}' matches a generic value, so it would hide real secrets.`);
+        values = exactValues(regex);
       } catch (error) {
-        problems.push(`gitleaks reads ${label}'s regex '${regex}' as a Go regular expression, which this test can't: ${error.message}`);
+        problems.push(`${label}'s regex '${regex}' doesn't name exact values: ${error.message}.`);
+        continue;
       }
+      if (genericValues.some(probe => values.includes(probe))) problems.push(`${label}'s regex '${regex}' matches a generic value, so it would hide real secrets.`);
     }
-    for (const word of listed('stopwords')) {
-      if (!word) problems.push(`${label} has an empty stopword, which every finding contains.`);
-      else if (genericValues.some(probe => probe.toLowerCase().includes(word.toLowerCase()))) {
-        problems.push(`${label}'s stopword '${word}' is part of a generic value, so it would hide real secrets.`);
-      }
+    // gitleaks matches the regexes against the secret, unless regexTarget makes it the whole match or the whole line.
+    const target = get(table, 'regextarget');
+    if (target !== undefined && target !== 'secret') {
+      problems.push(`${label} sets regexTarget = '${target}': only the secret, which is what gitleaks reads when it is unset, keeps a regex to the exact values it names.`);
+    }
+    if (listed('stopwords').length) {
+      problems.push(`${label} has stopwords, and gitleaks exempts every secret that contains one: name exact values in regexes instead.`);
     }
     const targetRules = get(table, 'targetrules');
     const condition = get(table, 'condition');
     // gitleaks upper-cases the condition but doesn't trim it.
     const narrow = (Array.isArray(targetRules) && targetRules.length > 0 && targetRules.every(rule => typeof rule === 'string' && rule))
-      || (typeof condition === 'string' && ['AND', '&&'].includes(condition.toUpperCase())
-        && (listed('regexes').length > 0 || listed('stopwords').length > 0));
+      || (typeof condition === 'string' && ['AND', '&&'].includes(condition.toUpperCase()) && listed('regexes').length > 0);
     for (const path of listed('paths')) {
       if (!path) {
         problems.push(`${label} has an empty path, which matches every file.`);
@@ -477,8 +545,36 @@ test('an allowlist exempts whole files only from the rules it names, or only for
   // A comment after a header still starts a table.
   one(`[[allowlists]] # Contoso fixtures\n${path}`, hides);
   one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['']`, /empty regex/);
-  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['''.*''']`, /regex '\.\*' matches a generic value/);
-  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nstopwords = ["abc"]`, /stopword 'abc' is part of a generic value/);
+  const inexact = /doesn't name exact values: it must start with \^ and end with \$\.$/;
+  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['''.*''']`, inexact);
+  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['''contoso-placeholder''']`, inexact);
+  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['''^contoso-placeholder\\$''']`, inexact);
+  // gitleaks matches a regex anywhere in the secret, so only an anchored list of literal values is exact.
+  for (const [regex, reason] of [
+    ['(?i)^contoso-placeholder$', /it sets flags/],
+    ['^(?i)contoso-placeholder$', /a group other than/],
+    ['^contoso-[a-z]+$', /a character class/],
+    ['^contoso-placeholder+$', /a quantifier/],
+    ['^contoso.placeholder$', /a \. that matches any character/],
+    ['^contoso\\dplaceholder$', /the escape \\d, which is not a literal character/],
+    ['^contoso|placeholder$', /a \| outside a group/],
+    ['^contoso$|^placeholder$', /an anchor inside the value/],
+    ['^(contoso-placeholder$', /a \( without a \)/],
+    ['^contoso-placeholder)$', /a \) without a \(/],
+  ]) {
+    one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['''${regex}''']`, new RegExp(`doesn't name exact values: .*${reason.source}`));
+  }
+  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['''^x$''']`, /regex '\^x\$' matches a generic value/);
+  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexes = ['''^(contoso|)$''']`, /matches a generic value/);
+  for (const target of ['line', 'match']) {
+    one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nregexTarget = "${target}"\n${specific}`, new RegExp(`sets regexTarget = '${target}'`));
+  }
+  one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\nstopwords = ["contoso-placeholder"]`, /has stopwords, and gitleaks exempts every secret that contains one/);
+  // Stopwords don't make an AND allowlist specific: a secret need only contain one.
+  assert.deepEqual(allowlistProblems(`${base}[[allowlists]]\ncondition = "AND"\nstopwords = ["contoso-placeholder"]\n${path}\n`, tracked), [
+    'allowlist 1 has stopwords, and gitleaks exempts every secret that contains one: name exact values in regexes instead.',
+    "The allowlist path '^src/Contoso/App\\.config$' hides tracked files from every rule: src/Contoso/App.config.",
+  ]);
   one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\npaths = ['''\\.json$''']`, /path '\\\.json\$' matches a generic file name/);
   one(`[[allowlists]]\ntargetRules = ["generic-api-key"]\ncondition = "AND"\n${specific}\ncommits = ["${'0'.repeat(40)}"]`, /keyed on commits/);
   one(`[[allowlists]]\ntargetRule = ["generic-api-key"]\n${specific}`, /sets targetRule, which gitleaks ignores without a word/);
@@ -499,6 +595,7 @@ test('an allowlist exempts whole files only from the rules it names, or only for
   }
   assert.deepEqual(allowlistProblems(`${base}[[allowlists]]\ntargetRules = ["generic-api-key"]\n${path}\n`, tracked), []);
   assert.deepEqual(allowlistProblems(`${base}[[allowlists]]\ncondition = "AND"\n${specific}\n${path}\n`, tracked), []);
+  assert.deepEqual(allowlistProblems(`${base}[[allowlists]]\ncondition = "AND"\nregexTarget = "secret"\nregexes = ['''^(?:contoso|placeholder)-(1|2)\\.value$''']\n${path}\n`, tracked), []);
 });
 
 test('the TOML reader reads what .gitleaks.toml uses, and throws on anything else', () => {
@@ -583,14 +680,14 @@ test('a force-push fetches the old tip by SHA and scans only the rewritten commi
   assert.equal(has(result.clone, c3), true);
 });
 
-test('a previous tip that cannot be fetched falls back to every commit the default branch lacks, with a warning', { skip }, t => {
+test('a previous tip that cannot be fetched scans every commit the new tip reaches, with a warning', { skip }, t => {
   const { c1, c2, c3, scan } = fixture(t);
   const before = 'deadbeef'.repeat(5);
   const result = scan({ before, head: c3 });
   assert.equal(result.status, 0, result.output);
-  assert.match(result.output, new RegExp(`::warning::The push's previous commit ${before} can't be fetched`));
-  assert.equal(result.opts, `--diff-merges=first-parent ${c1}..${c3}`);
-  assert.deepEqual(result.commits, sorted([c2, c3]));
+  assert.match(result.output, new RegExp(`::warning::The push's previous commit ${before} can't be fetched, so every commit ${c3} reaches is scanned\\.`));
+  assert.equal(result.opts, `--diff-merges=first-parent ${c3}`);
+  assert.deepEqual(result.commits, sorted([c1, c2, c3]));
 });
 
 test('a force-push to the default branch whose old tip cannot be fetched scans every commit the new tip reaches, with a warning', { skip }, t => {
@@ -599,9 +696,25 @@ test('a force-push to the default branch whose old tip cannot be fetched scans e
   const before = 'deadbeef'.repeat(5);
   const result = scan({ before, head: c3, ref: 'refs/heads/main' });
   assert.equal(result.status, 0, result.output);
-  assert.match(result.output, new RegExp(`::warning::The push's previous commit ${before} can't be fetched, and main already has ${c3}`));
+  assert.match(result.output, new RegExp(`::warning::The push's previous commit ${before} can't be fetched, so every commit ${c3} reaches is scanned\\.`));
   assert.equal(result.opts, `--diff-merges=first-parent ${c3}`);
   assert.deepEqual(result.commits, sorted([c1, c2, c3]));
+});
+
+test('a commit that a later push already put on the default branch is still scanned when the old tip cannot be fetched', { skip }, t => {
+  // main is force-pushed from a lost tip to C, whose parent B is new; before this run starts, a second push moves main
+  // to D, which also has B. The second run scans C..D, which leaves out B, so this run must scan it.
+  const { git, origin, commit, c1, scan } = fixture(t);
+  git(origin, 'checkout', '--quiet', 'main');
+  const b = commit();
+  const c = commit();
+  git(origin, 'branch', 'pushed-tip', c);
+  git(origin, 'reset', '--quiet', '--hard', b);
+  commit();
+  const result = scan({ before: 'deadbeef'.repeat(5), head: c, ref: 'refs/heads/main' });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.opts, `--diff-merges=first-parent ${c}`, result.output);
+  assert.deepEqual(result.commits, sorted([c1, b, c]));
 });
 
 test('a tag named like the default branch, or like its remote-tracking branch, does not replace it as the baseline', { skip }, t => {
@@ -630,9 +743,10 @@ test('a branch that shares no history with the default branch scans every commit
   scanned(result, [o1, o2], o2);
 });
 
-test('a push that deletes a branch scans nothing and passes', { skip }, t => {
+test('a push that deletes a branch scans nothing, names the deleted branch, and passes', { skip }, t => {
+  // GitHub runs a deletion on the default branch's ref and commit.
   const { c1, scan } = fixture(t);
-  const result = scan({ deleted: 'true', head: c1 });
+  const result = scan({ deleted: 'true', head: c1, ref: 'refs/heads/main', eventRef: 'refs/heads/feature' });
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /This push deleted refs\/heads\/feature, so it added no commits to scan\./);
   assert.equal(result.commits, null);
