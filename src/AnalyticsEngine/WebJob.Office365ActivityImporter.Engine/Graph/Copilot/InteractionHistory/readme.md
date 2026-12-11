@@ -543,7 +543,8 @@ schema can prevent:
 
 | Who | What they can do |
 |---|---|
-| `dbo`, the Azure SQL server admin and the Microsoft Entra admin | Read the tables directly: a DENY doesn't apply to the database owner. Their reads through the procedure are audited. |
+| `dbo`, the Azure SQL server admin, the Microsoft Entra admin and, on SQL Server or Azure SQL Managed Instance, members of the `sysadmin` server role | Read the tables directly: a DENY doesn't apply to the database owner, and permissions can't be denied to `sysadmin` members. Their reads through the procedure are audited. |
+| On SQL Server or Azure SQL Managed Instance, `securityadmin` server-role members and logins granted `CONTROL SERVER` | Raise their own rights to the equivalent of `sysadmin`, and then read the tables. Microsoft says to treat both as equivalent to `sysadmin` ([server-level roles](https://learn.microsoft.com/sql/relational-databases/security/authentication-access/server-level-roles)). |
 | `db_owner` and `db_securityadmin` members | Grant themselves access in two steps that are visible in metadata: revoke the DENY, or join the reader role. They are then audited on every procedure read. |
 | `db_ddladmin` members, **including the App Service managed identity this installer creates** | Create a procedure inside the schema and read without an audit row, alter the read procedure, or truncate the audit. Issue #962 proposes narrowing that identity's rights. |
 
