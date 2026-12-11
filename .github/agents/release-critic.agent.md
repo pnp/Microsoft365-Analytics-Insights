@@ -133,6 +133,8 @@ Defects hide in the gap between two things that must agree. Whenever you change 
 | A JSON property name | the TypeScript type and every saved export |
 | A doc comment asserting an invariant | whether the invariant still holds |
 | **A new external call** (a Graph function, entity or property, or any REST endpoint) | **the evidence, cited in its PR, that the name exists**: Graph's `v1.0` or `beta` `$metadata`, or an official Microsoft Learn API reference page |
+| **A new feature, import toggle or external call** | **its entry in the installer's prerequisites (`App.ControlPanel.Engine/Prerequisites/DeploymentPrerequisites.cs`)**: every grant, at least privilege, plus every resource, setting and admin step it needs |
+| A grant in the installer's prerequisites | Test Configuration's check of the same grant in `SolutionInstallVerifier.cs` |
 
 In the source session: a terminology pass rewrote quoted string literals but not JSX text, leaving a
 column header whose Excel twin already used the new word; and a migration split left its manual script

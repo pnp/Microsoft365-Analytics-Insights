@@ -76,6 +76,35 @@ PR #588 shipped an import for a Microsoft Graph function, `getMicrosoft365Copilo
 
 The `release-manager` and `release-critic` agents apply the same three checks to every new external call in a release diff.
 
+## Installer prerequisites: review them with every new feature
+
+The installer's **Prerequisites** page, and the Markdown handoff it exports, is what an admin works from before deploying. For the selected workloads it lists:
+- every permission and consent;
+- the Azure resources and RBAC roles;
+- network paths and Azure Policy exemptions;
+- licences and manual setup steps;
+- who has to do each one.
+
+[`DeploymentPrerequisites.cs`](../src/AnalyticsEngine/App.ControlPanel.Engine/Prerequisites/DeploymentPrerequisites.cs) generates it.
+
+Nothing checks that list against the code, so it goes stale without anyone noticing:
+- #944 moved Copilot Studio consumption to the usage-report API, and the catalogue kept describing the entitlement read it replaced.
+- A review the same week found the Studio connection missing its Power Platform API permissions, Teams missing `User.Read.All`, and a DLP-only selection missing `ActivityFeed.Read`.
+
+An admin who follows the list grants exactly what it says, and the import then fails or is skipped at runtime.
+
+- **Review the catalogue in every change that adds or changes functionality, and update it in the same PR.** That means any change that:
+  - adds an import, an import toggle or a portal feature;
+  - makes the runtime account call an API, or read a field, that it didn't before;
+  - needs a new delegated consent, app role, Azure resource, SKU, RBAC role, network endpoint or Azure Policy exemption;
+  - depends on a setting, licence, tenant setting or manual admin step.
+- **List the least-privileged grant the code actually needs.** Take it from the permissions table on the Microsoft Learn API reference page. A grant that only a sub-option needs is conditional, not required. For example, `Mail.Read` is needed only when sentiment scoring reads message bodies.
+- **Change Test Configuration with it.** `SolutionInstallVerifier` checks some grants by exact name. If you change a grant in one place and not the other, Test Configuration reports a correctly set-up tenant as broken.
+- **In the same change, update `DeploymentPrerequisitesTests` and the wiki's *Prerequisites* and *Runtime Permissions* pages.**
+- **Say what you did in the PR body:** either what changed in the prerequisites, or "Installer prerequisites: reviewed, no change" and why.
+
+The `release-manager` and `release-critic` agents check every new feature in a release diff against the catalogue.
+
 ## Git workflow: never update `dev` or `main` unasked
 - **Never push to, merge into or otherwise update `dev` or `main` unless the user asks for that specific push or merge.** That covers a direct `git push`, `gh pr merge`, and anything else that moves either branch. Permission for one does not carry over to the next, so ask again each time. Never force-push either branch.
 - **Every other branch is yours: commit and push whenever you like, without asking.** Checkpoint work, get CI running, open or update a PR. Work reaches `dev` through a pull request (below), and reaches `main` only through the release PR.

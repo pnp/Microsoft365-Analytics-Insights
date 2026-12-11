@@ -248,7 +248,7 @@ namespace App.ControlPanel.Frames.InstallWizard
                 case PrerequisiteCategory.RuntimeAccess: return "RBAC & database access";
                 case PrerequisiteCategory.DeploymentAccess: return "Deployment privileges";
                 case PrerequisiteCategory.OperationalChecks: return "Licensing & setup";
-                default: return "Copilot extras (optional)";
+                default: return "Optional extras";
             }
         }
 
@@ -289,7 +289,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             {
                 var category = choice?.Value;
                 _categoryHelp.Text = category.HasValue ? DeploymentPrerequisiteReport.CategoryDescription(category.Value)
-                    : "Only applicable categories are shown. Each item's 'Who sets this up' separates automatic installer work from approvals and checks. Optional Copilot file, meeting and history features are listed only for the Copilot audit workload.";
+                    : "Only applicable categories are shown. Each item's 'Who sets this up' separates automatic installer work from approvals and checks. Optional extras add detail to a selected import, which runs without them.";
                 foreach (var requirement in _report.Requirements.Where(r => !category.HasValue || r.Category == category.Value))
                 {
                     var name = requirement.Category == PrerequisiteCategory.OptionalEnrichment ? "Optional: " + requirement.Name : requirement.Name;

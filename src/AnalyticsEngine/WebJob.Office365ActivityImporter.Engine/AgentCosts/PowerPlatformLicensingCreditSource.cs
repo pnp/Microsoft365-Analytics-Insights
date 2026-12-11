@@ -388,8 +388,8 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                         $"The Power Platform licensing API refused the request for {what} with HTTP {(int)response.StatusCode} ({response.StatusCode}). "
                         + (response.StatusCode == HttpStatusCode.Unauthorized
                             ? "The API did not accept authentication. Check the runtime app's tenant and token audience (https://api.powerplatform.com). "
-                            : "This does not prove that a role is missing. Verify 'Power Platform reader' at tenant scope for the enterprise application the importer actually uses, "
-                              + "and that the runtime app is registered with New-PowerAppManagementApp. ")
+                            : "This does not prove that a role is missing. Verify that the Power Platform reader role is assigned at tenant scope to the enterprise application the importer actually uses; "
+                              + "New-PowerAppManagementApp is the legacy, broader alternative, not an extra requirement. ")
                         + "If the assignment is already verified, do not recreate it or grant a broader role blindly: test the failing endpoint with the same runtime app identity "
                         + "and retain the API response and request/correlation ID privately for Microsoft support. "
                         + "Other imports are unaffected.");
