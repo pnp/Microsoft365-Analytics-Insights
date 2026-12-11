@@ -217,10 +217,11 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
     headers, credentials and output files, so `--url`, `--request-target`, a proxy and the file
     `-T` uploads (which curl adds to a URL that ends in `/`) all count. A command it can't read in
     full counts as a release write if any of its words mentions a release: one that uses an option
-    missing from those tables (an abbreviation, say, or `--name=value`, which curl rejects), reads
-    curl's options from a file (`-K`), leaves an option without its value, or puts an option before
-    gh's subcommand. Each step is read as written, and as bash, PowerShell and cmd read a line
-    continued with `\`, a backtick or `^`, so a command continued over several lines is read whole.
+    missing from those tables (`--name=value`, which curl rejects, or an abbreviation, which curl
+    8.13 rejects and 7.81 and 8.5 accept when it begins only one option), reads curl's options from
+    a file (`-K`), leaves an option without its value, or puts an option before gh's subcommand.
+    Each step is read as written, and as bash, PowerShell and cmd read a line continued with `\`, a
+    backtick or `^`, so a command continued over several lines is read whole.
   * It checks what a workflow says. It can't see what is assembled at run time (a URL, method or
     option built from variables or command substitution, curl's URL globbing, a redirect), options
     read from a file (`-K`, `.curlrc`, `--url @file`), an endpoint spelled other than as

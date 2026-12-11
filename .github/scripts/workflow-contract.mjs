@@ -491,8 +491,9 @@ const curlDataOnly = new Set([...curlData, 'form', 'form-string', 'url-query', '
  * starts a transfer with options of its own, and -- makes every later word a URL. The method is the last -X, else PUT
  * for -T, POST for a form, GET for --get (which sends data as a query), POST for data, HEAD for --head, else GET.
  *
- * Null if curl would read options from a file (-K), or the command uses an option curl doesn't have (an abbreviation,
- * or --name=value, which curl rejects), --no- on an option that isn't a boolean, or an option without its value.
+ * Null if curl would read options from a file (-K), or the command uses an option missing from these tables
+ * (--name=value, which curl rejects, or an abbreviation, which 8.13 rejects and 7.81 and 8.5 accept when it begins only
+ * one option), --no- on an option that isn't a boolean, which curl rejects, or an option without its value.
  */
 function curlTransfers(words) {
   const transfers = [];

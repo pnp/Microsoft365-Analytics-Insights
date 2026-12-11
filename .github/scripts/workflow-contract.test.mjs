@@ -310,9 +310,11 @@ test('only the release job\'s candidate and publication steps can create or chan
     ['usage-report-coverage-benchmark.yml', '      - run: curl -X PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1 -- -X GET\n'],
     // --no-get turns --get off again, so --json data goes with POST.
     ['infra-drift.yml', "      - run: curl --get --no-get --json '{}' https://api.github.com/repos/$GITHUB_REPOSITORY/releases\n"],
-    // A command this can't read in full is a write if any of its words mentions a release: here an abbreviated option,
-    // --name=value and --no- on an option that takes a value, which curl rejects, an option it doesn't know, options
-    // read from a file, and a gh api flag that gh 2.95 doesn't have, which might take a value or set the method.
+    // A command this can't read in full is a write if any of its words mentions a release: here an abbreviated option
+    // (curl 8.13 accepts none, and 7.81 and 8.5 only one that begins a single option, which --req doesn't),
+    // --name=value and --no- on an option that takes a value, which curl rejects, --expand-url, which this doesn't
+    // know and curl 8.5 and 8.13 fill in from --variable, options read from a file, and a gh api flag that gh 2.95
+    // doesn't have, which might take a value or set the method.
     ['build-packages.yml', '      - run: curl --req PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
     ['secret-scan.yml', '      - run: curl --request=PATCH https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1\n'],
     ['tests.yml', '      - run: curl --no-data https://api.github.com/repos/$GITHUB_REPOSITORY/releases -X POST\n'],
