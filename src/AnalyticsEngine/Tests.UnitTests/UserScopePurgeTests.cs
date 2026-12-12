@@ -783,6 +783,80 @@ INSERT INTO dbo.outlook_user_activity_log (user_id, [date], email_send_count, em
         }
 
         /// <summary>
+        /// Deleting a person's Copilot interactions deletes their conversation content by cascade, and deleting their
+        /// watermark deletes their read record - the record that vouches their conversations were all read. A purge commits
+        /// a step at a time and can stop between steps, so the interactions step deletes the watermarks first: a purge stopped
+        /// right after it never leaves a read record standing for content that is gone. The watermarks keep their own,
+        /// later step, because a purge saves the number of the step it is on and one started by 3.6 must resume on the same
+        /// table.
+        /// </summary>
+        [TestMethod]
+        public void Plan_RevokesTheReadRecordBeforeAnyContentGoes_WithoutRenumberingItsSteps()
+        {
+            var tables = UserScopePurgePlan.Steps.Select(s => s.DisplayTable).ToList();
+            Assert.AreEqual(PlanStepCountIn36, UserScopePurgePlan.StepCount, "A purge 3.6 saved resumes at the step number it saved.");
+            CollectionAssert.AreEqual(new[]
+            {
+                "copilot_interaction_keywords", "copilot_prompt_classifications", "copilot_interactions",
+                "copilot_interaction_sessions", "copilot_interaction_user_watermarks",
+            }, tables.Skip(CopilotKeywordsStepIn36 - 1).Take(5).ToList(), "The Copilot interaction steps keep the numbers 3.6 gave them.");
+
+            var interactions = UserScopePurgePlan.Steps[CopilotKeywordsStepIn36 + 1];
+            var watermarks = UserScopePurgePlan.Steps[CopilotKeywordsStepIn36 + 3];
+            Assert.AreSame(watermarks, interactions.Before, "The interactions step first runs the watermarks step's own delete.");
+            Assert.AreEqual(1, UserScopePurgePlan.Steps.Count(s => s.Before != null), "No other step runs another first.");
+        }
+
+        /// <summary>The steps of a 3.6 purge (with the first, working out who to purge) and where its Copilot steps start.</summary>
+        private const int PlanStepCountIn36 = 79, CopilotKeywordsStepIn36 = 56;
+
+        [TestMethod]
+        public async Task Purge_StoppedRightAfterTheCopilotInteractionsStep_LeavesNoReadRecordForThePersonWhoseContentWent()
+        {
+            Seed seed = null;
+            try
+            {
+                seed = await SeedAsync();
+                await ExecuteAsync($@"
+INSERT INTO dbo.copilot_interaction_user_watermarks (user_id, consecutive_empty_or_failed) VALUES ({seed.Pilot}, 0), ({seed.Outsider}, 0);
+INSERT INTO conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
+VALUES ({seed.Pilot}, '2026-01-01', '2026-02-01'), ({seed.Outsider}, '2026-01-01', '2026-02-01');
+INSERT INTO conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 1, 1, 0, 0x FROM dbo.copilot_interactions WHERE user_id IN ({seed.Pilot}, {seed.Outsider});");
+                var jobId = await StartJobWithCandidatesAsync(seed.Outsider);
+
+                var engine = NewEngine();
+                engine.AfterWindow = async (step, window) =>
+                {
+                    // Once the window holding the outsider's interactions is done, however many other rows the table has.
+                    if (UserScopePurgePlan.Steps[step - 1].Table == "copilot_interactions"
+                        && await CountAsync("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE user_id = @id", ("@id", seed.Outsider)) == 0)
+                        await State.RequestCancelAsync(jobId);
+                };
+                Assert.AreEqual(UserScopePurgeRunOutcome.Cancelled, await engine.RunAsync(jobId, null));
+
+                var job = await State.GetAsync(jobId);
+                Assert.IsTrue(job.StepIndex <= CopilotKeywordsStepIn36 + 3,
+                    $"It stopped before the watermarks' own step, on {UserScopePurgePlan.Steps[job.StepIndex - 1].Table}.");
+                Assert.AreEqual(0, await CountAsync("SELECT COUNT(*) FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id WHERE i.user_id = @id",
+                    ("@id", seed.Outsider)), "The outsider's content is gone...");
+                Assert.AreEqual(0, await CountAsync("SELECT COUNT(*) FROM dbo.copilot_interaction_user_watermarks WHERE user_id = @id", ("@id", seed.Outsider)),
+                    "...and so is their watermark...");
+                Assert.AreEqual(0, await CountAsync("SELECT COUNT(*) FROM conversation_content.user_reads WHERE user_id = @id", ("@id", seed.Outsider)),
+                    "...and with it the record that their conversations were read.");
+                Assert.AreEqual(1L, job.RowsAffected["copilot_interaction_user_watermarks"], "Counted under the watermarks, as their own step counts them.");
+                Assert.AreEqual(1, await CountAsync("SELECT COUNT(*) FROM conversation_content.user_reads WHERE user_id = @id", ("@id", seed.Pilot)),
+                    "The pilot's read record stays...");
+                Assert.AreEqual(1, await CountAsync("SELECT COUNT(*) FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id WHERE i.user_id = @id",
+                    ("@id", seed.Pilot)), "...with their content.");
+            }
+            finally
+            {
+                await CleanupAsync(seed);
+            }
+        }
+
+        /// <summary>
         /// The importers keep running during a purge. Someone whose data arrives after their share of a table was purged
         /// is kept - their user row and the new data - and counted as skipped, rather than failing the purge or leaving
         /// orphaned rows. The others are still removed, even from the same batch.
@@ -1428,6 +1502,24 @@ JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.p
             ["user_org_import_staging.upn"] = "a user-organisation file waiting to be applied",
             ["user_org_import_changes.upn"] = "what a user-organisation import changed, until it reaches the change log",
             ["user_org_import_changes.user_id"] = "what a user-organisation import changed, until it reaches the change log",
+            // The access audit of conversation content: who read whose prompts and responses, when and why. It is the
+            // administrators' accountability record and holds no message text, so it outlives both the reader and the person
+            // whose conversations were read (that person's content itself goes with their interactions, by cascade). For a
+            // portal read, asserted_user_upn is the reader the analytics service vouched for, not the person read about.
+            ["conversation_content.read_audit.scope_user_id"] = "an administrator's record of whose conversation content was read",
+            ["conversation_content.read_audit.asserted_user_upn"] = "an administrator's record of who read conversation content in the portal",
+        };
+
+        /// <summary>
+        /// Columns a purge removes without a step of its own: the row goes by ON DELETE CASCADE when a step deletes the row
+        /// its foreign key refers to. Each names that referenced table, and
+        /// <see cref="EveryTableNamingAPerson_IsPurgedOrDeliberatelyExempt"/> checks both the cascade and the step.
+        /// </summary>
+        private static readonly Dictionary<string, string> PurgedByCascade = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            // When the importer read a person's conversations with capture on. It goes with their watermark, which the
+            // CopilotInteractions phase deletes; the conversation-content schema denies DELETE to everyone but its owner.
+            ["conversation_content.user_reads.user_id"] = "copilot_interaction_user_watermarks",
         };
 
         /// <summary>
@@ -1473,10 +1565,36 @@ WHERE t.is_ms_shipped = 0 AND t.name <> N'__MigrationHistory';", connection))
                 }
             }
 
-            var problems = found.Where(c => !handled.Contains(c) && !PurgeExemptions.ContainsKey(c))
+            var problems = found.Where(c => !handled.Contains(c) && !PurgeExemptions.ContainsKey(c) && !PurgedByCascade.ContainsKey(c))
                 .Select(c => $"{c} names a person, but no purge step takes care of it and it is not in PurgeExemptions").ToList();
-            problems.AddRange(PurgeExemptions.Keys.Where(c => !found.Contains(c))
-                .Select(c => $"PurgeExemptions lists {c}, which is not a person column in this database any more"));
+            problems.AddRange(PurgeExemptions.Keys.Concat(PurgedByCascade.Keys).Where(c => !found.Contains(c))
+                .Select(c => $"PurgeExemptions or PurgedByCascade lists {c}, which is not a person column in this database any more"));
+            foreach (var cascade in PurgedByCascade)
+            {
+                var column = cascade.Key.Substring(cascade.Key.LastIndexOf('.') + 1);
+                var table = cascade.Key.Substring(0, cascade.Key.LastIndexOf('.'));
+                if (!UserScopePurgePlan.Steps.Any(s => s.Kind == UserScopePurgeStepKind.Delete && s.Schema == "dbo" && s.Table == cascade.Value))
+                {
+                    problems.Add($"{cascade.Key} is meant to go with dbo.{cascade.Value}, which no purge step deletes");
+                }
+                using (var connection = new SqlConnection(ConnectionString))
+                using (var command = new SqlCommand(@"
+SELECT COUNT(*) FROM sys.foreign_keys fk
+JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id
+WHERE fk.parent_object_id = OBJECT_ID(@table) AND c.name = @column AND fk.referenced_object_id = OBJECT_ID(@referenced)
+  AND fk.delete_referential_action = 1 AND fk.is_disabled = 0;", connection))
+                {
+                    command.Parameters.AddWithValue("@table", table);
+                    command.Parameters.AddWithValue("@column", column);
+                    command.Parameters.AddWithValue("@referenced", "dbo." + cascade.Value);
+                    await connection.OpenAsync();
+                    if (Convert.ToInt32(await command.ExecuteScalarAsync()) != 1)
+                    {
+                        problems.Add($"{cascade.Key} has no enabled ON DELETE CASCADE foreign key to dbo.{cascade.Value}");
+                    }
+                }
+            }
             Assert.AreEqual(0, problems.Count, string.Join(Environment.NewLine, problems));
             Assert.IsTrue(found.Count > 30, $"The schema scan found only {found.Count} person column(s); it is not reading the analytics database.");
         }

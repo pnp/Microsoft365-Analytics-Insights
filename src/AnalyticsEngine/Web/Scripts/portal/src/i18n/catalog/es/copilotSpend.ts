@@ -291,7 +291,7 @@ const copilotSpend: Record<keyof typeof en, string> = {
   'copilotSpend.person.historyPointLimit': '{date}: {credits} créditos, en el límite de créditos',
   'copilotSpend.person.usage.title': 'Para qué usó Copilot',
   'copilotSpend.person.usage.description':
-    'Del registro de auditoría de Copilot y del historial de interacciones, en el mismo periodo. Solo se muestran recuentos, aplicaciones, agentes, objetivos y frases clave: el texto de las indicaciones y de las respuestas nunca se almacena, así que no se puede mostrar.',
+    'Del registro de auditoría de Copilot y del historial de interacciones, en el mismo periodo. Este informe solo muestra recuentos, aplicaciones, agentes, objetivos y frases clave, nunca el texto de las indicaciones ni de las respuestas.',
   'copilotSpend.person.usage.failed': 'No se pudo leer en este momento para qué usó Copilot esta persona.',
   'copilotSpend.person.usage.notAssessed':
     'No disponible: los datos de auditoría de Copilot no están disponibles en esta implementación, así que se desconoce, que no es lo mismo que ninguno.',

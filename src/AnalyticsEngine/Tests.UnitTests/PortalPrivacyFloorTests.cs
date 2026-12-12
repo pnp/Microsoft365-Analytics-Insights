@@ -3,6 +3,7 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models;
 using Common.Entities.ActivityAnalysis;
+using Common.Entities.AgentProfile;
 using Common.Entities.CopilotAdoption;
 using Common.Entities.CopilotInvestment;
 using Common.Entities.CopilotSpend;
@@ -66,6 +67,15 @@ namespace Tests.UnitTests
             + "added together less everyone, are the people who hold both, which can be 1-4 - and rows of different breakdowns "
             + "set against each other: a department or country row and a licence row, or a department row and a country row, "
             + "when one's people all fall inside the other's, differ by the people in one but not the other.";
+
+        private const string AgentInventoryFewPeople =
+            "#982 (final critique round 3, C2; left for a decision): the Copilot adoption agent inventory, whose figures are "
+            + "unchanged since the last stable release, gives a reader without See PII each agent's figures however few "
+            + "people used it: its people, active days, interactions and first and last use dates in the summary, and its "
+            + "users, interactions and last use date in the workbook. So an agent the profile withholds because one to four "
+            + "people used it keeps those figures there, and its first or last use date can fall in a week the profile lists "
+            + "withheld: it shows a day that week the agent was used and, when that was the week's only active day, the day "
+            + "the weekly agent report's figure for that week was made on.";
 
         /// <summary>
         /// Every Web API action a reader without See PII can call, and how it stands against the floor. Adding such an
@@ -154,8 +164,95 @@ namespace Tests.UnitTests
                 "The agents, environments, harnesses and features that occur in the window, for the pickers: names, no figures. "
                 + "Without See PII, only values with a slice the floor shows, so no agent only one to four people used is offered."),
 
+            ["AgentProfileAPIController.Summary"] = Floored(
+                    "One agent's counted turns, people, active dates, daily trend and departments, never naming a person. When 1-4 "
+                    + "people used the agent in the period every figure is withheld (null, withheld: true), never 0. Otherwise a date "
+                    + "of 1-4 people is withheld, and with it the shown date of fewest people of at least five in its own Monday-based "
+                    + "week, then in the period unless a withheld date already has five or more, because one person can be behind "
+                    + "several dates (SmallPopulations.WithholdOverlappingComplement). The weekly agent report "
+                    + "(ReportsAPIController.CopilotAgents) gives this reader each week's turns of an agent five or more people used, "
+                    + "counted as here on the same UTC dates, so a week with a small date withheld always has a date of five or "
+                    + "more people withheld too, or every date of that week with anyone behind it, and the weekly report less the "
+                    + "dates shown never isolates a small date (final critique round 1, C1); a week of only small dates is then that "
+                    + "report's own figure, under its #844 gap, so every date of that week in the period is listed withheld, used "
+                    + "or not, and the first or last active date is null when it falls in it, so neither the trend nor those dates "
+                    + "say which of the week's dates the figure was made on (final critique round 2, C1; "
+                    + "AgentProfileFloor.WithSmallWeeksWithheldWhole), though the Copilot adoption agent inventory still gives "
+                    + "each agent's first and last use dates (see that gap, #982), and a week cut by the period's ends is under the gap between "
+                    + "windows (#955). The period's active days and turns stay (final critique round 2, C1), so where they leave no "
+                    + "choice they still say which dates had turns: a seven-day period with seven active days had turns on every "
+                    + "date, and with seven turns, one on each; that aggregate is kept on purpose (hardening critique round 5, #2). "
+                    + "A department of 1-4 people is left out with the smallest "
+                    + "department still listed, as is the "
+                    + "smallest when the list goes on past its top rows "
+                    + "(WebActivitySmallGroups.WithoutSmallRows), so the period's people less the rows shown never give back a small one. "
+                    + "Turns no person was found for count as at least one person (AgentProfileFloor.PeopleBehind): an agent or a "
+                    + "date whose only turns are such turns is withheld, never shown as nobody's, and while the period has any, the "
+                    + "smallest department listed is left out too, a rule kept from when departments carried turns for this reader. "
+                    + "People per date are shown only with See PII: alongside the period's people they would give the number of "
+                    + "people absent on a date (critique round 3, #1), so a date shown keeps its turns and its people are null. "
+                    + "Turns per department are shown only with See PII too: turns add up over dates and departments alike, so a "
+                    + "department's turns less those of a date only its people used the agent on could be one person's turns on a "
+                    + "withheld date (final critique round 0, F1), so a department listed keeps its people and its turns are null.")
+                .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AReaderWithoutSeePii_GetsEveryFigureWithheld_WhenOneToFourPeopleUsedTheAgent_NeverZero)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateOfOneToFourPeople_IsWithheldWithTheSmallestDateOfFiveOrMore_AndStaysInTheTrend)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateOfOneToFourPeople_IsWithheldWithADateOfFiveOrMoreOfItsOwnWeek_SoTheWeeklyAgentReportLessTheDatesShownNeverGivesItBack)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.InEveryWeek_TheDatesWithheldIncludeADateOfFiveOrMore_OrEveryDateOfThatWeek_AndThePeriodsGuaranteeStillHolds)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AWeekWhoseDatesAreAllOfOneToFourPeople_IsListedWholeAndWithheld_SoTheTrendNeverSaysWhichDayTheWeeklyAgentReportsFigureCameFrom)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.DatesOfOnlyFewPeople_AreAllWithheld_ButNotTheirTotal_WhenTheTotalIsOfFiveOrMore)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShown_KeepsItsTurnsButNeverItsPeople_SoThePeriodsPeopleLessADatesNeverGiveThoseAbsentThatDate)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateShownToAReaderWithoutSeePii_GoesOnTheWireWithItsTurns_AndNullPeople_InJson)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentOfOneToFourPeople_IsLeftOut_WithTheSmallestDepartmentListed)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListThatGoesOnPastTheTop_LeavesOutItsSmallestListedDepartmentToo)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADepartmentListed_KeepsItsPeopleButNeverItsTurns_SoADepartmentLessADateNeverGivesBackAWithheldDatesTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.ADateWhoseTurnsNoPersonWasFoundFor_IsWithheld_WithTheSmallestDateOfFiveOrMore_NeverShownAsNobodysTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.AnAgentWhoseOnlyTurnsNoPersonWasFoundFor_IsWithheld_NotShownAsUsedByNobody)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.TurnsNoPersonWasFoundFor_OnADateOfFiveOrMorePeople_AreShownInThatDatesTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.WithTurnsNoPersonWasFoundFor_TheSmallestDepartmentListedIsStillLeftOut_AndNoDepartmentCarriesTurns)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.TheTurnsNoPersonWasFoundFor_AreOnNoCopyForAReader_AndNeverOnTheWire_InJsonOrXml)),
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheSummaryAction_HoldsAReaderWithoutSeePiiToTheFloor_WithoutEditingTheBuildAReaderWithSeePiiIsGiven)))
+                .Refusing("from, to",
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))
+                .WithKnownGap(CreditWindows)
+                .WithKnownGap(AgentInventoryFewPeople)
+                .WithKnownGap("#955 review, not fixed: the floor holds every shown figure, and every difference between shown figures "
+                    + "in one response, to five or more attributed people, but not inference from per-person lower bounds. Every "
+                    + "person makes at least one turn, so the period's turns less its people are at least the turns no person was "
+                    + "found for, and exactly those turns when everyone else made one turn each. The review's example, the turns of "
+                    + "a department of five left out because such turns exist, needs department turns, which a reader without See "
+                    + "PII is no longer given (final critique round 0, F1). Complement suppression "
+                    + "(WebActivitySmallGroups.WithoutSmallRows) allows the same reasoning wherever a row carries people and turns."),
+            ["AgentProfileAPIController.Costs"] = Floored(
+                    "The agent's billed Copilot Studio credits, in total, by date and by environment, add up only the ledger lines "
+                    + "carrying its key (equal under the database's collation and of equal length; never by name) that the floor shows (CopilotStudioLedgerFloor, as on the Agent costs page). Lines that "
+                    + "matched but are all withheld give withheld: true and no figure, never 0, and someLinesWithheld says others were "
+                    + "left out, never how many. A line is shown or withheld by its calendar month, never by the period asked for, so "
+                    + "two periods differ only by lines shown. Billing names no person, and no figure divides a cost between people.")
+                .By(typeof(AgentProfileFloor), nameof(AgentProfileFloor.Credits))
+                .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
+                .ProvenBy(
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.BilledCredits_AddUpOnlyTheLinesTheLedgerFloorShows_AndSaySomeWereLeftOut)),
+                    Test<AgentProfileTests>(nameof(AgentProfileTests.BilledCredits_AreWithheld_NeverZero_WhenTheFloorShowsNoneOfTheAgentsLines)),
+                    Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheCosts_AreTheLedgerLinesCarryingExactlyTheKey_HeldToTheLedgerFloor_AndNeverPerPerson)))
+                .WithKnownGap("#944 (owner's decision): a ledger line with no people count is billing per agent and is shown to every "
+                    + "reader, as on the Agent costs page. So an agent whose usage the summary withholds, because one to four people "
+                    + "used it, can still show what Microsoft billed for it in a month with no line of 1-4 people."),
+
             ["CallRecordWebhookController.Post"] = NoGroupedFigures(
                 "Microsoft Graph's call-record change notifications: echoes the validation token or accepts a notification."),
+
+            ["ConversationContentAPIController.Status"] = NoGroupedFigures(
+                    "Whether conversation content is kept and since when, and how far it covers a period. Without the "
+                    + "Conversation content role, only that the caller is not entitled: no dates, no counts.")
+                .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Status_WithoutTheRole_SaysOnlyThatTheCallerIsNotEntitled))),
+            ["ConversationContentAPIController.Read"] = NoGroupedFigures(
+                    "The text of Copilot conversations for the Conversation content role, every page audited. No figures; without "
+                    + "the See PII role itself people are labelled pseudonymously, never named.")
+                .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_WithoutSeePii_LabelsPeoplePseudonymously_AndNeverNamesThem)))
+                .Refusing("userPrincipalName",
+                    Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_ChoosingAPerson_NeedsTheSeePiiRoleItself))),
 
             ["CopilotAdoptionAPIController.Availability"] = NoGroupedFigures(
                 "Which of the imports the tool needs are switched on, and what is missing."),
@@ -207,7 +304,8 @@ namespace Tests.UnitTests
                 .Refusing("emailDomain, userFilter, seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_NarrowedAggregates_RequireSeePii)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))
-                .WithKnownGap(AdoptionFurtherFindings),
+                .WithKnownGap(AdoptionFurtherFindings)
+                .WithKnownGap(AgentInventoryFewPeople),
             ["CopilotAdoptionAPIController.Rebuild"] = NoGroupedFigures(
                     "Starts or joins a rebuild of the analysis, and answers with its generation id and progress only.")
                 .ProvenBy(Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionRebuild_RejectsInvalidTokens_AndStaleTokensReturnOnlyGenerationMetadata)))
@@ -265,7 +363,8 @@ namespace Tests.UnitTests
                 .Refusing("emailDomain, userFilter, seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_NarrowedAggregates_RequireSeePii)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))
-                .WithKnownGap(AdoptionFurtherFindings),
+                .WithKnownGap(AdoptionFurtherFindings)
+                .WithKnownGap(AgentInventoryFewPeople),
 
             ["CopilotCostHealthAPIController.Get"] = NoGroupedFigures(
                 "Connection outcomes and timestamps of the two Copilot cost sources; no account or tenant identifiers."),
@@ -444,12 +543,17 @@ namespace Tests.UnitTests
                 "Which report areas are switched on."),
             ["ReportsAPIController.Copilot"] = Floored(
                     "Prompt key phrases and languages used by fewer than 5 people are left out of a copy; the other charts are "
-                    + "weekly totals over the reader's whole scope and interactions per Microsoft app.")
+                    + "weekly totals over the reader's whole scope and interactions per Microsoft app. The prompt-sentiment chart's "
+                    + "coverage is a count of prompts over the same scope (how many were scored, out of how many), not of people.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
                 .ProvenBy(
                     Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsPhrasesLanguagesAndDepartmentGridsToFivePeople_OnACopy)),
-                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.PromptPhrasesAndLanguages_CountTheDistinctPeopleBehindEach))),
+                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.PromptPhrasesAndLanguages_CountTheDistinctPeopleBehindEach)),
+                    ScopeIsNeverAHandful())
+                .WithKnownGap("Judgement call 1 (#872): weekly interactions, active users, the sentiment mean and the sentiment "
+                    + "chart's scored-of-total prompt counts are whole-scope totals with no people count; when the imported "
+                    + "population itself is a handful of people (a pilot group) they describe that handful."),
             ["ReportsAPIController.CopilotAgents"] = Floored(
                     "Each agent's distinct people are counted in SQL. For this reader the top 1-20 agents are the most used of "
                     + "those five or more people used: an agent of fewer is left out of both charts, its total and its weekly "
@@ -491,8 +595,15 @@ namespace Tests.UnitTests
                     + "(complementary withholding, #844 S4)."),
 
             ["SystemStatusAPIController.Get"] = NoGroupedFigures(
-                    "Record counts of the main tables, the build label and the enabled imports; the administration fields are left out.")
-                .ProvenBy(Test<PortalPermissionTests>(nameof(PortalPermissionTests.SystemStatus_ForAnInsightsReader_CarriesNoAdminFieldAtAll))),
+                    "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "
+                    + "activity tables and when an import last refreshed a figure - facts about the whole dataset, not about "
+                    + "any group of people - the build label and the enabled imports; the administration fields are left out. "
+                    + "Known gap, judgement call 1 (#872), stated here because this class takes no WithKnownGap: when the "
+                    + "imported population itself is a handful of people (a pilot group), the earliest and newest record days "
+                    + "are that handful's activity dates.")
+                .ProvenBy(
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.SystemStatus_ForAnInsightsReader_CarriesNoAdminFieldAtAll)),
+                    Test<SystemStatusOverviewTests>(nameof(SystemStatusOverviewTests.RetainedDates_AreSentAsTheirUtcDay_NeverTheTimeOfARecord))),
 
             ["TeamsExplorerAPIController.Availability"] = NoGroupedFigures(
                 "Which Teams sources are switched on, and how many teams are authorised for deep analytics."),
@@ -966,7 +1077,8 @@ namespace Tests.UnitTests
         }
 
         private static bool ReaderWithoutSeePiiCanCall(string whoMayCall) =>
-            whoMayCall == PortalPermissionTests.Any || whoMayCall == PortalPermissionTests.Public;
+            whoMayCall == PortalPermissionTests.Any || whoMayCall == PortalPermissionTests.Public
+            || whoMayCall == PortalPermissionTests.ConversationContent;
 
         private static bool HasMember(Type type, string name) =>
             type.GetMember(name, MemberTypes.Method | MemberTypes.Field | MemberTypes.Property,

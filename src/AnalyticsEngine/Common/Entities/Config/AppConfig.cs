@@ -116,6 +116,7 @@ namespace Common.Entities.Config
                 FoundryPromptCategorisationDeployment = ReadRuntimeSetting("FoundryPromptDeployment");
                 FoundryPromptCategorisationKey = ReadRuntimeSetting("FoundryPromptKey");
             }
+            ConversationContent = global::Common.Entities.ConversationContent.ConversationContentSettings.Read(ReadRuntimeSetting);
 
 
             var importJobSettingsString = AnalyticsConfig.AppSettings.Get("ImportJobSettings");
@@ -261,6 +262,8 @@ namespace Common.Entities.Config
                 && importStartStaggerMinutes >= 0
                 ? importStartStaggerMinutes
                 : 0;
+
+            ReadCopilotInteractionCognitiveSettings();
 
             // ---- Copilot AI interaction history (optional, one Graph call per user) -------------------
             // This import is uniquely expensive, so every knob below exists to bound how much of a cycle
@@ -686,11 +689,123 @@ namespace Common.Entities.Config
         private static string ReadRuntimeSetting(string name) =>
             AnalyticsConfig.AppSettings.Get("APPSETTING_" + name) ?? AnalyticsConfig.AppSettings.Get(name);
 
+        #region Copilot interaction cognitive enrichment (cost controls)
+
+        /// <summary>Default language prompts are analysed in when detection is off or gives no usable answer.</summary>
+        public const string DefaultCopilotInteractionCognitiveDefaultLanguage = "en";
+
+        /// <summary>
+        /// Default length a prompt is cut to before it is sent to Azure AI Language: one text record, which is
+        /// the unit each operation is billed by.
+        /// </summary>
+        public const int DefaultCopilotInteractionCognitiveMaxChars = 1000;
+
+        /// <summary>Default minimum number of words a prompt needs before it is worth scoring.</summary>
+        public const int DefaultCopilotInteractionCognitiveMinWords = 3;
+
+        /// <summary>Default scoring window in days. Older prompts import their statistics but are not scored.</summary>
+        public const int DefaultCopilotInteractionCognitiveMaxDaysBack = 7;
+
+        /// <summary>
+        /// Score the sentiment of Copilot prompts. Default true. Independent of the other two analyses: switching
+        /// it off stops the sentiment call and nothing else. <c>CopilotInteractionSentimentEnabled</c>.
+        /// </summary>
+        public bool CopilotInteractionSentimentEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Extract key phrases from Copilot prompts. Default true. <c>CopilotInteractionKeyPhrasesEnabled</c>.
+        /// </summary>
+        public bool CopilotInteractionKeyPhrasesEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Detect the language of Copilot prompts. Default true. When off, prompts carry no language and the
+        /// other analyses use <see cref="CopilotInteractionCognitiveDefaultLanguage"/>.
+        /// <c>CopilotInteractionLanguageDetectionEnabled</c>.
+        /// </summary>
+        public bool CopilotInteractionLanguageDetectionEnabled { get; set; } = true;
+
+        /// <summary>
+        /// ISO 639-1 language that sentiment and key phrases use for a prompt whose language was not detected
+        /// (detection off, failed, or unknown). Default "en". <c>CopilotInteractionCognitiveDefaultLanguage</c>.
+        /// </summary>
+        public string CopilotInteractionCognitiveDefaultLanguage { get; set; } = DefaultCopilotInteractionCognitiveDefaultLanguage;
+
+        /// <summary>
+        /// Prompts are cut to this many characters, on a word boundary, before they are analysed. Azure AI
+        /// Language bills one text record per started 1,000 characters, per operation. Default 1000.
+        /// <c>CopilotInteractionCognitiveMaxChars</c>.
+        /// </summary>
+        public int CopilotInteractionCognitiveMaxChars { get; set; } = DefaultCopilotInteractionCognitiveMaxChars;
+
+        /// <summary>
+        /// Prompts with fewer words than this ("thanks", "ok", "try again") are not analysed. Default 3; 0 turns
+        /// the check off. <c>CopilotInteractionCognitiveMinWords</c>.
+        /// </summary>
+        public int CopilotInteractionCognitiveMinWords { get; set; } = DefaultCopilotInteractionCognitiveMinWords;
+
+        /// <summary>
+        /// Only prompts created in the last this-many days are analysed; older ones (a first-run backfill) import
+        /// their statistics only. Default 7; 0 analyses everything. <c>CopilotInteractionCognitiveMaxDaysBack</c>.
+        /// </summary>
+        public int CopilotInteractionCognitiveMaxDaysBack { get; set; } = DefaultCopilotInteractionCognitiveMaxDaysBack;
+
+        /// <summary>
+        /// Soft per-cycle ceiling on the prompts sent for analysis. Once reached, the remaining due users wait for
+        /// this import's next run. Default 0, unlimited. <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c>.
+        /// </summary>
+        public int CopilotInteractionCognitiveMaxPromptsPerCycle { get; set; } = 0;
+
+        /// <summary>
+        /// Entra ID groups that scope the Copilot interaction-history import only, in the same format as
+        /// <see cref="UserGroupsFilter"/> and intersected with it. Unset means the import follows
+        /// <see cref="UserGroupsFilter"/> alone. <c>CopilotInteractionHistoryGroupsFilter</c>.
+        /// </summary>
+        public string CopilotInteractionHistoryGroupsFilter { get; set; }
+
+        /// <summary>
+        /// Limit the Copilot interaction-history import to users holding a Microsoft 365 Copilot licence, as the
+        /// users import last recorded it. Default false. <c>CopilotInteractionHistoryCopilotLicensedOnly</c>.
+        /// </summary>
+        public bool CopilotInteractionHistoryCopilotLicensedOnly { get; set; } = false;
+
+        private void ReadCopilotInteractionCognitiveSettings()
+        {
+            this.CopilotInteractionSentimentEnabled = ReadBoolSetting(nameof(CopilotInteractionSentimentEnabled), true);
+            this.CopilotInteractionKeyPhrasesEnabled = ReadBoolSetting(nameof(CopilotInteractionKeyPhrasesEnabled), true);
+            this.CopilotInteractionLanguageDetectionEnabled = ReadBoolSetting(nameof(CopilotInteractionLanguageDetectionEnabled), true);
+
+            var defaultLanguage = ReadRuntimeSetting(nameof(CopilotInteractionCognitiveDefaultLanguage));
+            this.CopilotInteractionCognitiveDefaultLanguage = string.IsNullOrWhiteSpace(defaultLanguage)
+                ? DefaultCopilotInteractionCognitiveDefaultLanguage
+                : defaultLanguage.Trim();
+
+            this.CopilotInteractionCognitiveMaxChars = ReadIntSetting(nameof(CopilotInteractionCognitiveMaxChars), DefaultCopilotInteractionCognitiveMaxChars, minimum: 1);
+            this.CopilotInteractionCognitiveMinWords = ReadIntSetting(nameof(CopilotInteractionCognitiveMinWords), DefaultCopilotInteractionCognitiveMinWords, minimum: 0);
+            this.CopilotInteractionCognitiveMaxDaysBack = ReadIntSetting(nameof(CopilotInteractionCognitiveMaxDaysBack), DefaultCopilotInteractionCognitiveMaxDaysBack, minimum: 0);
+            this.CopilotInteractionCognitiveMaxPromptsPerCycle = ReadIntSetting(nameof(CopilotInteractionCognitiveMaxPromptsPerCycle), 0, minimum: 0);
+
+            this.CopilotInteractionHistoryGroupsFilter = ReadRuntimeSetting(nameof(CopilotInteractionHistoryGroupsFilter));
+            this.CopilotInteractionHistoryCopilotLicensedOnly = ReadBoolSetting(nameof(CopilotInteractionHistoryCopilotLicensedOnly), false);
+        }
+
+        private static bool ReadBoolSetting(string name, bool defaultValue) =>
+            bool.TryParse(ReadRuntimeSetting(name), out var value) ? value : defaultValue;
+
+        private static int ReadIntSetting(string name, int defaultValue, int minimum) =>
+            int.TryParse(ReadRuntimeSetting(name), out var value) && value >= minimum ? value : defaultValue;
+
+        #endregion
+
         #region Copilot AI interaction history
 
         public string FoundryPromptCategorisationEndpoint { get; set; }
         public string FoundryPromptCategorisationDeployment { get; set; }
         public string FoundryPromptCategorisationKey { get; set; }
+
+        /// <summary>Full prompts and responses, and response summaries, in the governed <c>conversation_content</c> schema.
+        /// Off unless switched on; see the interaction-history readme.</summary>
+        public global::Common.Entities.ConversationContent.ConversationContentSettings ConversationContent { get; set; } =
+            new global::Common.Entities.ConversationContent.ConversationContentSettings();
 
         /// <summary>Default cadence for the interaction-history import: once a day.</summary>
         public const int DefaultCopilotInteractionHistoryIntervalHours = 24;

@@ -358,6 +358,35 @@ jobs:
             --filter "FullyQualifiedName~CopilotCostCollectorSqlTests"
           exit $LASTEXITCODE
 
+      # The stable 1867 semantic ports, through the ASP.NET Core host. #967's JSON-only Web API 2 registration has no
+      # WebApiConfig here, so CoreJsonOnlyNegotiationTests checks the formatters Program.cs registers. The agent profile
+      # API (#955) answers on Core routing, with its See PII refusals and its 400s before the database is read. The
+      # conversation-content API (#968) sends every reply as uncached JSON with its status and code, a busy read as a 503
+      # with Retry-After, and leaves its permission refusals to PortalPermissionDenied. The cross-site and sign-in
+      # refusals come before the action. The capture and API tests read LocalDB through AnalyticsConfig, and the capture
+      # tests apply every migration, the release's two included. An Inconclusive is a silent skip, so the step fails
+      # unless every test in it ran and passed. The two migration-script suites are framework-neutral and build their own
+      # databases, so they are left to the full run below rather than adding about ten minutes here.
+      - name: Check stable build 1867 conversation-content, agent-profile and JSON-only ports
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $results = "$env:RUNNER_TEMP\testresults\stable-1867"
+          dotnet test src\AnalyticsEngine\Tests.UnitTests\Tests.UnitTests.csproj `
+            -c Release --no-build --nologo `
+            --logger "trx;LogFileName=net10-stable-1867.trx" `
+            --results-directory $results `
+            --blame-hang --blame-hang-timeout 8m --blame-hang-dump-type none `
+            --filter "FullyQualifiedName~CoreJsonOnlyNegotiationTests|FullyQualifiedName~AgentProfileCoreRoutingTests|FullyQualifiedName~AgentProfileTests|FullyQualifiedName~AgentProfileSqlIntegrationTests|FullyQualifiedName~ConversationContentCoreContractTests|FullyQualifiedName~ConversationContentApiTests|FullyQualifiedName~ConversationContentCaptureTests"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $trx = Get-ChildItem $results -Filter 'net10-stable-1867.trx' -Recurse | Select-Object -First 1
+          if (-not $trx) { Write-Host "::error::No test results were written."; exit 1 }
+          [xml]$run = Get-Content $trx.FullName -Raw
+          $notRun = @($run.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -ne 'Passed' })
+          foreach ($result in $notRun) { Write-Host "::error::$($result.testName) did not run: $($result.outcome)" }
+          if ($notRun.Count -gt 0) { exit 1 }
+          "{0} tests ran and passed." -f @($run.TestRun.Results.UnitTestResult).Count
+
       - name: Check portal translation invariants
         shell: pwsh
         working-directory: src/AnalyticsEngine/Web/Scripts/portal

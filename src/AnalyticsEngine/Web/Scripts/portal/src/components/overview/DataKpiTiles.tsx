@@ -17,9 +17,17 @@ import {
   ShieldProhibited20Regular,
   Sparkle20Regular,
 } from '@fluentui/react-icons';
-import type { NamedCount } from '../../types/systemStatus';
-import { useT, type TFunction, type TranslationKey } from '../../i18n';
-import { formatCount } from '../health/healthShared';
+import type { NamedCount, DataFigureKind } from '../../types/systemStatus';
+import {
+  formatDateParts,
+  formatNumber,
+  parseApiDate,
+  plural,
+  useT,
+  type TFunction,
+  type TranslationKey,
+} from '../../i18n';
+import { formatCount, howLongAgo } from '../health/healthShared';
 
 /**
  * The catalog entry for a figure the server sends, or null for one this build does not know.
@@ -64,6 +72,59 @@ const ICONS: Record<string, ReactElement> = {
   azureCostDays: <Cloud20Regular />,
 };
 
+/**
+ * Every kind of figure the server can send (`DataFigureKinds` in SystemStatusApiModel.cs). Exported
+ * so `serverAuthoredText.test.ts` can prove the two lists agree: a kind added on the server without
+ * a label here would show its tiles with no kind line at all, with every other check green.
+ */
+export const FIGURE_KINDS: readonly DataFigureKind[] = ['inventory', 'retainedActivity', 'window'];
+
+/**
+ * What a figure counts, in the reader's language: the sentence for the server's stable `kind`.
+ * Null for a kind this build does not know, or a window without its length - no line beats a wrong one.
+ */
+export function figureKindText(t: TFunction, kind: string | undefined, windowDays: number | undefined): string | null {
+  switch (kind) {
+    case 'inventory':
+      return t('overview.figureKind.inventory');
+    case 'retainedActivity':
+      return t('overview.figureKind.retainedActivity');
+    case 'window':
+      if (!windowDays || windowDays < 1) return null;
+      return t(plural(windowDays, 'overview.figureKind.window.one', 'overview.figureKind.window.other'), {
+        count: formatNumber(windowDays),
+      });
+    default:
+      return null;
+  }
+}
+
+/** A date the API sends in UTC, as a calendar date in the reader's language. */
+export function figureDate(iso: string): string | null {
+  const date = parseApiDate(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return formatDateParts(date, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+/**
+ * The lines under a figure saying what it counts and how old the data behind it is. Each only when the
+ * server sent the fact: the dates are read only where that is cheap, and a refresh only where an import
+ * records one, so a missing line means "not known", never "never".
+ */
+export function figureFacts(t: TFunction, figure: NamedCount): { kind: string | null; dates: string[] } {
+  const dates: string[] = [];
+
+  const earliest = figure.earliestUtc ? figureDate(figure.earliestUtc) : null;
+  if (earliest) dates.push(t('overview.figureDates.earliest', { date: earliest }));
+
+  const newest = figure.newestUtc ? figureDate(figure.newestUtc) : null;
+  if (newest) dates.push(t('overview.figureDates.newest', { date: newest }));
+
+  if (figure.lastRefreshUtc) dates.push(t('overview.figureDates.lastRefresh', { ago: howLongAgo(figure.lastRefreshUtc, t) }));
+
+  return { kind: figureKindText(t, figure.kind, figure.windowDays), dates };
+}
+
 const useStyles = makeStyles({
   grid: {
     display: 'grid',
@@ -101,6 +162,19 @@ const useStyles = makeStyles({
   hint: {
     color: tokens.colorNeutralForeground3,
   },
+  /** What the figure counts and how old its data is, set apart from the number's own description. */
+  facts: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px',
+    marginTop: '6px',
+    paddingTop: '6px',
+    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+    color: tokens.colorNeutralForeground3,
+  },
+  kind: {
+    color: tokens.colorNeutralForeground2,
+  },
 });
 
 /**
@@ -120,6 +194,7 @@ export default function DataKpiTiles({ counts }: { counts: NamedCount[] }) {
       {counts.map((c) => {
         const name = tileText(t, c.key, 'name', c.name);
         const hint = c.hint ? tileText(t, c.key, 'hint', c.hint) : null;
+        const facts = figureFacts(t, c);
         return (
           <Card key={c.key || c.name} className={styles.tile}>
             <div className={styles.head}>
@@ -137,6 +212,20 @@ export default function DataKpiTiles({ counts }: { counts: NamedCount[] }) {
               <Text size={200} className={styles.hint}>
                 {hint}
               </Text>
+            )}
+            {(facts.kind || facts.dates.length > 0) && (
+              <div className={styles.facts}>
+                {facts.kind && (
+                  <Text size={200} weight="semibold" className={styles.kind}>
+                    {facts.kind}
+                  </Text>
+                )}
+                {facts.dates.map((line) => (
+                  <Text key={line} size={200}>
+                    {line}
+                  </Text>
+                ))}
+              </div>
             )}
           </Card>
         );

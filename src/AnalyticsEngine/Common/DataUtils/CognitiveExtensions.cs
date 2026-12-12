@@ -315,12 +315,13 @@ namespace DataUtils
                     {
                         try
                         {
-                            var result = await client.ExecuteAsync(c => c.DetectLanguageBatchAsync(languageBatchInput, cancellationToken: cancellationToken), cancellationToken);
+                            var result = await client.ExecuteAsync(c => c.DetectLanguageBatchAsync(languageBatchInput,
+                                CognitiveRequestOptions.WithoutServiceLogs(), cancellationToken), cancellationToken);
                             return result.Value.ToList();
                         }
                         catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
                         {
-                            logger.LogError(ex, $"Couldn't detect languages: cognitive services error - {ex.Message}");
+                            logger.LogError($"Couldn't detect languages: cognitive services error - {CognitiveFailure.Describe(ex)}");
                             return new List<DetectLanguageResult>();
                         }
                     }
@@ -334,8 +335,13 @@ namespace DataUtils
             }
             catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                logger.LogError(ex, $"Couldn't detect languages: cognitive services error - {ex.Message}");
+                logger.LogError($"Couldn't detect languages: cognitive services error - {CognitiveFailure.Describe(ex)}");
                 return null;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is CognitiveCallFailedException) && !cancellationToken.IsCancellationRequested)
+            {
+                // Still fails the caller, which logs the exception it catches: say what failed, not what its message says.
+                throw new CognitiveCallFailedException("language detection", ex);
             }
             if (validInput.Count == 0) return null;
             if (success)
@@ -366,10 +372,25 @@ namespace DataUtils
             foreach (var dataItem in validInputById.Values)
             {
                 // Don't bother getting cognitive stats for anything we can't detect language on
-                if (languagesById.ContainsKey(dataItem.Id))
+                if (!languagesById.TryGetValue(dataItem.Id, out var detected))
+                    continue;
+
+                // Nor for anything detection rejected: its sentiment would be thrown away, and the call is billed.
+                // Never the text itself: it is a Teams message or a page comment. The id, the length and the
+                // service's error code are enough to see why it was rejected.
+                if (detected.HasError)
                 {
-                    sentimentBatchInput.Add(new TextDocumentInput(dataItem.Id, dataItem.Text));
+                    logger.LogError($"Error in sentiment analysis for document {dataItem.Id} ({dataItem.Text?.Length ?? 0} characters): " +
+                        $"language detection returned error {detected.Error.ErrorCode}; not sent for sentiment analysis.");
+                    continue;
                 }
+
+                // Analysed in the detected language. With no language the service assumes English, and scores a
+                // Spanish or Greek message with the English model. A detection of "(Unknown)" keeps that default.
+                sentimentBatchInput.Add(new TextDocumentInput(dataItem.Id, dataItem.Text)
+                {
+                    Language = CognitiveLanguage.ForAnalysis(detected.PrimaryLanguage.Iso6391Name)
+                });
             }
 
             var analysisResults = new List<TextAnalysisResult<T>>();
@@ -386,7 +407,8 @@ namespace DataUtils
                     // Break down API calls into chunks of 10 max and compile results
                     allAnalyzeSentimentResults = await listProcessorSentiment.CallAndCompileToSingleList(sentimentBatchInput, async (chunk) =>
                     {
-                        var result = await client.ExecuteAsync(c => c.AnalyzeSentimentBatchAsync(chunk, cancellationToken: cancellationToken), cancellationToken);
+                        var result = await client.ExecuteAsync(c => c.AnalyzeSentimentBatchAsync(chunk,
+                            CognitiveRequestOptions.SentimentWithoutServiceLogs(), cancellationToken), cancellationToken);
                         return result.Value.ToList();
                     }, API_MAX_BATCH_SIZE);
 
@@ -394,13 +416,19 @@ namespace DataUtils
                 }
                 catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    logger.LogError(ex, $"Cognitive services error {ex.Message}");
+                    logger.LogError($"Cognitive services error {CognitiveFailure.Describe(ex)}");
                     return null;
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is CognitiveCallFailedException) && !cancellationToken.IsCancellationRequested)
+                {
+                    // Still fails the caller, which logs the exception it catches: say what failed, not what its message says.
+                    throw new CognitiveCallFailedException("sentiment analysis", ex);
                 }
                 if (sentimentSuccess)
                 {
                     logger.LogInformation($"Sentiment results for chat messages: {allAnalyzeSentimentResults.Count} documents processed");
 
+                    var unsupportedLanguage = 0;
                     foreach (var sentimentResult in allAnalyzeSentimentResults)
                     {
                         languagesById.TryGetValue(sentimentResult.Id, out var langResult);
@@ -417,6 +445,21 @@ namespace DataUtils
 
                                 analysisResults.Add(new TextAnalysisResult<T> { Parent = originalInput.Parent, CognitiveStat = stat });
                             }
+                            else if (sentimentResult.HasError && sentimentResult.Error.ErrorCode == TextAnalyticsErrorCode.UnsupportedLanguageCode)
+                            {
+                                // Detection can name languages sentiment analysis does not support. Expected, so it is
+                                // counted rather than logged as an error per message, and never retried: a retry is billed.
+                                // The message keeps the language detection found; only its sentiment score is left empty.
+                                unsupportedLanguage++;
+                                if (langResult != null && !langResult.HasError)
+                                {
+                                    analysisResults.Add(new TextAnalysisResult<T>
+                                    {
+                                        Parent = originalInput.Parent,
+                                        CognitiveStat = new CognitiveStat { SentimentScore = null, LanguageName = langResult.PrimaryLanguage.Name }
+                                    });
+                                }
+                            }
                             else
                             {
                                 // Never the text itself: it is a Teams message or a page comment. The id, the
@@ -428,6 +471,11 @@ namespace DataUtils
                         {
                             logger.LogWarning($"Error in sentiment analysis for message {sentimentResult.Id}. Original message not found.");
                         }
+                    }
+
+                    if (unsupportedLanguage > 0)
+                    {
+                        logger.LogInformation($"Sentiment analysis: {unsupportedLanguage} message(s) keep their detected language but have no sentiment score, because sentiment analysis does not support that language.");
                     }
                 }
             }

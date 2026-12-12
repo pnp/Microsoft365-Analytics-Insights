@@ -15,8 +15,9 @@ namespace Web.AnalyticsWeb.Security
     /// </summary>
     /// <remarks>
     /// Anyone who can sign in to the portal reads aggregate insights, as before. Each permission unlocks
-    /// one thing on top of that, and the two are deliberately independent: Administration does not imply
-    /// See PII, so a deployment can be run by someone who never sees data about an individual.
+    /// one thing on top of that, and they are deliberately independent: Administration does not imply
+    /// See PII, so a deployment can be run by someone who never sees data about an individual, and neither
+    /// implies Conversation content.
     /// </remarks>
     public enum PortalPermission
     {
@@ -25,6 +26,13 @@ namespace Web.AnalyticsWeb.Security
 
         /// <summary>Data about an identifiable individual: per-person rows, named lists and their exports.</summary>
         SeePii,
+
+        /// <summary>
+        /// The text of Copilot conversations: full prompts, responses and their summaries, when a deployment keeps
+        /// them. Never granted by switching role checks off: <see cref="PortalAccessPolicy.Evaluate"/> always reads
+        /// the app role for it.
+        /// </summary>
+        ConversationContent,
     }
 
     /// <summary>
@@ -42,6 +50,7 @@ namespace Web.AnalyticsWeb.Security
     {
         public const string Administration = "Portal.Administration";
         public const string SeePii = "Portal.SeePII";
+        public const string ConversationContent = "Portal.ConversationContent";
 
         public static string For(PortalPermission permission)
         {
@@ -49,6 +58,7 @@ namespace Web.AnalyticsWeb.Security
             {
                 case PortalPermission.Administration: return Administration;
                 case PortalPermission.SeePii: return SeePii;
+                case PortalPermission.ConversationContent: return ConversationContent;
                 default: throw new ArgumentOutOfRangeException(nameof(permission), permission, null);
             }
         }
@@ -98,6 +108,10 @@ namespace Web.AnalyticsWeb.Security
         }
 
         /// <summary>What <paramref name="principal"/> may see under this policy.</summary>
+        /// <remarks>
+        /// Conversation content is read from the app role in both modes. Switching role checks off restores the
+        /// portal as it was before the roles existed, and conversation text was never part of that.
+        /// </remarks>
         public PortalAccessGrant Evaluate(IPrincipal principal)
         {
             if (principal?.Identity?.IsAuthenticated != true)
@@ -105,14 +119,16 @@ namespace Web.AnalyticsWeb.Security
                 return new PortalAccessGrant(Enforced, administration: false, seePii: false);
             }
 
+            var conversationContent = HasRole(principal, PortalRoles.ConversationContent);
             if (!Enforced)
             {
-                return new PortalAccessGrant(false, administration: true, seePii: true);
+                return new PortalAccessGrant(false, administration: true, seePii: true, conversationContent: conversationContent);
             }
 
             return new PortalAccessGrant(true,
                 administration: HasRole(principal, PortalRoles.Administration),
-                seePii: HasRole(principal, PortalRoles.SeePii));
+                seePii: HasRole(principal, PortalRoles.SeePii),
+                conversationContent: conversationContent);
         }
 
         /// <summary>
@@ -143,16 +159,20 @@ namespace Web.AnalyticsWeb.Security
     /// <summary>The permissions one signed-in user holds.</summary>
     public sealed class PortalAccessGrant
     {
-        public PortalAccessGrant(bool enforced, bool administration, bool seePii)
+        public PortalAccessGrant(bool enforced, bool administration, bool seePii, bool conversationContent = false)
         {
             Enforced = enforced;
             Administration = administration;
             SeePii = seePii;
+            ConversationContent = conversationContent;
         }
 
         public bool Enforced { get; }
         public bool Administration { get; }
         public bool SeePii { get; }
+
+        /// <summary>Holds the <see cref="PortalRoles.ConversationContent"/> app role, whatever the policy.</summary>
+        public bool ConversationContent { get; }
 
         public bool Has(PortalPermission permission)
         {
@@ -160,6 +180,7 @@ namespace Web.AnalyticsWeb.Security
             {
                 case PortalPermission.Administration: return Administration;
                 case PortalPermission.SeePii: return SeePii;
+                case PortalPermission.ConversationContent: return ConversationContent;
                 default: return false;
             }
         }
@@ -209,10 +230,13 @@ namespace Web.AnalyticsWeb.Security
         internal const string SeePiiMessage =
             "This shows information about individual people, which needs the See PII permission. Ask an Entra ID administrator to assign you the Portal.SeePII app role.";
 
+        internal const string ConversationContentMessage =
+            "This shows the text of Copilot conversations, which needs the Conversation content permission. Ask an Entra ID administrator to assign you the Portal.ConversationContent app role.";
+
         [JsonProperty("code")]
         public string Code { get; set; } = ErrorCode;
 
-        /// <summary><c>administration</c> or <c>seePii</c>: the same names <c>api/PortalAccess</c> uses.</summary>
+        /// <summary><c>administration</c>, <c>seePii</c> or <c>conversationContent</c>: the same names <c>api/PortalAccess</c> uses.</summary>
         [JsonProperty("permission")]
         public string Permission { get; set; }
 
@@ -229,8 +253,19 @@ namespace Web.AnalyticsWeb.Security
             {
                 Permission = PortalPermissionNames.For(permission),
                 Role = PortalRoles.For(permission),
-                Message = permission == PortalPermission.Administration ? AdministrationMessage : SeePiiMessage,
+                Message = MessageFor(permission),
             };
+        }
+
+        private static string MessageFor(PortalPermission permission)
+        {
+            switch (permission)
+            {
+                case PortalPermission.Administration: return AdministrationMessage;
+                case PortalPermission.SeePii: return SeePiiMessage;
+                case PortalPermission.ConversationContent: return ConversationContentMessage;
+                default: throw new ArgumentOutOfRangeException(nameof(permission), permission, null);
+            }
         }
     }
 
@@ -239,9 +274,11 @@ namespace Web.AnalyticsWeb.Security
     /// </summary>
     /// <remarks>
     /// <para>
-    /// JSON for the SPA and for scripts, whatever <c>Accept</c> they send. Left to content negotiation, Web API
-    /// answers a browser navigation - whose <c>Accept</c> ranks <c>application/xml</c> above <c>*/*</c> -
-    /// with the body serialised as XML, because the XML formatter is still registered.
+    /// JSON for the SPA and for scripts, whatever <c>Accept</c> they send, rather than whatever content negotiation
+    /// picks. A <see cref="JsonResult"/> is written by the JSON formatter alone, so a browser navigation's <c>Accept</c>,
+    /// which ranks <c>application/xml</c> above <c>*/*</c>, cannot turn it into XML. (net10: this host registers no XML
+    /// formatter at all - see <c>CoreJsonOnlyNegotiationTests</c> - where <c>main</c>'s <c>WebApiConfig.Register</c>
+    /// removes Web API 2's; this reply does not depend on either.)
     /// </para>
     /// <para>
     /// A document navigation - an export link opened from a bookmark, or after the permission was withdrawn -
@@ -291,8 +328,17 @@ namespace Web.AnalyticsWeb.Security
     {
         public const string Administration = "administration";
         public const string SeePii = "seePii";
+        public const string ConversationContent = "conversationContent";
 
         public static string For(PortalPermission permission)
-            => permission == PortalPermission.Administration ? Administration : SeePii;
+        {
+            switch (permission)
+            {
+                case PortalPermission.Administration: return Administration;
+                case PortalPermission.SeePii: return SeePii;
+                case PortalPermission.ConversationContent: return ConversationContent;
+                default: throw new ArgumentOutOfRangeException(nameof(permission), permission, null);
+            }
+        }
     }
 }

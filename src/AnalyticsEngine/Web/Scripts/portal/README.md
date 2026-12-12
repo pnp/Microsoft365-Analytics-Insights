@@ -17,10 +17,10 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 
 | Route (hash) | Page | What it does |
 | --- | --- | --- |
-| `#/insights/overview` | **Overview** | The landing page. Headline figures for the workloads this deployment actually imports, a system-health snapshot (overall status, per-section state, data freshness and 24h volume) and a short tour of the rest of the portal. |
+| `#/insights/overview` | **Overview** | The landing page. Headline figures for the workloads this deployment actually imports - each one saying whether it is a current inventory, all retained activity or a time window, with the earliest retained and newest record dates for activity and when its import last refreshed it, where known - a system-health snapshot (overall status, per-section state, data freshness and 24h volume) and a short tour of the rest of the portal. |
 | `#/insights/reports` | **Reports** | A catalog of the built-in reports, including disabled imports with links to prerequisite explanations. The catalog requests import availability only, not chart data. |
 | `#/insights/reports/copilot` | **Copilot usage** | Existing interaction, active-user and app charts, separate from prompt insights and the specialist Adoption page. |
-| `#/insights/reports/copilot-prompts` | **Prompt insights** | Existing phrase, sentiment and language charts, plus prompt categories from interaction history. Describes observed prompts, not quality or business outcomes. |
+| `#/insights/reports/copilot-prompts` | **Prompt insights** | Existing phrase, sentiment and language charts, plus prompt categories from interaction history. Describes observed prompts, not quality or business outcomes. The sentiment chart says what its score is (Azure AI Language's confidence that a prompt is worded positively - not satisfaction or prompt quality), with examples, how many of the period's prompts were scored, and why a prompt goes unscored. |
 | `#/insights/reports/copilot-agents` | **Copilot agents** | Existing agent-execution and interaction charts, with agent-name and top-agent filters. |
 | `#/insights/reports/usage` and `#/insights/reports/office-apps` | **Microsoft 365 usage / Office apps** | Existing workload and app usage charts, including platforms, departments and Copilot reach. |
 | `#/insights/reports/spo-audit` and `#/insights/reports/web-traffic` | **File activity / Website traffic** | Existing SharePoint/OneDrive audit charts and page-tracker volume charts. Web activity remains a separate explorer. |
@@ -32,7 +32,9 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/insights/web-activity` | **Web activity** | What people do on the SharePoint intranet: visits and visitors, page views, where visitors arrive and give up (entry/exit pages, bounce, page-to-page journeys), geography, search terms and the terms that lead nowhere, and browser/device/load-time technology. Replaces the Power BI web-traffic report. A reader without See PII sees no search terms and no searches by site, and no page, entry/exit/bounce page, step, flow, clicked element, engagement segment, site, place, browser, device or technology row of fewer than five people: each list leaves those out with its smallest row shown, so no total less the rows shown gives one back, and each card says how many rows it left out. Lists that share a figure leave out the same pages, and the Pages tab's tables show this reader no unique page views, entries, exits or bounces. |
 | `#/insights/licence-activity` | **Licence activity** | Whether assigned licences are being used. One sortable table compares every licence - people assigned, a 0-100 adoption score (the share of measured holder-weeks that were active, over the services with a known band) and per-service activity - against the all-licences baseline, with empty and unassigned licences hidden by default. Choosing a licence, or **All licences**, shows each service's activity bands next to the baseline and its rank among the licences, the most and least active people (See PII only, and available for all licences as well as one), and a department and country breakdown. Explanatory notes can be hidden and stay hidden. |
 | `#/insights/activity-analysis` | **Activity analysis** | Microsoft 365 activity week by week from the profiling runbooks' weekly roll-up (`profiling.ActivitiesWeeklyColumns`): a metric slicer over the 58 Teams, Outlook, OneDrive, SharePoint, Copilot and Viva Engage metrics, active people by company and department, metrics by week, and a department results matrix (Sum and Unique per metric) with a pinned total. Filters narrow the people by directory attributes, licences held and min/max ranges on each person's totals - all See PII only, because any condition can be differenced against the unfiltered report to single one person out; durations are entered and shown in hours. A department expands to its people, and a Top people list ranks the champions - both See PII only. Replaces the Power BI "Activity Analysis" and "Filter Settings" views. |
-| `#/insights/agent-costs` | **Agent costs** | What Microsoft charged for Copilot Studio agents, broken down as far as the billing data allows - by agent, environment, harness and billing feature - plus Azure spend for the subscriptions the deployment imports. A breakdown appears only once Microsoft reports the dimension behind it. Figures come from Microsoft's Copilot Credit usage reports, which have no per-person view; neither does Azure spend. |
+| `#/insights/copilot-conversations` | **Copilot conversations** | Full Copilot prompts, responses and response summaries, as kept in the reporting database when an administrator has switched capture or summaries on. Needs the **Conversation content** permission (`Portal.ConversationContent`), which is never granted by switching role checks off. A search covers a UTC date range of at most 92 days, needs a reason and takes an optional case reference; each search and each further page writes an access-audit row (who, when, the period, the person, the reason, how many messages) before any text is returned, and the text never reaches the audit. Text is shown as plain text, never as markup. Searching for one person, and seeing names, also needs See PII; without it people appear as pseudonymous labels that change when the web app restarts. The message text itself is not de-identified: it can name people. The administrator's global report filter doesn't apply to this page: its read uses only the date range and the optional person. The page says when content is missing because capture was off, had not started, had expired or failed, rather than reporting no activity. Only prompts and responses decide that: a period missing only some response summaries can still show no activity, with a warning that those responses have no summary. |
+| `#/insights/agent-costs` | **Agent costs** | What Microsoft charged for Copilot Studio agents, broken down as far as the billing data allows - by agent, environment, harness and billing feature - plus Azure spend for the subscriptions the deployment imports. A breakdown appears only once Microsoft reports the dimension behind it. Figures come from Microsoft's Copilot Credit usage reports, which have no per-person view; neither does Azure spend. Each agent row of the breakdown opens that agent's profile. |
+| `#/insights/agent-profile?agentKey=…&days=7\|28\|90\|180` | **Agent profile** | One agent over a rolling window (28 days by default): counted turns, people, active days, a daily trend and the departments of the people who used it; the people who used it most (See PII only); and the Copilot Studio credits billed under its key. Not in the left nav - opened from the agent list on **Copilot Adoption** and the agent breakdown on **Agent costs**. See [Agent profile](#agent-profile). |
 | `#/insights/dlp` | **DLP impact** | Where Microsoft Purview Data Loss Prevention policies stopped Microsoft 365 Copilot from using content: which agents and people are most affected, and which policies are responsible. The most-affected people need See PII. |
 
 **Administration** — running the service, for an IT operator.
@@ -50,7 +52,7 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/admin/user-scope` | **User scope** | Users & scope | The scope `UserGroupsFilter` resolves to (direct members of named Entra ID groups): refresh it, and remove the stored analytics data of people outside it with a purge you can follow and cancel. |
 | `#/admin/user-orgs` | **User organisations** | Users & scope | Organisation types that group users by something the directory doesn't track reliably, such as a cost centre or an HR team. A type takes its values from a custom Entra ID attribute, read on every user import, or from an uploaded CSV; a user has at most one value per type. |
 | `#/admin/user-lookup` | **User data lookup** | Users & scope | Enter a user's UPN to see all of their data held in SQL: profile, per-category record counts (broken down by workload, including Copilot and Power Platform; each row has a **SQL** button to view & copy the query behind its count), drill-down to recent rows, and which **import workloads** are enabled (so a legitimate 0 count is explained). |
-| `#/admin/global-filter` | **Report filter** | Copilot & reporting | The administrator's global report filter: conditions every Insights report applies for everyone, on top of their own filters, optionally compared with the viewer's own attributes. Previews the draft against the administrator's own account before saving. Needs See PII as well as Administration. See [The administrator's global filter](#the-administrators-global-filter). |
+| `#/admin/global-filter` | **Report filter** | Copilot & reporting | The administrator's global report filter: conditions every Insights report except Copilot conversations applies for everyone, on top of their own filters, optionally compared with the viewer's own attributes. Previews the draft against the administrator's own account before saving. Needs See PII as well as Administration. See [The administrator's global filter](#the-administrators-global-filter). |
 | `#/admin/copilot-adoption-settings` | **Copilot Adoption settings** | Copilot & reporting | Configures the tenant-wide frequency, depth and breadth weights and adoption-level thresholds. Settings and change history are stored in the `CopilotAdoptionSettings` partition of `AnalyticsState`. |
 | `#/admin/copilot-investment-assumptions` | **Copilot investment assumptions** | Copilot & reporting | The organisation's own figures for the Copilot investment report: currency, licence price, credit prices, fully loaded hourly cost, and conservative/base/upside minutes per active day and realisation. Empty until an administrator sets them - the report never models money from a figure nobody chose. Saved with optimistic concurrency and a change history in the `CopilotInvestmentAssumptions` partition of `AnalyticsState`. |
 | `#/admin/leadership-cohort` | **Leadership group** | Copilot & reporting | Saves an explicit Entra ID group for the Copilot Adoption comparison and requests membership reads by the activity importer. The response acknowledges durable settings/request storage, not Graph completion. **Check status** retrieves the worker outcome without requesting another read. |
@@ -325,15 +327,77 @@ There is no SQL migration, installer configuration schema change or new app sett
 live delegated authorization must be performed by the deployment administrator after upgrade; tests use
 synthetic identity-provider/API responses and do not prove access for a particular deployment.
 
+## Agent profile
+
+`#/insights/agent-profile` (`src/pages/AgentProfilePage.tsx`) describes one agent over a rolling window, from
+`api/AgentProfile` (`AgentProfileAPIController`). It is not in the left nav: the agent list on **Copilot Adoption** and
+the agent breakdown on **Agent costs** link to it.
+
+- **One agent is its stable key.** The route takes `agentKey`, the `copilot_agents.agent_id` that Copilot interaction
+  records carry, never a display name: a name can change, and two agents can share one. The page shows the latest
+  name imported and lists any other names stored against the key by builds before #699. A key no interaction has
+  carried answers `404 agentNotFound`, and the page says so and links to the two lists that open profiles. Agent
+  costs links by the ledger's agent ID, which is not proven to equal the interaction key for every agent, so a profile
+  opened from there can show the agent as not found while still showing its credits.
+- **The period** is a rolling window of 7, 28, 90 or 180 days ending today, 28 by default, kept in the URL as `days`.
+  A link from a page with another period opens the nearest window, the shorter on a tie (Agent costs' 30 days opens
+  28). Changing the window replaces the history entry.
+- **Usage** (`/summary`) is counted the way every agent report counts it: one counted turn per Copilot turn, without
+  a turn's extra records or maker testing in the Copilot Studio test pane (#699). It shows counted turns, people,
+  active days, the first and last active dates, a daily trend over the whole window and the departments of the people
+  who used the agent. The administrator's global filter applies. Turns that can't be matched to a person are
+  counted, but name no one.
+- **The privacy floor (#844).** For a reader without See PII, every usage figure is withheld (never shown as zero)
+  when one to four people used the agent; a trend date or department of one to four people is withheld, together
+  with the smallest one still shown beside it, so a total less the rows shown never gives a small group back. A
+  date shown to such a reader carries its turns and no people, and a department its people and no turns (the
+  table then drops its turns column and says why), so no figure of one can be set against the other. The
+  most active people (`/people`: up to 50, with department, job title, counted turns, active days and last active date) name
+  people, so the server refuses them without See PII and the page never asks for them, showing the shared
+  `PiiHiddenNote` instead.
+- **Costs** (`/costs`) load separately from usage, so a failure in one costs only that card:
+  - **Copilot Studio credits billed** are the ledger lines whose `ResourceID` is the agent key: equal under the
+    database's collation and of equal length, the same comparison the usage lookup makes. Nothing is
+    matched by name. The card says when the period has ledger lines but none carries this key, and when no line was
+    imported for the period at all. Lines are held to the same floor as on Agent costs.
+  - **Azure spend** is always shown as not attributable: Azure bills resources, and no imported Azure cost row names
+    an agent.
+  - **No cost per person, anywhere.** Microsoft bills Copilot Studio per agent, environment and feature and Azure per
+    resource, and no supported API gives Copilot Studio credits per person, so dividing an agent's bill among its
+    people would invent a figure.
+
+### Conversation content (next)
+
+The profile does not show prompts, responses or summaries yet, and has no placeholder for them. They will come only
+through milestone 27's governed capture and its `Portal.ConversationContent` role, in a section that loads on its
+own, independent of usage and costs. When that section has no content to show, it must say which of these is the
+case and never present one as another:
+
+| State | Meaning |
+| --- | --- |
+| `captureOff` | Content capture is switched off for this deployment. |
+| `roleMissing` | The reader doesn't hold `Portal.ConversationContent`. |
+| `sourceExcludesCopilotStudio` | The agent is a Copilot Studio agent, and Graph's interaction history (`getAllEnterpriseInteractions`) excludes those. The opt-in Dataverse transcript source is follow-up #954. |
+| `cannotAttributeFromSource` | The source's records can't be tied to this agent's key without guessing. `copilot_interactions` has no agent column; its only route to an agent is its session's `session_ref` (`copilot_interaction_sessions`), which the importer documents as the audit feed's `copilot_chats.thread_id`, and a thread is not yet proven to involve only one agent. |
+| `noActivity` | Content is available for this agent, but it had no counted turns in the window. Only this state means "no activity". |
+
 ## Permissions
 
 The portal reads `GET /api/PortalAccess` once at startup through `PortalAccessProvider`.
-Components use `usePortalAccess()` to check the two app-role permissions:
+Components use `usePortalAccess()` to check the three app-role permissions:
 
 | Permission | Wire name | Entra app role |
 | --- | --- | --- |
 | Administration | `administration` | `Portal.Administration` |
 | See PII | `seePii` | `Portal.SeePII` |
+| Conversation content | `conversationContent` | `Portal.ConversationContent` |
+
+**Conversation content is different from the other two.** It guards the text of Copilot prompts,
+responses and response summaries, so the server reads it from the user's actual app-role claim and
+fails closed even when `EnforcePortalRoles=false`: switching role checks off grants Administration and
+See PII to everyone, never this. Administration does not imply it either. On the Copilot conversations
+page, names and user principal names additionally need the actual `Portal.SeePII` claim, again even
+when role checks are off. A route that shows conversation text adds `requires: 'conversationContent'`.
 
 The Copilot credit-history connection under **Administration > Service configuration** uses
 `administration` for all six `CopilotCostConnection` API actions and the dedicated callback.
@@ -357,10 +421,12 @@ server would refuse. So:
 - **A refusal is an error, not an empty result.** `apiFetch` turns the server's
   `403 { code: 'portalPermissionRequired' }` into a `PortalPermissionError` carrying a translated
   message, so a call the page should not have made fails loudly rather than rendering "no data".
-- **Tests default to all granted.** `renderWithProvider` wraps the tree in a `PortalAccessProvider`
-  holding both permissions, so existing tests see the whole portal; a test of a restricted view
-  passes `{ access: { administration: false, seePii: false } }`. Fields left out of `access` are
-  treated as not held.
+- **Tests default to the blanket grant.** `renderWithProvider` wraps the tree in a `PortalAccessProvider`
+  holding `ALL_GRANTED_PORTAL_ACCESS`: Administration and See PII, but, like the server's blanket grant, not
+  conversation content. So existing tests see the whole portal except the Copilot conversations page. A test
+  of that page passes `{ access: { ...ALL_GRANTED_PORTAL_ACCESS, conversationContent: true } }`, and a test of
+  a restricted view passes `{ access: { administration: false, seePii: false } }`. Fields left out of
+  `access` are treated as not held.
 
 ## Authentication
 
@@ -440,10 +506,10 @@ auth cookie, so a token in the request body would be ignored.
 | `o365AnalyticsAuthAPI` | `api/TeamsAuthAPI` | Get / set Teams deep-analytics authorisation. |
 | _(none - origin-relative)_ | `api/AgentCostConnection` | Administration-only delegated billing status, same-origin `/begin` and `/disconnect` POSTs. |
 | `o365AnalyticsUserLookupAPI` | `api/UserDataLookup` | User data lookup (summary + per-category detail). |
-| `o365AnalyticsSystemStatusAPI` | `api/SystemStatus` | System status / configuration for the Overview and Service configuration pages, plus the record counts for the imports this deployment runs. |
+| `o365AnalyticsSystemStatusAPI` | `api/SystemStatus` | System status / configuration for the Overview and Service configuration pages, plus the record counts for the imports this deployment runs. Each count carries facts, never sentences: its `kind` (`inventory`, `retainedActivity` or `window`, with `windowDays`), and where they can be read cheaply `earliestUtc` / `newestUtc` (activity tables with an index leading on the date; the UTC day only, always midnight) and `lastRefreshUtc` (the import completion stamp, for users, licences and Teams). |
 | `o365AnalyticsInstallLogAPI` | `api/InstallLog` | Install log (config history from `sys_configs`) for the Install Log page. |
 | `o365AnalyticsProfilingStatusAPI` | `api/ProfilingStatus` | Profiling data freshness + paged `profiling.TraceLogs` for the Profiling page. |
-| `o365AnalyticsReportsAPI` | `api/Reports` | Lite in-app reports: enabled areas (`/areas`) + weekly usage charts per area (`/copilot`, `/copilot-agents`, `/usage`, `/office-apps`, `/spo-audit`, `/web-traffic`, `/calls`, `/emails`). For a reader without See PII, the Office apps department and email-domain grids leave out columns of fewer than five people and withhold cells of one to four, the Copilot prompt phrases and languages leave out those fewer than five people used, and the Copilot agents charts are the top agents of those five or more people used, without saying how many others were left out. |
+| `o365AnalyticsReportsAPI` | `api/Reports` | Lite in-app reports: enabled areas (`/areas`) + weekly usage charts per area (`/copilot`, `/copilot-agents`, `/usage`, `/office-apps`, `/spo-audit`, `/web-traffic`, `/calls`, `/emails`). The `/copilot` prompt-sentiment chart also carries `coverage` (`scored` of `total` user prompts in the period), from the same query as its weekly mean. For a reader without See PII, the Office apps department and email-domain grids leave out columns of fewer than five people and withhold cells of one to four, the Copilot prompt phrases and languages leave out those fewer than five people used, and the Copilot agents charts are the top agents of those five or more people used, without saying how many others were left out. |
 | `o365AnalyticsCopilotAdoptionAPI` | `api/CopilotAdoption` | Copilot licence adoption: availability, executive summary, licensed-user and licence-opportunity lists, and their CSV exports. Every endpoint takes the page-wide `userFilter` - see [The user filter](#the-user-filter). The summary, licence types, filters, queries and workbook are aggregates for every reader; the per-person lists and their exports need See PII, and so does anything that narrows the population: an `emailDomain`, a `userFilter` or a `seatLicenceTypeIds` override of the automatic Copilot seat classification. For a reader without See PII, the summary, `/licence-types` and the workbook withhold the idle-seat count (`assignedIdleUsers: null`, `assignedIdleWithheld`, `assignedIdleWithheldReason`) of a Copilot seat fewer than 5 people hold, and of the smallest other Copilot seat that would give it back with the reclaimable total (#844). The summary and the workbook also floor each population on an email-domain row on its own - seat holders, unlicensed Chat users, licence candidates - with its figures `null` and the reason in `seatHoldersWithheld`, `unlicensedUsersWithheld` or `licenceCandidatesWithheld` (`fewPeople`); and wherever rows are published beside a total - the domains' columns, the departments' `recommendedCandidates` and `opportunityByDepartment` beside `recommendedForLicence`, and `managerModellingByDepartment` beside the whole population's manager figures - the smallest rows shown are withheld too (`revealsSmallerGroup`, in `recommendedCandidatesWithheld`, `opportunityByDepartmentWithheld`, `managersWithheld`, `comparisonWithheld` and `seatSplitWithheld`), so the total less the rows shown never gives back fewer than 5 people (#844). Before those, the department, country and accountability breakdowns, the `combinedByDepartment` unlicensed side and agent figures, and its `agentBuilders` (a count of 1-4 withheld first, `agentBuildersWithheld: fewPeople`) leave out their smallest listed group from every view of them whenever they leave a group out: a withheld row is left out, a withheld side or agent figure of `combinedByDepartment` is `null` with `licensedWithheld`, `unlicensedWithheld`, `agentFiguresWithheldReason` or `agentBuildersWithheld` (`revealsSmallerGroup`) and `minimumPeople`, and `smallestGroupsWithheld` names the breakdowns that did (`departments`, `countries`, `accountability`, `unlicensedDepartments`, `agentDepartments`, `builderDepartments`). |
 | _(none - origin-relative)_ | `api/CopilotInvestment` | Copilot investment: `/availability`, `/summary` (aggregates for every reader; a `userFilter` or a grouping that names people, such as `manager`, needs See PII), `/trend` (credit-balance snapshots, never summed), `/people` and `/person/{userId}` (See PII only) and `/export/workbook` (its People sheet only with See PII; `language=en|es` writes it in that language, English when absent or unrecognised, from this catalog's `copilotInvestment.workbook.*` keys, which `Common.Entities` embeds - so a workbook key is translated, placeholder-checked and gated like any page text, and an error the link answers with is plain text in the same language). Every endpoint takes `windowDays`, the page-wide `userFilter` and optional what-if figures (`currency`, `seatPrice`, `creditPrice`, `studioCreditPrice`, `hourlyCost`, `minutesLow/Base/High`, `realisationLow/Base/High`, parsed culture-free). The administrator's global filter applies to every endpoint. Answers stable codes the portal translates. |
 | _(none - origin-relative)_ | `api/CopilotInvestmentSettings` | The investment assumptions: `GET` (Administration) and a same-origin `POST` (`{ expectedVersion, assumptions }`) that answers `versionConflict` when someone else saved first. |
@@ -453,10 +519,12 @@ auth cookie, so a token in the request body would be ignored.
 | _(none - origin-relative)_ | `api/WebActivity` | SharePoint web activity: source availability, and one endpoint per tab (`/overview`, `/visits`, `/pages`, `/journeys`, `/geography`, `/search`, `/technology`) plus `/export/{section}` CSVs. For a reader without See PII every tab withholds the search terms and the searches by site, and leaves out every page, path, click, segment, site, place, platform and technology row of fewer than five people (each counted as the distinct people behind the row) with the smallest row shown, so none can be worked out from the totals. Each list is floored over the first `WebActivityQuery.MaximumTop` rows it can hold, fetched with one row more (`WebActivityQuery.ForFloor`) so that a list cut at that cap loses its smallest row shown too, and then cut to `top`, so a shorter answer is always the first rows of a longer one; each `withheld*` count is the whole floored list's, the same whatever `top`, so it never says where a row is left out. Lists that share a figure (the entry, exit and bounce pages; the most viewed, slowest and quiet pages) leave out one combined set of pages, no flow that starts or ends on one is sent, and `/pages` sends no page's unique page views, entries, exits or bounces (`visitFiguresWithheld`), which the Visits and Journeys tabs floor on their own. The technology detail names only the cities Geography shows. Every CSV carries the same rows as the page, and only `/export/search-terms` answers 403 (see `WebActivityAPIController`). |
 | _(none - origin-relative)_ | `api/ActivityAnalysis` | Activity analysis: `/availability` (whether the profiling tables exist and hold weeks, the period bounds and the metric catalogue), `/report` (aggregates for a period and the selected `metrics`, open to every reader with small groups folded and 1-4 people suppressed for a reader without See PII; any `userFilter`, `licences` or `ranges` condition - and the `rangeMaxima` bounds, each one person's total - need See PII) and `/people` (a department's people or the top people; See PII only). The metric labels, categories, reasons and error codes are stable keys the portal translates. |
 | _(none - origin-relative)_ | `api/UserImportCheckpoint` | User import checkpoint: `GET` its state; `POST /clear` (body `{ "runOnNextCycle": bool }`) deletes it. A state-changing call, so it goes through `apiFetch` (see below). |
-| _(none - origin-relative)_ | `api/PortalAccess` | What the signed-in user holds (Administration, See PII), so the SPA leaves out what the server would refuse. Advisory only, and open to every signed-in user. See [Permissions](#permissions). |
+| _(none - origin-relative)_ | `api/ConversationContent` | Copilot conversation content: `GET /status` (without the Conversation content permission it answers only `{ entitled: false }`; with it, the capture and summary policy, retention and, for a `from`/`to` period, how completely the stored content covers it) and `POST /read` (`{ reason, caseReference?, from, to, userPrincipalName?, cursor? }`, one page of messages oldest first, with the access-audit ID the server wrote before reading). The reason and case reference travel in the body, never the URL; both answers are sent `Cache-Control: no-store`. Refusals are stable codes the portal translates. |
+| _(none - origin-relative)_ | `api/PortalAccess` | What the signed-in user holds (Administration, See PII, Conversation content), so the SPA leaves out what the server would refuse. Advisory only, and open to every signed-in user. See [Permissions](#permissions). |
 | _(none - origin-relative)_ | `api/Health` | Service health, one independently cached endpoint per section: `/summary` (also plain `GET api/Health`), `/data`, `/liveness`, `/exceptions`, `/components` and `/config`. |
 | _(none - origin-relative)_ | `api/UpdateCheck` | Whether a newer release than the running build exists, for the Service configuration page. Asked on demand, never polled in the background. |
 | _(none - origin-relative)_ | `api/AgentCosts` | Agent costs: `/availability`, `/summary`, `/trend`, `/breakdown`, `/detail`, `/azure` and `/filters` for every reader (Copilot Studio figures held to the privacy floor). |
+| _(none - origin-relative)_ | `api/AgentProfile` | One agent's profile, by `agentKey` and `days` (7, 28, 90 or 180; anything else snaps to the nearest): `/summary` and `/costs` for every reader, `/people` See PII only. `/summary` and `/people` answer 404 `agentNotFound` for a key no Copilot interaction has carried. See [Agent profile](#agent-profile). |
 | _(none - origin-relative)_ | `api/CopilotSpend` | Copilot spend: `/summary`, `/trend` and `/export/workbook`; `/people` and `/person/{userId}` need See PII. |
 | _(none - origin-relative)_ | `api/CopilotCostHealth` | The state of both Copilot cost sources, behind the warnings on the Copilot investment and Copilot spend pages. |
 | _(none - origin-relative)_ | `api/LicenceActivity` | Licence activity: `/availability`, `/overview` and `/export`; `/users` needs See PII. For a reader without See PII, `/overview` withholds a licence's activity (`withheld`, with `withheldReason`) when fewer than five people hold it (`fewHolders`), or when, set against "Everyone holding a licence" and the other licences, its figures would give back fewer than five people's activity (`revealsFewPeople`); `/export` says the same. |
@@ -671,7 +739,8 @@ request and export, and on the server parse it with `UserFilterCodec.Parse`, com
 
 A portal administrator can set conditions that **every report in Insights** applies for everyone who
 opens it, on top of any filter the reader adds - on the **Report filter** page
-(`#/admin/global-filter`). Readers see the conditions as locked pills above their own filter, on every
+(`#/admin/global-filter`). The one exception is the **Copilot conversations** page: its read uses only
+the date range and the optional person, and the page says so. Readers see the conditions as locked pills above their own filter, on every
 Insights page, and cannot change or remove them. Editing the filter needs **See PII** as well as
 Administration, as the reader's own filter does: its value picker lists people, and a filter that
 selects one person turns every report into that person's record (#680). It applies to every reader,
@@ -720,6 +789,8 @@ with or without See PII.
   weekly trend, the agent inventory, purchased seats, the Copilot Studio capacity snapshot and Microsoft's
   report figures) are instead left out under this filter and listed in the summary's `withheldSections`,
   together with the tenant's seat count; the page says they are not shown rather than showing them empty.
+  The Copilot conversations page doesn't apply the filter at all: its read uses only the date range and
+  the optional person.
 - **Administrators** see the filter applied too, so they see what everyone sees. Only those with **both
   Administration and See PII** can switch it off for their own view from the bar, which sets the session
   cookie `GlobalFilterBypass=1`; the server requires both permissions, and exports follow it because it
@@ -875,10 +946,12 @@ SharePoint, Power BI…), technical identifiers (SQL, CSV, GUID, UPN, DLP), unit
 ordinary English word added there defeats the whole mechanism, so additions are expected to be
 challenged in review — and the `release-manager` agent reads every change to it in a release diff.
 
-Both checks run in CI on every applicable pull request. `tests.yml` runs `npm run lint`,
-`npm run typecheck:tests` and the complete `npm run test` suite in a parallel portal job.
-The required `test_dotnet (Release)` status on `dev` and `main` waits for that job as well as
-the .NET test shards. A branch that leaves a string untranslated cannot be merged.
+Run both checks, `npm run typecheck:tests` and the relevant component tests **locally before
+merging every portal PR**, recording the tested commit and exact commands/results in the PR.
+An untranslated string must block the merge. Hosted PR checks are lightweight only: a green
+legacy `test_dotnet (Release)` status does not mean portal or .NET workload tests ran.
+`tests.yml` repeats the complete portal suite only in the stable-release pipeline on `main`,
+before a release can be created or published.
 `typecheck:tests` uses `tsconfig.tests.json` to check test fixtures and helpers too; the production
 config excludes those files, and Vitest transpiles them without checking their types.
 
@@ -938,6 +1011,16 @@ npm run typecheck:tests   # tsc over the tests
 npm test                  # every vitest test, including the translation checks
 npx vitest run src/i18n   # just the translation checks
 ```
+
+**A test that renders in Spanish must let the Spanish catalog arrive first.** `I18nProvider` shows
+English until the catalog's dynamic import resolves, and Vitest loads modules afresh for each test
+file, so a file's first Spanish render waits for that import. On a busy machine it can take longer
+than the one second `findBy*` and `waitFor` wait by default, and the test then fails on English
+text. Load the catalog before rendering, with `await loadCatalog('es')` in the test or in a
+`beforeAll`. A test about the catalog arriving after the first render keeps that path and waits
+longer instead, with `{ timeout: 5000 }`. It also allows itself ten seconds, with
+`it(name, { timeout: 10000 }, fn)`, because Vitest stops a test after five: a wait that runs out
+then fails with its own message, naming what it looked for, rather than the test's time-out.
 
 ## Production build
 

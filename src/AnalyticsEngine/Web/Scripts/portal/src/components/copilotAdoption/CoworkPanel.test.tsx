@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../../test/renderWithProvider';
@@ -1275,6 +1275,9 @@ describe('CoworkPanel without See PII', () => {
 });
 
 describe('CoworkPanel language switch', () => {
+  // Loaded outside the test's five seconds: under a full parallel run the Spanish chunk alone can take seconds.
+  beforeAll(async () => { await loadCatalog('es'); });
+
   beforeEach(() => {
     fetchCowork.mockReset();
     fetchCowork.mockResolvedValue(page([row({})]));
@@ -1283,7 +1286,6 @@ describe('CoworkPanel language switch', () => {
   });
 
   it('keeps the people list and its search when the reader switches language, without asking again', async () => {
-    await loadCatalog('es');
     const user = userEvent.setup();
     renderWithProvider(
       <>

@@ -57,6 +57,7 @@ namespace Tests.UnitTests
         private const string Admin = "Administration";
         private const string Pii = "See PII";
         private const string AdminAndPii = "Administration + See PII";
+        internal const string ConversationContent = "Conversation content";
 
         /// <summary>
         /// Who may call every Web API action the portal ships. Adding an endpoint without deciding fails
@@ -72,6 +73,9 @@ namespace Tests.UnitTests
             ["ActivityAnalysisAPIController.Report"] = Any,            // everyone in the period, small groups folded; any user filter, licence or range needs See PII
             ["ActivityAnalysisAPIController.People"] = Pii,
 
+            ["ConversationContentAPIController.Status"] = Any,         // { entitled: false } and nothing else without the Conversation content role
+            ["ConversationContentAPIController.Read"] = ConversationContent, // names, and choosing a person, also need the See PII role itself
+
             ["AgentCostsAPIController.Availability"] = Any,
             ["AgentCostsAPIController.Summary"] = Any,
             ["AgentCostsAPIController.Trend"] = Any,
@@ -79,6 +83,9 @@ namespace Tests.UnitTests
             ["AgentCostsAPIController.Detail"] = Any,
             ["AgentCostsAPIController.Azure"] = Any,
             ["AgentCostsAPIController.Filters"] = Any,
+            ["AgentProfileAPIController.Summary"] = Any,               // trims: small groups withheld without See PII; never names a person
+            ["AgentProfileAPIController.People"] = Pii,
+            ["AgentProfileAPIController.Costs"] = Any,                 // trims: the Copilot Studio ledger floor without See PII; never per person
             ["AgentCostConnectionAPIController.Status"] = Admin,
             ["AgentCostConnectionAPIController.Begin"] = Admin,
             ["AgentCostConnectionAPIController.Disconnect"] = Admin,
@@ -166,7 +173,7 @@ namespace Tests.UnitTests
             ["ProfilingStatusAPIController.TraceLogs"] = Admin,
 
             ["ReportsAPIController.Areas"] = Any,
-            ["ReportsAPIController.Copilot"] = Any,                    // drops prompt phrases and languages of fewer than 5 people without See PII
+            ["ReportsAPIController.Copilot"] = Any,                    // drops prompt phrases and languages of fewer than 5 people without See PII; sentiment coverage is a prompt count
             ["ReportsAPIController.CopilotAgents"] = Any,
             ["ReportsAPIController.Usage"] = Any,
             ["ReportsAPIController.SpoAudit"] = Any,
@@ -177,7 +184,7 @@ namespace Tests.UnitTests
 
             ["SiteTokenAPIController.Post"] = Admin,
 
-            ["SystemStatusAPIController.Get"] = Any,                   // trims the admin-only fields
+            ["SystemStatusAPIController.Get"] = Any,                   // trims the admin-only fields; figure kinds and dates are dataset facts
 
             ["TeamsAuthAPIController.Post"] = Admin,
             ["TeamsAuthAPIController.Put"] = Admin,
@@ -327,12 +334,11 @@ namespace Tests.UnitTests
                 .Distinct()
                 .ToList();
 
-            var admin = required.Contains(PortalPermission.Administration);
-            var pii = required.Contains(PortalPermission.SeePii);
-            if (admin && pii) return AdminAndPii;
-            if (admin) return Admin;
-            if (pii) return Pii;
-            return Any;
+            var parts = new List<string>();
+            if (required.Contains(PortalPermission.Administration)) parts.Add(Admin);
+            if (required.Contains(PortalPermission.SeePii)) parts.Add(Pii);
+            if (required.Contains(PortalPermission.ConversationContent)) parts.Add(ConversationContent);
+            return parts.Count == 0 ? Any : string.Join(" + ", parts);
         }
 
         /// <summary>
@@ -448,6 +454,27 @@ namespace Tests.UnitTests
 
             var anonymous = PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.Anonymous());
             Assert.IsFalse(anonymous.Administration || anonymous.SeePii);
+        }
+
+        [TestMethod]
+        public void ConversationContent_NeedsItsOwnRole_EvenWithRoleChecksOff()
+        {
+            // Switching role checks off is for a small deployment that trusts everyone with the reports; it must
+            // never open the text of other people's Copilot conversations, so this permission fails closed.
+            Assert.IsFalse(PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.SignedIn()).ConversationContent);
+            Assert.IsFalse(PortalAccessPolicy.Enforcing.Evaluate(PortalTestHost.SignedIn(PortalRoles.SeePii, PortalRoles.Administration)).ConversationContent,
+                "Administration and See PII must not imply reading conversation text.");
+            Assert.IsFalse(PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.Anonymous()).ConversationContent);
+
+            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
+            {
+                var reader = policy.Evaluate(PortalTestHost.SignedIn(PortalRoles.ConversationContent));
+                Assert.IsTrue(reader.ConversationContent);
+                Assert.IsTrue(reader.Has(PortalPermission.ConversationContent));
+            }
+
+            var enforcedReader = PortalAccessPolicy.Enforcing.Evaluate(PortalTestHost.SignedIn(PortalRoles.ConversationContent));
+            Assert.IsFalse(enforcedReader.SeePii || enforcedReader.Administration, "The Conversation content role must not imply the others.");
         }
 
         #endregion
@@ -772,12 +799,16 @@ namespace Tests.UnitTests
             (HttpMethod.Get, "api/LicenceActivity/overview?departmentId=1", "seePii"),
             (HttpMethod.Get, "api/LicenceActivity/overview?countryId=0", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/people", "seePii"),
+            (HttpMethod.Get, "api/AgentProfile/people?agentKey=CopilotStudio.Declarative.00000000-0000-0000-0000-000000000000", "seePii"),
+            (HttpMethod.Get, "api/AgentProfile/summary?agentKey=CopilotStudio.Declarative.00000000-0000-0000-0000-000000000000&from=2026-09-01&to=2026-09-30", "seePii"),
+            (HttpMethod.Get, "api/AgentProfile/summary?agentKey=CopilotStudio.Declarative.00000000-0000-0000-0000-000000000000&to=2026-09-30", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&userFilter=%5B%7B%22d%22%3A%22userName%22%2C%22v%22%3A%5B%22person1%40contoso.com%22%5D%7D%5D", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&licences=1", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&ranges=teams.calls%3A5%3A", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/people", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/dormant", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/PEOPLE", "seePii"),
+            (HttpMethod.Post, "api/ConversationContent/read", "conversationContent"),
         };
 
         [TestMethod]
@@ -816,9 +847,10 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task ARefusal_IsJsonForAScript_WhateverItAsksFor()
         {
-            // Left to content negotiation, a caller preferring XML - a browser navigation among them - would get
-            // the body serialised as XML, because the XML formatter is still registered. The SPA's own download
-            // calls ask for the file type, and must still get the JSON it parses into the permission message.
+            // net10: neither this host nor production registers an XML formatter (CoreJsonOnlyNegotiationTests), but a
+            // caller preferring XML - a browser navigation among them - must get JSON whatever is registered, so the
+            // refusal must not depend on that. The SPA's own download calls ask for the file type, and must still get
+            // the JSON it parses into the permission message.
             var accepts = new[] { "application/xml", "text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
             using (var host = new PortalTestHost(PortalTestHost.WebControllers(), PortalTestHost.SignedIn(), PortalAccessPolicy.Enforcing))
             {
@@ -933,8 +965,10 @@ namespace Tests.UnitTests
                 Assert.AreEqual(true, (bool)json["enforced"]);
                 Assert.AreEqual(false, (bool)json["permissions"]["administration"]);
                 Assert.AreEqual(false, (bool)json["permissions"]["seePii"]);
+                Assert.AreEqual(false, (bool)json["permissions"]["conversationContent"]);
                 Assert.AreEqual(PortalRoles.Administration, (string)json["roles"]["administration"]);
                 Assert.AreEqual(PortalRoles.SeePii, (string)json["roles"]["seePii"]);
+                Assert.AreEqual(PortalRoles.ConversationContent, (string)json["roles"]["conversationContent"]);
 
                 host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
                 json = JObject.Parse(await host.Client.GetStringAsync("api/PortalAccess"));
@@ -951,6 +985,11 @@ namespace Tests.UnitTests
                 Assert.AreEqual(false, (bool)json["enforced"]);
                 Assert.AreEqual(true, (bool)json["permissions"]["administration"]);
                 Assert.AreEqual(true, (bool)json["permissions"]["seePii"]);
+                Assert.AreEqual(false, (bool)json["permissions"]["conversationContent"], "Role checks off must never open conversation text.");
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.ConversationContent);
+                json = JObject.Parse(await host.Client.GetStringAsync("api/PortalAccess"));
+                Assert.AreEqual(true, (bool)json["permissions"]["conversationContent"]);
             }
         }
 

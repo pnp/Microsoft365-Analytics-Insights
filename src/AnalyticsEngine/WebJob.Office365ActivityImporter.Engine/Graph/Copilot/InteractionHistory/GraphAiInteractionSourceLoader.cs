@@ -68,6 +68,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             "NoCopilotLicense",
         };
 
+        /// <summary>
+        /// Reads Graph's interaction JSON as sent: a string that looks like a date stays that string, so an attachment's content is
+        /// kept as the original. Typed dates such as createdDateTime are still parsed.
+        /// </summary>
+        internal static readonly JsonSerializerSettings GraphJsonSettings = new JsonSerializerSettings { DateParseHandling = DateParseHandling.None };
+
         private readonly ManualGraphCallClient _httpClient;
         private readonly ImportAppIndentityOAuthContext _appIdentity;
         private readonly ILogger _logger;
@@ -201,6 +207,18 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         // Read the body only to extract Graph's error code - never to log or return it.
                         var errorCode = ExtractGraphErrorCode(await response.Content.ReadAsStringAsync());
 
+                        if (IsTerminalForUser(response.StatusCode, errorCode) && page > 1)
+                        {
+                            // The earlier pages show this user does have interactions, so this is not "nothing to
+                            // give": it is a window read only in part. Backing the user off would let the cycle
+                            // count them as read in full (see 1. above), so it fails like any other page.
+                            return new AiInteractionLoadResult
+                            {
+                                Error = $"Graph returned HTTP {(int)response.StatusCode} (code '{errorCode ?? "unknown"}') on page {page}, " +
+                                        "after earlier pages were read."
+                            };
+                        }
+
                         if (IsTerminalForUser(response.StatusCode, errorCode))
                         {
                             _logger.LogDebug(
@@ -221,7 +239,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     PageableGraphResponse<AiInteraction> pageResult;
                     try
                     {
-                        pageResult = JsonConvert.DeserializeObject<PageableGraphResponse<AiInteraction>>(body);
+                        pageResult = JsonConvert.DeserializeObject<PageableGraphResponse<AiInteraction>>(body, GraphJsonSettings);
                     }
                     catch (JsonException)
                     {

@@ -17,6 +17,7 @@ function normalise(value: PortalAccessProviderValue): PortalAccessValue {
     enforced: value.enforced ?? true,
     administration: value.administration ?? false,
     seePii: value.seePii ?? false,
+    conversationContent: value.conversationContent ?? false,
     roles: { ...DEFAULT_PORTAL_ACCESS_ROLES, ...(value.roles ?? {}) },
     applicationId: value.applicationId ?? null,
   };

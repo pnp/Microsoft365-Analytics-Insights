@@ -33,13 +33,13 @@ import {
   areaForPath,
   groupedRoutesForArea,
   missingPermission,
+  navRoutesForArea,
   visibleAreas,
-  visibleRoutesForArea,
   WORKLOADS,
   type PortalRoute,
 } from './navigation';
 import { PRODUCT_NAME, REPOSITORY_URL, printedBuildText } from './product';
-import { LanguageSwitcher, useT } from './i18n';
+import { LanguageSwitcher, useT, type TranslationKey } from './i18n';
 import { roleForPermission, usePortalAccess, type PortalPermission } from './access';
 import { postToServer } from './auth/serverPost';
 import { useGlobalFilter } from './components/globalFilter/GlobalFilterProvider';
@@ -152,8 +152,14 @@ function currentRoutePath(committedPath: string): string {
   return path.startsWith('/') ? path : `/${path}`;
 }
 
+const PERMISSION_NAME_KEYS: Readonly<Record<PortalPermission, TranslationKey>> = {
+  administration: 'access.permission.administration.name',
+  seePii: 'access.permission.seePii.name',
+  conversationContent: 'access.permission.conversationContent.name',
+};
+
 function permissionName(permission: PortalPermission, t: ReturnType<typeof useT>): string {
-  return t(permission === 'administration' ? 'access.permission.administration.name' : 'access.permission.seePii.name');
+  return t(PERMISSION_NAME_KEYS[permission]);
 }
 
 function AccessDeniedPanel({ permission }: { permission: PortalPermission }) {
@@ -245,8 +251,8 @@ function AppShell() {
   // A bookmarked address in an area this user cannot see still needs a way out, so the navigation
   // falls back to the first area they can see while the page itself explains what is missing.
   const navArea = areas.some((a) => a.id === currentArea) ? currentArea : (areas[0]?.id ?? currentArea);
-  const navGroups = groupedRoutesForArea(navArea, visibleRoutesForArea(navArea, access));
-  const insightRoutes = visibleRoutesForArea('insights', access).filter(route =>
+  const navGroups = groupedRoutesForArea(navArea, navRoutesForArea(navArea, access));
+  const insightRoutes = navRoutesForArea('insights', access).filter(route =>
     !route.reportPage || route.path === location.pathname ||
     (reportAvailability.areas !== null && reportPageEnabled(route.reportPage, reportAvailability.areas)),
   );

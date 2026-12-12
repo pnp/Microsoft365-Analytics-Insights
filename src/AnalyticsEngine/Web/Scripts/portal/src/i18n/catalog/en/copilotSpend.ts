@@ -281,7 +281,7 @@ export const copilotSpend = {
   'copilotSpend.person.historyPointLimit': '{date}: {credits} credits, at the credit limit',
   'copilotSpend.person.usage.title': 'What they used Copilot for',
   'copilotSpend.person.usage.description':
-    'From the Copilot audit log and interaction history, for the same period. Only counts, apps, agents, goals and key phrases are shown: the text of prompts and responses is never stored, so it cannot be shown.',
+    'From the Copilot audit log and interaction history, for the same period. This report shows only counts, apps, agents, goals and key phrases, never the text of prompts and responses.',
   'copilotSpend.person.usage.failed': 'What this person used Copilot for could not be read just now.',
   'copilotSpend.person.usage.notAssessed': 'Not available: the Copilot audit data is not available on this deployment, so this is unknown, not none.',
   'copilotSpend.person.usage.noTurns': 'No Copilot interactions in this period.',

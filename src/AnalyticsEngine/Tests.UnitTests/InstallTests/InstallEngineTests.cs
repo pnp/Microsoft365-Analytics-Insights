@@ -129,8 +129,8 @@ namespace Tests.UnitTests
         [TestMethod]
         public void NewConfigSchemaVersionMarksVersion2Secrets()
         {
-            Assert.AreEqual(new Version(3, 6, 0), new SolutionInstallConfig().ConfigSchemaVersion);
-            Assert.AreEqual(new Version(3, 6, 0), BaseSolutionInstallConfig.CurrentConfigSchemaVersion);
+            Assert.AreEqual(new Version(3, 7, 0), new SolutionInstallConfig().ConfigSchemaVersion);
+            Assert.AreEqual(new Version(3, 7, 0), BaseSolutionInstallConfig.CurrentConfigSchemaVersion);
         }
 
         [TestMethod]

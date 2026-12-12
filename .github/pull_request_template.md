@@ -43,10 +43,24 @@ keyword actually fires and the fix has genuinely reached customers.
 ## Check list
 
 - [ ] Related issue / work item is attached
-- [ ] Changes are tested
+- [ ] Relevant builds, tests and linters were run locally against the current PR head (exact commands/results below; green hosted PR checks do not run the workload suites)
 - [ ] Tests are written (if applicable)
 - [ ] Documentation is updated (if applicable)
 - [ ] No real customer/tenant data (names, GUIDs, URLs, DB names, row counts, payloads) in the code, tests, commit messages or this description
+
+### Local validation (required before merge)
+
+<!--
+Record the tested commit and exact local commands with their results. Rerun affected
+checks after code/dependency changes. List skipped/inconclusive tests and missing
+coverage honestly; do not call them passed. For documentation-only changes, explain
+why executable checks are not applicable. Full hosted workload suites are reserved
+for the stable-release pipeline on main, not ordinary or release PRs.
+-->
+
+- Tested commit:
+- Commands and results:
+- Skipped/inconclusive tests or missing coverage:
 
 ### If this PR changes the database schema (a new `Migrations/` entry)
 

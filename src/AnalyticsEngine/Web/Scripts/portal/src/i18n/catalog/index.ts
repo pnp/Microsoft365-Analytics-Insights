@@ -16,6 +16,7 @@ import enWebActivity from './en/webActivity';
 import enLicenceActivity from './en/licenceActivity';
 import enActivityAnalysis from './en/activityAnalysis';
 import enAgentCosts from './en/agentCosts';
+import enAgentProfile from './en/agentProfile';
 import enCopilotInvestment from './en/copilotInvestment';
 import enCopilotSpend from './en/copilotSpend';
 import enDlp from './en/dlp';
@@ -29,6 +30,7 @@ import enAccess from './en/access';
 import enPromptCategories from './en/promptCategories';
 import enUserDiagnostics from './en/userDiagnostics';
 import enCallDeadLetters from './en/callDeadLetters';
+import enConversationContent from './en/conversationContent';
 
 /**
  * The translation catalog, split by feature area.
@@ -71,6 +73,7 @@ export const EN_MODULES = {
   licenceActivity: enLicenceActivity,
   activityAnalysis: enActivityAnalysis,
   agentCosts: enAgentCosts,
+  agentProfile: enAgentProfile,
   copilotInvestment: enCopilotInvestment,
   copilotSpend: enCopilotSpend,
   dlp: enDlp,
@@ -84,6 +87,7 @@ export const EN_MODULES = {
   promptCategories: enPromptCategories,
   userDiagnostics: enUserDiagnostics,
   callDeadLetters: enCallDeadLetters,
+  conversationContent: enConversationContent,
 } as const;
 
 /** The module names, so tests can report which area a duplicate key came from. */

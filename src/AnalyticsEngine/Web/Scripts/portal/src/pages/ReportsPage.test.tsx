@@ -208,6 +208,22 @@ describe('ReportsPage', () => {
     expect(mockCategories).not.toHaveBeenCalled();
   });
 
+  it('explains the prompt-sentiment line and how much of the period it covers, under that chart only', async () => {
+    mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true, copilotInteractionHistory: true });
+    mockArea.mockResolvedValue({
+      ...areaData,
+      charts: [
+        baseChart({ key: 'copilot-sentiment', type: 'timeseries', coverage: { scored: 250, total: 1000 } }),
+        baseChart({ key: 'copilot-languages' }),
+      ],
+    });
+    renderReport('/insights/reports/copilot-prompts');
+
+    expect(await screen.findByText(/^Scored prompts: 250 of 1,000 imported prompts in this period \(25%\)\./)).toBeVisible();
+    expect(screen.getAllByText('How to read this chart')).toHaveLength(1);
+    expect(screen.getByText(/It is not satisfaction or prompt quality/)).toBeVisible();
+  });
+
   it('restores agent filters and period from a shared URL', async () => {
     mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true });
     renderReport('/insights/reports/copilot-agents', 'en', '?months=6&top=15&agentName=Contoso');

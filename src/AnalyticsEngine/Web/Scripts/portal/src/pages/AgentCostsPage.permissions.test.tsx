@@ -187,7 +187,7 @@ describe('AgentCostsPage - days with usage', () => {
     vi.mocked(fetchBreakdown).mockResolvedValue([agent]);
     renderWithProvider(<AgentCostsPage />, { access: { administration: false, seePii: true } });
 
-    await screen.findByText('Contoso helpdesk agent', { selector: 'td' });
+    await screen.findByText('Contoso helpdesk agent', { selector: 'td a' });
     expect(screen.getAllByText('Days with usage', { selector: 'th' })).toHaveLength(1);
     expect(screen.queryByText('Days active')).not.toBeInTheDocument();
 
@@ -202,8 +202,23 @@ describe('AgentCostsPage - days with usage', () => {
     vi.mocked(fetchBreakdown).mockResolvedValue([agent]);
     renderWithProvider(<AgentCostsPage />, { access: { administration: false, seePii: true }, language: 'es' });
 
-    await screen.findByText('Contoso helpdesk agent', { selector: 'td' });
+    await screen.findByText('Contoso helpdesk agent', { selector: 'td a' });
     expect(screen.getAllByText('Días con uso', { selector: 'th' })).toHaveLength(1);
     expect(screen.queryByText('Días activos')).not.toBeInTheDocument();
+  });
+
+  // Milestone 28: an agent row opens that agent's profile by its ledger key, on the profile window nearest the
+  // page's 30 days. Other dimensions (environment, harness, feature) have no profile and stay plain text.
+  it('links an agent row to the agent profile, and no other dimension', async () => {
+    const environment: AgentCostBreakdownRow = { ...agent, key: 'contoso-env-001', label: 'Contoso default environment' };
+    vi.mocked(fetchBreakdown).mockImplementation(async (_filters, dimension) => [dimension === 'agent' ? agent : environment]);
+    renderWithProvider(<AgentCostsPage />, { access: { administration: false, seePii: false } });
+
+    const link = await screen.findByRole('link', { name: 'Contoso helpdesk agent' });
+    expect(link).toHaveAttribute('href', '#/insights/agent-profile?agentKey=00000000-0000-0000-0000-000000000002&days=28');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Environment' }));
+    expect(await screen.findByText('Contoso default environment', { selector: 'td' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Contoso default environment' })).not.toBeInTheDocument();
   });
 });

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace App.ControlPanel.Engine.Prerequisites
 {
@@ -137,7 +138,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             text.AppendLine("## What this document is for").AppendLine();
             text.AppendLine("Microsoft 365 Analytics Insights collects selected Microsoft 365 activity and usage data into an Azure SQL database and presents it in a web portal. A Windows App Service hosts that portal and two background import jobs; Azure Storage keeps checkpoints and connection state, and Application Insights records diagnostics. Optional services are added only when selected.").AppendLine();
             text.AppendLine("Use this document to agree the deployment with the relevant Entra, Azure, network, Exchange, SharePoint and billing owners. It describes the requested end state and who supplies it. It is not a script, an instruction for the recipient to provision everything manually, or evidence that access is already working.").AppendLine();
-            text.AppendLine(ScopeNotice).AppendLine().AppendLine(PrivacyNotice).AppendLine();
+            text.AppendLine(Prose(ScopeNotice)).AppendLine().AppendLine(Prose(PrivacyNotice)).AppendLine();
             text.AppendLine("## How setup is divided").AppendLine();
             text.AppendLine("| Stage | Who | What happens |");
             text.AppendLine("| --- | --- | --- |");
@@ -153,12 +154,12 @@ namespace App.ControlPanel.Engine.Prerequisites
             text.AppendLine("| Delegated reader | A signed-in person whose source-data rights are used by Teams/billing connections. App consent does not grant that person a new directory or billing role. |");
             text.AppendLine("| Azure RBAC / SQL roles | Azure roles govern resource management or data-plane access. SQL contained-user roles govern database access. Neither is a Microsoft Graph permission. |").AppendLine();
             text.AppendLine("## Selected deployment options").AppendLine();
-            foreach (var choice in ConfigurationChoices) text.Append("- ").AppendLine(choice);
+            foreach (var choice in ConfigurationChoices) text.Append("- ").AppendLine(Prose(choice));
             text.AppendLine().AppendLine("Host patterns below describe this build's Azure/Microsoft 365 public-cloud application traffic. Replace brace placeholders with the agreed resource names privately; they are not literal firewall destinations. Keep the underlying App Service/Hybrid Worker platform dependencies allowed according to Microsoft's network guidance as well.");
             text.AppendLine();
             text.AppendLine("## Selected workloads").AppendLine();
             if (Workloads.Count == 0) text.AppendLine("No workloads selected. Shared infrastructure below is still part of this installer's deployment.");
-            foreach (var workload in Workloads) text.Append("- ").AppendLine(workload);
+            foreach (var workload in Workloads) text.Append("- ").AppendLine(Prose(workload));
             text.AppendLine().AppendLine("## Selected Azure components you could leave out").AppendLine();
             text.AppendLine("These services can add cost and access requirements even when their extra functionality is not wanted. Only components currently selected in the installer are listed. Service Bus is removable only if Teams calls import is not wanted.").AppendLine();
             if (OptionalComponents.Count == 0)
@@ -172,13 +173,13 @@ namespace App.ControlPanel.Engine.Prerequisites
                         .Append(" | ").Append(Escape(component.FunctionalityLost)).Append(" | ")
                         .Append(Escape(component.HowToRemove)).AppendLine(" |");
             }
-            text.AppendLine().AppendLine(RemovalNotice).AppendLine();
+            text.AppendLine().AppendLine(Prose(RemovalNotice)).AppendLine();
             text.AppendLine("## Runtime API permissions by selected workload").AppendLine();
             text.AppendLine("This is the runtime app registration's permission list, not the deployment account's Azure roles. Each selected import is listed with the API, permission type and its own reason. Application permissions require admin consent; delegated rows additionally need the connected reader described later. Optional Copilot context/recovery permissions are labelled as extras, not prerequisites for raw audit ingestion. A broader permission already required by another selected import is shown when it covers a narrower one.").AppendLine();
             if (Workloads.Count == 0) text.AppendLine("No workload imports are selected.");
             foreach (var workload in Workloads)
             {
-                text.Append("### ").AppendLine(workload).AppendLine();
+                text.Append("### ").AppendLine(Prose(workload)).AppendLine();
                 text.AppendLine("| Runtime permission / connection | API / permission type | Required or optional? | Why this import needs it |");
                 text.AppendLine("| --- | --- | --- | --- |");
                 foreach (var permission in WorkloadPermissions.Where(p => p.Workload == workload))
@@ -197,7 +198,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 var requirements = Requirements.Where(r => r.Category == category).ToList();
                 if (requirements.Count == 0) continue;
                 text.AppendLine().Append("## ").AppendLine(CategoryTitle(category)).AppendLine();
-                text.AppendLine(CategoryDescription(category)).AppendLine();
+                text.AppendLine(Prose(CategoryDescription(category))).AppendLine();
                 text.AppendLine("| Requirement | Identity / type | Scope / audience | Needed for |");
                 text.AppendLine("| --- | --- | --- | --- |");
                 foreach (var requirement in requirements)
@@ -208,13 +209,13 @@ namespace App.ControlPanel.Engine.Prerequisites
                 }
                 foreach (var requirement in requirements)
                 {
-                    text.AppendLine().Append("### ").AppendLine(requirement.Name).AppendLine()
-                        .AppendLine(requirement.Purpose).AppendLine()
-                        .Append("**Identity / permission type:** ").AppendLine(requirement.Identity).AppendLine()
-                        .Append("**Scope / traffic path:** ").AppendLine(requirement.Scope).AppendLine()
-                        .Append("**Applies to:** ").AppendLine(string.Join(", ", requirement.Workloads)).AppendLine()
-                        .Append("**Who sets this up:** ").AppendLine(requirement.Responsibility).AppendLine()
-                        .Append("**Setup notes and checks:** ").AppendLine(requirement.AdminAction).AppendLine()
+                    text.AppendLine().Append("### ").AppendLine(Prose(requirement.Name)).AppendLine()
+                        .AppendLine(Prose(requirement.Purpose)).AppendLine()
+                        .Append("**Identity / permission type:** ").AppendLine(Prose(requirement.Identity)).AppendLine()
+                        .Append("**Scope / traffic path:** ").AppendLine(Prose(requirement.Scope)).AppendLine()
+                        .Append("**Applies to:** ").AppendLine(Prose(string.Join(", ", requirement.Workloads))).AppendLine()
+                        .Append("**Who sets this up:** ").AppendLine(Prose(requirement.Responsibility)).AppendLine()
+                        .Append("**Setup notes and checks:** ").AppendLine(Prose(requirement.AdminAction)).AppendLine()
                         .Append("[Reference](").Append(requirement.Reference).AppendLine(")");
                 }
             }
@@ -228,7 +229,17 @@ namespace App.ControlPanel.Engine.Prerequisites
             return text.ToString();
         }
 
-        private static string Escape(string value) => value.Replace("|", "\\|").Replace("\r", "").Replace("\n", "<br>");
+        // Markdown reads "<name>" as an HTML tag and drops it, so every "<" in the export is escaped. In a table cell "|" is
+        // escaped too and a line break (CRLF, CR or LF) becomes "<br>". A run of backslashes just before any of these is
+        // doubled first, so it stays literal: otherwise C:\<folder> would become C:\\<folder>, which renders as one
+        // backslash and a <folder> tag.
+        private static string Prose(string value) => EscapeMarkdown(value, @"(\\*)(<)");
+
+        private static string Escape(string value) =>
+            EscapeMarkdown(value.Replace("\r\n", "\n").Replace('\r', '\n'), @"(\\*)([<|\n])");
+
+        private static string EscapeMarkdown(string value, string pattern) => Regex.Replace(value, pattern, m =>
+            m.Groups[1].Value + m.Groups[1].Value + (m.Groups[2].Value == "\n" ? "<br>" : "\\" + m.Groups[2].Value));
 
         internal void BuildWorkloadPermissions()
         {
@@ -257,6 +268,7 @@ namespace App.ControlPanel.Engine.Prerequisites
         private const string GraphScope = "Runtime app / tenant";
         private const string GraphReference = "https://learn.microsoft.com/graph/permissions-reference";
         private const string RbacReference = "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles";
+        private const string OpenAIUserRoleReference = "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/ai-machine-learning#cognitive-services-openai-user";
         private const string AuditReference = "https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-reference";
         private const string ProjectReference = "https://github.com/pnp/Microsoft365-Analytics-Insights/wiki";
         private const string Shared = "Shared solution infrastructure";
@@ -421,6 +433,8 @@ namespace App.ControlPanel.Engine.Prerequisites
             builder.CoverGroupReadPermissions();
             AddSelectedInfrastructure(builder, config, settings);
             AddPlatformChecks(builder, config, settings);
+            AddConversationContent(builder, config, settings);
+            AddInteractionAnalysis(builder, settings);
             var report = new DeploymentPrerequisiteReport
             {
                 Workloads = selected.Select(w => w.Name).ToArray(),
@@ -484,9 +498,9 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "The importer and portal authenticate to Microsoft 365 as this application. The installer uses its client-secret credential for runtime Azure RBAC fallback; this is not DefaultAzureCredential.",
                 "Create the app, configure the supported credential and portal HTTPS Web redirect URI, and grant only the selected API permissions with tenant admin consent. API consent does not follow from Azure Owner. An appropriately privileged consent administrator (for example Privileged Role Administrator for Graph application permissions) approves; the runtime app needs no Entra administrator directory role.", GraphReference,
                 "App-registration owner prepares the deployment/runtime applications and credentials; Entra consent administrator approves API access. The installer consumes those details; it does not create the registrations.");
-            b.Check("portal-roles", "Portal.Administration / Portal.SeePII", "Portal users and groups - app roles", "Runtime enterprise application",
-                "Portal administration and access to identifiable-person analytics are independent permissions; neither implies the other.",
-                "Define and assign the documented app roles to approved users/groups. Assign Administration to operators and SeePII only to authorised analysts; aggregates do not require SeePII. Do not substitute Entra Global Administrator for portal access.", ProjectReference,
+            b.Check("portal-roles", "Portal.Administration / Portal.SeePII / Portal.ConversationContent", "Portal users and groups - app roles", "Runtime enterprise application",
+                "Portal administration, access to identifiable-person analytics and access to Copilot conversation content are independent permissions; none implies another.",
+                "Define and assign the documented app roles to approved users/groups. Assign Administration to operators and SeePII only to authorised analysts; aggregates do not require SeePII. Assign ConversationContent only to the people approved to read Copilot prompts, responses and summaries; it is refused to everyone else even when EnforcePortalRoles is false, and names still need SeePII. Do not substitute Entra Global Administrator for portal access.", ProjectReference,
                 "App-registration / enterprise-application owner defines the portal app roles and assigns approved users/groups. Azure resource provisioning does not make these user-access decisions.");
             var production = config.EnvironmentType == Models.EnvironmentTypeEnum.Production;
             b.Resource("app-service", "Windows App Service plan + web app", "Portal and both continuous WebJobs",
@@ -513,9 +527,9 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "The installer grants runtime secret Get/List and certificate Get, and managed-identity secret/certificate Get. RBAC vaults use these built-in roles; access-policy vaults use the corresponding permissions.",
                 "Keep vault reads separate from management roles. Certificate private-key retrieval also needs secret access. Grant no vault-write access to these runtime identities.");
             if (config.SqlAuthMode == SqlServerAuthMode.EntraId)
-                b.Add("sql-runtime", PrerequisiteCategory.RuntimeAccess, "db_datareader + db_datawriter + db_ddladmin",
+                b.Add("sql-runtime", PrerequisiteCategory.RuntimeAccess, "db_datareader + db_datawriter + db_ddladmin + conversation_content_service",
                     "App Service system-assigned managed identity - SQL contained user", "Analytics database only",
-                    "Current Entra-authentication path grants these roles to the App Service identity for the portal and hosted WebJobs; Azure RBAC Reader/Contributor does not grant SQL data access.",
+                    "Current Entra-authentication path grants these roles to the App Service identity for the portal and hosted WebJobs; Azure RBAC Reader/Contributor does not grant SQL data access. conversation_content_service lets the solution store and expire Copilot conversation content and call its audited read procedure; the installer creates the role when it is missing.",
                     "Provision the contained user and these database roles. Keep the installer database owner separate. Existing SQL authentication is detected at deployment, so validate existing-server mode rather than assume this selection converts it.",
                     "https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview");
             else
@@ -525,7 +539,7 @@ namespace App.ControlPanel.Engine.Prerequisites
             if (config.SqlAuthMode == SqlServerAuthMode.EntraId && config.SQLEntraDatabaseUsers?.Any() == true)
                 b.Add("sql-additional-users", PrerequisiteCategory.RuntimeAccess, "db_owner (additional database users)",
                     "Configured Entra users/groups - SQL contained users", "Analytics database only",
-                    "Additional database users are selected. The current installer grants db_owner, not read-only access, to each configured principal. Direct SQL access bypasses portal PII restrictions.",
+                    "Additional database users are selected. The current installer grants db_owner, not read-only access, to each configured principal. Direct SQL access bypasses portal PII restrictions, and db_owner can also read Copilot conversation content when it is kept.",
                     "Have the DBA approve these broad grants separately, or use a manually managed read-only alternative if sufficient. Provide principal object IDs out of band to avoid extra directory-resolution grants; do not replace the server Entra administrator.", ProjectReference);
 
             b.Add("deploy-azure", PrerequisiteCategory.DeploymentAccess, "Contributor + Role Based Access Control Administrator (or equivalent)",
@@ -741,6 +755,100 @@ namespace App.ControlPanel.Engine.Prerequisites
                     + "Selected zone names: " + string.Join(", ", zones) + ". Resolve each resource FQDN from the installer host and the App Service console, and confirm the private IP and allowed route/port. Include separate web-app and SCM records, and both Blob and Table services. Verify VNet integration and NSG/UDR rules rather than assuming a private endpoint gives App Service outbound connectivity. For private Automation data access, use the connected Hybrid Worker described under Azure resources.",
                     "https://learn.microsoft.com/azure/private-link/private-endpoint-dns");
             }
+        }
+
+        /// <summary>Copilot conversation content is switched on in the installer's config file, not on a wizard page,
+        /// and is only captured by the interaction-history import. Reads only the interaction-history selection, the
+        /// two switches and the SQL authentication selection: never the summary model's endpoint or deployment, the
+        /// retentions entered, or the analytics network setting, because the summary resource's network is its own.
+        /// The settings row names the config-file fields, never their values.
+        /// The DBA rows are listed whatever the switches: every schema upgrade applies the migration, and the importer
+        /// expires content already kept on every cycle. The approval, reader, settings and summary rows are listed only
+        /// when something is captured.</summary>
+        private static void AddConversationContent(Builder b, SolutionInstallConfig config, ImportTaskSettings settings)
+        {
+            var entra = config.SqlAuthMode == SqlServerAuthMode.EntraId;
+            b.Workload = Shared;
+            AddConversationContentDatabaseSteps(b, entra);
+            var content = config.ConversationContent;
+            if (!settings.CopilotInteractionHistory || content == null || !(content.FullCaptureEnabled || content.SummariesEnabled)) return;
+            b.Workload = Catalogue.Single(w => w.Property == nameof(ImportTaskSettings.CopilotInteractionHistory)).Name;
+            var kept = !content.SummariesEnabled ? "Full prompts and responses are"
+                : content.FullCaptureEnabled ? "Full prompts and responses, and model-written response summaries, are" : "Model-written response summaries are";
+            b.Check("conversation-content", "Approval to keep Copilot conversation content", "Privacy / data-protection owner + DBA",
+                "Analytics database - conversation_content schema",
+                kept + " kept in the analytics database for ConversationContentRetentionDays (default 30), for the people in the import's user scope. Reads through the portal or the read procedure are audited, without their text; database administrators can read outside that audit.",
+                "Approve this in your data-protection impact assessment first: the installer applies the config file's switches but does not decide them. Size the database and its log for the text: about 1.3 GB per million interactions with both kinds kept. Give Portal.ConversationContent and the SQL reader role only to approved readers. dbo (the server's SQL and Microsoft Entra admins, and the solution's own login with SQL authentication) and members of db_owner, db_securityadmin and db_ddladmin (which includes the App Service identity) can read outside the audit or lift these controls, so enable Azure SQL auditing where that matters.",
+                ProjectReference,
+                "Privacy / data-protection owner approves before the switch is turned on; the DBA sizes the database. The installer writes the switches from its config file; it does not make this decision.");
+            b.Add("sql-conversation-content-readers", PrerequisiteCategory.RuntimeAccess, "conversation_content_reader (+ conversation_content_auditor)",
+                "Approved people or groups - SQL contained users", "Analytics database only",
+                "Reading conversation content directly in SQL needs conversation_content_reader, which reads content only through the audited read procedure: direct SELECT on the content tables is denied, including to db_datareader. conversation_content_auditor reads the access audit, not content. Portal readers need Portal.ConversationContent instead.",
+                "Add approved readers to the role, for example ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com]; rather than db_owner. Entra groups work, except the group that is the server's Microsoft Entra administrator. The reader runs EXEC conversation_content.get_content_status; to confirm caller_is_reader = 1.",
+                "https://learn.microsoft.com/sql/t-sql/statements/alter-role-transact-sql",
+                "DBA, after deployment and approval. The schema upgrade creates these roles; the installer adds no one to them.");
+            AddConversationContentDatabaseSteps(b, entra);
+            b.Check("conversation-content-settings", "Conversation-content settings in the installer's config file",
+                "Privacy / data-protection owner + solution administrator", "Installer config file -> App Service settings",
+                "Conversation content is set in the installer's config file, not on a wizard page. Review: ConversationContent.FullCaptureEnabled and ConversationContent.SummariesEnabled (the two switches); ConversationContent.RetentionDays (how long content is kept, default 30 days); ConversationContent.AuditRetentionDays (how long the access audit is kept, default 365 days; 0 keeps it indefinitely); ConversationContent.SummariesMaxPerCycle; and ConversationContent.SummaryEndpoint and ConversationContent.SummaryDeployment, which are required when summaries are on.",
+                "Change these in the config file, not on the App Service. Each deployment writes them to the App Service as ConversationContentFullCaptureEnabled, ConversationContentSummariesEnabled, ConversationContentRetentionDays, ConversationContentAuditRetentionDays, ConversationContentSummariesMaxPerCycle, FoundryResponseSummaryEndpoint and FoundryResponseSummaryDeployment (clearing the last two when summaries are off), so a change made only on the App Service is undone at the next deployment. Three settings are App Service-only, and a deployment keeps them: ConversationContentExpiryBudgetSeconds and ConversationContentSummariesBudgetSeconds, the per-cycle time budgets, and FoundryResponseSummaryKey, the summary model's optional API key. If anyone needs to read the access audit, the DBA adds them to conversation_content_auditor; the installer adds no one to it.",
+                ProjectReference,
+                "Privacy / data-protection owner decides the values; the solution administrator keeps them in the config file. The installer writes them on each deployment. This report names the settings but never shows the values entered.");
+            if (!content.SummariesEnabled) return;
+            b.Resource("conversation-summaries", "Azure OpenAI model deployment for response summaries", "Optional Copilot response summaries",
+                "Choose a chat-model deployment for this purpose: it never falls back to the prompt-categorisation model. It must accept the importer's request: Chat Completions, api-version 2024-10-21, with temperature 0 and max_tokens 200. Most reasoning models (o-series, GPT-5) reject those parameters; the models the installer recommends for prompt categorisation, such as gpt-4.1-mini, accept them. Response text is sent to it, so use a resource your organisation controls, in an approved region, with your content-filter and data-handling policy. Check its token-rate quota and cost for up to ConversationContentSummariesMaxPerCycle responses a cycle (default 1,000). It can be outside the solution resource group. Before switching summaries on, send one request of that shape with synthetic text from the App Service, signed in as summaries will be, and check that it returns a summary. A request rejected for its parameters is a failed call, like any other failure apart from a refusal: the importer tries to record a summary gap, and a response a recorded summary gap covers isn't retried, so fixing the model later doesn't summarise those responses. A refusal (the deployment's content filter, on the request or on the summary, or the model declining) isn't a failed call: the importer tries to store it as an outcome instead. A response is offered again only if the import reads it again, it has no stored summary row (a stored outcome, such as a refusal, counts as one) and no summary gap covers it.",
+                "Azure AI owner provides the resource and deployment, and approves their quota and cost. The installer only writes the endpoint and deployment settings from its config file; it creates and changes nothing for summaries.");
+            b.Add("access-conversation-summaries", PrerequisiteCategory.RuntimeAccess, "Cognitive Services OpenAI User",
+                "Runtime app - Azure RBAC", "Response-summary Azure OpenAI resource only",
+                "Summary calls sign in as the runtime app with Microsoft Entra ID unless a working API key is set in the FoundryResponseSummaryKey app setting; if the key is refused or malformed, they fall back to the runtime app. Besides inference, this role can read the resource's settings and deployments and use its other data-plane features, such as assistants; it cannot read the resource's keys or create, change or delete deployments.",
+                "Assign it on that resource only, unless the runtime app already holds it there. The installer assigns it only on the Azure OpenAI resource it deploys for prompt categorisation, when that is selected, so a summary deployment on that same resource needs no new assignment; on any other resource, assign it yourself. Summaries don't use it while a working API key is set (by hand on the App Service; the installer never writes the key). No resource-management role is needed for inference.",
+                OpenAIUserRoleReference,
+                "Someone who can assign roles on that resource (Owner or Role Based Access Control Administrator). The installer makes no assignment for summaries.");
+            b.Check("conversation-summaries-network", "Response-summary model endpoint", "Network / Azure AI owner",
+                "App Service / importer -> {summary-account}.openai.azure.com or {summary-account}.cognitiveservices.azure.com / TCP 443",
+                "The importer calls the summary deployment's data endpoint directly from the App Service.",
+                "Check the summary resource's own network settings, whatever the analytics network setting. With public network access, its firewall must admit the App Service's outbound traffic. With private endpoints only, the App Service must resolve its name to the private endpoint, through privatelink.openai.azure.com (or privatelink.cognitiveservices.azure.com for a cognitiveservices.azure.com endpoint), and route to it; the installer creates private endpoints and their DNS records only for resources it deploys. Test name resolution and TCP 443 from the App Service (for example with Kudu's nameresolver and tcpping), then the synthetic summary request.",
+                "https://learn.microsoft.com/azure/private-link/private-endpoint-dns");
+        }
+
+        /// <summary>What the DBA does for the conversation_content schema: the upgrade needs CONTROL, and on a Microsoft Entra
+        /// deployment a schema-only upgrade leaves the App Service identity out of conversation_content_service. The legacy
+        /// SQL login connects as dbo, which the procedures accept. Never advises CONTROL for the runtime identity.
+        /// The text must not depend on the capture switches: these rows are added for the shared infrastructure in every
+        /// state, then again for the interaction-history workload when something is captured, and the builder merges the
+        /// second add into the first only when its purpose is the same.</summary>
+        private static void AddConversationContentDatabaseSteps(Builder b, bool entra)
+        {
+            b.Add("sql-conversation-content-upgrade", PrerequisiteCategory.DeploymentAccess, "CONTROL on the database for the conversation_content upgrade",
+                "Identity that applies the schema upgrade - the installer's SQL deployment identity, or a DBA running the manual script", "Analytics database only",
+                "Every schema upgrade applies the migration that adds conversation content, whether or not conversation content is switched on. It creates a user without login, three roles and the conversation_content schema, so it needs CONTROL on the database: dbo or a member of db_owner. Without it, the upgrade refuses before changing anything. Its last step runs conversation_content.validate_install, and the upgrade is recorded only when that passes; until then the importer captures nothing.",
+                "Apply it as dbo or a db_owner member: the installer's deployment identity, or a DBA running the migration's .manual.sql script. If it stops, fix the cause and run it again; what it already created is kept. [51150] in the message means the step linking the new tables to dbo.copilot_interactions and dbo.copilot_interaction_user_watermarks did not finish within its 30-second retry window. It is a marker, not the error number (the installer logs sqlError=50000), and the SQL Server errors that follow it say why. If they show lock contention (Lock request time out period exceeded, or a deadlock), a running import or a long query kept a table busy: stop the Office 365 importer WebJob and let long queries finish, then run it again. If they show anything else, fix that first. Error 51190 comes from validate_install and lists what is wrong. "
+                + (entra ? "On a Microsoft Entra deployment, a schema-only upgrade also leaves the App Service identity out of conversation_content_service: see that row."
+                    : "With the legacy SQL login, the App Service connects as the database's dbo, which the procedures accept, so no role change is needed; if you replaced that connection with a less privileged login, add its database user to conversation_content_service.")
+                + " Never grant CONTROL or db_owner to the App Service identity for this.",
+                "https://learn.microsoft.com/sql/t-sql/statements/grant-database-permissions-transact-sql",
+                "DBA, or the deployment owner whose identity applies it. A deployment applies it with the database owner access described in the \"Database owner for schema/configuration tasks\" row; the installer grants CONTROL to no one.");
+            if (!entra) return;
+            b.Add("sql-conversation-content-service", PrerequisiteCategory.RuntimeAccess, "conversation_content_service after a schema-only upgrade",
+                "App Service system-assigned managed identity - SQL contained user", "Analytics database only",
+                "The importer and the portal store, expire and read conversation content as a member of conversation_content_service. The importer records the capture policy and deletes expired content on every cycle, even with both capture switches off, so content kept earlier still expires. Each installer deployment adds the App Service identity to the role. A schema-only upgrade (File > Upgrade Database Schema, or the migration's .manual.sql script) creates the role but adds no one, so until the identity is added, nothing new is captured, content already kept is not expired, and the portal can't read content.",
+                "After a schema-only upgrade, re-run the installer's deployment, or have a DBA run ALTER ROLE conversation_content_service ADD MEMBER [<App Service name>]; (the identity's database user is named after the App Service). Do this even with both capture switches off. Until then, each importer cycle logs that the capture policy could not be recorded and expired content was not deleted (service-role-missing): a Warning while a capture switch is on, an Information line while both are off. While a switch is on, each Copilot interaction history import whose capture gets as far as checking the content store also logs a Warning that nothing is captured: because the content store could not be read (no-content-role), or, when the identity is in conversation_content_reader or conversation_content_auditor instead, because the importer's database identity is not a member of conversation_content_service. Both are followed by that ALTER ROLE advice, and the Copilot conversations page says that the portal's database identity is not a member of conversation_content_service. To confirm the fix, SELECT IS_ROLEMEMBER(N'conversation_content_service', N'<App Service name>'); returns 1, the Copilot conversations page shows the content status, and the next importer cycle logs its conversation-content status line (Copilot conversation content: full capture on or off, ...) instead of service-role-missing. With a switch on, the next Copilot interaction history import that reaches capture and can start it logs its capture start line (Copilot conversation content: keeping the full text of prompts and responses created since ..., or full text is not kept; summarising responses created since ...) instead of that Warning. With only summaries switched on and FoundryResponseSummaryEndpoint or FoundryResponseSummaryDeployment missing or invalid, capture can't start whatever the role: that import logs a Warning saying so instead of either line. The history import runs only when an importer cycle reaches it and finds it due: whenever the time of its last successful run can't be read (before its first success, or while the runtime state store can't be read), on every cycle while CopilotInteractionHistoryIntervalHours is 0 or ForceGraphMetadataImport is true, and otherwise once CopilotInteractionHistoryIntervalHours (24 hours by default) has passed since its last successful run. For conversation content the identity needs only this role: never grant it CONTROL or db_owner.",
+                "https://learn.microsoft.com/sql/t-sql/statements/alter-role-transact-sql",
+                "Installer adds the membership on every deployment. After a schema-only upgrade, the DBA adds it, or the deployment owner re-runs the deployment.");
+        }
+
+        /// <summary>The interaction-history import sends prompts to Azure AI Language only for the analyses its own App Service
+        /// settings switch on; the shared Language rows don't say which import needs them. Reads only the import selection.</summary>
+        private static void AddInteractionAnalysis(Builder b, ImportTaskSettings settings)
+        {
+            if (!settings.CopilotInteractionHistory) return;
+            b.Workload = Catalogue.Single(w => w.Property == nameof(ImportTaskSettings.CopilotInteractionHistory)).Name;
+            b.Check("interaction-analysis", "Prompt sentiment, key phrases and language detection", "Workload owner + Azure AI owner",
+                "App Service settings -> Azure AI Language",
+                "The import can send Copilot prompts to Azure AI Language for three analyses, each switched by its own App Service setting, all on by default: CopilotInteractionSentimentEnabled, CopilotInteractionKeyPhrasesEnabled and CopilotInteractionLanguageDetectionEnabled. With all three off, no prompt is sent to Azure AI Language, even when an endpoint is configured; interaction statistics still import.",
+                "Decide which analyses you want and set the three switches on the App Service; the installer doesn't write them, so a deployment keeps them. Any analysis that is on needs CognitiveEndpoint, and either CognitiveKey or Cognitive Services User for the runtime app on that Language resource, and HTTPS from the App Service to the endpoint; without them, prompts aren't analysed. The installer writes CognitiveEndpoint and CognitiveKey when Azure AI Language is selected, and clears them when it isn't, so a value set only on the App Service is lost at the next deployment. No Microsoft Graph permission is needed for this.",
+                ProjectReference,
+                "Workload owner decides which analyses run; the Azure AI owner provides the Language resource and its access.");
         }
 
         private sealed class Builder

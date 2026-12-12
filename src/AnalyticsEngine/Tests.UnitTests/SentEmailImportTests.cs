@@ -30,6 +30,23 @@ namespace Tests.UnitTests
             Assert.AreEqual(string.Empty, AzureLanguageSentEmailSentimentScorer.StripHtml(string.Empty));
         }
 
+        [TestMethod]
+        public async Task SentimentScorer_AsksTheServiceNotToKeepTheEmailText()
+        {
+            var service = new RecordingTextAnalyticsClient();
+            var scorer = new AzureLanguageSentEmailSentimentScorer(new DataUtils.CognitiveServicesClient(service),
+                DataUtils.AnalyticsLogger.ConsoleOnlyTracer());
+
+            var scores = await scorer.ScoreAsync(new[]
+            {
+                new GraphSentMessage { Id = "m1", Body = new GraphEmailBody { ContentType = "text", Content = "Thanks for the Contoso forecast" } },
+            });
+
+            // Unless asked not to, the service keeps each request's text for 48 hours for troubleshooting.
+            Assert.AreEqual(true, service.Sent(RecordingTextAnalyticsClient.Sentiment).Single().DisableServiceLogs);
+            Assert.AreEqual((double?)0.7, scores["m1"]);
+        }
+
         #region ImportTaskSettings Tests
 
         // NOTE: All [ImportProp] flags default to false (opt-in) so a fresh / unconfigured install

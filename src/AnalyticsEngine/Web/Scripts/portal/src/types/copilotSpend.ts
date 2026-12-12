@@ -284,7 +284,7 @@ export interface SpendPersonDetail {
   studioEnvironments: StudioEnvironmentUse[];
   /** The person's billed Studio usage per day of the window; null when the ledger is not available or could not be read. */
   studioDays?: SpendDay[] | null;
-  /** What the person did with Copilot in the period: metadata only, the product never stores what anyone typed. */
+  /** What the person did with Copilot in the period: metadata only. This report never shows what anyone typed. */
   usage?: SpendPersonUsage | null;
   usageFailureCode?: string | null;
 }
@@ -387,7 +387,7 @@ export interface SpendPhrase {
   lastUtc: string | null;
 }
 
-/** One request's metadata. What was typed is never stored, so it is never shown. */
+/** One request's metadata. This report never shows what was typed. */
 export interface SpendRecentPrompt {
   createdUtc: string;
   appClass: string | null;
