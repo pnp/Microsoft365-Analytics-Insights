@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BLOB_CHECKPOINT_REASON_KEYS,
   formatHealthDuration,
+  howLongAgo,
   translateHealthComponentDetail,
   translateHealthComponentDetailText,
   translateHealthComponentName,
@@ -135,5 +136,22 @@ describe('translateHealthComponentDetailText', () => {
       expect(translated, reasonKey).not.toContain('Table checkpoint request');
       expect(translated, reasonKey).not.toContain('Storage connection string');
     }
+  });
+});
+
+describe('howLongAgo', () => {
+  const hoursBefore = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+
+  it('says one hour or one day in the singular, and a fraction in the plural', async () => {
+    await loadCatalog('es');
+    const en = (key: Parameters<typeof translateActive>[0], values?: Parameters<typeof translateActive>[1]) => translateStatic('en', key, values);
+    const es = (key: Parameters<typeof translateActive>[0], values?: Parameters<typeof translateActive>[1]) => translateStatic('es', key, values);
+
+    expect(howLongAgo(hoursBefore(1), en)).toBe('1 hour ago');
+    expect(howLongAgo(hoursBefore(24), en)).toBe('1 day ago');
+    expect(howLongAgo(hoursBefore(36), en)).toBe('1.5 days ago');
+    expect(howLongAgo(hoursBefore(1), es)).toBe('hace 1 hora');
+    expect(howLongAgo(hoursBefore(24), es)).toBe('hace 1 día');
+    expect(howLongAgo(hoursBefore(48), es)).toBe('hace 2 días');
   });
 });

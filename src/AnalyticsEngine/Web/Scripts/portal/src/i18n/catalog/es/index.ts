@@ -15,6 +15,7 @@ import webActivity from './webActivity';
 import licenceActivity from './licenceActivity';
 import activityAnalysis from './activityAnalysis';
 import agentCosts from './agentCosts';
+import agentProfile from './agentProfile';
 import copilotInvestment from './copilotInvestment';
 import copilotSpend from './copilotSpend';
 import dlp from './dlp';
@@ -28,6 +29,7 @@ import access from './access';
 import promptCategories from './promptCategories';
 import userDiagnostics from './userDiagnostics';
 import callDeadLetters from './callDeadLetters';
+import conversationContent from './conversationContent';
 
 /**
  * Every Spanish module, as one object - and, because this is the only file `loadCatalog`
@@ -61,6 +63,7 @@ export const ES_MODULES = {
   licenceActivity,
   activityAnalysis,
   agentCosts,
+  agentProfile,
   copilotInvestment,
   copilotSpend,
   dlp,
@@ -74,6 +77,7 @@ export const ES_MODULES = {
   promptCategories,
   userDiagnostics,
   callDeadLetters,
+  conversationContent,
 } as const;
 
 export default ES_MODULES as unknown as Record<string, Catalog>;

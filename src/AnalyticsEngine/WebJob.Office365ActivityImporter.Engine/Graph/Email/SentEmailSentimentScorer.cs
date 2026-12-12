@@ -63,7 +63,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
 
                 try
                 {
-                    var response = await _client.ExecuteAsync(c => c.AnalyzeSentimentBatchAsync(docs));
+                    var response = await _client.ExecuteAsync(c => c.AnalyzeSentimentBatchAsync(docs, CognitiveRequestOptions.SentimentWithoutServiceLogs()));
                     foreach (var doc in response.Value)
                     {
                         if (doc.HasError)
@@ -73,10 +73,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                 }
                 catch (Exception ex)
                 {
-                    // Log the full error (with stack trace) but continue: sentiment is best-effort, so
-                    // a failed batch must never fail the whole email import - the affected messages just
-                    // get no score and the rest of the run proceeds.
-                    _logger.LogError(ex, $"Cognitive batch sentiment analysis failed for {docs.Count} message(s); continuing without scores for this batch.");
+                    // Log and continue: sentiment is best-effort, so a failed batch must never fail the whole email
+                    // import - the affected messages just get no score and the rest of the run proceeds. Only the
+                    // status and error code, or the type name: never the exception, whose message can carry the
+                    // service's response or quote the email text.
+                    _logger.LogError($"Cognitive batch sentiment analysis failed for {docs.Count} message(s) ({CognitiveFailure.Describe(ex)}); continuing without scores for this batch.");
                 }
             }
 

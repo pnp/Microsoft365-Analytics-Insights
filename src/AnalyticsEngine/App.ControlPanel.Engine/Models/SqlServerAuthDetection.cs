@@ -373,9 +373,15 @@ namespace App.ControlPanel.Engine.Entities
         /// <c>db_ddladmin</c> is required, not belt-and-braces: the importers create and drop real
         /// <c>dbo</c> staging tables at runtime (see <c>InsertBatch</c>), and a DEBUG build can run EF
         /// migrations on start-up.
+        /// <c>conversation_content_service</c> lets the importer store Copilot conversation content and run
+        /// its expiry, and lets the portal call the audited read procedure. The procedures check this role, not
+        /// <c>db_datawriter</c>, so that a reporting login with write access cannot reach the content.
         /// </summary>
         public static readonly IReadOnlyList<string> AppServiceRoles =
-            new[] { "db_datareader", "db_datawriter", "db_ddladmin" };
+            new[] { "db_datareader", "db_datawriter", "db_ddladmin", ConversationContentServiceRole };
+
+        /// <summary>The database role the conversation-content procedures accept as the solution itself.</summary>
+        public const string ConversationContentServiceRole = "conversation_content_service";
 
         /// <summary>
         /// Emits an idempotent script that creates the contained user for <paramref name="principalName"/>
@@ -496,6 +502,18 @@ namespace App.ControlPanel.Engine.Entities
 
                 var quotedRole = QuoteIdentifier(role);
                 var literalRole = QuoteLiteral(role);
+
+                // A solution role, unlike a fixed db_* role, may not exist yet: on an upgrade this script runs
+                // before the schema upgrade that would create it. The migration creates it the same way when
+                // it is still missing, so the two orders end in the same state.
+                if (!role.StartsWith("db_", StringComparison.OrdinalIgnoreCase))
+                {
+                    sql.AppendLine($"IF DATABASE_PRINCIPAL_ID(N'{literalRole}') IS NULL");
+                    sql.AppendLine("BEGIN");
+                    sql.AppendLine($"    CREATE ROLE {quotedRole} AUTHORIZATION [dbo];");
+                    sql.AppendLine("END");
+                }
+
                 sql.AppendLine($"IF NOT EXISTS (SELECT 1 FROM sys.database_role_members rm");
                 sql.AppendLine($"    INNER JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id");
                 sql.AppendLine($"    INNER JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id");

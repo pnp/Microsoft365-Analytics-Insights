@@ -9,5 +9,6 @@ export {
   type PortalAccessRoles,
   type PortalAccessValue,
   type PortalPermission,
+  type PortalPermissionFlags,
 } from './types';
 export { PortalAccessProvider, usePortalAccess, type PortalAccessProviderValue } from './PortalAccessProvider';

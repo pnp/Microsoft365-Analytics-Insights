@@ -266,8 +266,11 @@ only injection point early enough.
 ## Continuous delivery
 
 [`.github/workflows/telemetry-service.yml`](../../.github/workflows/telemetry-service.yml)
-builds, lints and tests both halves on relevant pull requests, and deploys on relevant pushes to
-`main`. Manual runs default to `deployment=none`: build and test without touching Azure.
+builds, lints and tests both halves before deployment on relevant pushes to `main`.
+PRs do not run this workflow: run the server tests and client lint/tests **locally
+before merging**, including for changes to shared upload/signature code, and record
+the tested commit plus exact commands/results in the PR.
+Manual runs default to `deployment=none`: build and test without touching Azure.
 Choose `development` from `dev` or `production` from `main` to deploy explicitly.
 `dotnet publish` also builds the Vite client into `wwwroot`, so a single artifact is the
 whole deployable site. After deploying, the workflow polls `/health` so a build that deploys but

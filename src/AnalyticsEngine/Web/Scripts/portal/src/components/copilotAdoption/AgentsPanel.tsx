@@ -12,10 +12,12 @@ import {
   Tooltip,
   MessageBar,
   MessageBarBody,
+  Link,
 } from '@fluentui/react-components';
 import { Dismiss16Regular, Search16Regular } from '@fluentui/react-icons';
 import type { AgentEstateSummary, AgentUsageRow, AgentUserRow, CopilotAdoptionOptions } from '../../types/copilotAdoption';
 import { AgentHealth } from '../../types/copilotAdoption';
+import { agentProfileHref, snapAgentProfileWindow } from '../../api/agentProfileApi';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import TreemapChart from '../charts/TreemapChart';
 import DonutChart from '../charts/DonutChart';
@@ -245,6 +247,8 @@ export default function AgentsPanel({
     loadPage: (skip, take) => Promise.resolve({ rows: visible.slice(skip, skip + take) }),
   });
   const rows = printRows ?? pageRows;
+  // The profile offers fixed periods, so it opens on the one nearest the reporting period, never on the inventory's history.
+  const profileDays = snapAgentProfileWindow(options.windowDays);
 
   const legendStates = useMemo(() => {
     const present = new Set(visible.map((a) => a.health));
@@ -544,7 +548,17 @@ export default function AgentsPanel({
                         <td className={table.td}>
                           <span className={styles.agentName}>
                             <Text size={200} weight="semibold">
-                              {serverPlaceholderText(t, agent.name)}
+                              {agent.agentKey ? (
+                                // The profile is opened by the stable key, never the name, which can change.
+                                <Link
+                                  href={agentProfileHref(agent.agentKey, profileDays)}
+                                  title={t('copilotAdoptionAgents.agents.table.profileLink', { days: formatCount(profileDays) })}
+                                >
+                                  {serverPlaceholderText(t, agent.name)}
+                                </Link>
+                              ) : (
+                                serverPlaceholderText(t, agent.name)
+                              )}
                             </Text>
                             {agent.agentKey && (
                               <Text size={100} className={styles.agentKey} title={agent.agentKey}>
@@ -610,6 +624,12 @@ export default function AgentsPanel({
                   </div>
                 )}
               </div>
+
+              {visible.some((a) => a.agentKey) && (
+                <Text size={200} block className={styles.muted} data-print="hide">
+                  {t('copilotAdoptionAgents.agents.inventory.profileNote', { days: formatCount(profileDays) })}
+                </Text>
+              )}
 
               <div className={styles.legend}>
                 <Text size={200} weight="semibold">

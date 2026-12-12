@@ -28,7 +28,7 @@ namespace Tests.UnitTests
     /// quietly turn into one Graph call per user across the whole tenant.
     /// </remarks>
     [TestClass]
-    public class CopilotInteractionHistoryTests
+    public partial class CopilotInteractionHistoryTests
     {
         // A real Greek prompt. Per the repo's character-set rule, non-ASCII belongs in test data so
         // truncation and round-trip bugs surface here rather than in a customer tenant.
@@ -372,11 +372,12 @@ namespace Tests.UnitTests
             Assert.AreEqual(now.AddDays(-30), firstRun);
 
             // With a watermark: start just before it. The overlap exists because Graph's filter uses a
-            // strict 'gt', and doubles as a safety lag for late-arriving interactions.
+            // strict 'gt', and doubles as a safety lag for late-arriving interactions. The 4 ms on top cover the
+            // watermark's datetime column rounding a read's end up, so the next window never starts after it.
             var watermark = new CopilotInteractionUserWatermark { LastInteractionUtc = now.AddHours(-2) };
             var nextRun = CopilotInteractionHistoryImporter.GetWindowStart(watermark, now, 30);
 
-            Assert.AreEqual(now.AddHours(-2).AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), nextRun);
+            Assert.AreEqual(now.AddHours(-2).AddMilliseconds(-4).AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), nextRun);
             Assert.IsTrue(nextRun < now.AddHours(-2), "The window must start before the watermark, not on it.");
         }
 
@@ -750,7 +751,8 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
 
                 var firstStart = source.Windows[0].Item1;
                 var nextStart = source.Windows[1].Item1;
-                Assert.AreEqual(watermark.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), firstStart);
+                Assert.AreEqual(watermark.Subtract(CopilotInteractionHistoryImporter.StoredWatermarkRoundingAllowance)
+                    .AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), firstStart);
                 Assert.IsTrue(nextStart > firstStart,
                     $"The next window ({nextStart:o}) must start after this one ({firstStart:o}), or the same capped prefix is re-read for ever.");
                 Assert.IsTrue(nextStart < newestRead,

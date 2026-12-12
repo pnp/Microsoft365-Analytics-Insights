@@ -10,7 +10,10 @@ export interface PortalRenderOptions extends RenderOptions {
    * to care that the portal is translated - only the tests that are *about* translation do.
    */
   language?: Language;
-  /** Portal access to render with. Defaults to all granted so existing tests keep their old shape. */
+  /**
+   * Portal access to render with. Defaults to `ALL_GRANTED_PORTAL_ACCESS` so existing tests keep their old
+   * shape; like the server's blanket grant, it never includes conversation content.
+   */
   access?: PortalAccessProviderValue;
 }
 

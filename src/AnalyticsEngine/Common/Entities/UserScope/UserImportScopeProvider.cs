@@ -123,10 +123,34 @@ namespace Common.Entities.UserScope
         internal static UserImportScopeProvider CreateForGraph(UserGroupsFilterModel filter, GraphDirectoryOAuthContext auth,
             ILogger logger, HttpMessageHandler transport, IAutoThrottleHttpClientClock retryClock = null)
         {
+            return new UserImportScopeProvider(filter, CreateGraphGroupResolver(auth, logger, transport, retryClock), logger);
+        }
+
+        /// <summary>
+        /// A Graph-backed group resolver for a filter other than <c>UserGroupsFilter</c>, using the runtime app
+        /// registration. Unlike a provider it neither caches nor fails open, and it logs nothing about the user import
+        /// scope: the caller decides what an incomplete answer means.
+        /// </summary>
+        public static IGroupMembershipResolver CreateGroupResolverForGraph(AppConfig config, ILogger logger)
+        {
+            try
+            {
+                var auth = new GraphDirectoryOAuthContext(logger ?? NullLogger.Instance, config.ClientID, config.TenantGUID.ToString(),
+                    config.ClientSecret, config.KeyVaultUrl, config.UseClientCertificate);
+                return CreateGraphGroupResolver(auth, logger, new HttpClientHandler());
+            }
+            catch (Exception ex)
+            {
+                return new FailedGroupMembershipResolver($"a Graph client could not be created ({ex.GetType().Name}: {ex.Message})");
+            }
+        }
+
+        private static GroupMembershipResolver CreateGraphGroupResolver(GraphDirectoryOAuthContext auth, ILogger logger,
+            HttpMessageHandler transport, IAutoThrottleHttpClientClock retryClock = null)
+        {
             var httpClient = new ConfidentialClientApplicationThrottledHttpClient(
                 new ConfidentialClientApplicationHttpHandler(auth.GetAccessToken, transport), logger ?? NullLogger.Instance, retryClock);
-            var resolver = new GroupMembershipResolver(new GraphGroupDirectoryReader(httpClient, logger), logger);
-            return new UserImportScopeProvider(filter, resolver, logger);
+            return new GroupMembershipResolver(new GraphGroupDirectoryReader(httpClient, logger), logger);
         }
 
         public Task<UserImportScopeResolution> GetResolutionAsync() => ResolveAsync(false, CancellationToken.None);

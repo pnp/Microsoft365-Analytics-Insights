@@ -1,4 +1,5 @@
 ﻿using Common.Entities;
+using Common.Entities.ConversationContent;
 using Common.Entities.Entities;
 using Common.Entities.Entities.AuditLog;
 using Common.Entities.Entities.Teams;
@@ -240,6 +241,33 @@ namespace Tests.UnitTests
                     "exits by comparing @@ROWCOUNT against that same variable - a literal that drifts " +
                     "from it would stop the purge after a single pass.");
             }
+        }
+
+        /// <summary>
+        /// copilot_interactions is purged in batches of its own size (#968 performance gate). One unbatched statement
+        /// escalated to a table lock, blocked the importer's content capture for as long as it ran and wrote the whole
+        /// purge to the log as one transaction. It must not reuse @copilotBatch: every interaction cascades to its
+        /// conversation-content body and summary, and 10,000 is past SQL Server's 5,000-lock escalation threshold.
+        /// </summary>
+        [TestMethod]
+        public void CleanupScript_BatchesTheInteractionsDelete()
+        {
+            var executable = StripSqlCommentsAndLiterals(File.ReadAllText(GetCleanOldDataSqlPath()));
+
+            var interactionDeletes = Regex.Matches(executable,
+                    @"\bdelete\s+(?:top\s*\(\s*(?<batch>@\w+)\s*\)\s+)?from\s+(?:\[?dbo\]?\s*\.\s*)?\[?copilot_interactions\b\]?",
+                    RegexOptions.IgnoreCase)
+                .Cast<Match>()
+                .ToList();
+
+            Assert.AreEqual(1, interactionDeletes.Count, "Expected exactly one DELETE from copilot_interactions in Clean Old Data Data.sql.");
+            Assert.AreEqual("@interactionBatch", interactionDeletes[0].Groups["batch"].Value,
+                "The interactions purge must delete TOP (@interactionBatch) rows at a time: not everything in one statement, and not @copilotBatch.");
+            StringAssert.Matches(executable, new Regex(@"while\s+@interactionsDeleted\s*=\s*@interactionBatch\b", RegexOptions.IgnoreCase),
+                "The loop must stop on a short batch by comparing with the same @interactionBatch the DELETE uses.");
+            var declared = Regex.Match(executable, @"declare\s+@interactionBatch\s+int\s*=\s*(?<size>\d+)", RegexOptions.IgnoreCase);
+            Assert.IsTrue(declared.Success && int.Parse(declared.Groups["size"].Value) <= 4000,
+                "@interactionBatch must stay well under the 5,000-lock escalation threshold, because each interaction also deletes its body and summary.");
         }
 
         /// <summary>
@@ -522,6 +550,49 @@ namespace Tests.UnitTests
             finally
             {
                 await ExecuteAsync($"IF OBJECT_ID(N'dbo.{blocker}', N'U') IS NOT NULL DROP TABLE dbo.{blocker};");
+            }
+        }
+
+        /// <summary>
+        /// <c>CleanDataByUser</c> deletes the person's Copilot interaction watermark, and with it, by cascade, the record of
+        /// how far the importer has read their conversations: a search for them can never claim a period was read once
+        /// their content is gone.
+        /// </summary>
+        [TestMethod]
+        public async Task CleanDataByUser_RemovesTheRecordOfHowFarThePersonsConversationsWereRead()
+        {
+            int userId;
+            using (var db = new AnalyticsEntitiesContext())
+            {
+                var user = new User { UserPrincipalName = "cdu-reads-" + Guid.NewGuid().ToString("N") + "@contoso.com", AccountEnabled = true };
+                db.users.Add(user);
+                await db.SaveChangesAsync();
+                userId = user.ID;
+            }
+            try
+            {
+                if (!(await ConversationContentStore.GetStatusAsync(ConnectionString())).Installed)
+                    Assert.Inconclusive("The test database has no conversation_content schema.");
+                await ExecuteAsync($@"INSERT INTO dbo.copilot_interaction_user_watermarks (user_id, consecutive_empty_or_failed) VALUES ({userId}, 0);
+INSERT INTO conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
+VALUES ({userId}, DATEADD(day, -2, SYSUTCDATETIME()), DATEADD(day, -1, SYSUTCDATETIME()));");
+                Assert.IsNotNull((await ConversationContentStore.GetStatusAsync(ConnectionString(), userId: userId)).UserReadFromUtc,
+                    "Their read is recorded before the purge.");
+
+                await CreateCleanDataByUserAsync();
+                await ExecuteCleanDataByUserAsync(userId);
+
+                Assert.AreEqual(0, Convert.ToInt32(await ScalarAsync($"SELECT COUNT(*) FROM conversation_content.user_reads WHERE user_id = {userId}")));
+                var after = await ConversationContentStore.GetStatusAsync(ConnectionString(), userId: userId);
+                Assert.IsNull(after.UserReadFromUtc);
+                Assert.IsNull(after.UserReadToUtc);
+            }
+            finally
+            {
+                await ExecuteAsync($@"IF OBJECT_ID(N'conversation_content.user_reads', N'U') IS NOT NULL
+    EXEC (N'DELETE FROM conversation_content.user_reads WHERE user_id = {userId};');
+DELETE FROM dbo.copilot_interaction_user_watermarks WHERE user_id = {userId};
+DELETE FROM dbo.users WHERE id = {userId};");
             }
         }
 

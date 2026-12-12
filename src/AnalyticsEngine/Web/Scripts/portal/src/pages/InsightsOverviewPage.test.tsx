@@ -254,7 +254,7 @@ describe('InsightsOverviewPage', () => {
           { key: 'copilotInteractions', name: 'Copilot interactions', count: 5, hint: null },
           { key: 'dlpMatches', name: 'DLP rule matches', count: 2, hint: null },
           { key: 'teams', name: 'Teams discovered', count: 13, hint: null },
-          { key: 'azureCostDays', name: 'Azure cost days', count: 30, hint: null },
+          { key: 'azureCostDays', name: 'Azure cost lines', count: 30, hint: null },
         ],
       }),
     );

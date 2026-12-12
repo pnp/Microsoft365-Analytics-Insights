@@ -290,6 +290,9 @@ beforeEach(() => {
 });
 
 async function renderPage(options?: Parameters<typeof renderWithProvider>[1]) {
+  // Loaded first, as main.tsx does before the first render. Otherwise the tab lookup below races the
+  // Spanish chunk's dynamic import, which under a loaded parallel run outlasts findByRole's 1s default.
+  if (options?.language) await loadCatalog(options.language);
   renderWithProvider(<CopilotAdoptionPage />, options);
   await screen.findByRole('tab', { name: options?.language === 'es' ? 'Vista ejecutiva' : 'Executive view', selected: true });
 }
@@ -772,7 +775,6 @@ describe('CopilotAdoptionPage view split', () => {
       opportunityByDepartment: [{ label: 'Sales', value: 8 }],
       opportunityByDepartmentWithheld: 'revealsSmallerGroup',
     }));
-    if (language === 'es') await loadCatalog('es');
     await renderPage({ language });
 
     const league = await screen.findByRole('table', { name: table }, { timeout: 5000 });
@@ -808,7 +810,6 @@ describe('CopilotAdoptionPage view split', () => {
     vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({
       smallestGroupsWithheld: ['departments', 'countries', 'builderDepartments'],
     }));
-    if (language === 'es') await loadCatalog('es');
     await renderPage({ language });
 
     expect(await screen.findByText(departments, {}, { timeout: 5000 })).toBeVisible();

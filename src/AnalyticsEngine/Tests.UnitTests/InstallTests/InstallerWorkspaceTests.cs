@@ -854,9 +854,13 @@ namespace Tests.UnitTests.InstallTests
                     var scroller = Find<Panel>(targets, "pnlSolutionSelectionContainer");
                     Assert.IsFalse(caption.Bounds.IntersectsWith(scroller.Bounds), "The page heading must remain above its content.");
                     var group = Find<TableLayoutPanel>(targets, "grpProductCfgInsights");
-                    var columns = group.Controls.OfType<TableLayoutPanel>().Single();
-                    Assert.IsTrue(group.ClientRectangle.Contains(columns.Bounds),
-                        $"The workload layout {columns.Bounds} must fit its group {group.ClientRectangle}.");
+                    var sections = group.Controls.OfType<TableLayoutPanel>().ToList();
+                    Assert.AreEqual(2, sections.Count, "The workloads are laid out in two sections, side by side.");
+                    foreach (var section in sections)
+                    {
+                        Assert.IsTrue(group.ClientRectangle.Contains(section.Bounds),
+                            $"The workload section {section.Bounds} must fit its group {group.ClientRectangle}.");
+                    }
                     foreach (var name in new[] { "lblCopilotDesc", "lnkInteractionHistoryHelp", "chkUsageReports", "chkDlp", "lnkDlpHelp",
                         "chkAgent365Catalog", "lnkAgent365CatalogHelp" })
                     {

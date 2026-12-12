@@ -9,7 +9,6 @@ on:
       - reports/**
       - build/**
       - .nvmrc
-      - .github/ci-paths.json
       - .github/actions/**
       - .github/scripts/**
       - .github/workflows/**
@@ -39,9 +38,10 @@ jobs:
         run: echo "number=$((OFFSET + RUN_NUMBER))" >> "$GITHUB_OUTPUT"
 
   tests:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/tests.yml
     with:
-      force_run: true
+      stable_release: true
     secrets: inherit
 
   packages:
@@ -56,6 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [setup_build, tests, packages]
+    if: always() && !cancelled() && needs.setup_build.result == 'success' && needs.packages.result == 'success'
     permissions:
       contents: write
     env:
@@ -70,6 +71,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
+      - name: Require stable-release validation
+        env:
+          CI_REF: ${{ github.ref }}
+          TEST_RESULT: ${{ needs.tests.result }}
+        run: node .github/scripts/ci.mjs release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: drop_*

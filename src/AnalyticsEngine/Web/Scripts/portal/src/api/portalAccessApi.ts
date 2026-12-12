@@ -4,8 +4,8 @@ import { translateActive } from '../i18n/runtime';
 
 type PortalAccessResponse = {
   enforced?: unknown;
-  permissions?: { administration?: unknown; seePii?: unknown } | null;
-  roles?: { administration?: unknown; seePii?: unknown } | null;
+  permissions?: { administration?: unknown; seePii?: unknown; conversationContent?: unknown } | null;
+  roles?: { administration?: unknown; seePii?: unknown; conversationContent?: unknown } | null;
   applicationId?: unknown;
 };
 
@@ -34,9 +34,11 @@ export async function fetchPortalAccess(): Promise<Omit<PortalAccessValue, 'stat
     enforced: body.enforced !== false,
     administration: bool(body.permissions?.administration),
     seePii: bool(body.permissions?.seePii),
+    conversationContent: bool(body.permissions?.conversationContent),
     roles: {
       administration: text(body.roles?.administration, DEFAULT_PORTAL_ACCESS_ROLES.administration),
       seePii: text(body.roles?.seePii, DEFAULT_PORTAL_ACCESS_ROLES.seePii),
+      conversationContent: text(body.roles?.conversationContent, DEFAULT_PORTAL_ACCESS_ROLES.conversationContent),
     },
     applicationId: typeof body.applicationId === 'string' && body.applicationId.length > 0 ? body.applicationId : null,
   };

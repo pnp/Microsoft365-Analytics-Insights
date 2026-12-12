@@ -44,6 +44,8 @@ const globalFilter = {
     'Team-level figures - collaboration and conversations - cover every team, because a team isn’t a person the filter can match.',
   'globalFilter.note.agentCosts':
     'It narrows the list of people. Agent and Azure cost figures cover the whole organisation, because they belong to agents rather than to people.',
+  'globalFilter.note.agentProfile':
+    'It narrows usage, departments and people. Costs cover the whole organisation, because they belong to the agent rather than to people.',
 
   'globalFilter.pill.lockedAria': '{condition}. Set by a portal administrator.',
   'globalFilter.pill.unresolved': 'not recorded for you',

@@ -16,6 +16,7 @@ import type {
   SpendPersonDetail,
   SpendPersonUsage,
   SpendRankedPerson,
+  SpendRecentPrompt,
 } from '../types/copilotSpend';
 import { CopilotResourceTypeKind } from '../types/copilotAdoption';
 
@@ -837,7 +838,13 @@ describe('CopilotSpendPage', () => {
   });
 
   it('opens a person with both sources as line charts and what they used Copilot for, from their prompts\u2019 metadata', async () => {
-    vi.mocked(fetchSpendPerson).mockImplementation(async (_query, userId) => (userId === 7 ? PERSON7 : PERSON9));
+    // Even if an answer carried a message's text, the dialog shows metadata only.
+    const stray = 'Contoso stray message text';
+    const withStrayText: SpendPersonDetail = {
+      ...PERSON7,
+      usage: { ...PERSON7_USAGE, recent: PERSON7_USAGE.recent.map((r) => ({ ...r, body: stray, text: stray }) as SpendRecentPrompt) },
+    };
+    vi.mocked(fetchSpendPerson).mockImplementation(async (_query, userId) => (userId === 7 ? withStrayText : PERSON9));
     renderWithProvider(<CopilotSpendPage />, { access: { administration: false, seePii: true } });
 
     fireEvent.click(await screen.findByRole('tab', { name: 'People' }));
@@ -925,13 +932,19 @@ describe('CopilotSpendPage', () => {
     expect(within(dialog).getByTitle('quarterly forecast: 12 prompts')).toBeInTheDocument();
     expect(within(dialog).getByTitle(`${GREEK}: 5 prompts`)).toBeInTheDocument();
 
-    // The latest prompts are described by their metadata: what was typed is never stored, so it is never shown.
+    // The latest prompts are described by their metadata: this report never shows what was typed, wherever it is kept.
+    expect(
+      within(dialog).getByText(
+        'From the Copilot audit log and interaction history, for the same period. This report shows only counts, apps, agents, goals and key phrases, never the text of prompts and responses.',
+      ),
+    ).toBeInTheDocument();
     const [, latest, earlier] = within(within(dialog).getByRole('table', { name: 'Most recent prompts' })).getAllByRole('row');
     for (const text of [/14:05/, 'Word', 'Content drafting', 'quarterly forecast, pricing', '31']) expect(within(latest).getByText(text)).toBeInTheDocument();
     expect(within(earlier).getByText('25 Oct 2026')).toBeInTheDocument();
     expect(within(earlier).getByText('App not recorded')).toBeInTheDocument();
     expect(within(earlier).getAllByText('\u2014')).toHaveLength(2);
     expect(within(dialog).getByTitle('docx: 12 References')).toBeInTheDocument();
+    expect(within(dialog).queryByText(stray, { exact: false })).not.toBeInTheDocument();
   });
 
   it('says what could not be read about a person, and tells unknown apart from none', async () => {

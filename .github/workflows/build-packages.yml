@@ -139,7 +139,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/zips
           name: drop_${{ matrix.project.name }}
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error
 
   verify_packages:
@@ -182,5 +182,5 @@ jobs:
         with:
           path: src/SPO/AITrackerInstaller.zip
           name: drop_aitracker
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error

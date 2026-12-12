@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProvider } from '../test/renderWithProvider';
+import { loadCatalog } from '../i18n';
 import CopilotCostConnectionPage, { PROBE_FIRST_DELAY_MS, PROBE_MAX_STEPS } from './CopilotCostConnectionPage';
 import { changeCostConnection, costConnectionText, fetchCostCollection, fetchCostConnection, type CostCollectionStatus, type CostConnectionStatus } from '../api/copilotCostConnectionApi';
 
@@ -33,6 +34,7 @@ describe('CopilotCostConnectionPage', () => {
   });
 
   it.each(['en', 'es'] as const)('explains portal, reader and runtime permissions in %s before connecting', async (language) => {
+    await loadCatalog(language);
     renderWithProvider(<CopilotCostConnectionPage />, { language });
     fireEvent.click(await screen.findByText(language === 'es' ? 'Permisos y configuración de la conexión' : 'Connection permissions and setup'));
     expect(screen.getByText(/Portal\.Administration/)).toBeVisible();
