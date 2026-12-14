@@ -1,10 +1,12 @@
 using Common.Entities.CopilotAdoption;
 using Common.Entities.PromptCategories;
+using Common.Entities.ConversationContent;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Data.Entity;
 using Microsoft.Data.SqlClient;
 using System.Linq;
+using System.Collections.Generic;
 using System.Threading;
 using Tests.FakeDataGen.Demo;
 using Tests.FakeDataGen.Copilot;
@@ -238,6 +240,135 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
                     Assert.AreEqual(1L, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.ContosoSentinel;"));
                     Assert.AreEqual(0L, Scalar(connection, "SELECT COUNT_BIG(*) FROM sys.tables WHERE name='users';"));
                     Assert.AreEqual(0L, Scalar(connection, "SELECT COUNT_BIG(*) FROM sys.extended_properties WHERE class=0;"));
+                }
+            }
+            finally { DropOwnedScratch(name); }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void ConversationContent_GeneratorsFeedTheAuditedReaderAndAppendPreservesPolicy(bool dedicatedHistoryGenerator)
+        {
+            string name = "ContosoDemo_Content_" + Guid.NewGuid().ToString("N");
+            string asOf = DateTime.UtcNow.ToString("yyyy-MM-dd");
+            var args = new[] { "--users", "30", "--days", "35", "--as-of", asOf, "--areas", "copilot-history",
+                "--full-content", "--response-summaries", "--no-profiles", "--batch-size", "40" };
+            var options = DemoOptions.Parse(new[] { "--database", name }.Concat(args).ToArray(), DateTime.UtcNow);
+            string connectionString = SqlDemoDatabase.LocalConnection(name);
+            try
+            {
+                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                {
+                    database.Open(null);
+                    if (dedicatedHistoryGenerator)
+                        new CopilotInteractionHistoryGenerator(connectionString).GenerateInteractionHistory(
+                            userCount: 30, sessionsPerUser: 3, turnsPerSession: 6, daysBack: 34,
+                            cognitivePercentage: 0, sharedThreadPercentage: 20, windowEndUtc: options.AsOf.AddDays(-1),
+                            fullContent: true, responseSummaries: true);
+                    else
+                    {
+                        var summary = DemoCommand.NewSummary(options);
+                        using (var sink = new CountingDemoSink(summary, database.CreateSink()))
+                            new DemoGenerator(options).Generate(sink, summary, null);
+                        database.ValidateAndComplete(summary, null);
+                    }
+                }
+                var population = new DemoPopulation(options);
+                int scopedUser = dedicatedHistoryGenerator ? 1
+                    : Enumerable.Range(1, options.Users).First(id => population.User(id).CopilotLicensed);
+                var status = ConversationContentStore.GetStatusAsync(connectionString, options.Start, options.AsOf, userId: scopedUser)
+                    .GetAwaiter().GetResult();
+                Assert.IsTrue(status.Installed && status.StateRecorded && status.FullCaptureEnabled && status.SummariesEnabled);
+                Assert.AreEqual(SyntheticConversationContent.ModelDeployment, status.SummaryModelDeployment);
+                Assert.AreEqual(options.Start, status.UserReadFromUtc, "Every licensed user's seeded window is covered.");
+                Assert.AreEqual(dedicatedHistoryGenerator ? options.AsOf.AddDays(-1) : options.AsOf, status.UserReadToUtc);
+                if (dedicatedHistoryGenerator) Assert.IsNull(status.LastCycleUtc, "A population append is not a tenant-wide capture pass.");
+                else Assert.AreEqual(options.AsOf, status.LastCycleUtc);
+                var rows = new List<ConversationContentRow>();
+                var request = new ConversationReadRequest
+                {
+                    ReasonCode = ConversationReadReason.ComplianceReview, CaseReference = "CONTOSO-SYNTHETIC",
+                    FromUtc = options.Start, ToUtc = options.AsOf, MaxRows = 37
+                };
+                int pages = 0;
+                while (true)
+                {
+                    var page = ConversationContentStore.ReadAsync(connectionString, request).GetAwaiter().GetResult();
+                    Assert.IsNotNull(page.AuditId, "Every seeded-content read must be audited.");
+                    rows.AddRange(page.Rows);
+                    pages++;
+                    if (!page.MoreAvailable) break;
+                    Assert.IsTrue(pages < 1000, "A seeded conversation reader must advance its cursor.");
+                    request.AfterCreatedUtc = page.ResumeAfterCreatedUtc;
+                    request.AfterInteractionId = page.ResumeAfterInteractionId;
+                }
+                Assert.IsTrue(rows.Count > 100 && pages > 1);
+                Assert.AreEqual(rows.Count, rows.Select(r => r.InteractionId).Distinct().Count());
+                CollectionAssert.AreEquivalent(new[] { ConversationContentFormat.Text, ConversationContentFormat.Html,
+                    ConversationContentFormat.Envelope }, rows.Select(r => r.BodyFormat.Value).Distinct().ToArray());
+                Assert.IsTrue(rows.Any(r => r.BodyText.Contains("Προϋπολογισμός")));
+                foreach (var row in rows)
+                {
+                    Assert.AreEqual(row.BodyText.Length, row.BodyCharCount);
+                    var text = ConversationContentRendering.ToPlainText(row.BodyFormat.Value, row.BodyText);
+                    Assert.IsNotNull(text);
+                    if (row.Kind == ConversationInteractionKind.Prompt) Assert.IsNull(row.SummaryOutcome);
+                    else
+                    {
+                        Assert.IsNotNull(row.SummaryOutcome);
+                        if (row.SummaryOutcome == ResponseSummaryOutcome.Summary)
+                            Assert.IsTrue(row.SummaryText.StartsWith("Synthetic summary: Contoso"));
+                        else Assert.IsNull(row.SummaryText);
+                    }
+                }
+                using (var connection = new SqlConnection(connectionString))
+                {
+                    connection.Open();
+                    Assert.AreEqual((long)rows.Count, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.copilot_interactions;"));
+                    Assert.AreEqual((long)pages, Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.read_audit;"));
+                    Assert.AreEqual(0L, Scalar(connection, @"SELECT COUNT_BIG(*) FROM conversation_content.interaction_bodies b
+JOIN dbo.copilot_interactions i ON i.id=b.interaction_id
+JOIN dbo.copilot_interaction_types t ON t.id=i.interaction_type_id
+WHERE b.created_utc<>i.created_utc OR b.kind<>CASE WHEN t.name=N'userPrompt' THEN 1 ELSE 2 END;"));
+                }
+                request.AfterCreatedUtc = null;
+                request.AfterInteractionId = null;
+                request.Kinds = ConversationContentKinds.Summaries;
+                var summariesOnly = ConversationContentStore.ReadAsync(connectionString, request).GetAwaiter().GetResult();
+                Assert.IsTrue(summariesOnly.Rows.Count > 0);
+                Assert.IsTrue(summariesOnly.Rows.All(r => r.Kind == ConversationInteractionKind.Response
+                    && r.BodyText == null && r.SummaryOutcome.HasValue));
+
+                // Appending adds content for the new, remapped population, not a new tenant-wide capture policy.
+                ConversationContentStore.RecordCaptureStateAsync(connectionString, false, false, 3650, null, 365)
+                    .GetAwaiter().GetResult();
+                string policy;
+                using (var raw = new RawContext(connectionString))
+                    policy = raw.Database.SqlQuery<string>("SELECT (SELECT * FROM conversation_content.capture_state FOR JSON PATH);").Single();
+                if (dedicatedHistoryGenerator)
+                    new CopilotInteractionHistoryGenerator(connectionString).GenerateInteractionHistory(
+                        userCount: 1, sessionsPerUser: 1, turnsPerSession: 1, daysBack: 1,
+                        windowEndUtc: options.AsOf.AddDays(-1), fullContent: true);
+                var appendOptions = DemoOptions.Parse(args, DateTime.UtcNow, existingTarget: true);
+                using (var database = new SqlExistingDemoDatabase(connectionString, appendOptions, CancellationToken.None))
+                {
+                    database.Open(null);
+                    var summary = DemoCommand.NewSummary(appendOptions);
+                    using (var sink = new CountingDemoSink(summary, database.CreateSink()))
+                        new DemoGenerator(appendOptions).Generate(sink, summary, null);
+                    database.Complete(summary, null);
+                    Assert.AreEqual(0L, summary.Rows[DemoTables.ConversationCaptureState.Name]);
+                }
+                using (var raw = new RawContext(connectionString))
+                    Assert.AreEqual(policy, raw.Database.SqlQuery<string>(
+                        "SELECT (SELECT * FROM conversation_content.capture_state FOR JSON PATH);").Single());
+                using (var connection = new SqlConnection(connectionString))
+                {
+                    connection.Open();
+                    Assert.IsTrue(Scalar(connection, @"SELECT COUNT_BIG(*) FROM conversation_content.interaction_bodies b
+JOIN dbo.copilot_interactions i ON i.id=b.interaction_id WHERE i.user_id>30;") > 0);
+                    Assert.IsTrue(Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.user_reads WHERE user_id>30;") > 0);
                 }
             }
             finally { DropOwnedScratch(name); }

@@ -48,7 +48,7 @@ namespace Tests.FakeDataGen.Demo
     /// Each agent's mix of answers, grounding and deep reasoning is tuned so its mean estimate per turn lands near
     /// the blended <see cref="DemoBilledAgent.CreditsPerTurn"/> it is billed at (see <see cref="DemoAgentCosts"/>):
     /// the estimate and the billed ledger tell the same story without matching exactly.</para>
-    /// <para>Prompt text is never stored by the product, so nothing here invents any.</para>
+    /// <para>Metadata is generated here; opt-in synthetic originals and summaries are generated separately.</para>
     /// </remarks>
     internal sealed class DemoCopilotPersonas
     {

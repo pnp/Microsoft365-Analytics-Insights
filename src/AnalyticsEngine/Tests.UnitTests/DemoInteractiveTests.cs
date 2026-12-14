@@ -120,6 +120,19 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void SyntheticContentAnswers_ReachBothFlagsAndTheEquivalentCommandLine()
+        {
+            var answers = new List<string> { "n", "ContosoDemo_Content", "y" };
+            answers.AddRange(Enumerable.Repeat(string.Empty, 10));
+            answers.AddRange(new[] { "y", "y" });
+            var prompt = new ScriptedPrompt(answers.ToArray());
+            var options = DemoOptions.Parse(DemoInteractive.BuildArgs(prompt, Now), Now);
+            Assert.IsTrue(options.FullContent);
+            Assert.IsTrue(options.ResponseSummaries);
+            Assert.IsTrue(prompt.Output.Any(s => s.Contains("--full-content --response-summaries")));
+        }
+
+        [TestMethod]
         public void SummaryPathStartingWithADash_IsReAskedSoTheBuiltArgumentsStillParse()
         {
             var answers = new List<string> { "n", "ContosoDemo_Output", "y" };

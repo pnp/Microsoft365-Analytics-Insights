@@ -18,7 +18,7 @@ Tests.FakeDataGen.exe demo --help
 This non-interactive command creates a **new LocalDB-only** target, applies the
 existing schema, and generates current overlapping licence assignments, daily
 workload coverage (including explicit zero rows), Copilot adoption and official
-D28 snapshots, metadata-only prompt/response pairs with default prompt categories, SharePoint/web facts, detailed
+D28 snapshots, prompt/response pairs with default prompt categories, SharePoint/web facts, detailed
 Teams activity, sent email, Power Platform activity, billed Copilot Studio credits and
 daily Azure agent spend, preview Copilot credit balance history, and complete-week Power BI
 profiles. Actual Power BI report
@@ -32,6 +32,47 @@ taxonomy, including directing and supervising modes, without calling a model or 
 live classification. The category report still requires ten distinct people per group;
 small populations or narrow filters can legitimately be empty. Use a new database name
 after rebuilding: older completed demos are not backfilled by an exact rerun.
+
+### Full synthetic prompts, responses and summaries
+
+Format `contoso-demo-v7` adds independent `--full-content` and
+`--response-summaries` switches to `demo` and `append`. Both default to off,
+preserving metadata-only generation. Select `copilot-history` (or `all`) and
+enable either or both:
+
+```text
+Tests.FakeDataGen.exe demo --database ContosoDemo_Conversations --areas copilot-history --full-content --response-summaries
+Tests.FakeDataGen.exe demo --preview --areas copilot-history --response-summaries
+Tests.FakeDataGen.exe append "<test-database-connection-string>" --areas copilot-history --full-content --response-summaries --confirm-existing
+```
+
+The full-demo/individual-area menus offer the same switches when customising
+the data set. The legacy interaction-history menu also asks separately.
+Everything is fictional Contoso content, generated locally without Graph,
+Azure AI Language, a summary model or any external call.
+
+Full content includes compressed text, HTML and inline Adaptive Card envelopes,
+with Unicode examples and paired prompts/responses. Summary fixtures include
+successful summaries, nothing-to-summarise and model-refusal outcomes. The
+fixtures populate the existing governed `conversation_content` store and
+per-user coverage, so the portal's audited reader, filters and exports can use
+them without bypassing read permissions. A viewer needs
+`Portal.ConversationContent`; identifying people additionally needs
+`Portal.SeePII`. No roles or SQL grants are added.
+
+Historical synthetic seeding requires `dbo` and deliberately writes historical
+fixtures rather than calling live capture procedures, which reject messages
+from before opt-in. A new demo records its synthetic capture policy, 3,650-day
+retention (so fixed historical examples remain readable) and complete-window
+coverage. This is demo policy, not a recommendation for live data. The legacy
+generator creates policy only when absent and never claims a tenant-wide
+completed capture pass. An append requires policy to exist already and leaves
+its switches, retention and tenant-wide coverage unchanged. Existing policy can
+therefore limit which historical fixtures the reader exposes.
+
+No live importer switches are enabled. Keep demo databases separate from live
+imports. Generate a new database for v7 or for a different content mode; a
+completed older demo is never backfilled by rerunning it.
 
 Since format `contoso-demo-v6` the Copilot interaction history is persona-driven, so the
 per-person view of the Copilot spend report has something to say:
@@ -163,7 +204,8 @@ Menu option 1 is the interactive front end for the `demo` command. It asks for
 the values the flags carry - preview or a new database name, then optionally
 population size, SKU count, history length, end date, seed, Copilot licence
 percentage, activity mix, weekly profile compilation, SQL batch size and a JSON
-summary path. Every question that shapes the data offers the command line's own
+summary path, then optional full conversation content and response summaries.
+Every question that shapes the data offers the command line's own
 default, so pressing Enter through the prompts produces exactly the documented
 `demo` data set. The only menu-invented default is the timestamped target name,
 because the command line has no default target.
@@ -377,11 +419,13 @@ It generates report *shape*, not uniform noise:
 - **Unicode.** Locales and key phrases include Greek, so a truncation or collation bug surfaces here
   rather than in a customer tenant.
 
-**No prompt or response text is generated or stored.** The real import keeps only counts, so this keeps
-only counts; the sole free text is topical key phrases of the kind Azure AI Language returns.
+By default only metadata and topical key phrases are stored. Optional full
+synthetic originals and response summaries use the same governed store as the
+live importer; see [Full synthetic prompts, responses and summaries](#full-synthetic-prompts-responses-and-summaries).
 
 Prompts for users, conversations per user, turns per conversation, window, enrichment percentage and
-shared-thread percentage. Roughly `users x conversations x turns x 2` interaction rows.
+shared-thread percentage, then the two independent content opt-ins.
+Roughly `users x conversations x turns x 2` interaction rows.
 
 ### Combined profiling data
 

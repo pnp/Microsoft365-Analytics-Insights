@@ -1,10 +1,14 @@
 using Common.Entities;
 using Common.Entities.Entities.Copilot;
 using Common.Entities.PromptCategories;
+using Common.Entities.ConversationContent;
+using Microsoft.Data.SqlClient;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using Tests.FakeDataGen.Generation;
+using Tests.FakeDataGen.Demo;
+using System.Threading;
 
 namespace Tests.FakeDataGen.Copilot
 {
@@ -41,8 +45,8 @@ namespace Tests.FakeDataGen.Copilot
     /// customer found it.
     /// </para>
     /// <para>
-    /// All generated content is synthetic. No prompt or response text is produced or stored - the real import
-    /// stores only counts, so this generates only counts.
+    /// Full synthetic originals and response summaries are independent opt-ins. No external model is called,
+    /// and existing capture policy is never overwritten.
     /// </para>
     /// </remarks>
     public class CopilotInteractionHistoryGenerator
@@ -144,7 +148,9 @@ namespace Tests.FakeDataGen.Copilot
             int daysBack = 90,
             int cognitivePercentage = 70,
             int sharedThreadPercentage = 5,
-            DateTime? windowEndUtc = null)
+            DateTime? windowEndUtc = null,
+            bool fullContent = false,
+            bool responseSummaries = false)
         {
             if (userCount < 1) throw new ArgumentOutOfRangeException(nameof(userCount));
             if (sessionsPerUser < 1) throw new ArgumentOutOfRangeException(nameof(sessionsPerUser));
@@ -155,6 +161,8 @@ namespace Tests.FakeDataGen.Copilot
 
             var windowEnd = windowEndUtc ?? DateTime.UtcNow;
             var runStarted = DateTime.UtcNow;
+            if (fullContent || responseSummaries)
+                EnsureContentPolicy(fullContent, responseSummaries, windowEnd.AddDays(-daysBack));
 
             Console.WriteLine("Generating Copilot AI interaction history...");
             Console.WriteLine($"- {userCount} user(s), ~{sessionsPerUser} session(s) each, ~{turnsPerSession} turn(s) per session");
@@ -207,13 +215,25 @@ namespace Tests.FakeDataGen.Copilot
             {
                 var batch = plan.GetRange(offset, Math.Min(SessionsPerBatch, plan.Count - offset));
                 WriteSessionBatch(batch, lookups, taxonomy, userOrdinals, promptCountsByUser,
-                    turnsPerSession, daysBack, cognitivePercentage, windowEnd, stats, newestInteractionByUser);
+                    turnsPerSession, daysBack, cognitivePercentage, windowEnd, stats, newestInteractionByUser,
+                    fullContent, responseSummaries);
 
                 Console.WriteLine($"  {Math.Min(offset + SessionsPerBatch, plan.Count):N0}/{plan.Count:N0} session(s), " +
                     $"{stats.Interactions:N0} interaction(s) written...");
             }
 
             WriteWatermarks(newestInteractionByUser, userIds, windowEnd);
+            if (fullContent || responseSummaries)
+            {
+                for (int offset = 0; offset < userIds.Count; offset += SessionsPerBatch)
+                    ConversationContentStore.RecordUserReadsAsync(_connectionString,
+                        userIds.GetRange(offset, Math.Min(SessionsPerBatch, userIds.Count - offset))
+                            .Select(id => new UserReadRow
+                            {
+                                UserId = id, WindowFromUtc = windowEnd.AddDays(-daysBack), ReadToUtc = windowEnd
+                            }).ToList(), fullContent, responseSummaries).GetAwaiter().GetResult();
+                Console.WriteLine("Synthetic conversation content seeded; existing capture policy and tenant-wide coverage were not overwritten.");
+            }
             WriteImportLog(runStarted, userIds.Count, newestInteractionByUser.Count, stats);
 
             Console.WriteLine();
@@ -223,6 +243,26 @@ namespace Tests.FakeDataGen.Copilot
             Console.WriteLine($"  Key phrases:   {stats.KeyPhraseLinks:N0} link(s)");
             Console.WriteLine($"  Scored prompts:{stats.ScoredPrompts,8:N0}");
             Console.WriteLine($"  Categorised:   {stats.CategorisedPrompts,8:N0} prompt(s) using the default taxonomy");
+        }
+
+        private void EnsureContentPolicy(bool fullContent, bool summaries, DateTime fromUtc)
+        {
+            using (var connection = new SqlConnection(_connectionString))
+            {
+                connection.Open();
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = @"IF DATABASE_PRINCIPAL_ID()<>1
+ THROW 51000, 'Synthetic historical content seeding requires dbo; no permissions are granted by the generator.', 1;
+SELECT COUNT(*) FROM conversation_content.capture_state;";
+                    if (Convert.ToInt32(command.ExecuteScalar()) != 0) return;
+                }
+                using (var sink = new SqlDemoSink(connection, 250, CancellationToken.None))
+                {
+                    SyntheticConversationContent.WritePolicy(sink, fullContent, summaries, fromUtc, null);
+                    sink.Flush();
+                }
+            }
         }
 
         #region Lookups
@@ -334,7 +374,9 @@ namespace Tests.FakeDataGen.Copilot
             int cognitivePercentage,
             DateTime windowEnd,
             GenerationStats stats,
-            Dictionary<int, DateTime> newestInteractionByUser)
+            Dictionary<int, DateTime> newestInteractionByUser,
+            bool fullContent,
+            bool responseSummaries)
         {
             // A fresh context per batch: EF6's change tracker makes inserts progressively slower as it grows,
             // and recycling is cheaper than fighting it.
@@ -361,17 +403,32 @@ namespace Tests.FakeDataGen.Copilot
 
                     var keyPhraseLinks = new List<CopilotInteractionKeyword>();
                     var categoryCandidates = new List<PromptClassificationCandidate>();
+                    var contentCandidates = fullContent || responseSummaries ? new List<ContentCandidate>() : null;
 
                     for (int i = 0; i < sessions.Count; i++)
                     {
                         WriteSessionInteractions(db, sessions[i], lookups, turnsPerSession, daysBack,
                             cognitivePercentage, windowEnd, stats, newestInteractionByUser, keyPhraseLinks,
-                            taxonomy, userOrdinals, promptCountsByUser, categoryCandidates);
+                            taxonomy, userOrdinals, promptCountsByUser, categoryCandidates, contentCandidates);
                     }
 
                     db.ChangeTracker.DetectChanges();
                     db.SaveChanges();
 
+                    if (contentCandidates != null)
+                    {
+                        using (var connection = new SqlConnection(_connectionString))
+                        {
+                            connection.Open();
+                            using (var sink = new SqlDemoSink(connection, 250, CancellationToken.None))
+                            {
+                                foreach (var candidate in contentCandidates)
+                                    candidate.Create().Write(sink, candidate.Interaction.ID,
+                                        candidate.Interaction.CreatedUtc, windowEnd, candidate.Response, fullContent, responseSummaries);
+                                sink.Flush();
+                            }
+                        }
+                    }
                     var categoryFacts = categoryCandidates.Select(candidate => new PromptCategoryFact
                     {
                         InteractionId = candidate.Interaction.ID,
@@ -414,7 +471,8 @@ namespace Tests.FakeDataGen.Copilot
             PromptCategoryConfiguration taxonomy,
             Dictionary<int, int> userOrdinals,
             Dictionary<int, int> promptCountsByUser,
-            List<PromptClassificationCandidate> categoryCandidates)
+            List<PromptClassificationCandidate> categoryCandidates,
+            List<ContentCandidate> contentCandidates)
         {
             int turns = Math.Max(1, (int)Math.Round(turnsPerSession * (0.3 + _random.NextDouble() * 1.7)));
 
@@ -434,6 +492,8 @@ namespace Tests.FakeDataGen.Copilot
             {
                 var requestId = $"request-{Guid.NewGuid():N}";
                 bool scored = _random.Next(100) < cognitivePercentage;
+                int promptOrdinal = promptCountsByUser[session.UserId]++;
+                var category = taxonomy.Categories[(userOrdinals[session.UserId] + promptOrdinal) % taxonomy.Categories.Count];
 
                 // ---- The user prompt -------------------------------------------------------------
                 int promptChars = 25 + _random.Next(375);
@@ -463,9 +523,8 @@ namespace Tests.FakeDataGen.Copilot
                     SentimentScore = scored ? Math.Round(_random.NextDouble(), 4) : (double?)null,
                     LanguageId = scored ? lookups.Languages[languageName] : (int?)null,
                 };
+                AddContentCandidate(contentCandidates, prompt, category.Id, userOrdinals[session.UserId] + promptOrdinal, false);
                 db.CopilotInteractions.Add(prompt);
-                int promptOrdinal = promptCountsByUser[session.UserId]++;
-                var category = taxonomy.Categories[(userOrdinals[session.UserId] + promptOrdinal) % taxonomy.Categories.Count];
                 categoryCandidates.Add(new PromptClassificationCandidate { Interaction = prompt, Category = category });
                 stats.Prompts++;
                 stats.Interactions++;
@@ -502,6 +561,7 @@ namespace Tests.FakeDataGen.Copilot
                     SentimentScore = null,
                     LanguageId = null,
                 };
+                AddContentCandidate(contentCandidates, response, category.Id, userOrdinals[session.UserId] + promptOrdinal, true);
                 db.CopilotInteractions.Add(response);
                 stats.Responses++;
                 stats.Interactions++;
@@ -516,6 +576,7 @@ namespace Tests.FakeDataGen.Copilot
                             KeyWordId = lookups.KeyPhrases[phrase]
                         });
                     }
+
                 }
 
                 TrackNewest(newestInteractionByUser, session.UserId, responseAt);
@@ -523,6 +584,31 @@ namespace Tests.FakeDataGen.Copilot
                 // Thinking time before the next prompt in the same conversation.
                 cursor = responseAt.AddSeconds(15 + _random.Next(240));
             }
+        }
+
+        private static void AddContentCandidate(List<ContentCandidate> candidates, CopilotInteraction interaction,
+            string category, int ordinal, bool response)
+        {
+            if (candidates == null) return;
+            var candidate = new ContentCandidate
+            {
+                Interaction = interaction, Category = category, Ordinal = ordinal,
+                Response = response, TargetWords = interaction.BodyWordCount
+            };
+            var content = candidate.Create();
+            interaction.BodyCharCount = content.BodyChars;
+            interaction.BodyWordCount = content.BodyWords;
+            interaction.AttachmentCount += content.InlineAttachments;
+            candidates.Add(candidate);
+        }
+
+        private sealed class ContentCandidate
+        {
+            public CopilotInteraction Interaction;
+            public string Category;
+            public int Ordinal, TargetWords;
+            public bool Response;
+            public SyntheticConversationMessage Create() => SyntheticConversationMessage.Create(Category, Ordinal, Response, TargetWords);
         }
 
         /// <summary>Greek conversations get Greek key phrases, so non-ASCII reaches the keywords table.</summary>

@@ -2,6 +2,7 @@ using Common.Entities.Copilot;
 using Common.Entities.CopilotAdoption;
 using Common.Entities.Entities.AgentCosts;
 using Common.Entities.PromptCategories;
+using Common.Entities.ConversationContent;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
 using System;
@@ -81,6 +82,77 @@ namespace Tests.UnitTests
                 Assert.AreEqual(2, DemoCommand.Run(new[] { "--preview", "--users", "0" }));
             }
             finally { Directory.Delete(directory, true); }
+        }
+
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        [DataRow(true, true)]
+        public void ConversationContent_OptInsAreIndependentAndProduceLinkedUnicodeOriginalsAndOutcomes(bool full, bool summaries)
+        {
+            var args = new[] { "--areas", "copilot-history" }
+                .Concat(full ? new[] { "--full-content" } : new string[0])
+                .Concat(summaries ? new[] { "--response-summaries" } : new string[0]).ToArray();
+            var options = Options(args);
+            var capture = Generate(options, t => t.Schema == "conversation_content"
+                || t == DemoTables.Interactions || t == DemoTables.InteractionWatermarks);
+            var interactions = capture.For(DemoTables.Interactions)
+                .ToDictionary(r => (int)r[Col(DemoTables.Interactions, "id")]);
+            var bodies = capture.For(DemoTables.InteractionBodies);
+            var outcomes = capture.For(DemoTables.ResponseSummaries);
+            Assert.IsTrue(interactions.Count > 100);
+            Assert.AreEqual(full ? interactions.Count : 0, bodies.Count);
+            Assert.AreEqual(summaries ? interactions.Count / 2 : 0, outcomes.Count);
+            Assert.AreEqual(full || summaries ? 1 : 0, capture.For(DemoTables.ConversationCaptureState).Count);
+            Assert.AreEqual(full || summaries ? options.Users * options.CopilotPercent / 100 : 0,
+                capture.For(DemoTables.ConversationUserReads).Count);
+            Assert.AreEqual(capture.For(DemoTables.ConversationUserReads).Count, capture.For(DemoTables.InteractionWatermarks).Count);
+            foreach (var body in bodies)
+            {
+                var interaction = interactions[(int)body[0]];
+                Assert.AreEqual(interaction[Col(DemoTables.Interactions, "created_utc")], body[1]);
+                Assert.AreEqual(Convert.ToByte(interaction[Col(DemoTables.Interactions, "interaction_type_id")]), body[2]);
+                string original = ConversationContentCodec.Decompress((byte[])body[5]);
+                Assert.AreEqual(original.Length, body[4]);
+                Assert.IsNotNull(ConversationContentRendering.ToPlainText((ConversationContentFormat)(byte)body[3], original));
+            }
+            if (full)
+            {
+                CollectionAssert.AreEquivalent(new byte[] { 1, 2, 3 }, bodies.Select(r => (byte)r[3]).Distinct().ToArray());
+                Assert.IsTrue(bodies.Any(r => ConversationContentCodec.Decompress((byte[])r[5]).Contains("Προϋπολογισμός")));
+            }
+            foreach (var outcome in outcomes)
+            {
+                Assert.AreEqual(2, interactions[(int)outcome[0]][Col(DemoTables.Interactions, "interaction_type_id")]);
+                Assert.AreEqual((byte)ResponseSummaryOutcome.Summary == (byte)outcome[2], outcome[3] != null);
+            }
+            if (summaries)
+                CollectionAssert.AreEquivalent(new byte[] { 1, 2, 3 }, outcomes.Select(r => (byte)r[2]).Distinct().ToArray());
+            Assert.IsTrue(interactions.Values.Where(r => (int)r[4] == 2).All(r => r[15] == null && r[16] == null),
+                "The importer never applies prompt sentiment or language enrichment to a response.");
+            var repeat = Generate(Options(args.Concat(new[] { "--batch-size", "1" }).ToArray()),
+                t => t.Schema == "conversation_content");
+            foreach (var table in new[] { DemoTables.InteractionBodies, DemoTables.ResponseSummaries,
+                DemoTables.ConversationUserReads, DemoTables.ConversationCaptureState })
+                Assert.AreEqual(JsonConvert.SerializeObject(capture.For(table)),
+                    JsonConvert.SerializeObject(repeat.For(table)), "Content must be repeatable independently of SQL batching.");
+        }
+
+        [TestMethod]
+        public void ConversationContent_ChangesFingerprintRequiresHistoryAndKeepsLongAnswersWhole()
+        {
+            Assert.AreNotEqual(Options().Fingerprint, Options("--full-content").Fingerprint);
+            Assert.AreNotEqual(Options("--full-content").Fingerprint, Options("--response-summaries").Fingerprint);
+            Assert.AreNotEqual(Options("--full-content").Fingerprint, Options("--full-content", "--response-summaries").Fingerprint);
+            Assert.ThrowsException<ArgumentException>(() => Options("--areas", "teams", "--full-content"));
+            Assert.ThrowsException<ArgumentException>(() => Options("--areas", "directory", "--response-summaries"));
+            var longAnswer = Tests.FakeDataGen.Copilot.SyntheticConversationMessage.Create("analysis", 6, true, 2000);
+            var capture = new RecordingSink(_ => true);
+            longAnswer.Write(capture, 1, Options().Start, Options().AsOf, true, true, true);
+            var body = capture.For(DemoTables.InteractionBodies).Single();
+            Assert.IsTrue((int)body[4] > 10000);
+            Assert.AreEqual(longAnswer.Original.Text, ConversationContentCodec.Decompress((byte[])body[5]));
         }
 
         [TestMethod]

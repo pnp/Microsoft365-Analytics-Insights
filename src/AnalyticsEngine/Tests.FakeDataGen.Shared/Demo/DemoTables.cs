@@ -29,13 +29,18 @@ namespace Tests.FakeDataGen.Demo
     internal sealed class DemoTable
     {
         public string Name { get; }
+        public string Schema { get; }
+        public string SqlName => "[" + Schema + "].[" + Name + "]";
         public bool SupplyIdentity { get; }
         public IReadOnlyList<DemoColumn> Columns { get; }
         private readonly int[] _textColumns;
         private readonly int[] _decimalColumns;
         public DemoTable(string name, bool identity, params DemoColumn[] columns)
+            : this("dbo", name, identity, columns) { }
+
+        public DemoTable(string schema, string name, bool identity, params DemoColumn[] columns)
         {
-            Name = name; SupplyIdentity = identity; Columns = columns;
+            Schema = schema; Name = name; SupplyIdentity = identity; Columns = columns;
             _textColumns = Enumerable.Range(0, columns.Length).Where(i =>
                 columns[i].Type == SqlDbType.VarChar || columns[i].Type == SqlDbType.NVarChar).ToArray();
             _decimalColumns = Enumerable.Range(0, columns.Length).Where(i => columns[i].Type == SqlDbType.Decimal).ToArray();
@@ -98,6 +103,12 @@ namespace Tests.FakeDataGen.Demo
             return table;
         }
         private static DemoTable Named(string table) => T(table, true, I("id"), N("name"));
+        private static DemoTable Content(string name, params DemoColumn[] columns)
+        {
+            var table = new DemoTable("conversation_content", name, false, columns);
+            Tables.Add(table);
+            return table;
+        }
         private static DemoTable Daily(string table, params DemoColumn[] columns) =>
             T(table, false, new[] { I("user_id"), D("date"), D("last_activity_date") }.Concat(columns).ToArray());
 
@@ -183,6 +194,23 @@ namespace Tests.FakeDataGen.Demo
         // Key phrases Azure AI Language extracted from a user prompt. The table's own identity id is left to SQL.
         public static readonly DemoTable InteractionKeywords = T("copilot_interaction_keywords", false,
             I("interaction_id"), I("keyword_id"));
+        public static readonly DemoTable InteractionWatermarks = T("copilot_interaction_user_watermarks", false,
+            I("user_id"), D("last_interaction_utc"), D("last_run_utc"), I("consecutive_empty_or_failed"),
+            D("skip_until_utc"), N("last_error", 500));
+        public static readonly DemoTable InteractionBodies = Content("interaction_bodies",
+            I("interaction_id"), D("created_utc"), Y("kind"), Y("content_format"), I("char_count"),
+            new DemoColumn("body", SqlDbType.VarBinary, -1), new DemoColumn("captured_utc", SqlDbType.DateTime2));
+        public static readonly DemoTable ResponseSummaries = Content("response_summaries",
+            I("interaction_id"), D("created_utc"), Y("outcome"), N("summary", 1000), N("model_deployment", 128),
+            new DemoColumn("summarised_utc", SqlDbType.DateTime2));
+        public static readonly DemoTable ConversationUserReads = Content("user_reads", I("user_id"),
+            new DemoColumn("read_from_utc", SqlDbType.DateTime2), new DemoColumn("read_to_utc", SqlDbType.DateTime2));
+        public static readonly DemoTable ConversationCaptureState = Content("capture_state",
+            Y("singleton"), B("full_capture_enabled"), B("summaries_enabled"), I("retention_days"),
+            new DemoColumn("full_capture_since_utc", SqlDbType.DateTime2),
+            new DemoColumn("summaries_since_utc", SqlDbType.DateTime2), N("summary_model_deployment", 128),
+            I("audit_retention_days"), new DemoColumn("last_cycle_utc", SqlDbType.DateTime2),
+            new DemoColumn("covered_from_utc", SqlDbType.DateTime2));
         public static readonly DemoTable Teams = Daily("teams_user_activity_log", L("private_chat_count"), L("team_chat_count"),
             L("post_messages"), L("reply_messages"), L("urgent_messages"), L("calls_count"), L("meetings_count"),
             L("adhoc_meetings_attended_count"), L("adhoc_meetings_organized_count"), L("meetings_attended_count"),

@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Tests.FakeDataGen.Seeding;
+using Tests.FakeDataGen.Copilot;
 
 namespace Tests.FakeDataGen.Demo
 {
@@ -39,6 +40,8 @@ namespace Tests.FakeDataGen.Demo
         public int UserOrgTypes { get; set; }
         public int UserOrgValues { get; set; }
         public int CompletedProfileWeeks { get; set; }
+        public bool FullContent { get; set; }
+        public bool ResponseSummaries { get; set; }
 
         /// <summary>Days of preview Copilot credit balance sweeps generated; 0 when that area was not selected.</summary>
         public int CreditHistoryDays { get; set; }
@@ -81,6 +84,7 @@ namespace Tests.FakeDataGen.Demo
         private readonly DemoCopilotPersonas _personas;
         private readonly int[] _keywordBuffer = new int[DemoCopilotPersonas.MaxKeywordsPerPrompt];
         private int _interactionId;
+        private DateTime? _newestHistory;
 
         public DemoGenerator(DemoOptions options, CancellationToken cancellation = default(CancellationToken))
         {
@@ -167,6 +171,9 @@ namespace Tests.FakeDataGen.Demo
                 _credits.WriteContext();
                 summary.CreditHistoryDays = _credits.HistoryDays;
             }
+            if (_options.HasConversationContent)
+                SyntheticConversationContent.WritePolicy(_sink, _options.FullContent, _options.ResponseSummaries,
+                    _options.Start, _options.AsOf);
             _sink.Flush();
             return summary;
         }
@@ -281,6 +288,7 @@ namespace Tests.FakeDataGen.Demo
 
         private void WriteTimeline(DemoUser user, DemoTimeline timeline)
         {
+            _newestHistory = null;
             var lastWorkload = new DateTime?[5];
             DateTime? lastOffice = null, lastTeamsDevice = null;
             var lastApps = new DateTime?[9];
@@ -390,6 +398,11 @@ namespace Tests.FakeDataGen.Demo
                 }, _options.AsOf.AddDays(-28), _options.AsOf, auditAvailable: true);
                 Increment(_summary.AdoptionBands, scored.BandName);
             }
+            if (user.CopilotLicensed && _options.HasConversationContent)
+            {
+                _sink.Write(DemoTables.InteractionWatermarks, user.Id, _newestHistory, _options.AsOf, 0, null, null);
+                _sink.Write(DemoTables.ConversationUserReads, user.Id, _options.Start, _options.AsOf);
+            }
         }
 
         private void WriteWorkloadRows(DemoUser user, int d, DemoDay day, DateTime?[] last, int copilotApps,
@@ -485,9 +498,16 @@ namespace Tests.FakeDataGen.Demo
                 var prompt = _personas.Prompt(user, dayIndex, slot, host, agent, categoryIndex);
                 var response = _personas.Response(user, dayIndex, slot, agent, categoryIndex);
                 int promptId = checked(++_interactionId);
+                int ordinal = promptId / 2;
+                var promptContent = _options.HasConversationContent
+                    ? SyntheticConversationMessage.Create(category.Id, ordinal, false, prompt.Words) : null;
+                var responseContent = _options.HasConversationContent
+                    ? SyntheticConversationMessage.Create(category.Id, ordinal, true, response.Words) : null;
                 _sink.Write(DemoTables.Interactions, request + "-prompt", sessionId, user.Id, request, 1,
-                    host + 1, host == 0 ? 1 : 2, time, prompt.Chars, prompt.Words, prompt.Attachments, prompt.Links,
+                    host + 1, host == 0 ? 1 : 2, time, promptContent?.BodyChars ?? prompt.Chars,
+                    promptContent?.BodyWords ?? prompt.Words, prompt.Attachments + (promptContent?.InlineAttachments ?? 0), prompt.Links,
                     prompt.Mentions, prompt.Contexts, null, language, sentiment, promptId);
+                promptContent?.Write(_sink, promptId, time, _options.AsOf, false, _options.FullContent, _options.ResponseSummaries);
                 _sink.Write(DemoTables.PromptClassifications, promptId, category.Id, _taxonomy.Version, category.HumanMode);
                 // Key phrases come from Azure AI Language, which only analyses user prompts, and only those it
                 // analysed at all (a language was detected).
@@ -496,10 +516,14 @@ namespace Tests.FakeDataGen.Demo
                     int phrases = _personas.Keywords(user, dayIndex, slot, categoryIndex, _keywordBuffer);
                     for (int i = 0; i < phrases; i++) _sink.Write(DemoTables.InteractionKeywords, promptId, _keywordBuffer[i]);
                 }
+                int responseId = checked(++_interactionId);
+                var responseAt = time.AddMilliseconds(latency);
                 _sink.Write(DemoTables.Interactions, request + "-response", sessionId, user.Id, request, 2,
-                    host + 1, host == 0 ? 1 : 2, time.AddMilliseconds(latency), response.Chars, response.Words,
-                    response.Attachments, response.Links, response.Mentions, response.Contexts, latency,
-                    language, sentiment, checked(++_interactionId));
+                    host + 1, host == 0 ? 1 : 2, responseAt, responseContent?.BodyChars ?? response.Chars,
+                    responseContent?.BodyWords ?? response.Words, response.Attachments + (responseContent?.InlineAttachments ?? 0),
+                    response.Links, response.Mentions, response.Contexts, latency, null, null, responseId);
+                responseContent?.Write(_sink, responseId, responseAt, _options.AsOf, true, _options.FullContent, _options.ResponseSummaries);
+                if (!_newestHistory.HasValue || responseAt > _newestHistory) _newestHistory = responseAt;
             }
         }
 
