@@ -62,6 +62,56 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task SignIn_MissingNonceCookie_StartsAFreshChallengeAndOnlySignsInOnSuccess()
+        {
+            var site = new Site(RedeemShouldNotHappen);
+            var first = await site.SendAsync("GET", "/insights");
+            var retry = await site.CallbackAsync(first, "cookie");
+
+            Assert.AreEqual(302, retry.StatusCode);
+            Assert.IsNull(retry.SignedInIdentity());
+            StringAssert.StartsWith(retry.Location, AuthorizeEndpoint + "?");
+            Assert.AreEqual(DelegatedGraphConsent.SignInScopes, retry.LocationQuery["scope"]);
+            Assert.AreNotEqual(first.LocationQuery["nonce"], retry.LocationQuery["nonce"]);
+            Assert.IsFalse(retry.LocationQuery.ContainsKey("id_token"));
+
+            var success = await site.CallbackAsync(retry);
+            Assert.IsNotNull(success.SignedInIdentity());
+            Assert.AreEqual("/", success.Location);
+            Assert.AreEqual(0, site.RedeemCalls);
+        }
+
+        [DataTestMethod]
+        [DataRow("cookie")]
+        [DataRow("nonce")]
+        public async Task SignIn_MissingOrWrongNonce_StopsAfterOneRetryWithoutSigningIn(string failure)
+        {
+            var site = new Site(RedeemShouldNotHappen);
+            var first = await site.SendAsync("GET", "/");
+            var retry = await site.CallbackAsync(first, failure);
+            Assert.IsNull(retry.SignedInIdentity());
+            var stopped = await site.CallbackAsync(retry, failure);
+
+            Assert.AreEqual(302, stopped.StatusCode);
+            Assert.AreEqual("/Scripts/portal/build/sign-in.html", stopped.Location);
+            Assert.IsNull(stopped.SignedInIdentity());
+            Assert.AreEqual(0, site.RedeemCalls);
+        }
+
+        [TestMethod]
+        public async Task TeamsConnect_MissingNonceCookie_ReturnsToTeamsWithoutRetryingSignIn()
+        {
+            var site = new Site(RedeemShouldNotHappen);
+            var challenge = await site.SendAsync("GET", "/Account/ConnectTeams");
+            var callback = await site.CallbackAsync(challenge, "cookie");
+
+            Assert.AreEqual(302, callback.StatusCode);
+            StringAssert.StartsWith(callback.Location, DelegatedGraphConsent.TeamsPermissionsRoute + "?teamsConnect=failed");
+            Assert.IsNull(callback.SignedInIdentity());
+            Assert.AreEqual(0, site.RedeemCalls);
+        }
+
+        [TestMethod]
         public async Task TeamsConnect_WhenSignedIn_HintsTheSignedInAccountFromTheAuthCookie()
         {
             var site = new Site(RedeemShouldNotHappen);
@@ -183,7 +233,7 @@ namespace Tests.UnitTests
             }
 
             Assert.IsInstanceOfType(thrown, typeof(OpenIdConnectProtocolException),
-                "Only the Teams connection's failures are handled here; a failed sign-in behaves exactly as before.");
+                "A declined sign-in must not trigger nonce recovery.");
         }
 
         private static Task<RefreshOAuthToken> RedeemShouldNotHappen(string code, string scopes) =>
