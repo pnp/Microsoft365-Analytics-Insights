@@ -23,7 +23,8 @@ namespace Tests.FakeDataGen.Demo
         //                            app, 1-3 key phrases per analysed prompt, prompt/response shapes, department
         //                            files and sites as accessed resources, and credit estimates on recognised
         //                            Copilot Studio custom-engine agent ids (DemoCopilotPersonas).
-        public const string FormatVersion = "contoso-demo-v6";
+        //          contoso-demo-v7 - optional governed full conversation bodies, summaries and read coverage.
+        public const string FormatVersion = "contoso-demo-v7";
 
         // Accepted ranges, shared with the interactive menu (DemoInteractive) so the two entry points
         // cannot drift apart and offer a value the other refuses.
@@ -50,6 +51,9 @@ namespace Tests.FakeDataGen.Demo
         public bool Preview { get; private set; }
         public bool Help { get; private set; }
         public bool CompileProfiles { get; private set; } = true;
+        public bool FullContent { get; private set; }
+        public bool ResponseSummaries { get; private set; }
+        public bool HasConversationContent => FullContent || ResponseSummaries;
         public DemoArea Areas { get; private set; } = DemoArea.All;
         public bool Includes(DemoArea area) => (Areas & area) != 0;
         public bool HasAllDailyWorkloads => (Areas & DemoAreas.DailyWorkloads) == DemoAreas.DailyWorkloads;
@@ -68,6 +72,8 @@ namespace Tests.FakeDataGen.Demo
                 if (key == "--help") { result.Help = true; continue; }
                 if (key == "--preview") { result.Preview = true; continue; }
                 if (key == "--no-profiles") { result.CompileProfiles = false; continue; }
+                if (key == "--full-content") { result.FullContent = true; continue; }
+                if (key == "--response-summaries") { result.ResponseSummaries = true; continue; }
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                     throw new ArgumentException("Missing value for " + key);
                 var value = args[++i];
@@ -104,6 +110,8 @@ namespace Tests.FakeDataGen.Demo
                 throw new ArgumentException("--database must start with ContosoDemo_ and contain only ASCII letters, digits and underscores.");
             if (result.Includes(DemoArea.Web) && (long)result.Users * result.Days * 3 > int.MaxValue)
                 throw new ArgumentException("Web activity requires 3 * users * days to fit SQL integer hit IDs. Reduce --users or --days.");
+            if (result.HasConversationContent && !result.Includes(DemoArea.CopilotHistory))
+                throw new ArgumentException("--full-content and --response-summaries require the copilot-history area.");
             return result;
         }
 
@@ -128,7 +136,7 @@ namespace Tests.FakeDataGen.Demo
             {
                 // Destination, progress and SQL batch size do not change the generated data.
                 var shape = FormattableString.Invariant(
-                    $"{FormatVersion}|{Users}|{Skus}|{Days}|{Seed}|{AsOf:yyyy-MM-dd}|{CopilotPercent}|{string.Join(",", Mix)}|{CompileProfiles}|{DemoAreas.Format(Areas)}");
+                    $"{FormatVersion}|{Users}|{Skus}|{Days}|{Seed}|{AsOf:yyyy-MM-dd}|{CopilotPercent}|{string.Join(",", Mix)}|{CompileProfiles}|{DemoAreas.Format(Areas)}|{FullContent}|{ResponseSummaries}");
                 using (var hash = SHA256.Create())
                     return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(shape))).Replace("-", "").ToLowerInvariant();
             }
@@ -151,7 +159,7 @@ asks for the same values, prints the equivalent command line, and runs this same
                            sharepoint,web,onedrive,engage,office,powerapps,powerautomate,
                            powerbi,copilot-studio,dlp,copilot-credits. Shared users/licences
                            are prerequisites. dlp includes the Copilot audit interactions its
-                           policy matches need. copilot-history is prompt/response METADATA;
+                           policy matches need. copilot-history defaults to prompt/response METADATA;
                            copilot-credits is the preview credit BALANCE history.
   --users N                1..1000000 (default 1000).
   --skus N                 10..1000 (default 50); current assignments, not purchased capacity.
@@ -167,12 +175,18 @@ asks for the same values, prints the equivalent command line, and runs this same
   --copilot-percent N      Current Copilot seats, 1..99 percent (default 60).
   --batch-size N           Bounded SQL batches, 1..1000 (default 250; also capped at 2000 parameters).
   --no-profiles            Skip the existing weekly Power BI profiling procedures.
+  --full-content           Include synthetic full prompts and responses in the governed content store.
+  --response-summaries     Include synthetic response summaries (independent of full content).
+                           Both default off and require copilot-history. No model/API is called.
+                           Historical content seeding requires dbo; no permissions are granted.
+                           New demos seed a synthetic 3650-day retention policy and read coverage.
+                           Appends preserve the existing policy, which must already be recorded.
   --output PATH            Write a JSON summary to a NEW file; never overwrite a file.
   --help                   Show this help without connecting.
 
 Includes demographics, overlapping/rare SKUs, explicit zero daily workload rows, weekday
 office-hour activity with time zones/leave, Copilot adoption personas/agents/Cowork,
-licensed-only D28 v2 snapshots, paired metadata-only interactions, SharePoint/web facts,
+licensed-only D28 v2 snapshots, paired interactions (metadata only unless opted in), SharePoint/web facts,
 Teams call/channel detail, sent email, Power Platform audit events, billed Copilot Studio
 credits per agent and per user with a capacity snapshot, daily Azure agent spend,
 complete-week Power BI activity/device profiles, and up to 92 days of preview Copilot credit

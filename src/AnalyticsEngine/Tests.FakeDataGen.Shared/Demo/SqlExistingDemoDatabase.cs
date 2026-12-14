@@ -45,6 +45,7 @@ namespace Tests.FakeDataGen.Demo
             DemoTables.StudioCapacity, DemoTables.AzureCosts, DemoTables.AgentCostImports,
             DemoTables.CostControl, DemoTables.CostRuns, DemoTables.CostWork, DemoTables.CostObservations,
             DemoTables.CostServices, DemoTables.CostUnevaluated, DemoTables.CostHistory, DemoTables.CostContext,
+            DemoTables.ConversationCaptureState,
         };
 
         private static bool IsTenantWide(DemoTable table) => Array.IndexOf(TenantWideTables, table) >= 0;
@@ -88,9 +89,20 @@ namespace Tests.FakeDataGen.Demo
                         return 0;
                     });
                 }
+                if (_options.HasConversationContent)
+                    using (var command = Command("SELECT DATABASE_PRINCIPAL_ID();"))
+                        if (Convert.ToInt32(Execute(command, command.ExecuteScalar)) != 1)
+                            throw new InvalidOperationException("Synthetic historical content seeding requires dbo; no permissions are granted by the generator.");
                 progress?.Invoke("Checking existing schema without creating, upgrading or reshaping application tables...");
                 ReadSchema();
                 ConfigureMappings();
+                if (_options.HasConversationContent)
+                {
+                    using (var command = Command("SELECT COUNT(*) FROM conversation_content.capture_state;"))
+                        if (Convert.ToInt32(Execute(command, command.ExecuteScalar)) != 1)
+                            throw new InvalidOperationException("Appending conversation content needs an existing capture policy. Generate a new content-enabled demo first; append never creates or changes the target's policy.");
+                    progress?.Invoke("Synthetic conversation content will be appended; the existing capture policy, retention and tenant-wide coverage are unchanged.");
+                }
                 // These are connection-local tempdb maps, not application schema. Session/user
                 // populations never accumulate in a client dictionary.
                 using (var command = Command(string.Join(Environment.NewLine, _plans.Values
@@ -173,7 +185,7 @@ CASE WHEN EXISTS (SELECT 1 FROM sys.indexes i JOIN sys.index_columns ic
 FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
 WHERE t.object_id=OBJECT_ID(@table, 'U') AND t.is_ms_shipped=0;"))
                 {
-                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = "dbo." + table.Name;
+                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = table.SqlName;
                     Execute(command, () =>
                     {
                         using (var reader = command.ExecuteReader())
@@ -219,7 +231,7 @@ JOIN sys.schemas rs ON rs.schema_id=rt.schema_id
 JOIN sys.columns rc ON rc.object_id=fc.referenced_object_id AND rc.column_id=fc.referenced_column_id
 WHERE f.parent_object_id=OBJECT_ID(@table);"))
                 {
-                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = "dbo." + table.Name;
+                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = table.SqlName;
                     Execute(command, () =>
                     {
                         using (var reader = command.ExecuteReader())
@@ -236,7 +248,7 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
                 using (var command = Command(@"SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.triggers
  WHERE parent_id=OBJECT_ID(@table) AND is_disabled=0) THEN 1 ELSE 0 END;"))
                 {
-                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = "dbo." + table.Name;
+                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = table.SqlName;
                     if (Convert.ToInt32(Execute(command, command.ExecuteScalar)) != 0)
                         throw SchemaError(table, "enabled triggers could modify existing rows");
                 }
@@ -284,8 +296,8 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
                         continue;
                     }
                     var fk = keys[0];
-                    var target = _plans.Values.SingleOrDefault(p => p.Table.Name == fk.Table);
-                    if (keys.Length != 1 || fk.Width != 1 || fk.Disabled || fk.Schema != "dbo" || target == null
+                    var target = _plans.Values.SingleOrDefault(p => p.Table.Name == fk.Table && p.Table.Schema == fk.Schema);
+                    if (keys.Length != 1 || fk.Width != 1 || fk.Disabled || target == null
                         || target.Order > plan.Order || IsTenantWide(target.Table))
                         throw SchemaError(plan.Table, "unsupported foreign-key mapping for " + supplied.Name);
                     int targetIndex = target.Table.Columns.ToList().FindIndex(c => c.Name == fk.TargetColumn);
@@ -293,9 +305,12 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
                         throw SchemaError(plan.Table, "foreign key does not reference a supplied compatible key: " + supplied.Name);
                     if (supplied.Type == SqlDbType.Int)
                     {
-                        if (targetIndex != target.IdentityIndex)
+                        if (targetIndex == target.IdentityIndex)
+                            plan.IdentityReferences.Add(i, target);
+                        else if (target.IdentityReferences.TryGetValue(targetIndex, out var inheritedTarget))
+                            plan.IdentityReferences.Add(i, inheritedTarget);
+                        else
                             throw SchemaError(plan.Table, "integer foreign key does not reference a mapped identity: " + supplied.Name);
-                        plan.IdentityReferences.Add(i, target);
                     }
                     else if ((supplied.Type != SqlDbType.UniqueIdentifier && !IsText(supplied.Type))
                         || (target.ReuseKey.Length != 0 && !target.ReuseKey.Contains(targetIndex)))
@@ -391,7 +406,7 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
         }
 
         private static InvalidOperationException SchemaError(DemoTable table, string reason) =>
-            new InvalidOperationException("Existing schema preflight refused dbo." + table.Name + ": " + reason
+            new InvalidOperationException("Existing schema preflight refused " + table.SqlName + ": " + reason
                 + ". No application rows were written.");
 
         private Guid NamespaceGuid(Guid value)
@@ -609,7 +624,7 @@ END;", transaction))
             public string[] NullColumns = new string[0];
             public long Received, Inserted, Reused, Skipped;
             public string IdentityColumn => Table.Columns[IdentityIndex].Name;
-            public string SqlName => "dbo." + Quote(Table.Name);
+            public string SqlName => Table.SqlName;
             public TablePlan(DemoTable table, int order) { Table = table; Order = order; MapName = "#ContosoDemoMap" + order; }
         }
 

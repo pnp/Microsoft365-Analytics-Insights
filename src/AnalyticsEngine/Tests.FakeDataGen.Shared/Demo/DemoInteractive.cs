@@ -96,9 +96,9 @@ namespace Tests.FakeDataGen.Demo
             prompt.Write(string.Empty);
             prompt.Write("Generates the same rounded, entirely synthetic Contoso data set as");
             prompt.Write("'Tests.FakeDataGen.exe demo': licences, daily workload activity, Copilot adoption");
-            prompt.Write("and D28 snapshots, metadata-only interactions, Teams detail, sent email,");
+            prompt.Write("and D28 snapshots, interactions with optional synthetic text/summaries, Teams detail, sent email,");
             prompt.Write("SharePoint/web and Power Platform activity, billed Copilot Studio credits and");
-            prompt.Write("Azure agent spend. No real message, prompt or response text is generated.");
+            prompt.Write("Azure agent spend. All conversation content is fictional; no model is called.");
             prompt.Write("Selected areas: " + DemoAreas.Format(areas) + ". Shared synthetic users/licences are included.");
             prompt.Write(string.Empty);
             if (existing)
@@ -131,6 +131,7 @@ namespace Tests.FakeDataGen.Demo
             int batchSize = defaults.BatchSize;
             string mix = string.Join(",", defaults.Mix);
             bool compileProfiles = defaults.CompileProfiles && !existing;
+            bool fullContent = false, responseSummaries = false;
             string output = null;
 
             prompt.Write(string.Empty);
@@ -157,6 +158,11 @@ namespace Tests.FakeDataGen.Demo
                 }
 
                 output = AskOutputPath(prompt, "JSON summary file to write (must not already exist; blank for none)");
+                if ((areas & DemoArea.CopilotHistory) != 0)
+                {
+                    fullContent = AskYesNo(prompt, "Include entirely synthetic full Copilot prompts and responses (no live capture)?", false);
+                    responseSummaries = AskYesNo(prompt, "Include synthetic response summaries and outcomes (no model calls)?", false);
+                }
             }
 
             var args = new List<string>();
@@ -193,6 +199,8 @@ namespace Tests.FakeDataGen.Demo
                 args.Add("--output");
                 args.Add(output);
             }
+            if (fullContent) args.Add("--full-content");
+            if (responseSummaries) args.Add("--response-summaries");
 
             prompt.Write(string.Empty);
             prompt.Write("About to generate:");
@@ -210,6 +218,8 @@ namespace Tests.FakeDataGen.Demo
                 prompt.Write("  Weekly profiles    " + (compileProfiles ? "compiled after generation" : "skipped"));
             }
             prompt.Write("  JSON summary       " + (string.IsNullOrEmpty(output) ? "(none)" : output));
+            if ((areas & DemoArea.CopilotHistory) != 0)
+                prompt.Write($"  Synthetic content  full text: {fullContent}; response summaries: {responseSummaries}");
             prompt.Write(string.Empty);
             prompt.Write("Equivalent command line: Tests.FakeDataGen.exe " + (existing
                 ? "append \"<test-database-connection-string>\" --confirm-existing "
