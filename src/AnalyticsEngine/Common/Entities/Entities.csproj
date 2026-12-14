@@ -81,6 +81,13 @@
       <DependentUpon>202612041500001_AddCopilotConversationContent.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612041500001_AddCopilotConversationContent.manual.sql" />
+    <Compile Update="Migrations\202612141500001_AddConversationThreads.Designer.cs">
+      <DependentUpon>202612141500001_AddConversationThreads.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612141500001_AddConversationThreads.resx">
+      <DependentUpon>202612141500001_AddConversationThreads.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612141500001_AddConversationThreads.manual.sql" />
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System" />
     <Reference Include="System.ComponentModel.Composition" />

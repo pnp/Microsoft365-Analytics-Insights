@@ -71,6 +71,8 @@ namespace Tests.UnitTests
 
             ["ConversationContentAPIController.Status"] = Any,         // { entitled: false } and nothing else without the Conversation content role
             ["ConversationContentAPIController.Read"] = ConversationContent, // names, and choosing a person, also need See PII
+            ["ConversationContentAPIController.ListThreads"] = ConversationContent, // as Read
+            ["ConversationContentAPIController.ReadThread"] = ConversationContent,  // as Read
 
             ["AgentCostsAPIController.Availability"] = Any,
             ["AgentCostsAPIController.Summary"] = Any,

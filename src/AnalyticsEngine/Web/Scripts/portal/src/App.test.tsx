@@ -37,7 +37,8 @@ vi.mock('./api/activityAnalysisApi', () => ({
 vi.mock('./api/conversationContentApi', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api/conversationContentApi')>(),
   fetchConversationStatus: vi.fn(),
-  readConversations: vi.fn(),
+  listConversationThreads: vi.fn(),
+  readConversationThread: vi.fn(),
 }));
 // Stands in for any page with a render-time fault; no other test here opens the DLP page.
 vi.mock('./pages/DlpPage', () => ({

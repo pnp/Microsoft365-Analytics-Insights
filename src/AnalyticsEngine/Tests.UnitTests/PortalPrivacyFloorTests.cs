@@ -253,6 +253,17 @@ namespace Tests.UnitTests
                 .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_WithoutSeePii_LabelsPeoplePseudonymously_AndNeverNamesThem)))
                 .Refusing("userPrincipalName",
                     Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_ChoosingAPerson_NeedsSeePii))),
+            ["ConversationContentAPIController.ListThreads"] = NoGroupedFigures(
+                    "Copilot conversations as threads, with their opening lines and search matches, for the Conversation content "
+                    + "role, every page audited. Message counts are per conversation, never grouped; without See PII people are "
+                    + "labelled pseudonymously, never named.")
+                .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.ListThreads_WithoutSeePii_LabelsPeoplePseudonymously_AndNeverNamesThem)))
+                .Refusing("userPrincipalName",
+                    Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.ListThreads_ChoosingAPerson_NeedsSeePii))),
+            ["ConversationContentAPIController.ReadThread"] = NoGroupedFigures(
+                    "The messages of one Copilot conversation for the Conversation content role, every page audited. No figures; "
+                    + "without See PII its person is labelled pseudonymously, never named.")
+                .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.ReadThread_WithoutSeePii_LabelsThePersonPseudonymously_AndNeverNamesThem))),
 
             ["CopilotAdoptionAPIController.Availability"] = NoGroupedFigures(
                 "Which of the imports the tool needs are switched on, and what is missing."),
