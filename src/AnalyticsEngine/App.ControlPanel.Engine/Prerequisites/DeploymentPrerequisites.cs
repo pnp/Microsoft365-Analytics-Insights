@@ -76,7 +76,8 @@ namespace App.ControlPanel.Engine.Prerequisites
         public bool CanRemoveWithoutChangingImports { get; internal set; }
         public string FunctionalityLost { get; internal set; }
         public string HowToRemove { get; internal set; }
-        public string Status => CanRemoveWithoutChangingImports ? "Optional for base imports" : "Required while Teams calls import is selected";
+        public string Status => CanRemoveWithoutChangingImports ? "Optional for base imports"
+            : Id == "openai" ? "Required while shared-model summaries are selected" : "Required while Teams calls import is selected";
         public string Details => Name + "\r\n\r\nCurrently selected in the installer.\r\n" + Status
             + "\r\n\r\nFunctionality lost: " + FunctionalityLost + "\r\n\r\nHow to leave it out: " + HowToRemove
             + "\r\n\r\n" + DeploymentPrerequisiteReport.RemovalNotice;
@@ -484,9 +485,10 @@ namespace App.ControlPanel.Engine.Prerequisites
             if (config.FoundryPromptEnabled)
                 components.Add(new OptionalAzureComponent
                 {
-                    Id = "openai", Name = "Azure OpenAI account and model deployment", CanRemoveWithoutChangingImports = true,
-                    FunctionalityLost = "Prompt-category classification using the Azure OpenAI backend. Copilot audit collection and non-classification import statistics do not require this resource. Provisioning alone does not turn prompt categorisation on.",
-                    HowToRemove = "Turn off Azure OpenAI provisioning on Azure AI. If prompt categorisation is enabled in the portal/runtime, disable it or configure an approved alternative backend before removing an existing deployment."
+                    Id = "openai", Name = "Azure OpenAI account and model deployment",
+                    CanRemoveWithoutChangingImports = !(config.ConversationContent?.SummariesEnabled == true && config.ConversationContent.UsesSharedModel),
+                    FunctionalityLost = "The selected prompt-categorisation and response-summary features that use this shared model. Raw Copilot audit and interaction-history collection do not require it. Provisioning alone does not turn either feature on.",
+                    HowToRemove = "Disable the functions that use it, or select an approved separate summary model on Conversation content, before turning off the shared Azure OpenAI resource on Azure AI. If categorisation is enabled in the portal, disable it or configure an approved alternative backend before removing an existing deployment."
                 });
             return components;
         }
@@ -582,8 +584,8 @@ namespace App.ControlPanel.Engine.Prerequisites
             }
             if (config.FoundryPromptEnabled)
             {
-                b.Resource("openai", "Azure OpenAI account + model deployment", "Optional prompt categorisation",
-                    "Selected in Azure AI. Register Microsoft.CognitiveServices; requires model availability, supported deployment type, region and quota. Provisioning does not itself enable prompt-category processing.");
+                b.Resource("openai", "Shared Azure OpenAI account + model deployment", "Optional prompt categorisation and response summaries",
+                    "Configure once on Azure AI, with independent function switches. Register Microsoft.CognitiveServices; requires model availability, supported deployment type, region and quota. Both functions share the deployment's quota and capacity. Provisioning alone enables neither categorisation processing nor summary capture; categorisation also needs its portal opt-in.");
                 b.Access("openai", "Cognitive Services OpenAI User", "Runtime app - Azure RBAC", "OpenAI resource only",
                     "Inference using the runtime service principal when no API key is configured.",
                     "The installer assigns this role on the OpenAI resource only. No resource-management role is needed for inference.");
@@ -706,7 +708,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 if (config.FoundryPromptEnabled) aiHosts.Add("{openai-account}.openai.azure.com (OpenAI)");
                 b.Check("ai-network", "Selected Azure AI data endpoints", "Network / Azure AI owner",
                     "App Service / importer -> selected AI resource endpoints / TCP 443",
-                    "AI resource provisioning is an ARM operation; sentiment/key-phrase analysis and prompt categorisation use different data endpoints.",
+                    "AI resource provisioning is an ARM operation; Language enrichment and OpenAI categorisation/response summaries use their respective data endpoints.",
                     "For the selected services, permit HTTPS to " + string.Join("; ", aiHosts) + ". "
                     + (privateNetwork ? "Resolve the selected resource's private DNS name from App Service and route through its private endpoint. " : "Confirm its public-network/firewall settings permit the runtime path. ")
                     + "Before enabling AI processing, verify the resource endpoint and inference/data-plane identity together. Merely creating the resource does not enable every AI processing option.",
@@ -759,8 +761,8 @@ namespace App.ControlPanel.Engine.Prerequisites
 
         /// <summary>Copilot conversation content is configured on the installer's Conversation content page
         /// and is only captured by the interaction-history import. Reads only the interaction-history selection, the
-        /// two switches and the SQL authentication selection: never the summary model's endpoint or deployment, the
-        /// retentions entered, or the analytics network setting, because the summary resource's network is its own.
+        /// two switches, shared-versus-separate model choice and the SQL authentication selection: never outputs the
+        /// model's endpoint/deployment or retentions entered. Separate resources have their own network settings.
         /// The settings row names the config-file fields, never their values.
         /// The DBA rows are listed whatever the switches: every schema upgrade applies the migration, and the importer
         /// expires content already kept on every cycle. The approval, reader, settings and summary rows are listed only
@@ -790,24 +792,33 @@ namespace App.ControlPanel.Engine.Prerequisites
             AddConversationContentDatabaseSteps(b, entra);
             b.Check("conversation-content-settings", "Conversation-content settings in the installer's config file",
                 "Privacy / data-protection owner + solution administrator", "Installer config file -> App Service settings",
-                "Use Configuration > Conversation content in the installer; the choices are saved in its config file. Review: ConversationContent.FullCaptureEnabled and ConversationContent.SummariesEnabled (the two switches); ConversationContent.RetentionDays (how long content is kept, default 30 days); ConversationContent.AuditRetentionDays (how long the access audit is kept, default 365 days; 0 keeps it indefinitely); ConversationContent.SummariesMaxPerCycle; and ConversationContent.SummaryEndpoint and ConversationContent.SummaryDeployment, which are required when summaries are on.",
+                "Use Configuration > Conversation content in the installer; the choices are saved in its config file. Review: ConversationContent.FullCaptureEnabled and ConversationContent.SummariesEnabled (the two switches); ConversationContent.RetentionDays (how long content is kept, default 30 days); ConversationContent.AuditRetentionDays (how long the access audit is kept, default 365 days; 0 keeps it indefinitely); and ConversationContent.SummariesMaxPerCycle. Leave both ConversationContent.SummaryEndpoint and ConversationContent.SummaryDeployment blank to use the shared Azure OpenAI model configured on Infrastructure > Azure AI; enter both only for a separate model. Summaries and prompt categorisation can be enabled independently.",
                 "Change these on the Conversation content page (or in the config file), not on the App Service. Each deployment writes them to the App Service as ConversationContentFullCaptureEnabled, ConversationContentSummariesEnabled, ConversationContentRetentionDays, ConversationContentAuditRetentionDays, ConversationContentSummariesMaxPerCycle, FoundryResponseSummaryEndpoint and FoundryResponseSummaryDeployment (clearing the last two when summaries are off), so a change made only on the App Service is undone at the next deployment. Three settings are App Service-only, and a deployment keeps them: ConversationContentExpiryBudgetSeconds and ConversationContentSummariesBudgetSeconds, the per-cycle time budgets, and FoundryResponseSummaryKey, the summary model's optional API key. If anyone needs to read the access audit, the DBA adds them to conversation_content_auditor; the installer adds no one to it.",
                 ProjectReference,
                 "Privacy / data-protection owner decides the values; the solution administrator keeps them in the config file. The installer writes them on each deployment. This report names the settings but never shows the values entered.");
             if (!content.SummariesEnabled) return;
+            var sharedModel = content.UsesSharedModel;
             b.Resource("conversation-summaries", "Azure OpenAI model deployment for response summaries", "Optional Copilot response summaries",
-                "Choose a chat-model deployment for this purpose: it never falls back to the prompt-categorisation model. It must accept the importer's request: Chat Completions, api-version 2024-10-21, with temperature 0 and max_tokens 200. Most reasoning models (o-series, GPT-5) reject those parameters; the models the installer recommends for prompt categorisation, such as gpt-4.1-mini, accept them. Response text is sent to it, so use a resource your organisation controls, in an approved region, with your content-filter and data-handling policy. Check its token-rate quota and cost for up to ConversationContentSummariesMaxPerCycle responses a cycle (default 1,000). It can be outside the solution resource group. Before switching summaries on, send one request of that shape with synthetic text from the App Service, signed in as summaries will be, and check that it returns a summary. A request rejected for its parameters is a failed call, like any other failure apart from a refusal: the importer tries to record a summary gap, and a response a recorded summary gap covers isn't retried, so fixing the model later doesn't summarise those responses. A refusal (the deployment's content filter, on the request or on the summary, or the model declining) isn't a failed call: the importer tries to store it as an outcome instead. A response is offered again only if the import reads it again, it has no stored summary row (a stored outcome, such as a refusal, counts as one) and no summary gap covers it.",
-                "Azure AI owner provides the resource and deployment, and approves their quota and cost. The installer only writes the endpoint and deployment settings from its config file; it creates and changes nothing for summaries.");
+                (sharedModel ? "Summaries use the shared resource and model configured on Azure AI, even when categorisation is off. Enable that shared resource first. "
+                    : "A separate model is selected on Conversation content; the shared model is not used as a fallback for an incomplete override. ")
+                + "The model must accept the importer's request: Chat Completions, api-version 2024-10-21, with temperature 0 and max_tokens 200. Most reasoning models (o-series, GPT-5) reject those parameters; the models the installer recommends, such as gpt-4.1-mini, accept them. Response text is sent to it, so use a resource your organisation controls, in an approved region, with your content-filter and data-handling policy. Check its token-rate quota and cost for up to ConversationContentSummariesMaxPerCycle responses a cycle (default 1,000), plus any categorisation calls sharing the deployment. Before switching summaries on, send one request of that shape with synthetic text from the App Service, signed in as summaries will be, and check that it returns a summary. A request rejected for its parameters is a failed call, like any other failure apart from a refusal: the importer tries to record a summary gap, and a response a recorded summary gap covers isn't retried, so fixing the model later doesn't summarise those responses. A refusal (the deployment's content filter, on the request or on the summary, or the model declining) isn't a failed call: the importer tries to store it as an outcome instead. A response is offered again only if the import reads it again, it has no stored summary row (a stored outcome, such as a refusal, counts as one) and no summary gap covers it.",
+                sharedModel ? "The installer provisions the selected shared resource/model and connects summaries automatically. Azure AI owner approves the model, region, combined quota and cost."
+                    : "Azure AI owner provides the separate resource and deployment and approves their quota and cost. The installer writes its endpoint/deployment settings but creates and changes nothing on this separate resource.");
             b.Add("access-conversation-summaries", PrerequisiteCategory.RuntimeAccess, "Cognitive Services OpenAI User",
                 "Runtime app - Azure RBAC", "Response-summary Azure OpenAI resource only",
                 "Summary calls sign in as the runtime app with Microsoft Entra ID unless a working API key is set in the FoundryResponseSummaryKey app setting; if the key is refused or malformed, they fall back to the runtime app. Besides inference, this role can read the resource's settings and deployments and use its other data-plane features, such as assistants; it cannot read the resource's keys or create, change or delete deployments.",
-                "Assign it on that resource only, unless the runtime app already holds it there. The installer assigns it only on the Azure OpenAI resource it deploys for prompt categorisation, when that is selected, so a summary deployment on that same resource needs no new assignment; on any other resource, assign it yourself. Summaries don't use it while a working API key is set (by hand on the App Service; the installer never writes the key). No resource-management role is needed for inference.",
+                (sharedModel ? "The installer assigns this role on the selected shared Azure OpenAI resource, even with categorisation off. No manual summary-specific assignment is needed. "
+                    : "Assign it on that resource only, unless the runtime app already holds it there. The installer assigns it on the shared Azure OpenAI resource when selected, not on a separate summary resource. ")
+                + "Summaries don't use it while a working API key is set (by hand on the App Service; the installer never writes the key). No resource-management role is needed for inference.",
                 OpenAIUserRoleReference,
-                "Someone who can assign roles on that resource (Owner or Role Based Access Control Administrator). The installer makes no assignment for summaries.");
+                sharedModel ? "The installer assigns runtime access on the selected shared resource; the deployment identity needs role-assignment permission there."
+                    : "Someone who can assign roles on that resource (Owner or Role Based Access Control Administrator). The installer makes no assignment on a separate summary resource.");
             b.Check("conversation-summaries-network", "Response-summary model endpoint", "Network / Azure AI owner",
                 "App Service / importer -> {summary-account}.openai.azure.com or {summary-account}.cognitiveservices.azure.com / TCP 443",
                 "The importer calls the summary deployment's data endpoint directly from the App Service.",
-                "Check the summary resource's own network settings, whatever the analytics network setting. With public network access, its firewall must admit the App Service's outbound traffic. With private endpoints only, the App Service must resolve its name to the private endpoint, through privatelink.openai.azure.com (or privatelink.cognitiveservices.azure.com for a cognitiveservices.azure.com endpoint), and route to it; the installer creates private endpoints and their DNS records only for resources it deploys. Test name resolution and TCP 443 from the App Service (for example with Kudu's nameresolver and tcpping), then the synthetic summary request.",
+                (sharedModel ? "The shared resource follows the Azure AI and Networking selections; the installer manages its selected private endpoint and DNS records. "
+                    : "Check the separate summary resource's own network settings, whatever the analytics network setting; the installer does not manage that resource's private endpoint or DNS. ")
+                + "With public network access, its firewall must admit the App Service's outbound traffic. With private endpoints only, the App Service must resolve its name to the private endpoint, through privatelink.openai.azure.com (or privatelink.cognitiveservices.azure.com for a cognitiveservices.azure.com endpoint), and route to it. Test name resolution and TCP 443 from the App Service (for example with Kudu's nameresolver and tcpping), then the synthetic summary request.",
                 "https://learn.microsoft.com/azure/private-link/private-endpoint-dns");
         }
 

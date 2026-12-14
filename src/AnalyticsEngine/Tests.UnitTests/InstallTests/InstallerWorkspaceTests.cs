@@ -39,6 +39,11 @@ namespace Tests.UnitTests.InstallTests
                     form.LoadedConfig.AppServicePlanName = "contoso-analytics-plan";
                     form.LoadedConfig.SolutionConfig.ImportTaskSettings.GraphUsageReports = true;
                     form.LoadedConfig.SolutionConfig.ImportTaskSettings.Copilot = true;
+                    form.LoadedConfig.FoundryPromptEnabled = true;
+                    form.LoadedConfig.FoundryPromptResourceName = "contoso-shared-ai";
+                    form.LoadedConfig.FoundryPromptCategorisationEnabled = false;
+                    form.LoadedConfig.ConversationContent.SummariesEnabled = true;
+                    form.LoadedConfig.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
                     form.LoadedConfig.SolutionConfig.ImportTaskSettings.WebTraffic = true;
                     form.Text = "Analytics Installer - synthetic design preview";
                     ((ToolStripStatusLabel)typeof(MainForm).GetField("txtConfigFile", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -297,6 +302,7 @@ namespace Tests.UnitTests.InstallTests
                     var summaries = Find<CheckBox>(wizard, "chkConversationSummaries");
                     Assert.IsFalse(full.Checked || summaries.Checked);
                     Assert.IsFalse(Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Enabled);
+                    Find<CheckBox>(wizard, "chkConversationSharedModel").Checked = false;
                     Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Text = "https://contoso-summaries.openai.azure.com/";
                     Find<TextBox>(wizard, "txtConversationSummaryDeployment").Text = "contoso-summaries";
                     Find<NumericUpDown>(wizard, "numConversationRetention").Value = 14;
@@ -370,10 +376,13 @@ namespace Tests.UnitTests.InstallTests
         }
 
         [DataTestMethod]
-        [DataRow(730, 520, 1.0f)]
-        [DataRow(600, 400, 1.0f)]
-        [DataRow(900, 650, 1.5f)]
-        public void ConversationContent_FieldsAndPrivacyGuidanceRemainReadableAndReachable(int width, int height, float scale)
+        [DataRow(730, 520, 1.0f, true)]
+        [DataRow(600, 400, 1.0f, true)]
+        [DataRow(900, 650, 1.5f, true)]
+        [DataRow(730, 520, 1.0f, false)]
+        [DataRow(600, 400, 1.0f, false)]
+        [DataRow(900, 650, 1.5f, false)]
+        public void ConversationContent_FieldsAndPrivacyGuidanceRemainReadableAndReachable(int width, int height, float scale, bool sharedModel)
         {
             RunSta(() =>
             {
@@ -383,6 +392,8 @@ namespace Tests.UnitTests.InstallTests
                 {
                     host.Controls.Add(page);
                     host.Show();
+                    page.SetSharedOpenAIConfiguration(true, "contoso-shared-ai", "shared-model");
+                    Find<CheckBox>(page, "chkConversationSharedModel").Checked = sharedModel;
                     if (scale != 1)
                     {
                         var fonts = Descendants(page).Select(control => new { Control = control, Font = control.Font }).ToArray();
@@ -397,9 +408,10 @@ namespace Tests.UnitTests.InstallTests
                         Assert.IsTrue(label.Height >= label.GetPreferredSize(new Size(label.Width, 0)).Height,
                             label.Name + " must wrap without clipping.");
                     var directory = Environment.GetEnvironmentVariable("INSTALLER_PREVIEW_DIR");
-                    var prefix = $"conversation-content-{width}-{height}-{scale}";
+                    var prefix = $"conversation-content-{width}-{height}-{scale}-{(sharedModel ? "shared" : "separate")}";
                     if (!string.IsNullOrEmpty(directory)) Capture(host, directory, prefix + "-top");
-                    foreach (var field in Descendants(page).Where(control => control is TextBox || control is NumericUpDown || control is CheckBox))
+                    foreach (var field in Descendants(page).Where(control => control.Visible &&
+                        (control is TextBox || control is NumericUpDown || control is CheckBox)))
                     {
                         page.ScrollControlIntoView(field);
                         Application.DoEvents();

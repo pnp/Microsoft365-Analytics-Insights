@@ -179,7 +179,7 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(!calls, bus.CanRemoveWithoutChangingImports);
             StringAssert.Contains(bus.FunctionalityLost, "call-record");
             StringAssert.Contains(report.OptionalComponents.Single(c => c.Id == "language").FunctionalityLost, "sentiment");
-            StringAssert.Contains(report.OptionalComponents.Single(c => c.Id == "openai").FunctionalityLost, "Prompt-category");
+            StringAssert.Contains(report.OptionalComponents.Single(c => c.Id == "openai").FunctionalityLost, "prompt-categorisation");
             var markdown = report.ToMarkdown();
             StringAssert.Contains(markdown, "Selected Azure components you could leave out");
             StringAssert.Contains(markdown, "does not delete existing Azure resources");
@@ -391,12 +391,12 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(access.Purpose, "cannot read the resource's keys");
             Assert.IsFalse(access.Purpose.Contains("inference calls only"), "The role is not limited to inference calls.");
             StringAssert.EndsWith(access.Reference, "#cognitive-services-openai-user", "Link the role's own definition, which lists everything it grants.");
-            StringAssert.Contains(access.Responsibility, "no assignment for summaries");
-            StringAssert.Contains(access.AdminAction, "prompt categorisation",
-                "The installer does assign the role on the prompt-categorisation resource it deploys.");
+            StringAssert.Contains(access.Responsibility, "no assignment on a separate summary resource");
+            StringAssert.Contains(access.AdminAction, "shared Azure OpenAI",
+                "The installer does assign the role on the shared resource it deploys.");
             StringAssert.Contains(access.AdminAction, "unless the runtime app already holds it");
             var resource = report.Requirements.Single(r => r.Id == "resource-conversation-summaries");
-            StringAssert.Contains(resource.Responsibility, "creates and changes nothing for summaries");
+            StringAssert.Contains(resource.Responsibility, "creates and changes nothing on this separate resource");
             StringAssert.Contains(resource.AdminAction, "max_tokens", "A model that rejects the importer's request parameters never summarises.");
             StringAssert.Contains(resource.AdminAction, "synthetic text");
             StringAssert.Contains(resource.AdminAction, "isn't retried",
@@ -423,6 +423,28 @@ namespace Tests.UnitTests.InstallTests
             CollectionAssert.AreEquivalent(ids, Listed(config), "With both switches on, every conversation-content row is listed.");
             StringAssert.StartsWith(report.Requirements.Single(r => r.Id == "check-conversation-content").Purpose,
                 "Full prompts and responses, and model-written response summaries, are", "The approval names both kinds of content kept.");
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void ConversationContent_SharedSummaryModelIsProvisionedAndGrantedAccessIndependentlyOfCategorisation(bool categorisation)
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            config.FoundryPromptEnabled = true;
+            config.FoundryPromptCategorisationEnabled = categorisation;
+            config.ConversationContent.SummariesEnabled = true;
+            var report = DeploymentPrerequisites.Build(config);
+            StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-conversation-summaries").Responsibility,
+                "connects summaries automatically");
+            var access = report.Requirements.Single(r => r.Id == "access-conversation-summaries");
+            StringAssert.Contains(access.AdminAction, "even with categorisation off");
+            StringAssert.Contains(access.AdminAction, "No manual summary-specific assignment");
+            StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction,
+                "installer manages its selected private endpoint");
+            Assert.IsFalse(report.OptionalComponents.Single(c => c.Id == "openai").CanRemoveWithoutChangingImports);
+            StringAssert.Contains(report.OptionalComponents.Single(c => c.Id == "openai").Status, "shared-model summaries");
         }
 
         [TestMethod]

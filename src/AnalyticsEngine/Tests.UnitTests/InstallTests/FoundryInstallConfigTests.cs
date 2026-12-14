@@ -3,7 +3,10 @@ using App.ControlPanel.Engine.InstallerTasks;
 using Azure.Core;
 using CloudInstallEngine.Azure.InstallTasks;
 using CloudInstallEngine.Models;
+using Common.Entities.ConversationContent;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Tests.UnitTests.InstallTests
@@ -17,6 +20,7 @@ namespace Tests.UnitTests.InstallTests
             var config = SolutionInstallConfig.NewConfig();
 
             Assert.IsFalse(config.FoundryPromptEnabled);
+            Assert.IsFalse(config.FoundryPromptCategorisationEnabled || config.ConversationContent.SummariesEnabled);
             Assert.IsTrue(config.ValidatInputAndGetErrors().All(error => !error.Contains("Azure AI Foundry") && !error.Contains("Azure OpenAI")));
         }
 
@@ -25,6 +29,7 @@ namespace Tests.UnitTests.InstallTests
         {
             var config = SolutionInstallConfig.NewConfig();
             config.FoundryPromptEnabled = true;
+            config.FoundryPromptCategorisationEnabled = false;
             config.FoundryPromptResourceName = "contoso-prompt-ai";
             config.FoundryPromptDeploymentName = "prompt-categories";
             config.FoundryPromptModelName = "gpt-4o-mini";
@@ -36,6 +41,7 @@ namespace Tests.UnitTests.InstallTests
             var loaded = SolutionInstallConfig.LoadFromJson(json, "synthetic-password").Config;
 
             Assert.IsTrue(loaded.FoundryPromptEnabled);
+            Assert.IsFalse(loaded.FoundryPromptCategorisationEnabled);
             Assert.AreEqual("contoso-prompt-ai", loaded.FoundryPromptResourceName);
             Assert.AreEqual("prompt-categories", loaded.FoundryPromptDeploymentName);
             Assert.AreEqual("gpt-4o-mini", loaded.FoundryPromptModelName);
@@ -51,6 +57,7 @@ namespace Tests.UnitTests.InstallTests
             var config = SolutionInstallConfig.LoadFromJson("{}", "synthetic-password").Config;
 
             Assert.IsFalse(config.FoundryPromptEnabled);
+            Assert.IsTrue(config.FoundryPromptCategorisationEnabled, "An older config keeps its existing categorisation behaviour when the resource is enabled.");
             Assert.AreEqual(string.Empty, config.FoundryPromptResourceName);
             Assert.AreEqual("prompt-categories", config.FoundryPromptDeploymentName);
             Assert.AreEqual("gpt-4o-mini", config.FoundryPromptModelName);
@@ -74,6 +81,89 @@ namespace Tests.UnitTests.InstallTests
                 .ToList();
 
             Assert.AreEqual(4, foundryErrors.Count);
+        }
+
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        [DataRow(true, true)]
+        public void SharedOpenAI_WiresBothFunctionsIndependentlyUsingTheProvisionedModel(bool categorisation, bool summaries)
+        {
+            var config = SolutionInstallConfig.NewConfig();
+            config.FoundryPromptEnabled = true;
+            config.FoundryPromptResourceName = "contoso-configured-ai";
+            config.FoundryPromptCategorisationEnabled = categorisation;
+            config.ConversationContent.SummariesEnabled = summaries;
+            Assert.IsFalse(config.ValidatInputAndGetErrors().Any(error => error.Contains("ConversationContent.")),
+                "A configured shared model needs no duplicate summary endpoint or deployment.");
+            var service = new FoundryPromptInfo
+            {
+                Endpoint = "https://contoso-provisioned-ai.openai.azure.com/", Deployment = "shared-model"
+            };
+            var settings = new Dictionary<string, string>();
+            ConfigureAzureComponentsTasks.AddOpenAIAppSettings(settings, config, service);
+            Assert.AreEqual(categorisation ? service.Endpoint : "", settings["FoundryPromptCategorisationEndpoint"]);
+            Assert.AreEqual(categorisation ? service.Deployment : "", settings["FoundryPromptCategorisationDeployment"]);
+            Assert.AreEqual(summaries ? service.Endpoint : "", settings[ConversationContentSettings.SummaryEndpointName]);
+            Assert.AreEqual(summaries ? service.Deployment : "", settings[ConversationContentSettings.SummaryDeploymentName]);
+            var read = ConversationContentSettings.Read(name => settings.TryGetValue(name, out var value) ? value : null);
+            Assert.AreEqual(summaries, read.SummariesEnabled && read.SummaryModelConfigured);
+            Assert.IsFalse(read.FullCaptureEnabled);
+            Assert.IsFalse(settings.ContainsKey(ConversationContentSettings.SummaryKeyName));
+            Assert.AreEqual("", config.ConversationContent.SummaryEndpoint, "Do not snapshot the shared model into an explicit override.");
+            Assert.AreEqual("", config.ConversationContent.SummaryDeployment);
+        }
+
+        [TestMethod]
+        public void SharedOpenAI_LegacyConfigKeepsCategorisationAndItsExplicitSummaryModel()
+        {
+            var config = SolutionInstallConfig.LoadFromJson(
+                "{\"FoundryPromptEnabled\":true,\"ConversationContent\":{\"SummariesEnabled\":true,"
+                + "\"SummaryEndpoint\":\"https://contoso-summary.openai.azure.com/\",\"SummaryDeployment\":\"separate-model\"}}",
+                "synthetic-password").Config;
+            var settings = new Dictionary<string, string>();
+            var shared = new FoundryPromptInfo { Endpoint = "https://contoso-shared.openai.azure.com/", Deployment = "shared-model" };
+            ConfigureAzureComponentsTasks.AddOpenAIAppSettings(settings, config, shared);
+            Assert.AreEqual(shared.Endpoint, settings["FoundryPromptCategorisationEndpoint"]);
+            Assert.AreEqual("https://contoso-summary.openai.azure.com/", settings[ConversationContentSettings.SummaryEndpointName]);
+            Assert.AreEqual("separate-model", settings[ConversationContentSettings.SummaryDeploymentName]);
+            config.FoundryPromptEnabled = false;
+            settings.Clear();
+            ConfigureAzureComponentsTasks.AddOpenAIAppSettings(settings, config, shared);
+            Assert.AreEqual("", settings["FoundryPromptCategorisationEndpoint"]);
+            Assert.AreEqual("separate-model", settings[ConversationContentSettings.SummaryDeploymentName],
+                "An existing separate summary model must also work without the shared resource.");
+        }
+
+        [DataTestMethod]
+        [DataRow("", "separate-model", "SummaryEndpoint")]
+        [DataRow("https://contoso-summary.openai.azure.com/", "", "SummaryDeployment")]
+        public void SharedOpenAI_DoesNotMixAnIncompleteOverrideWithTheSharedModel(string endpoint, string deployment, string field)
+        {
+            var content = new Common.Entities.Installer.ConversationContentInstallConfig
+            {
+                SummariesEnabled = true, SummaryEndpoint = endpoint, SummaryDeployment = deployment
+            };
+            var errors = content.GetErrors("https://contoso-shared.openai.azure.com/", "shared-model");
+            Assert.AreEqual(1, errors.Count);
+            StringAssert.Contains(errors.Single(), field);
+            Assert.ThrowsException<InvalidOperationException>(() =>
+                content.ToAppSettings("https://contoso-shared.openai.azure.com/", "shared-model"));
+        }
+
+        [TestMethod]
+        public void SharedOpenAI_SummariesRejectADisabledResourceOrMissingProvisioningResult()
+        {
+            var config = SolutionInstallConfig.NewConfig();
+            config.ConversationContent.SummariesEnabled = true;
+            Assert.IsTrue(config.ValidatInputAndGetErrors().Any(error => error.Contains("ConversationContent.SummaryEndpoint")));
+            var stale = new FoundryPromptInfo { Endpoint = "https://contoso-old.openai.azure.com/", Deployment = "old-model" };
+            Assert.ThrowsException<InvalidOperationException>(() =>
+                ConfigureAzureComponentsTasks.AddOpenAIAppSettings(new Dictionary<string, string>(), config, stale));
+            config.FoundryPromptEnabled = true;
+            Assert.ThrowsException<InstallException>(() =>
+                ConfigureAzureComponentsTasks.AddOpenAIAppSettings(new Dictionary<string, string>(), config, null));
         }
 
         [TestMethod]

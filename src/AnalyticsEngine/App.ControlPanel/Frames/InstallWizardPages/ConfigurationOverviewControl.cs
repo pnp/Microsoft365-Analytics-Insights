@@ -137,7 +137,12 @@ namespace App.ControlPanel.Frames.InstallWizard
                 Tuple.Create("SQL server", Value(config.SQLServerName)),
                 Tuple.Create("Storage account", Value(config.StorageAccountName)),
                 Tuple.Create("Language service", config.CognitiveServicesEnabled ? Value(config.CognitiveServiceName) : "Disabled"),
-                Tuple.Create("Prompt categorisation", config.FoundryPromptEnabled ? Value(config.FoundryPromptResourceName) : "Disabled"),
+                Tuple.Create("Azure OpenAI", config.FoundryPromptEnabled ? Value(config.FoundryPromptResourceName) : "Disabled"),
+                Tuple.Create("Prompt categorisation", config.FoundryPromptEnabled && config.FoundryPromptCategorisationEnabled
+                    ? "Shared model available; enable processing in the portal" : "Disabled"),
+                Tuple.Create("Response-summary model", config.ConversationContent?.SummariesEnabled == true
+                    ? config.ConversationContent.UsesSharedModel ? "Shared Azure OpenAI model" : "Separate model (Conversation content)"
+                    : "Disabled"),
                 Tuple.Create("Conversation content", ConversationContent(config.ConversationContent,
                     config.SolutionConfig?.ImportTaskSettings?.CopilotInteractionHistory == true)),
                 Tuple.Create("Conversation access", ConversationAccess(config.ConversationContent)),

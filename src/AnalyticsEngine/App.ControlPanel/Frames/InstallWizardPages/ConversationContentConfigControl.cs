@@ -1,5 +1,6 @@
 using Common.Entities.ConversationContent;
 using Common.Entities.Installer;
+using System;
 using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms;
@@ -23,9 +24,19 @@ namespace App.ControlPanel.Frames.InstallWizard
         private readonly NumericUpDown _summaryLimit = Number("numConversationSummaryLimit", "Maximum summaries per cycle");
         private readonly TextBox _endpoint = new TextBox { Name = "txtConversationSummaryEndpoint" };
         private readonly TextBox _deployment = new TextBox { Name = "txtConversationSummaryDeployment" };
+        private readonly CheckBox _sharedModel = new CheckBox
+        {
+            Name = "chkConversationSharedModel", Text = "Use shared Azure OpenAI model",
+            Checked = true, AutoSize = true, Dock = DockStyle.Fill
+        };
+        private readonly Label _modelStatus = ServicePageLayout.Text(string.Empty);
         private readonly Label _historyStatus = ServicePageLayout.Text(string.Empty);
         private readonly TableLayoutPanel _summaryFields;
+        private readonly TableLayoutPanel _separateModelFields;
         private bool _endpointWasNull, _deploymentWasNull;
+        private string _sharedModelDescription = "Configure the shared resource and model on Infrastructure > Azure AI.";
+        private bool _sharedModelConfigured;
+        public event EventHandler SummariesEnabledChanged;
 
         public ConversationContentConfigControl()
         {
@@ -59,15 +70,27 @@ namespace App.ControlPanel.Frames.InstallWizard
                 ColumnCount = 1, Margin = Padding.Empty
             };
             _summaryFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            ServicePageLayout.AddFields(_summaryFields, "Azure OpenAI endpoint", _endpoint);
-            ServicePageLayout.AddFields(_summaryFields, "Deployment name", _deployment);
+            ServicePageLayout.AddRow(_summaryFields, _sharedModel);
+            _modelStatus.Name = "lblConversationSummaryModel";
+            ServicePageLayout.AddRow(_summaryFields, _modelStatus);
+            _separateModelFields = new TableLayoutPanel
+            {
+                Name = "conversationSeparateModelFields", AutoSize = true, Dock = DockStyle.Top,
+                ColumnCount = 1, Margin = Padding.Empty
+            };
+            _separateModelFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            ServicePageLayout.AddFields(_separateModelFields, "Azure OpenAI endpoint", _endpoint);
+            ServicePageLayout.AddFields(_separateModelFields, "Deployment name", _deployment);
+            ServicePageLayout.AddRow(_summaryFields, _separateModelFields);
             ServicePageLayout.AddFields(_summaryFields, "Maximum summaries / cycle", _summaryLimit);
             ServicePageLayout.AddRow(layout, _summaryFields);
             ServicePageLayout.AddRow(layout, ServicePageLayout.Text(
-                "Azure OpenAI charges apply. Summaries send response text to this model, even when full-text capture is off. Choose an existing, approved "
-                + "Azure OpenAI chat deployment; this page does not provision it or reuse the prompt-categorisation model. "
+                "Azure OpenAI charges apply. Summaries send response text to this model, even when full-text capture is off. "
+                + "By default they reuse the resource and model configured on Azure AI, independently of categorisation. "
+                + "Clear 'Use shared Azure OpenAI model' only to use a separate, approved deployment. "
                 + "It must support Chat Completions with temperature 0 and max_tokens 200 (for example gpt-4.1-mini). "
-                + "The runtime app needs Cognitive Services OpenAI User on that resource and network access to its endpoint. "
+                + "The installer provisions the shared model and its runtime access. A separate model needs its own "
+                + "Cognitive Services OpenAI User assignment and network access. "
                 + $"The per-cycle limit is 0-{ConversationContentSettings.MaxSummariesMaxPerCycle}; review quota and cost in Prerequisites."));
             ServicePageLayout.AddRow(layout, ServicePageLayout.Text(
                 "Save these choices with the installer configuration and deploy to apply them. Changes made only on the "
@@ -75,9 +98,41 @@ namespace App.ControlPanel.Frames.InstallWizard
                 + "remain App Service-only settings; see Prerequisites."));
             _endpoint.AccessibleName = "Response-summary Azure OpenAI endpoint";
             _deployment.AccessibleName = "Response-summary deployment name";
-            _summaries.CheckedChanged += (sender, args) => _summaryFields.Enabled = _summaries.Checked;
+            _summaries.CheckedChanged += (sender, args) =>
+            {
+                UpdateSummaryControls();
+                SummariesEnabledChanged?.Invoke(this, EventArgs.Empty);
+            };
+            _sharedModel.CheckedChanged += (sender, args) => UpdateSummaryControls();
             Config = new ConversationContentInstallConfig();
             HistoryImportSelected = false;
+        }
+
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool SummariesEnabled
+        {
+            get => _summaries.Checked;
+            set => _summaries.Checked = value;
+        }
+
+        public void SetSharedOpenAIConfiguration(bool enabled, string resourceName, string deploymentName)
+        {
+            _sharedModelConfigured = enabled && !string.IsNullOrWhiteSpace(resourceName) && !string.IsNullOrWhiteSpace(deploymentName);
+            _sharedModelDescription = _sharedModelConfigured
+                ? $"Shared Azure OpenAI: {resourceName} / {deploymentName}. Edit once on Infrastructure > Azure AI."
+                : "Enable and configure the shared resource and model on Infrastructure > Azure AI, or choose a separate model below.";
+            UpdateSummaryControls();
+        }
+
+        private void UpdateSummaryControls()
+        {
+            _summaryFields.Enabled = _summaries.Checked;
+            _separateModelFields.Visible = !_sharedModel.Checked;
+            _endpoint.Enabled = _deployment.Enabled = !_sharedModel.Checked;
+            _modelStatus.Text = _sharedModel.Checked ? _sharedModelDescription
+                : "Separate model: enter its existing endpoint and deployment. The installer does not provision this resource.";
+            _modelStatus.ForeColor = _sharedModel.Checked && !_sharedModelConfigured
+                ? Color.DarkGoldenrod : SystemColors.ControlText;
         }
 
         [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -102,8 +157,10 @@ namespace App.ControlPanel.Frames.InstallWizard
                 RetentionDays = (int)_retention.Value,
                 AuditRetentionDays = (int)_auditRetention.Value,
                 SummariesMaxPerCycle = (int)_summaryLimit.Value,
-                SummaryEndpoint = _endpointWasNull && _endpoint.Text.Length == 0 ? null : _endpoint.Text,
-                SummaryDeployment = _deploymentWasNull && _deployment.Text.Length == 0 ? null : _deployment.Text
+                SummaryEndpoint = _sharedModel.Checked ? (_endpointWasNull ? null : string.Empty)
+                    : _endpointWasNull && _endpoint.Text.Length == 0 ? null : _endpoint.Text,
+                SummaryDeployment = _sharedModel.Checked ? (_deploymentWasNull ? null : string.Empty)
+                    : _deploymentWasNull && _deployment.Text.Length == 0 ? null : _deployment.Text
             };
             set
             {
@@ -117,7 +174,8 @@ namespace App.ControlPanel.Frames.InstallWizard
                 _deploymentWasNull = config.SummaryDeployment == null;
                 _endpoint.Text = config.SummaryEndpoint;
                 _deployment.Text = config.SummaryDeployment;
-                _summaryFields.Enabled = config.SummariesEnabled;
+                _sharedModel.Checked = config.UsesSharedModel;
+                UpdateSummaryControls();
             }
         }
 

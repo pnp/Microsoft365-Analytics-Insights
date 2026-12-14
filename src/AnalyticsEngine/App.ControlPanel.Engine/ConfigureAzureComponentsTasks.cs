@@ -741,10 +741,7 @@ namespace App.ControlPanel.Engine
 
             // These settings are always installer-managed. Writing empty values when disabled clears
             // settings from older deployments without deleting the Azure OpenAI resource or deployment.
-            foreach (var setting in FoundryPromptAppSettings.Build(this.Config.FoundryPromptEnabled, foundryPromptInfo))
-            {
-                appSettings.Properties.Add(setting.Key, setting.Value);
-            }
+            AddOpenAIAppSettings(appSettings.Properties, this.Config, foundryPromptInfo);
 
             AddImportSelectionAppSettings(appSettings.Properties, this.Config.SolutionConfig.ImportTaskSettings);
             appSettings.Properties.Add("EnableDefaultHealthChecks", (this.Config.HealthMonitoring?.Enabled == true).ToString());
@@ -752,12 +749,6 @@ namespace App.ControlPanel.Engine
                 throw new InvalidOperationException("TeamsMaxChannelsPerTeamPerCycle must be zero or positive.");
             appSettings.Properties.Add("TeamsMaxChannelsPerTeamPerCycle",
                 this.Config.TeamsMaxChannelsPerTeamPerCycle.ToString(System.Globalization.CultureInfo.InvariantCulture));
-
-            // Installer-managed, so a config with conversation content off switches it off on the site too.
-            foreach (var setting in (this.Config.ConversationContent ?? new Common.Entities.Installer.ConversationContentInstallConfig()).ToAppSettings())
-            {
-                appSettings.Properties.Add(setting.Key, setting.Value);
-            }
 
             if (this.Config.SolutionConfig.ImportTaskSettings.CopilotCostManagement)
             {
@@ -942,6 +933,19 @@ namespace App.ControlPanel.Engine
         {
             const string unconfirmed = "could not confirm WEBJOBS_STOPPED was removed.";
             return error is ConfigurationHttpException response ? $"{unconfirmed} {response.Message}" : unconfirmed;
+        }
+
+        internal static void AddOpenAIAppSettings(IDictionary<string, string> properties, SolutionInstallConfig config,
+            FoundryPromptInfo service)
+        {
+            foreach (var setting in FoundryPromptAppSettings.Build(config.FoundryPromptEnabled, service,
+                config.FoundryPromptCategorisationEnabled))
+                properties.Add(setting.Key, setting.Value);
+
+            var content = config.ConversationContent ?? new Common.Entities.Installer.ConversationContentInstallConfig();
+            foreach (var setting in content.ToAppSettings(config.FoundryPromptEnabled ? service?.Endpoint : null,
+                config.FoundryPromptEnabled ? service?.Deployment : null))
+                properties.Add(setting.Key, setting.Value);
         }
 
         internal const string CopilotCostConnectionSetupMessage =
