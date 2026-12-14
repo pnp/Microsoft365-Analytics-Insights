@@ -11,8 +11,7 @@ namespace Common.Entities.Installer
     /// model-written response summaries, are kept in the reporting database, and for how long.
     /// </summary>
     /// <remarks>
-    /// <para>A config-file setting, like <see cref="BaseSolutionInstallConfig.TeamsMaxChannelsPerTeamPerCycle"/>: the
-    /// wizard has no page for it, and carries it through unchanged.</para>
+    /// <para>Edited on the installer's Conversation content page and persisted in its configuration file.</para>
     /// <para>Every app setting it maps to is installer-managed, so the config file is the source of truth: a switch
     /// turned on directly on the App Service is turned off again by the next installer run whose config has it off.
     /// The summary model's key is the exception. The installer never writes it, so a key an administrator sets on

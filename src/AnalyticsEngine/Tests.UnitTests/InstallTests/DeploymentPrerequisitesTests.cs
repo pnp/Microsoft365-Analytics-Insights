@@ -701,6 +701,7 @@ namespace Tests.UnitTests.InstallTests
             var withEntered = DeploymentPrerequisites.Build(config);
 
             var settings = withEntered.Requirements.Single(r => r.Id == id);
+            StringAssert.Contains(settings.Purpose, "Configuration > Conversation content");
             foreach (var field in new[] { nameof(ConversationContentInstallConfig.FullCaptureEnabled), nameof(ConversationContentInstallConfig.SummariesEnabled),
                 nameof(ConversationContentInstallConfig.RetentionDays), nameof(ConversationContentInstallConfig.AuditRetentionDays),
                 nameof(ConversationContentInstallConfig.SummaryEndpoint), nameof(ConversationContentInstallConfig.SummaryDeployment) })
