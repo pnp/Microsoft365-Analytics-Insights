@@ -11,5 +11,7 @@ export default defineConfig({
   build: {
     outDir: 'build',
     emptyOutDir: true,
+    // Recovery must work before the authenticated SPA or any of its API calls can run.
+    rolldownOptions: { input: ['index.html', 'sign-in.html'] },
   },
 });
