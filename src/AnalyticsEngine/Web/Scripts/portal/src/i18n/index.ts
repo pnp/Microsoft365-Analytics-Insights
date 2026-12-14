@@ -66,6 +66,7 @@ export {
   activeLocale,
   formatNumber,
   formatDateParts,
+  formatDateRange,
   formatList,
   compareStrings,
 } from './locale';

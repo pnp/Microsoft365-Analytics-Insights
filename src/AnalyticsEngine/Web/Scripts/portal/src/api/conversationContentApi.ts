@@ -6,8 +6,8 @@ import type { TranslationKey } from '../i18n/catalog';
  * Client for `api/ConversationContent`: the governed read of Copilot prompts, responses and response summaries.
  *
  * Every read is a POST - the reason and case reference travel in the body, never in a URL that a request log
- * records - and the server writes an access-audit row before it returns any text. Nothing here caches: both calls
- * ask the browser not to store the answer, and the server says `no-store` too.
+ * records - and the server writes an access-audit row before it returns any text. Nothing here caches: every call
+ * asks the browser not to store the answer, and the server says `no-store` too.
  */
 
 const BASE = 'api/ConversationContent';
@@ -104,35 +104,82 @@ export interface ConversationSummary {
   text: string | null;
 }
 
-export interface ConversationMessage {
+/** The most characters a search may have once its whitespace is collapsed; the server refuses more. */
+export const SEARCH_MAX_LENGTH = 100;
+
+/**
+ * A search as the server reads it: runs of whitespace collapsed to one space, trimmed, composed (NFC). Empty means
+ * no search. Done here too so the form, the summary and the request all show the same words.
+ */
+export function normaliseSearch(value: string): string {
+  return value.replace(/\s+/gu, ' ').trim().normalize('NFC');
+}
+
+export type ConversationMessageKind = 'prompt' | 'response';
+
+/**
+ * `content`: threads came back. `noActivity`: nothing in the period at all. `noMatches`: activity, but nothing holds
+ * the search text. `unavailable`: content is not kept for the period. Only a first page that is also the last says
+ * `noActivity` or `noMatches`; an empty page with more to read proves nothing about the period.
+ */
+export type ConversationResultState = 'content' | 'noActivity' | 'noMatches' | 'unavailable';
+
+/** The message a thread opens with, as one short line. */
+export interface ConversationOpening {
+  interactionId: number | null;
+  kind: ConversationMessageKind | null;
+  /** Its first kept prompt with text, else its first kept message: plain text, whitespace collapsed, at most 300 characters. */
+  text: string | null;
+  /** The text or summary was shortened. */
+  clipped: boolean;
+  /** The response summary, when that is all that is kept of the message. A model's output: render it as text. */
+  summary: string | null;
+}
+
+/** Where a thread holds the search text: the newest message that holds it, and the words around it. */
+export interface ConversationMatch {
   interactionId: number;
   createdUtc: string;
+  kind: ConversationMessageKind;
+  /** Prompts in the thread up to and including this message; null before the first prompt. */
+  turn: number | null;
+  /** `summary` when it was the response summary that held the text. */
+  foundIn: 'message' | 'summary';
+  before: string;
+  /** The match as it appears in the message. Empty when the server could not place it; `after` is then the start of the message. */
+  text: string;
+  after: string;
+  /** The message goes on before `before`. */
+  clippedStart: boolean;
+  /** The message goes on after `after`. */
+  clippedEnd: boolean;
+}
+
+/** One conversation (a Copilot session) in a list of threads. */
+export interface ConversationThread {
   conversationId: number;
   /** A label for the person that means nothing outside this portal; it changes when the web app restarts. */
-  personKey: string;
+  personKey: string | null;
   /** Sent only to a reader who holds the See PII role. */
   userPrincipalName?: string;
-  kind: 'prompt' | 'response';
-  originalFormat: 'text' | 'html' | 'envelope' | null;
-  charCount: number | null;
-  /** Plain text, converted on the server. Rendered as text, never as markup. */
-  text: string | null;
-  summary: ConversationSummary | null;
+  /** The app the thread was held in, as Graph names it (`IPM.SkypeTeams.Message.Copilot.Word`); null when unknown. */
+  app: string | null;
+  /** When its first message was sent, kept or not. */
+  startedUtc: string | null;
+  firstKeptUtc: string | null;
+  lastKeptUtc: string | null;
+  /** Messages kept, prompts and responses. */
+  messageCount: number;
+  /** Prompts kept. */
+  promptCount: number;
+  /** The thread started before the first message it still holds. */
+  earlierNotKept: boolean;
+  opening: ConversationOpening;
+  /** Only in a search. */
+  match?: ConversationMatch;
 }
 
-export type ConversationResultState = 'content' | 'noActivity' | 'unavailable';
-
-export interface ConversationReadResult {
-  auditId: number | null;
-  namesVisible: boolean;
-  resultState: ConversationResultState;
-  coverage: ConversationCoverage;
-  moreAvailable: boolean;
-  nextCursor: string | null;
-  messages: ConversationMessage[];
-}
-
-export interface ConversationReadRequest {
+export interface ConversationThreadsRequest {
   reason: ConversationReadReason;
   caseReference?: string;
   /** First UTC day, `yyyy-MM-dd`. */
@@ -140,7 +187,65 @@ export interface ConversationReadRequest {
   /** Last UTC day, `yyyy-MM-dd`, included. */
   to: string;
   userPrincipalName?: string;
+  /** Text to find in a prompt, a response or a response summary; recorded in the access audit. */
+  search?: string;
   cursor?: string;
+}
+
+/** A page of threads, newest activity first. */
+export interface ConversationThreadsResult {
+  auditId: number | null;
+  namesVisible: boolean;
+  /** True when the request had a search: every thread then has a `match`. */
+  searched: boolean;
+  resultState: ConversationResultState;
+  coverage: ConversationCoverage;
+  moreAvailable: boolean;
+  nextCursor: string | null;
+  /** Messages this call looked through. */
+  scanned: number;
+  threads: ConversationThread[];
+}
+
+export interface ConversationThreadMessage {
+  interactionId: number;
+  createdUtc: string;
+  kind: ConversationMessageKind;
+  /**
+   * Prompts in the thread up to and including this message, counted over every message the thread ever had - so a jump
+   * of more than one between two messages means the ones in between are no longer kept. Null before the first prompt.
+   */
+  turn: number | null;
+  originalFormat: 'text' | 'html' | 'envelope' | null;
+  charCount: number | null;
+  /** Plain text, converted on the server. Rendered as text, never as markup. */
+  text: string | null;
+  summary: ConversationSummary | null;
+}
+
+export interface ConversationThreadRequest {
+  reason: ConversationReadReason;
+  caseReference?: string;
+  conversationId: number;
+  /** The search that led here: recorded in the access audit, changes nothing that is read. */
+  search?: string;
+  cursor?: string;
+}
+
+/** One thread, oldest message first. */
+export interface ConversationThreadResult {
+  auditId: number | null;
+  namesVisible: boolean;
+  conversationId: number;
+  personKey: string | null;
+  userPrincipalName?: string;
+  app: string | null;
+  startedUtc: string | null;
+  earlierNotKept: boolean;
+  moreAvailable: boolean;
+  nextCursor: string | null;
+  /** Empty when every message of the thread has expired. */
+  messages: ConversationThreadMessage[];
 }
 
 /** A refusal from the conversation content API, already worded in the reader's language. */
@@ -176,13 +281,24 @@ export async function fetchConversationStatus(from?: string, to?: string): Promi
   return response.json() as Promise<ConversationStatus>;
 }
 
-export async function readConversations(request: ConversationReadRequest): Promise<ConversationReadResult> {
-  const response = await apiFetch(`${BASE}/read`, {
+async function post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
+  const response = await apiFetch(`${BASE}/${path}`, {
     method: 'POST',
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
+    body: JSON.stringify(body),
+    signal,
   });
   if (!response.ok) throw await failure(response);
-  return response.json() as Promise<ConversationReadResult>;
+  return response.json() as Promise<T>;
+}
+
+/** A page of threads - one per Copilot conversation - newest activity first. Each call writes an access-audit row. */
+export function listConversationThreads(request: ConversationThreadsRequest, signal?: AbortSignal): Promise<ConversationThreadsResult> {
+  return post<ConversationThreadsResult>('threads', request, signal);
+}
+
+/** A page of one thread's messages, oldest first. Each call writes an access-audit row. */
+export function readConversationThread(request: ConversationThreadRequest, signal?: AbortSignal): Promise<ConversationThreadResult> {
+  return post<ConversationThreadResult>('thread', request, signal);
 }
