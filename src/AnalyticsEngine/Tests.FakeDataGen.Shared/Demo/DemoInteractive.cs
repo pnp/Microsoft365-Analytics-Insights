@@ -158,11 +158,15 @@ namespace Tests.FakeDataGen.Demo
                 }
 
                 output = AskOutputPath(prompt, "JSON summary file to write (must not already exist; blank for none)");
-                if ((areas & DemoArea.CopilotHistory) != 0)
-                {
-                    fullContent = AskYesNo(prompt, "Include entirely synthetic full Copilot prompts and responses (no live capture)?", false);
-                    responseSummaries = AskYesNo(prompt, "Include synthetic response summaries and outcomes (no model calls)?", false);
-                }
+            }
+
+            if ((areas & DemoArea.CopilotHistory) != 0)
+            {
+                // Asked on every run, not only when customising, and on by default for a new target: without
+                // them the Copilot conversations page has nothing to show. The command line keeps them opt-in.
+                // An append defaults to off because it refuses content unless the target already has a policy.
+                fullContent = AskYesNo(prompt, "Include entirely synthetic full Copilot prompts and responses (no live capture)?", !existing);
+                responseSummaries = AskYesNo(prompt, "Include synthetic response summaries and outcomes (no model calls)?", !existing);
             }
 
             var args = new List<string>();
