@@ -86,7 +86,7 @@ namespace Common.Entities.Installer
         /// <summary>Deep Teams channel reads per Team/cycle; zero disables budgeting. Config-file setting.</summary>
         public int TeamsMaxChannelsPerTeamPerCycle { get; set; }
 
-        /// <summary>Copilot conversation content (milestone 27). Config-file setting; both switches are off by default.</summary>
+        /// <summary>Copilot conversation content (milestone 27). Both switches are off by default.</summary>
         public ConversationContentInstallConfig ConversationContent { get; set; } = new ConversationContentInstallConfig();
 
         public override List<string> ValidatInputAndGetErrors()

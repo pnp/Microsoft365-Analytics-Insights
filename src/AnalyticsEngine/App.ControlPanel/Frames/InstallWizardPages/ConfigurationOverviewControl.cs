@@ -162,7 +162,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             };
         }
 
-        /// <summary>Set in the config file only; shown here so an operator can see it before deploying. Switching both
+        /// <summary>Shown here so an operator can see it before deploying. Switching both
         /// capture switches off stops new capture but deletes nothing: content kept earlier stays readable until it expires.
         /// Capture runs only inside the Copilot AI interaction history import, so with that workload deselected nothing new
         /// is captured, whatever the switches say; the saved switches are left as they are.</summary>
@@ -170,7 +170,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             bool historyImportSelected)
         {
             if (!IsKept(content))
-                return "New capture off (config file); earlier content readable until it expires";
+                return "New capture off; earlier content readable until it expires";
             if (!historyImportSelected)
                 return "Configured, but history import is off: no new capture";
             var kept = content.FullCaptureEnabled && content.SummariesEnabled ? "Full prompts and responses, and response summaries"
