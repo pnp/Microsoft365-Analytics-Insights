@@ -2835,6 +2835,20 @@ IF @captured <> 1 THROW 50000, N'expected the ten-day-old prompt to be captured'
                 return _store.ReadAsync(request, cancellationToken);
             }
 
+            public Task<ConversationThreadListResult> ListThreadsAsync(ConversationThreadListRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                _beforeRead?.Invoke();
+                return _store.ListThreadsAsync(request, cancellationToken);
+            }
+
+            public Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                _beforeRead?.Invoke();
+                return _store.ReadThreadAsync(request, cancellationToken);
+            }
+
             public Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken) =>
                 _store.FindUserIdAsync(userPrincipalName, cancellationToken);
 

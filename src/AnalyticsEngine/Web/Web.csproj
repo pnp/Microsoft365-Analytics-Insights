@@ -304,6 +304,7 @@
     <Compile Include="Models\LicenceActivity\LicenceActivityTelemetry.cs" />
     <Compile Include="Models\ActivityAnalysis\ActivityAnalysisTelemetry.cs" />
     <Compile Include="Models\ConversationContent\ConversationContentModels.cs" />
+    <Compile Include="Models\ConversationContent\ConversationThreadText.cs" />
     <Compile Include="Models\CopilotAdoption\CopilotAdoptionAnalysisCoordinator.cs" />
     <Compile Include="Models\CopilotAdoption\CopilotAdoptionScoreSettingsProvider.cs" />
     <Compile Include="Models\CopilotAdoption\CopilotAdoptionSettingsModels.cs" />

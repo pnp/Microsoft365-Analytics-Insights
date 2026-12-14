@@ -23,14 +23,20 @@ namespace Tests.UnitTests
         /// never depends on the test catalogue existing yet, and any other error, such as 4060 for a catalogue not created
         /// yet or a LocalDB instance still starting, fails here instead of standing in for the one asked for.
         /// </summary>
-        internal static async Task<SqlException> SqlErrorAsync(int number)
+        internal static Task<SqlException> SqlErrorAsync(int number) => SqlErrorAsync(number, $"THROW {number}, N'synthetic', 1;");
+
+        /// <summary>SQL Server's own 2812 - "Could not find stored procedure" - which THROW cannot raise.</summary>
+        internal static Task<SqlException> ProcedureMissingAsync() =>
+            SqlErrorAsync(2812, "EXEC dbo.synthetic_procedure_that_does_not_exist;");
+
+        private static async Task<SqlException> SqlErrorAsync(int number, string statement)
         {
             var connection = new SqlConnectionStringBuilder(LocalDbConnectionStringOrInconclusive()) { InitialCatalog = "master" };
             if (connection.ConnectTimeout < 60) connection.ConnectTimeout = 60;
             try
             {
                 using (var sql = new SqlConnection(connection.ConnectionString))
-                using (var command = new SqlCommand($"THROW {number}, N'synthetic', 1;", sql))
+                using (var command = new SqlCommand(statement, sql))
                 {
                     await sql.OpenAsync();
                     await command.ExecuteNonQueryAsync();
