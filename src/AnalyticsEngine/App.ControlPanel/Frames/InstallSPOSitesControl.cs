@@ -40,6 +40,13 @@ namespace App.ControlPanel.Frames
         public InstallSPOSitesControl()
         {
             InitializeComponent();
+            _conversationContent.SummariesEnabledChanged += (sender, args) =>
+                azureAIConfigControl1.ConversationSummariesEnabled = _conversationContent.SummariesEnabled;
+            azureAIConfigControl1.ConversationSummariesEnabledChanged += (sender, args) =>
+                _conversationContent.SummariesEnabled = azureAIConfigControl1.ConversationSummariesEnabled;
+            azureAIConfigControl1.OpenAISettingsChanged += (sender, args) =>
+                _conversationContent.SetSharedOpenAIConfiguration(azureAIConfigControl1.FoundryPromptEnabled,
+                    azureAIConfigControl1.FoundryPromptResourceName, azureAIConfigControl1.FoundryPromptDeploymentName);
             lblStep.UseMnemonic = false;
             ConfigureSourcesLayout();
             _logger = new InstallSPOSitesControlLogger(this);
@@ -245,6 +252,7 @@ namespace App.ControlPanel.Frames
                 KeyVaultName = azurePaaSConfigControl1.KeyVaultName,
                 AutomationAccountName = azurePaaSConfigControl1.AutomationAccountName,
                 FoundryPromptEnabled = azureAIConfigControl1.FoundryPromptEnabled,
+                FoundryPromptCategorisationEnabled = azureAIConfigControl1.FoundryPromptCategorisationEnabled,
                 FoundryPromptResourceName = azureAIConfigControl1.FoundryPromptResourceName,
                 FoundryPromptDeploymentName = azureAIConfigControl1.FoundryPromptDeploymentName,
                 FoundryPromptModelName = azureAIConfigControl1.FoundryPromptModelName,
@@ -343,6 +351,7 @@ namespace App.ControlPanel.Frames
             azurePaaSConfigControl1.KeyVaultName = config.KeyVaultName;
             azurePaaSConfigControl1.AutomationAccountName = config.AutomationAccountName;
             azureAIConfigControl1.FoundryPromptEnabled = config.FoundryPromptEnabled;
+            azureAIConfigControl1.FoundryPromptCategorisationEnabled = config.FoundryPromptCategorisationEnabled;
             azureAIConfigControl1.FoundryPromptResourceName = config.FoundryPromptResourceName;
             azureAIConfigControl1.FoundryPromptDeploymentName = config.FoundryPromptDeploymentName;
             azureAIConfigControl1.FoundryPromptModelName = config.FoundryPromptModelName;

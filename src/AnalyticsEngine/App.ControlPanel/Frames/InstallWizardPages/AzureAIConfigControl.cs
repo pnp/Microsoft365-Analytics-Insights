@@ -10,6 +10,8 @@ namespace App.ControlPanel.Frames.InstallWizard
     public partial class AzureAIConfigControl : UserControl
     {
         public Func<(string TenantId, string ClientId, string Secret, string SubscriptionId, string Region)> OnNeedModelCredentials { get; set; }
+        public event EventHandler OpenAISettingsChanged;
+        public event EventHandler ConversationSummariesEnabledChanged;
         public AzureAIConfigControl()
         {
             InitializeComponent();
@@ -29,6 +31,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             txtFoundryCapacity.Enabled = chkFoundryEnable.Checked;
             cmbFoundryDeploymentType.Enabled = chkFoundryEnable.Checked;
             btnBrowseModels.Enabled = chkFoundryEnable.Checked;
+            chkFoundryCategorisation.Enabled = chkFoundryEnable.Checked;
             lblFoundryResidency.Text = OpenAIModelCatalog.ResidencyDescription(FoundryPromptDeploymentType);
         }
 
@@ -42,6 +45,16 @@ namespace App.ControlPanel.Frames.InstallWizard
         {
             get { return chkFoundryEnable.Checked; }
             set { chkFoundryEnable.Checked = value; UpdateResponsiveUIControls(); }
+        }
+        public bool FoundryPromptCategorisationEnabled
+        {
+            get { return chkFoundryCategorisation.Checked; }
+            set { chkFoundryCategorisation.Checked = value; }
+        }
+        public bool ConversationSummariesEnabled
+        {
+            get { return chkFoundrySummaries.Checked; }
+            set { chkFoundrySummaries.Checked = value; }
         }
         public string FoundryPromptResourceName { get { return txtFoundryResourceName.Text; } set { txtFoundryResourceName.Text = value; } }
         public string FoundryPromptDeploymentName { get { return txtFoundryDeploymentName.Text; } set { txtFoundryDeploymentName.Text = value; } }
@@ -68,6 +81,7 @@ namespace App.ControlPanel.Frames.InstallWizard
         private void AISettingsChanged(object sender, EventArgs e)
         {
             UpdateResponsiveUIControls();
+            OpenAISettingsChanged?.Invoke(this, EventArgs.Empty);
         }
 
         private void BrowseModels(object sender, EventArgs e)

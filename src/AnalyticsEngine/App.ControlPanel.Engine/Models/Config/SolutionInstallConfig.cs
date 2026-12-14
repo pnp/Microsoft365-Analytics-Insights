@@ -113,6 +113,7 @@ namespace App.ControlPanel.Engine
             c.CognitiveServiceName = string.Empty;
             c.CognitiveServicesEnabled = true;
             c.FoundryPromptEnabled = false;
+            c.FoundryPromptCategorisationEnabled = false;
             c.ServiceBusEnabled = true;
             c.ServiceBusName = string.Empty;
             c.TasksConfig.InstallLatestSolutionContent = true;

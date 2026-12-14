@@ -27,17 +27,22 @@ namespace Common.Entities.Installer
 
         public bool SummariesEnabled { get; set; }
 
-        /// <summary>The Azure OpenAI endpoint that writes response summaries. Never the prompt-categorisation one by
-        /// default: it has to be chosen for this purpose.</summary>
+        /// <summary>Optional separate summary model. Leave both endpoint and deployment blank to use the
+        /// installer's shared Azure OpenAI model.</summary>
         public string SummaryEndpoint { get; set; } = string.Empty;
 
         public string SummaryDeployment { get; set; } = string.Empty;
 
         public int SummariesMaxPerCycle { get; set; } = ConversationContentSettings.DefaultSummariesMaxPerCycle;
 
-        public List<string> GetErrors()
+        [Newtonsoft.Json.JsonIgnore]
+        public bool UsesSharedModel => string.IsNullOrWhiteSpace(SummaryEndpoint) && string.IsNullOrWhiteSpace(SummaryDeployment);
+
+        public List<string> GetErrors(string sharedEndpoint = null, string sharedDeployment = null)
         {
             var errors = new List<string>();
+            var endpoint = UsesSharedModel ? sharedEndpoint : SummaryEndpoint;
+            var deployment = UsesSharedModel ? sharedDeployment : SummaryDeployment;
             if (!ConversationContentSettings.IsValidRetentionDays(RetentionDays))
                 errors.Add($"ConversationContent.RetentionDays must be between 1 and {ConversationContentSettings.MaxRetentionDays}.");
             if (!ConversationContentSettings.IsValidAuditRetentionDays(AuditRetentionDays))
@@ -45,18 +50,20 @@ namespace Common.Entities.Installer
                     $"{ConversationContentSettings.MinAuditRetentionDays} and {ConversationContentSettings.MaxRetentionDays}.");
             if (SummariesMaxPerCycle < 0 || SummariesMaxPerCycle > ConversationContentSettings.MaxSummariesMaxPerCycle)
                 errors.Add($"ConversationContent.SummariesMaxPerCycle must be between 0 and {ConversationContentSettings.MaxSummariesMaxPerCycle}.");
-            if (SummariesEnabled && !FoundryPromptSettings.IsValidEndpoint(SummaryEndpoint?.Trim()))
-                errors.Add("ConversationContent.SummaryEndpoint must be an Azure OpenAI endpoint such as https://contoso.openai.azure.com/ when summaries are enabled.");
-            if (SummariesEnabled && !ConversationContentSettings.IsValidDeployment(SummaryDeployment?.Trim()))
-                errors.Add("ConversationContent.SummaryDeployment must name the model deployment when summaries are enabled.");
+            if (SummariesEnabled && !FoundryPromptSettings.IsValidEndpoint(endpoint?.Trim()))
+                errors.Add("ConversationContent.SummaryEndpoint needs a valid Azure OpenAI endpoint when summaries are enabled. Configure the shared model on Azure AI, or enter a separate endpoint such as https://contoso.openai.azure.com/.");
+            if (SummariesEnabled && !ConversationContentSettings.IsValidDeployment(deployment?.Trim()))
+                errors.Add("ConversationContent.SummaryDeployment needs a model deployment when summaries are enabled. Configure the shared model on Azure AI, or enter a separate deployment.");
             return errors;
         }
 
         /// <summary>The App Service settings this config manages, with the summary model cleared when summaries are off.</summary>
-        public Dictionary<string, string> ToAppSettings()
+        public Dictionary<string, string> ToAppSettings(string sharedEndpoint = null, string sharedDeployment = null)
         {
-            var errors = GetErrors();
+            var errors = GetErrors(sharedEndpoint, sharedDeployment);
             if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
+            var endpoint = UsesSharedModel ? sharedEndpoint : SummaryEndpoint;
+            var deployment = UsesSharedModel ? sharedDeployment : SummaryDeployment;
             return new Dictionary<string, string>
             {
                 [ConversationContentSettings.FullCaptureEnabledName] = FullCaptureEnabled ? "true" : "false",
@@ -64,8 +71,8 @@ namespace Common.Entities.Installer
                 [ConversationContentSettings.AuditRetentionDaysName] = AuditRetentionDays.ToString(CultureInfo.InvariantCulture),
                 [ConversationContentSettings.SummariesEnabledName] = SummariesEnabled ? "true" : "false",
                 [ConversationContentSettings.SummariesMaxPerCycleName] = SummariesMaxPerCycle.ToString(CultureInfo.InvariantCulture),
-                [ConversationContentSettings.SummaryEndpointName] = SummariesEnabled ? SummaryEndpoint.Trim() : string.Empty,
-                [ConversationContentSettings.SummaryDeploymentName] = SummariesEnabled ? SummaryDeployment.Trim() : string.Empty,
+                [ConversationContentSettings.SummaryEndpointName] = SummariesEnabled ? endpoint.Trim() : string.Empty,
+                [ConversationContentSettings.SummaryDeploymentName] = SummariesEnabled ? deployment.Trim() : string.Empty,
             };
         }
     }

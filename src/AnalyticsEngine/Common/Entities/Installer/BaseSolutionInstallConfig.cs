@@ -60,7 +60,9 @@ namespace Common.Entities.Installer
         //          3.6.0 -> 3.7.0 added ConversationContent (opt-in Copilot conversation content: full prompts and
         //          responses, response summaries with their own model settings, content and access-audit
         //          retention). Additive: older configs load with both switches off. Milestone 27.
-        const string CONFIG_VERSION = "3.7.0";
+        //          3.7.0 -> 3.8.0 added independent prompt categorisation selection on the shared Azure OpenAI
+        //          resource. Older configs keep categorisation available; blank summary model settings reuse it.
+        const string CONFIG_VERSION = "3.8.0";
 
         public BaseSolutionInstallConfig()
         {
@@ -95,7 +97,9 @@ namespace Common.Entities.Installer
             if (TeamsMaxChannelsPerTeamPerCycle < 0)
                 errors.Add("TeamsMaxChannelsPerTeamPerCycle must be zero or positive.");
             if (ConversationContent != null)
-                errors.AddRange(ConversationContent.GetErrors());
+                errors.AddRange(ConversationContent.GetErrors(
+                    FoundryPromptEnabled ? $"https://{FoundryPromptResourceName}.openai.azure.com/" : null,
+                    FoundryPromptEnabled ? FoundryPromptDeploymentName : null));
             return errors;
         }
 
@@ -181,13 +185,17 @@ namespace Common.Entities.Installer
         public bool CognitiveServicesEnabled { get; set; } = true;
         public string CognitiveServiceName { get; set; } = string.Empty;
 
-        /// <summary>Whether to provision the optional Azure AI Foundry Azure OpenAI service.</summary>
+        /// <summary>Whether to provision the shared Azure OpenAI resource and model deployment.</summary>
         public bool FoundryPromptEnabled { get; set; } = false;
+
+        /// <summary>Make the shared model available for prompt categorisation. True preserves older configs;
+        /// processing still needs its separate portal opt-in.</summary>
+        public bool FoundryPromptCategorisationEnabled { get; set; } = true;
 
         /// <summary>Resource name for the optional Azure OpenAI account.</summary>
         public string FoundryPromptResourceName { get; set; } = string.Empty;
 
-        /// <summary>Model deployment name used by the prompt-category classifier.</summary>
+        /// <summary>Shared model deployment name for the selected Azure OpenAI features.</summary>
         public string FoundryPromptDeploymentName { get; set; } = "prompt-categories";
 
         /// <summary>Azure OpenAI model name to deploy.</summary>
