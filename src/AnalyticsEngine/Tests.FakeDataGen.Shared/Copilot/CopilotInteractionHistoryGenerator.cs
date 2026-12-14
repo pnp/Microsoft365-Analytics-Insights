@@ -345,7 +345,8 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
                 for (int i = 0; i < sessions; i++)
                 {
                     var sessionRef = $"session-{Guid.NewGuid():N}";
-                    plan.Add(new PlannedSession { UserId = userId, SessionRef = sessionRef });
+                    int scenarioId = plan.Count + 1;
+                    plan.Add(new PlannedSession { UserId = userId, SessionRef = sessionRef, ScenarioId = scenarioId });
 
                     // A shared thread is the SAME session_ref owned by a second user - a meeting Copilot
                     // session showing up in another participant's history.
@@ -355,7 +356,7 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
                         do { otherUserId = userIds[_random.Next(userIds.Count)]; }
                         while (otherUserId == userId);
 
-                        plan.Add(new PlannedSession { UserId = otherUserId, SessionRef = sessionRef });
+                        plan.Add(new PlannedSession { UserId = otherUserId, SessionRef = sessionRef, ScenarioId = scenarioId });
                     }
                 }
             }
@@ -409,7 +410,8 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
                     {
                         WriteSessionInteractions(db, sessions[i], lookups, turnsPerSession, daysBack,
                             cognitivePercentage, windowEnd, stats, newestInteractionByUser, keyPhraseLinks,
-                            taxonomy, userOrdinals, promptCountsByUser, categoryCandidates, contentCandidates);
+                            taxonomy, userOrdinals, promptCountsByUser, categoryCandidates, contentCandidates,
+                            batch[i].ScenarioId);
                     }
 
                     db.ChangeTracker.DetectChanges();
@@ -472,7 +474,8 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
             Dictionary<int, int> userOrdinals,
             Dictionary<int, int> promptCountsByUser,
             List<PromptClassificationCandidate> categoryCandidates,
-            List<ContentCandidate> contentCandidates)
+            List<ContentCandidate> contentCandidates,
+            int scenarioId)
         {
             int turns = Math.Max(1, (int)Math.Round(turnsPerSession * (0.3 + _random.NextDouble() * 1.7)));
 
@@ -484,7 +487,9 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
             var locale = WeightedPick(Locales);
             var device = WeightedPick(Devices);
             var conversationType = appClass.Contains("BizChat") ? ConversationTypeBizChat : ConversationTypeAppChat;
-            var languageName = LanguageByLocale.First(l => l.Locale == locale).Language;
+            // The client locale can differ from the language detected in the (English) synthetic prompt.
+            var promptLocale = contentCandidates == null ? locale : "en-us";
+            var languageName = LanguageByLocale.First(l => l.Locale == promptLocale).Language;
 
             var cursor = conversationStart;
 
@@ -493,7 +498,8 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
                 var requestId = $"request-{Guid.NewGuid():N}";
                 bool scored = _random.Next(100) < cognitivePercentage;
                 int promptOrdinal = promptCountsByUser[session.UserId]++;
-                var category = taxonomy.Categories[(userOrdinals[session.UserId] + promptOrdinal) % taxonomy.Categories.Count];
+                int ordinal = userOrdinals[session.UserId] + promptOrdinal;
+                var category = taxonomy.Categories[ordinal % taxonomy.Categories.Count];
 
                 // ---- The user prompt -------------------------------------------------------------
                 int promptChars = 25 + _random.Next(375);
@@ -523,7 +529,7 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
                     SentimentScore = scored ? Math.Round(_random.NextDouble(), 4) : (double?)null,
                     LanguageId = scored ? lookups.Languages[languageName] : (int?)null,
                 };
-                AddContentCandidate(contentCandidates, prompt, category.Id, userOrdinals[session.UserId] + promptOrdinal, false);
+                AddContentCandidate(contentCandidates, prompt, category.Id, scenarioId, ordinal, false);
                 db.CopilotInteractions.Add(prompt);
                 categoryCandidates.Add(new PromptClassificationCandidate { Interaction = prompt, Category = category });
                 stats.Prompts++;
@@ -561,14 +567,14 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
                     SentimentScore = null,
                     LanguageId = null,
                 };
-                AddContentCandidate(contentCandidates, response, category.Id, userOrdinals[session.UserId] + promptOrdinal, true);
+                AddContentCandidate(contentCandidates, response, category.Id, scenarioId, ordinal, true);
                 db.CopilotInteractions.Add(response);
                 stats.Responses++;
                 stats.Interactions++;
 
                 if (scored)
                 {
-                    foreach (var phrase in PickKeyPhrases(locale))
+                    foreach (var phrase in PickKeyPhrases(promptLocale))
                     {
                         keyPhraseLinks.Add(new CopilotInteractionKeyword
                         {
@@ -576,7 +582,6 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
                             KeyWordId = lookups.KeyPhrases[phrase]
                         });
                     }
-
                 }
 
                 TrackNewest(newestInteractionByUser, session.UserId, responseAt);
@@ -587,18 +592,18 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
         }
 
         private static void AddContentCandidate(List<ContentCandidate> candidates, CopilotInteraction interaction,
-            string category, int ordinal, bool response)
+            string category, int scenarioId, int ordinal, bool response)
         {
             if (candidates == null) return;
             var candidate = new ContentCandidate
             {
-                Interaction = interaction, Category = category, Ordinal = ordinal,
-                Response = response, TargetWords = interaction.BodyWordCount
+                Interaction = interaction, Category = category, ScenarioId = scenarioId, Ordinal = ordinal,
+                Response = response, TargetWords = interaction.BodyWordCount, References = interaction.AttachmentCount
             };
             var content = candidate.Create();
             interaction.BodyCharCount = content.BodyChars;
             interaction.BodyWordCount = content.BodyWords;
-            interaction.AttachmentCount += content.InlineAttachments;
+            interaction.AttachmentCount = content.AttachmentCount;
             candidates.Add(candidate);
         }
 
@@ -606,9 +611,10 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
         {
             public CopilotInteraction Interaction;
             public string Category;
-            public int Ordinal, TargetWords;
+            public int ScenarioId, Ordinal, TargetWords, References;
             public bool Response;
-            public SyntheticConversationMessage Create() => SyntheticConversationMessage.Create(Category, Ordinal, Response, TargetWords);
+            public SyntheticConversationMessage Create() => SyntheticConversationMessage.Create(
+                Category, ScenarioId, Ordinal, Response, TargetWords, References);
         }
 
         /// <summary>Greek conversations get Greek key phrases, so non-ASCII reaches the keywords table.</summary>
@@ -732,6 +738,7 @@ SELECT COUNT(*) FROM conversation_content.capture_state;";
         {
             public int UserId { get; set; }
             public string SessionRef { get; set; }
+            public int ScenarioId { get; set; }
         }
 
         private class PromptClassificationCandidate

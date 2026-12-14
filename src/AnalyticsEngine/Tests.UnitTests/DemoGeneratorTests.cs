@@ -1,16 +1,20 @@
 using Common.Entities.Copilot;
 using Common.Entities.CopilotAdoption;
+using Common.Entities.ConversationContent;
 using Common.Entities.Entities.AgentCosts;
 using Common.Entities.PromptCategories;
-using Common.Entities.ConversationContent;
+using DataUtils;
+using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
-using Microsoft.Data.SqlClient;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Tests.FakeDataGen.Demo;
 using Tests.FakeDataGen.Seeding;
 
@@ -108,6 +112,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(full || summaries ? options.Users * options.CopilotPercent / 100 : 0,
                 capture.For(DemoTables.ConversationUserReads).Count);
             Assert.AreEqual(capture.For(DemoTables.ConversationUserReads).Count, capture.For(DemoTables.InteractionWatermarks).Count);
+            bool renderedUnicode = false, renderedCardOnlyReply = false, sawFileReference = false;
             foreach (var body in bodies)
             {
                 var interaction = interactions[(int)body[0]];
@@ -115,12 +120,28 @@ namespace Tests.UnitTests
                 Assert.AreEqual(Convert.ToByte(interaction[Col(DemoTables.Interactions, "interaction_type_id")]), body[2]);
                 string original = ConversationContentCodec.Decompress((byte[])body[5]);
                 Assert.AreEqual(original.Length, body[4]);
-                Assert.IsNotNull(ConversationContentRendering.ToPlainText((ConversationContentFormat)(byte)body[3], original));
+                var format = (ConversationContentFormat)(byte)body[3];
+                var rendered = ConversationContentRendering.ToPlainText(format, original);
+                Assert.IsNotNull(rendered);
+                var envelope = format == ConversationContentFormat.Envelope ? JObject.Parse(original) : null;
+                int attachments = (envelope?["attachments"] as JArray)?.Count ?? 0;
+                int references = (envelope?["references"] as JArray)?.Count ?? 0;
+                Assert.AreEqual(attachments + references, interaction[Col(DemoTables.Interactions, "attachment_count")]);
+                string rawBody = envelope == null ? original : (string)envelope["body"]["content"];
+                var counted = StringUtils.StripHtmlToPlainText(rawBody);
+                Assert.AreEqual(counted.Length, interaction[Col(DemoTables.Interactions, "body_char_count")]);
+                Assert.AreEqual(StringUtils.CountWords(counted), interaction[Col(DemoTables.Interactions, "body_word_count")]);
+                renderedUnicode |= rendered.Contains("Προϋπολογισμός");
+                renderedCardOnlyReply |= (byte)body[2] == (byte)ConversationInteractionKind.Response
+                    && attachments > 0 && counted.Length == 0 && !string.IsNullOrWhiteSpace(rendered);
+                sawFileReference |= references > 0;
             }
             if (full)
             {
                 CollectionAssert.AreEquivalent(new byte[] { 1, 2, 3 }, bodies.Select(r => (byte)r[3]).Distinct().ToArray());
-                Assert.IsTrue(bodies.Any(r => ConversationContentCodec.Decompress((byte[])r[5]).Contains("Προϋπολογισμός")));
+                Assert.IsTrue(renderedUnicode, "Greek workstream names must survive rendering.");
+                Assert.IsTrue(renderedCardOnlyReply, "An inline card can carry a reply whose body contains only a marker.");
+                Assert.IsTrue(sawFileReference, "File references must remain separate from inline cards.");
             }
             foreach (var outcome in outcomes)
             {
@@ -147,12 +168,54 @@ namespace Tests.UnitTests
             Assert.AreNotEqual(Options("--full-content").Fingerprint, Options("--full-content", "--response-summaries").Fingerprint);
             Assert.ThrowsException<ArgumentException>(() => Options("--areas", "teams", "--full-content"));
             Assert.ThrowsException<ArgumentException>(() => Options("--areas", "directory", "--response-summaries"));
-            var longAnswer = Tests.FakeDataGen.Copilot.SyntheticConversationMessage.Create("analysis", 6, true, 2000);
+            var longAnswer = Tests.FakeDataGen.Copilot.SyntheticConversationMessage.Create("delegated-research", 6, 9, true, 450, 0);
             var capture = new RecordingSink(_ => true);
             longAnswer.Write(capture, 1, Options().Start, Options().AsOf, true, true, true);
             var body = capture.For(DemoTables.InteractionBodies).Single();
-            Assert.IsTrue((int)body[4] > 10000);
-            Assert.AreEqual(longAnswer.Original.Text, ConversationContentCodec.Decompress((byte[])body[5]));
+            Assert.AreEqual((byte)ConversationContentFormat.Envelope, (byte)body[3]);
+            var rendered = ConversationContentRendering.ToPlainText(ConversationContentFormat.Envelope,
+                ConversationContentCodec.Decompress((byte[])body[5]));
+            Assert.IsTrue(rendered.Length > 1000, "The expanded research brief should survive card rendering without padding.");
+            StringAssert.Contains(rendered, "No supplier has been contacted.");
+        }
+
+        [TestMethod]
+        public void ConversationContent_AnalysisAnswersAndSummariesUseThePromptFacts()
+        {
+            var capture = Generate(Options("--areas", "copilot-history", "--full-content", "--response-summaries"),
+                t => t == DemoTables.Interactions || t == DemoTables.InteractionBodies || t == DemoTables.ResponseSummaries
+                    || t == DemoTables.PromptClassifications);
+            int id = Col(DemoTables.Interactions, "id"), request = Col(DemoTables.Interactions, "request_id");
+            var interactions = capture.For(DemoTables.Interactions).ToDictionary(r => (int)r[id]);
+            var replies = interactions.Values.Where(r => (int)r[Col(DemoTables.Interactions, "interaction_type_id")] == 2)
+                .ToDictionary(r => (string)r[request]);
+            var bodies = capture.For(DemoTables.InteractionBodies).ToDictionary(r => (int)r[0], r =>
+                ConversationContentRendering.ToPlainText((ConversationContentFormat)(byte)r[3], ConversationContentCodec.Decompress((byte[])r[5])));
+            var summaries = capture.For(DemoTables.ResponseSummaries).Where(r => r[3] != null).ToDictionary(r => (int)r[0], r => (string)r[3]);
+            Assert.IsTrue(summaries.Values.Distinct().Count() > summaries.Count / 2,
+                "The data should offer more than one generic summary per workstream.");
+
+            var analysisTurns = capture.For(DemoTables.PromptClassifications).Where(r => (string)r[1] == "analysis")
+                .Select(r => (Prompt: (int)r[0], Reply: (int)replies[(string)interactions[(int)r[0]][request]][id]))
+                .Where(turn => summaries.ContainsKey(turn.Reply)).ToArray();
+            Assert.IsTrue(analysisTurns.Length > 1);
+            bool foundShortfall = false, foundBuffer = false;
+            foreach (var turn in analysisTurns)
+            {
+                var source = Regex.Match(bodies[turn.Prompt], @"(\d+) staff hours and used (\d+).*?(\d+) access checks at two hours each");
+                Assert.IsTrue(source.Success, "The analysis prompt supplies a budget, actual usage and remaining work.");
+                int remaining = int.Parse(source.Groups[1].Value, CultureInfo.InvariantCulture)
+                    - int.Parse(source.Groups[2].Value, CultureInfo.InvariantCulture);
+                int buffer = remaining - 2 * int.Parse(source.Groups[3].Value, CultureInfo.InvariantCulture);
+                string balance = buffer < 0 ? $"{-buffer} hours short" : $"{buffer} hours as a buffer";
+                StringAssert.Contains(bodies[turn.Reply], $"{remaining} staff hours left");
+                StringAssert.Contains(summaries[turn.Reply], $"{remaining} staff hours left");
+                StringAssert.Contains(bodies[turn.Reply], balance);
+                StringAssert.Contains(summaries[turn.Reply], balance);
+                foundShortfall |= buffer < 0;
+                foundBuffer |= buffer > 0;
+            }
+            Assert.IsTrue(foundShortfall && foundBuffer, "The sample needs both feasible and infeasible requests.");
         }
 
         [TestMethod]

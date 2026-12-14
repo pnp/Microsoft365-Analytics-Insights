@@ -264,7 +264,7 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
                     if (dedicatedHistoryGenerator)
                         new CopilotInteractionHistoryGenerator(connectionString).GenerateInteractionHistory(
                             userCount: 30, sessionsPerUser: 3, turnsPerSession: 6, daysBack: 34,
-                            cognitivePercentage: 0, sharedThreadPercentage: 20, windowEndUtc: options.AsOf.AddDays(-1),
+                            cognitivePercentage: 70, sharedThreadPercentage: 20, windowEndUtc: options.AsOf.AddDays(-1),
                             fullContent: true, responseSummaries: true);
                     else
                     {
@@ -318,7 +318,7 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
                     {
                         Assert.IsNotNull(row.SummaryOutcome);
                         if (row.SummaryOutcome == ResponseSummaryOutcome.Summary)
-                            Assert.IsTrue(row.SummaryText.StartsWith("Synthetic summary: Contoso"));
+                            StringAssert.Contains(row.SummaryText, "Contoso");
                         else Assert.IsNull(row.SummaryText);
                     }
                 }
@@ -331,6 +331,16 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
 JOIN dbo.copilot_interactions i ON i.id=b.interaction_id
 JOIN dbo.copilot_interaction_types t ON t.id=i.interaction_type_id
 WHERE b.created_utc<>i.created_utc OR b.kind<>CASE WHEN t.name=N'userPrompt' THEN 1 ELSE 2 END;"));
+                    if (dedicatedHistoryGenerator)
+                    {
+                        Assert.IsTrue(Scalar(connection, @"SELECT COUNT_BIG(*) FROM dbo.copilot_interactions i
+JOIN dbo.copilot_interaction_locales loc ON loc.id=i.locale_id
+JOIN dbo.languages l ON l.id=i.language_id
+WHERE loc.name NOT IN (N'en-us',N'en-gb') AND l.name=N'English';") > 0,
+                            "Detect the text's language, not the non-English client locale.");
+                        Assert.AreEqual(0L, Scalar(connection, @"SELECT COUNT_BIG(*) FROM dbo.copilot_interactions i
+JOIN dbo.languages l ON l.id=i.language_id WHERE l.name<>N'English';"));
+                    }
                 }
                 request.AfterCreatedUtc = null;
                 request.AfterInteractionId = null;

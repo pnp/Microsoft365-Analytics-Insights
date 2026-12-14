@@ -51,9 +51,12 @@ the data set. The legacy interaction-history menu also asks separately.
 Everything is fictional Contoso content, generated locally without Graph,
 Azure AI Language, a summary model or any external call.
 
-Full content includes compressed text, HTML and inline Adaptive Card envelopes,
-with Unicode examples and paired prompts/responses. Summary fixtures include
-successful summaries, nothing-to-summarise and model-refusal outcomes. The
+Full content includes compressed text, HTML, inline Adaptive Cards and
+reference-only attachments. Each thread uses a fictional Contoso workstream,
+including Unicode document titles. Prompts span the default categories, from
+quick lookups to delegated research, with replies and summaries that share the
+same decisions, figures and actions. Summary fixtures include successful
+summaries, nothing-to-summarise and model-refusal outcomes. The
 fixtures populate the existing governed `conversation_content` store and
 per-user coverage, so the portal's audited reader, filters and exports can use
 them without bypassing read permissions. A viewer needs

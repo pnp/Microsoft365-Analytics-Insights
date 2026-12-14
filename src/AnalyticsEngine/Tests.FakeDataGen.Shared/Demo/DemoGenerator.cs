@@ -500,12 +500,12 @@ namespace Tests.FakeDataGen.Demo
                 int promptId = checked(++_interactionId);
                 int ordinal = promptId / 2;
                 var promptContent = _options.HasConversationContent
-                    ? SyntheticConversationMessage.Create(category.Id, ordinal, false, prompt.Words) : null;
+                    ? SyntheticConversationMessage.Create(category.Id, sessionId, ordinal, false, prompt.Words, prompt.Attachments) : null;
                 var responseContent = _options.HasConversationContent
-                    ? SyntheticConversationMessage.Create(category.Id, ordinal, true, response.Words) : null;
+                    ? SyntheticConversationMessage.Create(category.Id, sessionId, ordinal, true, response.Words, response.Attachments) : null;
                 _sink.Write(DemoTables.Interactions, request + "-prompt", sessionId, user.Id, request, 1,
                     host + 1, host == 0 ? 1 : 2, time, promptContent?.BodyChars ?? prompt.Chars,
-                    promptContent?.BodyWords ?? prompt.Words, prompt.Attachments + (promptContent?.InlineAttachments ?? 0), prompt.Links,
+                    promptContent?.BodyWords ?? prompt.Words, promptContent?.AttachmentCount ?? prompt.Attachments, prompt.Links,
                     prompt.Mentions, prompt.Contexts, null, language, sentiment, promptId);
                 promptContent?.Write(_sink, promptId, time, _options.AsOf, false, _options.FullContent, _options.ResponseSummaries);
                 _sink.Write(DemoTables.PromptClassifications, promptId, category.Id, _taxonomy.Version, category.HumanMode);
@@ -520,7 +520,7 @@ namespace Tests.FakeDataGen.Demo
                 var responseAt = time.AddMilliseconds(latency);
                 _sink.Write(DemoTables.Interactions, request + "-response", sessionId, user.Id, request, 2,
                     host + 1, host == 0 ? 1 : 2, responseAt, responseContent?.BodyChars ?? response.Chars,
-                    responseContent?.BodyWords ?? response.Words, response.Attachments + (responseContent?.InlineAttachments ?? 0),
+                    responseContent?.BodyWords ?? response.Words, responseContent?.AttachmentCount ?? response.Attachments,
                     response.Links, response.Mentions, response.Contexts, latency, null, null, responseId);
                 responseContent?.Write(_sink, responseId, responseAt, _options.AsOf, true, _options.FullContent, _options.ResponseSummaries);
                 if (!_newestHistory.HasValue || responseAt > _newestHistory) _newestHistory = responseAt;
