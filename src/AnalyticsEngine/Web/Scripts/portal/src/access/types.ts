@@ -8,8 +8,8 @@ export interface PortalAccessValue {
   administration: boolean;
   seePii: boolean;
   /**
-   * Copilot conversation text. The server reads this from the app role even when role checks are
-   * switched off, so unlike the other two it is never granted to everyone.
+   * Copilot conversation text: the Conversation content app role, or every signed-in user when role
+   * checks are switched off.
    */
   conversationContent: boolean;
   roles: PortalAccessRoles;
@@ -40,8 +40,8 @@ export const LOADING_PORTAL_ACCESS: PortalAccessValue = {
 };
 
 /**
- * Every permission a blanket grant gives. Like the server's, it never includes conversation content,
- * which only its app role grants.
+ * Administration and See PII, but not conversation content: a test that shows conversation text opts
+ * in to it, so no page reads that text through this fixture by accident.
  */
 export const ALL_GRANTED_PORTAL_ACCESS: PortalAccessValue = {
   status: 'ready',

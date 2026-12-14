@@ -514,7 +514,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("personKey")]
         public string PersonKey { get; set; }
 
-        /// <summary>Only for a reader holding the See PII app role itself.</summary>
+        /// <summary>Only for a reader with See PII.</summary>
         [JsonProperty("userPrincipalName", NullValueHandling = NullValueHandling.Ignore)]
         public string UserPrincipalName { get; set; }
 

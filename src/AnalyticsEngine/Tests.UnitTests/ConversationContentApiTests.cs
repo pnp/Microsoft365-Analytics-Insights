@@ -38,8 +38,7 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task Status_WithoutTheRole_SaysOnlyThatTheCallerIsNotEntitled()
         {
-            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
-            using (var harness = new Harness(Viewer(PortalRoles.Administration, PortalRoles.SeePii), policy))
+            using (var harness = new Harness(Viewer(PortalRoles.Administration, PortalRoles.SeePii)))
             {
                 var response = await harness.Host.Client.GetAsync("api/ConversationContent/status?from=2026-02-02&to=2026-02-08");
                 var body = await response.Content.ReadAsStringAsync();
@@ -90,27 +89,29 @@ namespace Tests.UnitTests
         #region Who may read
 
         [TestMethod]
-        public async Task Read_WithRoleChecksOff_StillNeedsTheConversationContentRole()
+        public async Task RoleChecksOff_GiveEverySignedInUserTheTextAndTheNames()
         {
+            // EnforcePortalRoles=false grants every permission to everyone who can sign in, this one included.
             using (var harness = new Harness(Viewer(), PortalAccessPolicy.NotEnforcing))
             {
-                var response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
-                var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+                var status = await harness.Json(await harness.Host.Client.GetAsync("api/ConversationContent/status"));
+                Assert.IsTrue((bool)status["entitled"]);
+                Assert.IsTrue((bool)status["namesVisible"]);
 
-                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
-                Assert.AreEqual(PortalPermissionDeniedModel.ErrorCode, (string)json["code"]);
-                Assert.AreEqual("conversationContent", (string)json["permission"]);
-                Assert.AreEqual(PortalRoles.ConversationContent, (string)json["role"]);
-                Assert.AreEqual(0, harness.Source.Reads);
+                harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt));
+                var json = await harness.Json(await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" }));
+
+                Assert.AreEqual(1, harness.Source.Reads, "The read is still audited.");
+                Assert.AreEqual(7, harness.Source.LastRequest.UserId);
+                Assert.IsTrue((bool)json["namesVisible"]);
+                Assert.AreEqual("person1@contoso.com", (string)json["messages"][0]["userPrincipalName"]);
             }
         }
 
         [TestMethod]
         public async Task Read_WithoutSeePii_LabelsPeoplePseudonymously_AndNeverNamesThem()
         {
-            // Switching role checks off grants See PII to everyone for the reports, but not here: names need the role itself.
-            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
-            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent), policy))
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
                 harness.Source.Result = Page(Row(101, 7, ConversationInteractionKind.Prompt), Row(102, 7, ConversationInteractionKind.Response), Row(103, 8, ConversationInteractionKind.Prompt));
                 var response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
@@ -130,15 +131,14 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task Read_ChoosingAPerson_NeedsTheSeePiiRoleItself()
+        public async Task Read_ChoosingAPerson_NeedsSeePii()
         {
-            foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
-            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent), policy))
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
                 var response = await harness.Post(new { reason = "userRequest", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com" });
                 var json = JObject.Parse(await response.Content.ReadAsStringAsync());
 
-                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode, policy.Enforced.ToString());
+                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
                 Assert.AreEqual("seePii", (string)json["permission"]);
                 Assert.AreEqual(0, harness.Source.Reads + harness.Source.UserLookups);
             }

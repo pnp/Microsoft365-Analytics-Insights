@@ -21,7 +21,7 @@ vi.mock('../api/conversationContentApi', async (importOriginal) => ({
 
 vi.setConfig({ testTimeout: 30000 });
 
-/** A reader who holds the conversation-content app role, which a blanket grant never includes. */
+/** A reader with Conversation content, which `ALL_GRANTED_PORTAL_ACCESS` leaves out. */
 const CONTENT_READER: PortalAccessValue = { ...ALL_GRANTED_PORTAL_ACCESS, conversationContent: true };
 
 const READY: ConversationStatus = {

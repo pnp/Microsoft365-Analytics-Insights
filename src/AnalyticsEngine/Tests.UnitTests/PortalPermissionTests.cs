@@ -70,7 +70,7 @@ namespace Tests.UnitTests
             ["ActivityAnalysisAPIController.People"] = Pii,
 
             ["ConversationContentAPIController.Status"] = Any,         // { entitled: false } and nothing else without the Conversation content role
-            ["ConversationContentAPIController.Read"] = ConversationContent, // names, and choosing a person, also need the See PII role itself
+            ["ConversationContentAPIController.Read"] = ConversationContent, // names, and choosing a person, also need See PII
 
             ["AgentCostsAPIController.Availability"] = Any,
             ["AgentCostsAPIController.Summary"] = Any,
@@ -442,25 +442,21 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void EnforcementOff_GivesEverySignedInUserBoth_ButNeverAnAnonymousCaller()
+        public void EnforcementOff_GivesEverySignedInUserEveryPermission_ButNeverAnAnonymousCaller()
         {
             var signedIn = PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.SignedIn());
             Assert.IsFalse(signedIn.Enforced);
-            Assert.IsTrue(signedIn.Administration && signedIn.SeePii);
+            Assert.IsTrue(signedIn.Administration && signedIn.SeePii && signedIn.ConversationContent);
 
             var anonymous = PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.Anonymous());
-            Assert.IsFalse(anonymous.Administration || anonymous.SeePii);
+            Assert.IsFalse(anonymous.Administration || anonymous.SeePii || anonymous.ConversationContent);
         }
 
         [TestMethod]
-        public void ConversationContent_NeedsItsOwnRole_EvenWithRoleChecksOff()
+        public void ConversationContent_NeedsItsOwnRole_WhenRolesAreEnforced()
         {
-            // Switching role checks off is for a small deployment that trusts everyone with the reports; it must
-            // never open the text of other people's Copilot conversations, so this permission fails closed.
-            Assert.IsFalse(PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.SignedIn()).ConversationContent);
             Assert.IsFalse(PortalAccessPolicy.Enforcing.Evaluate(PortalTestHost.SignedIn(PortalRoles.SeePii, PortalRoles.Administration)).ConversationContent,
                 "Administration and See PII must not imply reading conversation text.");
-            Assert.IsFalse(PortalAccessPolicy.NotEnforcing.Evaluate(PortalTestHost.Anonymous()).ConversationContent);
 
             foreach (var policy in new[] { PortalAccessPolicy.Enforcing, PortalAccessPolicy.NotEnforcing })
             {
@@ -1011,11 +1007,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual(false, (bool)json["enforced"]);
                 Assert.AreEqual(true, (bool)json["permissions"]["administration"]);
                 Assert.AreEqual(true, (bool)json["permissions"]["seePii"]);
-                Assert.AreEqual(false, (bool)json["permissions"]["conversationContent"], "Role checks off must never open conversation text.");
-
-                host.Principal = PortalTestHost.SignedIn(PortalRoles.ConversationContent);
-                json = JObject.Parse(await host.Client.GetStringAsync("api/PortalAccess"));
-                Assert.AreEqual(true, (bool)json["permissions"]["conversationContent"]);
+                Assert.AreEqual(true, (bool)json["permissions"]["conversationContent"], "Role checks off grant every permission.");
             }
         }
 

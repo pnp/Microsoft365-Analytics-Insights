@@ -10,7 +10,7 @@ const access: Record<keyof typeof en, string> = {
   'access.fetchFailed': 'No se pudieron comprobar los permisos del portal ({status}).',
   'access.loading': 'Comprobando sus permisos del portal...',
   'access.checkFailed': 'No se pudieron comprobar los permisos del portal, por lo que se ocultan las características de administración y los detalles individuales.',
-  'access.enforcementOff': 'Las comprobaciones de roles están desactivadas para esta implementación (EnforcePortalRoles=false), por lo que cualquier usuario que inicie sesión puede ver el área Administración y datos sobre personas individuales.',
+  'access.enforcementOff': 'Las comprobaciones de roles están desactivadas para esta implementación (EnforcePortalRoles=false), por lo que cualquier usuario que inicie sesión puede ver el área Administración, datos sobre personas individuales y cualquier conversación de Copilot que conserve esta implementación.',
   'access.denied.title': 'No tiene acceso a esta página',
   'access.denied.body': 'Esta página necesita el permiso {permission}. Pida a un administrador de Entra ID que le asigne el rol de aplicación {role}.',
   'access.denied.applicationId': 'Id. de aplicación: {applicationId}',

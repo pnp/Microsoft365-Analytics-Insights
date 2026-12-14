@@ -249,10 +249,10 @@ namespace Tests.UnitTests
                 .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Status_WithoutTheRole_SaysOnlyThatTheCallerIsNotEntitled))),
             ["ConversationContentAPIController.Read"] = NoGroupedFigures(
                     "The text of Copilot conversations for the Conversation content role, every page audited. No figures; without "
-                    + "the See PII role itself people are labelled pseudonymously, never named.")
+                    + "See PII people are labelled pseudonymously, never named.")
                 .ProvenBy(Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_WithoutSeePii_LabelsPeoplePseudonymously_AndNeverNamesThem)))
                 .Refusing("userPrincipalName",
-                    Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_ChoosingAPerson_NeedsTheSeePiiRoleItself))),
+                    Test<ConversationContentApiTests>(nameof(ConversationContentApiTests.Read_ChoosingAPerson_NeedsSeePii))),
 
             ["CopilotAdoptionAPIController.Availability"] = NoGroupedFigures(
                 "Which of the imports the tool needs are switched on, and what is missing."),

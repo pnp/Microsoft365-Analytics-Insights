@@ -23,10 +23,10 @@ namespace Web.AnalyticsWeb.Controllers
     /// which write the access audit before they read. Milestone 27.
     /// </summary>
     /// <remarks>
-    /// <para><b>Who sees what.</b> The text needs the Conversation content app role, read from the token even when role
-    /// checks are switched off (<c>EnforcePortalRoles=false</c>), so switching them off never opens it. Names - user
-    /// principal names, and choosing a person by one - also need the See PII app role itself, not the blanket grant
-    /// switching role checks off gives: without it, people are labelled pseudonymously (<see cref="ConversationPseudonyms"/>).</para>
+    /// <para><b>Who sees what.</b> The text needs the Conversation content permission and names - user principal names,
+    /// and choosing a person by one - also need See PII: without it, people are labelled pseudonymously
+    /// (<see cref="ConversationPseudonyms"/>). Both come from <see cref="PortalAccess.Evaluate"/>, so switching role
+    /// checks off (<c>EnforcePortalRoles=false</c>) gives every signed-in user the text and the names.</para>
     /// <para><b>Nothing leaks into logs.</b> The read is a POST, so the reason, the case reference and the person chosen
     /// travel in the body and never in a URL a request log records. Every answer is <c>no-store</c>, and a failure is
     /// logged as a fixed classification (<see cref="ConversationContentStore.Classify"/>), never an exception message,
@@ -218,8 +218,8 @@ namespace Web.AnalyticsWeb.Controllers
                 });
             });
 
-        /// <summary>The See PII app role itself. Switching role checks off grants See PII to everyone, but not here.</summary>
-        private bool NamesVisible() => PortalAccessPolicy.HasRole(User, PortalRoles.SeePii);
+        /// <summary>See PII as the policy grants it: the app role, or every signed-in user when role checks are off.</summary>
+        private bool NamesVisible() => PortalAccess.Evaluate(Request, User).SeePii;
 
         private async Task<ConversationContentStatus> ReadStatusAsync(DateTime? fromUtc, DateTime? toUtc, CancellationToken cancellationToken,
             IConversationContentSource source = null, int? userId = null)

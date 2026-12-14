@@ -60,8 +60,9 @@ summaries, nothing-to-summarise and model-refusal outcomes. The
 fixtures populate the existing governed `conversation_content` store and
 per-user coverage, so the portal's audited reader, filters and exports can use
 them without bypassing read permissions. A viewer needs
-`Portal.ConversationContent`; identifying people additionally needs
-`Portal.SeePII`. No roles or SQL grants are added.
+`Portal.ConversationContent`, and identifying people additionally needs
+`Portal.SeePII`; a portal with `EnforcePortalRoles=false` grants both to every
+signed-in user. No roles or SQL grants are added.
 
 Historical synthetic seeding requires `dbo` and deliberately writes historical
 fixtures rather than calling live capture procedures, which reject messages

@@ -430,9 +430,10 @@ impact assessment.
 **In the portal**, the *Copilot conversations* page (Insights) needs the **`Portal.ConversationContent`** app role.
 Define it on the solution's runtime app registration, next to `Portal.Administration` and `Portal.SeePII`, and
 assign it only to the people approved to read conversations.
-* It is **refused to everyone without it, even when `EnforcePortalRoles` is off**, the setting that otherwise lets
-  every signed-in user see everything.
-* **Names need See PII as well.** Without an actual `Portal.SeePII` assignment, people are shown as pseudonymous
+* **Switching role checks off opens it.** `EnforcePortalRoles=false`, the setting that lets every signed-in user see
+  everything, includes conversation text and names. The portal then warns about it on this page as well as in
+  Administration. Keep role checks on wherever conversation content is kept.
+* **Names need See PII as well.** Without `Portal.SeePII`, people are shown as pseudonymous
   labels (16 hex characters, which change when the web app restarts), and the page browses by date range only, with
   no person search.
 * **Every read asks for a reason:** investigation, legal hold or eDiscovery, compliance review, request from the
