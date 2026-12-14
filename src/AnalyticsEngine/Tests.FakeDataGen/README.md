@@ -46,8 +46,11 @@ Tests.FakeDataGen.exe demo --preview --areas copilot-history --response-summarie
 Tests.FakeDataGen.exe append "<test-database-connection-string>" --areas copilot-history --full-content --response-summaries --confirm-existing
 ```
 
-The full-demo/individual-area menus offer the same switches when customising
-the data set. The legacy interaction-history menu also asks separately.
+The full-demo and Copilot interaction history menus always ask for both
+switches, whether or not the data set is customised. They default to yes for a
+new database, so pressing Enter gives the Copilot conversations page something to
+show, and to no for an append, which needs an existing capture policy. The
+legacy interaction-history menu also asks separately.
 Everything is fictional Contoso content, generated locally without Graph,
 Azure AI Language, a summary model or any external call.
 
@@ -208,11 +211,14 @@ Menu option 1 is the interactive front end for the `demo` command. It asks for
 the values the flags carry - preview or a new database name, then optionally
 population size, SKU count, history length, end date, seed, Copilot licence
 percentage, activity mix, weekly profile compilation, SQL batch size and a JSON
-summary path, then optional full conversation content and response summaries.
-Every question that shapes the data offers the command line's own
-default, so pressing Enter through the prompts produces exactly the documented
-`demo` data set. The only menu-invented default is the timestamped target name,
-because the command line has no default target.
+summary path, then always full conversation content and response summaries.
+Every other question that shapes the data offers the command line's own
+default. The menu invents two defaults: the timestamped target name, because
+the command line has no default target, and yes to both content questions,
+because the Copilot conversations page is empty without them while the command
+line keeps them opt-in. Pressing Enter through the prompts therefore produces
+the documented `demo` data set plus synthetic conversations; answer no to both
+content questions to get exactly the command line's defaults.
 
 Before it starts, it prints a summary and the **equivalent command line**, which
 records exactly what was chosen:
@@ -220,7 +226,7 @@ records exactly what was chosen:
 ```
 Equivalent command line: Tests.FakeDataGen.exe demo --database ContosoDemo_20260901_134530
   --as-of 2026-09-01 --users 1000 --skus 50 --days 180 --seed 42 --copilot-percent 60
-  --mix 30,35,20,8,7 --batch-size 250
+  --mix 30,35,20,8,7 --batch-size 250 --full-content --response-summaries
 ```
 
 `--as-of` is always emitted explicitly, so the line still describes the same
