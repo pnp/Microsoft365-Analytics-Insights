@@ -38,7 +38,7 @@ namespace Tests.UnitTests
     /// EXECUTE AS USER.
     /// </summary>
     [TestClass]
-    public class ConversationContentMigrationScriptTests
+    public partial class ConversationContentMigrationScriptTests
     {
         private const string MigrationId = "202612041500001_AddCopilotConversationContent";
         private const string PredecessorId = "202612041400001_IndexAgentProfileLookups";

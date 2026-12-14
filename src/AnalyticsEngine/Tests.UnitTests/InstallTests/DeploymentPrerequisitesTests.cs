@@ -519,6 +519,12 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(upgrade.Purpose, "dbo or a member of db_owner");
             StringAssert.Contains(upgrade.Purpose, "runs conversation_content.validate_install, and the upgrade is recorded only when that passes");
             StringAssert.Contains(upgrade.AdminAction, ".manual.sql");
+            StringAssert.Contains(upgrade.AdminAction, "in migration-id order: 202612041500001_AddCopilotConversationContent.manual.sql, then 202612141500001_AddConversationThreads.manual.sql",
+                "The threads script refuses until the conversation content one is recorded, so name both, in order.");
+            StringAssert.Contains(upgrade.AdminAction, "run 202612141500001_AddConversationThreads.manual.sql again",
+                "Re-running the first script breaks validate_install on the audit's new columns; the cure is the second script, never dropping the audit.");
+            StringAssert.Contains(upgrade.Purpose, "This database has not been upgraded to the version that lists and searches conversations",
+                "Name the portal's message for a database without the threads migration.");
             StringAssert.Contains(upgrade.AdminAction, "Never grant CONTROL or db_owner to the App Service identity");
             var service = report.Requirements.Single(r => r.Id == serviceId);
             Assert.AreEqual(PrerequisiteCategory.RuntimeAccess, service.Category);
