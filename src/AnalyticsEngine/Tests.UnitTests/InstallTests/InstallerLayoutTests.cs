@@ -798,7 +798,11 @@ namespace Tests.UnitTests.InstallTests
                     var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
                     ShowWizardPage(wizard, "tabPrerequisites");
                     var grid = Find<DataGridView>(wizard, "prerequisiteRequirements");
-                    Assert.AreEqual("Runtime permission", grid.Columns["Requirement"].HeaderText, "The page opens on the runtime permissions by workload.");
+                    var view = Find<ComboBox>(wizard, "prerequisiteCategory");
+                    Assert.AreEqual("What to grant", view.SelectedItem.ToString());
+                    view.SelectedItem = view.Items.Cast<object>().Single(item => item.ToString() == "Why, by workload");
+                    Application.DoEvents();
+                    Assert.AreEqual("Runtime permission", grid.Columns["Requirement"].HeaderText);
                     Assert.IsTrue(grid.Rows.Count > 0);
                     if (fontScale != 1f)
                     {
