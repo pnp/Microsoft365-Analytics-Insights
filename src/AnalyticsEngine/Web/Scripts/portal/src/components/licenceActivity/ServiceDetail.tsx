@@ -1,8 +1,7 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { makeStyles, tokens, Button, Card, Text } from '@fluentui/react-components';
 import { People16Regular } from '@fluentui/react-icons';
 import type { LicenceActivityOverview } from '../../types/licenceActivity';
-import { WORKLOADS } from '../../types/licenceActivity';
 import { useT } from '../../i18n';
 import WorkloadDistributions, { type DistributionComparison } from './WorkloadDistributions';
 import LicenceScopePicker from './LicenceScopePicker';
@@ -14,8 +13,6 @@ import {
   scopeLicence,
   scopeScore,
   scopeWorkloads,
-  scoreRank,
-  workloadRank,
   type LicenceScope,
   type Rank,
 } from './scope';
@@ -67,6 +64,10 @@ interface ServiceDetailProps {
   overview: LicenceActivityOverview;
   scope: LicenceScope;
   onScopeChange: (scope: LicenceScope) => void;
+  compareWith: LicenceScope;
+  onCompareWithChange: (scope: LicenceScope) => void;
+  workloadRanks?: Record<string, Rank>;
+  scoreRank?: Rank | null;
   /** Opens the People tab for the same licence. Omitted for a reader without See PII. */
   onShowPeople?: () => void;
 }
@@ -77,21 +78,15 @@ interface ServiceDetailProps {
  * one card per service read against a comparison - everyone holding a licence by default, or any other
  * licence - with where the licence ranks among all the licences people hold.
  */
-function ServiceDetail({ overview, scope, onScopeChange, onShowPeople }: ServiceDetailProps) {
+function ServiceDetail({
+  overview, scope, onScopeChange, onShowPeople, compareWith, onCompareWithChange, workloadRanks, scoreRank,
+}: ServiceDetailProps) {
   const styles = useStyles();
   const t = useT();
-  const [compareWith, setCompareWith] = useState<LicenceScope>(ALL_LICENCES);
 
   const licence = scopeLicence(overview, scope);
   const everyoneName = t('licenceActivity.scope.allLicensedUsers');
   const name = licence ? licenceName(licence) : everyoneName;
-
-  // A licence is never compared with itself; if the selection lands on the comparison, fall back to everyone.
-  useEffect(() => {
-    if (compareWith !== ALL_LICENCES && (compareWith === scope || !scopeLicence(overview, compareWith))) {
-      setCompareWith(ALL_LICENCES);
-    }
-  }, [compareWith, scope, overview]);
 
   const comparison = useMemo<DistributionComparison | null>(() => {
     if (!licence) return null;
@@ -101,16 +96,9 @@ function ServiceDetail({ overview, scope, onScopeChange, onShowPeople }: Service
     return { label: other ? licenceName(other) : everyoneName, workloads };
   }, [licence, overview, compareWith, everyoneName]);
 
-  const ranks = useMemo(() => {
-    if (!licence) return undefined;
-    const result: Record<string, Rank | null> = {};
-    for (const w of WORKLOADS) result[w.key] = workloadRank(overview.licences, licence.licenceTypeId, w.key);
-    return result;
-  }, [licence, overview.licences]);
-
   const score = scopeScore(overview, scope);
   const everyoneScore = overview.allLicences?.adoptionScore ?? null;
-  const rank = licence ? scoreRank(overview.licences, licence.licenceTypeId) : null;
+  const scoreWithheld = licence ? licence.adoptionScoreWithheld : overview.allLicences?.adoptionScoreWithheld;
   const workloads = scopeWorkloads(overview, scope);
   // A reader without See PII, and a licence whose figures would be, or would give back, a handful of people's.
   const withheldNote = licence?.withheld
@@ -133,7 +121,7 @@ function ServiceDetail({ overview, scope, onScopeChange, onShowPeople }: Service
               licences={overview.licences}
               allAssignedUsers={scopeAssignedUsers(overview, ALL_LICENCES)}
               value={compareWith}
-              onChange={setCompareWith}
+              onChange={onCompareWithChange}
               label={t('licenceActivity.compare.compareWith')}
               exclude={scope}
             />
@@ -166,12 +154,12 @@ function ServiceDetail({ overview, scope, onScopeChange, onShowPeople }: Service
               </Text>
               <AdoptionScoreInfo />
             </span>
-            <AdoptionScoreBar score={score} baseline={licence ? everyoneScore : null} large />
+            <AdoptionScoreBar score={score} baseline={licence ? everyoneScore : null} large withheld={scoreWithheld} />
             <Text size={200} className={styles.muted}>
               {licence && everyoneScore != null
                 ? t('licenceActivity.detail.scoreAgainstEveryone', { score: formatScore(everyoneScore) })
                 : t('licenceActivity.detail.scoreOutOf100')}
-              {rank ? ` \u00b7 ${t('licenceActivity.detail.scoreRank', { rank: formatCount(rank.rank), of: formatCount(rank.of) })}` : ''}
+              {scoreRank ? ` \u00b7 ${t('licenceActivity.detail.scoreRank', { rank: formatCount(scoreRank.rank), of: formatCount(scoreRank.of) })}` : ''}
             </Text>
           </div>
         )}
@@ -185,7 +173,7 @@ function ServiceDetail({ overview, scope, onScopeChange, onShowPeople }: Service
           {withheldNote}
         </Text>
       ) : (
-        <WorkloadDistributions workloads={workloads} comparison={comparison} ranks={ranks} />
+        <WorkloadDistributions workloads={workloads} comparison={comparison} ranks={workloadRanks} />
       )}
     </Card>
   );

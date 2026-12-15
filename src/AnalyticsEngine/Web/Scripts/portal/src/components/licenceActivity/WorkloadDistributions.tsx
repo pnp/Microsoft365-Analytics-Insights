@@ -119,7 +119,7 @@ function StackedBar({
     <div className={className} role="img" aria-label={ariaLabel}>
       {ACTIVITY_BANDS.map((band) => {
         const count = bandCount(distribution, band.key);
-        if (count <= 0 || total <= 0) return null;
+        if (count == null || count <= 0 || total <= 0) return null;
         return (
           <div
             key={band.key}
@@ -156,6 +156,15 @@ function DistributionCard({
   const label = WORKLOADS.find((w) => w.key === (distribution.workload as WorkloadKey))?.label ?? distribution.workload;
   const comparisonRate = comparison ? activeRatePct(comparison) : null;
 
+  if (distribution.withheld) {
+    return (
+      <Card className={styles.card}>
+        <Text weight="semibold" size={400}>{label}</Text>
+        <Text size={200} className={styles.muted}>{t('licenceActivity.withheld.privacy')}</Text>
+      </Card>
+    );
+  }
+
   return (
     <Card className={styles.card}>
       <div className={styles.head}>
@@ -181,14 +190,16 @@ function DistributionCard({
 
       {comparison && comparisonLabel && (
         <div className={styles.comparison}>
-          <StackedBar
+          {!comparison.withheld && <StackedBar
             distribution={comparison}
             className={styles.comparisonBar}
             ariaLabel={t('licenceActivity.compare.comparisonBarAria', { label, comparison: comparisonLabel })}
-          />
+          />}
           <div className={styles.comparisonLine}>
             <Text size={200} className={styles.muted}>
-              {comparisonRate == null
+              {comparison.withheld
+                ? t('licenceActivity.compare.comparisonWithheld', { comparison: comparisonLabel })
+                : comparisonRate == null
                 ? t('licenceActivity.compare.comparisonNotMeasured', { comparison: comparisonLabel })
                 : t('licenceActivity.compare.comparisonRate', { comparison: comparisonLabel, rate: formatPct(comparisonRate) })}
             </Text>

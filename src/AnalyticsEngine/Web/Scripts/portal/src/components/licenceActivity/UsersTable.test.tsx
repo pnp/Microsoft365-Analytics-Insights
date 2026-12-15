@@ -57,12 +57,16 @@ describe('UsersTable', () => {
   it('renders an unknown band (incomplete coverage) as Unknown, not zero', () => {
     renderWithProvider(
       <UsersTable
-        rows={[usr({ workloads: [evidence({ status: 'unknown', band: 'unknown' })] })]}
+        rows={[usr({ workloads: [evidence({
+          status: 'missingCoverage', band: 'unknown', activeSamples: 0, observedSamples: 4, averageActions: null,
+        })] })]}
         workload="teams"
         workloadLabel="Teams"
       />,
     );
-    expect(screen.getByText('Unknown')).toBeInTheDocument();
+    expect(screen.getByText('Missing coverage')).toBeInTheDocument();
+    expect(screen.getAllByText('Unknown')).toHaveLength(2);
+    expect(screen.queryByText('(0%)')).not.toBeInTheDocument();
     // A user with no evidence for the workload at all is also Unknown, never a zero.
     renderWithProvider(<UsersTable rows={[usr({ workloads: [] })]} workload="copilot" workloadLabel="Copilot" />);
     expect(screen.getAllByText('Unknown').length).toBeGreaterThan(0);

@@ -13,6 +13,7 @@ const CODE_KEYS: Record<PromptCategoryErrorCode, TranslationKey> = {
   storageUnavailable: 'promptCategories.error.storageUnavailable',
   storageTimeout: 'promptCategories.error.storageTimeout',
   storageNotConfigured: 'promptCategories.error.storageNotConfigured',
+  scheduleUnavailable: 'promptCategories.schedule.unavailable',
   invalidTaxonomy: 'promptCategories.error.invalidTaxonomy',
   storedConfigurationInvalid: 'promptCategories.error.storedConfigurationInvalid',
   configurationChanged: 'promptCategories.error.configurationChanged',

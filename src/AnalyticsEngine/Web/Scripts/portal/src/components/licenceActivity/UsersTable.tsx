@@ -5,7 +5,7 @@ import type { LicenceActivityEvidence, LicenceActivityUser, WorkloadKey } from '
 import { WORKLOADS } from '../../types/licenceActivity';
 import { formatNumber, useT, type TFunction } from '../../i18n';
 import { BAND_METHOD_KEY, bandColour, bandForeground, bandLabel, frequencyPct } from './bands';
-import { DASH, formatAge, formatDate } from './format';
+import { DASH, formatAge, formatCount, formatDate } from './format';
 import { statusMeta } from './statuses';
 import { measureLabel, sourceLabel } from './sources';
 import { useLaTableStyles } from './tableStyles';
@@ -82,8 +82,9 @@ function isUnknown(ev: LicenceActivityEvidence | null): boolean {
 }
 
 /** An activity average to one decimal, or the unknown marker when not measured (never 0). */
-function formatAverage(value: number | null | undefined, t: TFunction): string {
-  if (value == null) return t('licenceActivity.common.unknown');
+function formatAverage(ev: LicenceActivityEvidence | null, t: TFunction): string {
+  const value = ev?.averageActions;
+  if (value == null || (isUnknown(ev) && value <= 0)) return t('licenceActivity.common.unknown');
   return formatNumber(Math.round(value * 10) / 10);
 }
 
@@ -96,7 +97,8 @@ function formatSamples(ev: LicenceActivityEvidence | null, t: TFunction): string
       expected: formatNumber(ev.expectedSamples),
     })}`;
   }
-  const base = `${ev.activeSamples} / ${ev.observedSamples}`;
+  const active = isUnknown(ev) && ev.activeSamples === 0 ? DASH : formatCount(ev.activeSamples);
+  const base = `${active} / ${formatCount(ev.observedSamples)}`;
   return ev.observedSamples !== ev.expectedSamples
     ? t('licenceActivity.users.activeObservedOfExpected', { base, expected: formatNumber(ev.expectedSamples) })
     : base;
@@ -183,7 +185,7 @@ function AllWorkloadsDetail({ user }: { user: LicenceActivityUser }) {
                   <Text size={200}>{formatSamples(ev, t)}</Text>
                 </td>
                 <td className={styles.detailCell}>
-                  <Text size={200}>{formatAverage(ev?.averageActions, t)}</Text>
+                  <Text size={200}>{formatAverage(ev, t)}</Text>
                 </td>
                 <td className={styles.detailCell}>
                   <Text size={200}>{formatDate(ev?.lastActivityUtc)}</Text>
@@ -303,10 +305,11 @@ export default function UsersTable({
                   <td className={table.td}>
                     <BandCell ev={ev} />
                   </td>
-                  <td className={`${table.td} ${table.tdNumeric}`}>{formatAverage(ev?.averageActions, t)}</td>
+                  <td className={`${table.td} ${table.tdNumeric}`}>{formatAverage(ev, t)}</td>
                   <td className={`${table.td} ${table.tdNumeric}`}>
                     {(() => {
-                      const freq = ev && ev.observedSamples > 0 ? frequencyPct(ev.activeSamples, ev.observedSamples) : null;
+                      const freq = ev && (!isUnknown(ev) || ev.activeSamples > 0)
+                        ? frequencyPct(ev.activeSamples, ev.observedSamples) : null;
                       return (
                         <>
                           {formatSamples(ev, t)}

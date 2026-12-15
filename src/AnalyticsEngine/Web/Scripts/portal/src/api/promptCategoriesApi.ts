@@ -46,10 +46,17 @@ export interface PromptCategoryRun {
     taxonomyVersion?: string | null;
   };
 }
+export interface PromptCategorySchedule {
+  importEnabled: boolean;
+  intervalHours: number;
+  cadenceBypassed: boolean;
+  lastCompletedUtc: string | null;
+  nextEligibleUtc: string | null;
+}
 
 /** Stable failure codes the server sends beside a non-2xx status; the portal writes the sentence for each. */
 export const PROMPT_CATEGORY_ERROR_CODES = [
-  'storageUnavailable', 'storageTimeout', 'storageNotConfigured', 'invalidTaxonomy',
+  'storageUnavailable', 'storageTimeout', 'storageNotConfigured', 'scheduleUnavailable', 'invalidTaxonomy',
   'storedConfigurationInvalid', 'configurationChanged', 'databaseNotUpgraded', 'reportUnavailable',
   'invalidTestPrompt', 'backendNotConfigured', 'taxonomyChanged', 'testBusy', 'testThrottled',
   'testAccessDenied', 'testTimeout', 'testRefused', 'testInvalidResponse', 'testServiceFailure',
@@ -105,6 +112,7 @@ export const savePromptCategories = (configuration: PromptCategoryConfiguration)
 export const resetPromptCategories = (expectedRevision: string | null) =>
   call<PromptCategoryConfiguration>('/reset', { expectedRevision });
 export const fetchPromptCategoryRuns = () => call<PromptCategoryRun[]>('/runs');
+export const fetchPromptCategorySchedule = () => call<PromptCategorySchedule>('/schedule');
 export const testPromptCategory = (prompt: string, version: string) =>
   call<PromptCategoryTestResult>('/test', { prompt, version }, 40000);
 export const fetchPromptCategoryReport = (months: number, version?: string) =>

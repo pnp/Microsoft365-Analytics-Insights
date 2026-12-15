@@ -156,6 +156,7 @@ namespace Tests.UnitTests
 
             ["LicenceActivityAPIController.Availability"] = Any,
             ["LicenceActivityAPIController.Overview"] = Any,           // department/country narrowing needs See PII; groups of fewer than 5 withheld without it
+            ["LicenceActivityAPIController.View"] = Any,
             ["LicenceActivityAPIController.Users"] = Pii,
             ["LicenceActivityAPIController.Export"] = Any,             // refuses usersId without See PII; the same withheld overview as the screen
 
@@ -164,6 +165,7 @@ namespace Tests.UnitTests
             ["PromptCategoriesAPIController.Save"] = Admin,
             ["PromptCategoriesAPIController.Reset"] = Admin,
             ["PromptCategoriesAPIController.Runs"] = Admin,
+            ["PromptCategoriesAPIController.Schedule"] = Admin,
             ["PromptCategoriesAPIController.TestPrompt"] = Admin,
             ["PromptCategoriesAPIController.Report"] = Any,
 
@@ -818,7 +820,7 @@ namespace Tests.UnitTests
             (HttpMethod.Get, "api/CopilotAdoption/cowork", "seePii"),
             (HttpMethod.Get, "api/CopilotAdoption/cowork/export", "seePii"),
             (HttpMethod.Get, "api/LicenceActivity/users?overviewId=synthetic&licenceTypeId=1", "seePii"),
-            (HttpMethod.Get, "api/LicenceActivity/export?overviewId=synthetic&usersId=synthetic", "seePii"),
+            (HttpMethod.Get, "api/LicenceActivity/export?overviewId=synthetic&tab=people", "seePii"),
             (HttpMethod.Get, "api/LicenceActivity/overview?departmentId=1", "seePii"),
             (HttpMethod.Get, "api/LicenceActivity/overview?countryId=0", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/people", "seePii"),

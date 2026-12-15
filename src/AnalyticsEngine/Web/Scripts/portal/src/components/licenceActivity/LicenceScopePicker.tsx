@@ -25,7 +25,7 @@ const useStyles = makeStyles({
 interface LicenceScopePickerProps {
   licences: LicenceActivitySku[];
   /** How many people hold any licence, for the "everyone" option. */
-  allAssignedUsers: number;
+  allAssignedUsers: number | null;
   value: LicenceScope;
   onChange: (scope: LicenceScope) => void;
   /** The visible label above the drop-down. Also its accessible name. */
@@ -47,7 +47,7 @@ function LicenceScopePicker({ licences, allAssignedUsers, value, onChange, label
   const options = useMemo(
     () =>
       licences
-        .filter((l) => (l.assignedUsers > 0 || l.licenceTypeId === value) && l.licenceTypeId !== exclude)
+        .filter((l) => (l.assignedUsers !== 0 || l.licenceTypeId === value) && l.licenceTypeId !== exclude)
         .sort((a, b) => compareStrings(licenceName(a), licenceName(b)) || a.licenceTypeId - b.licenceTypeId),
     [licences, value, exclude],
   );
@@ -73,7 +73,10 @@ function LicenceScopePicker({ licences, allAssignedUsers, value, onChange, label
         )}
         {options.map((sku) => (
           <option key={sku.licenceTypeId} value={sku.licenceTypeId}>
-            {t('licenceActivity.scope.optionWithCount', { name: licenceName(sku), count: formatCount(sku.assignedUsers) })}
+            {t('licenceActivity.scope.optionWithCount', {
+              name: licenceName(sku),
+              count: sku.assignedUsers == null ? t('licenceActivity.withheld.label') : formatCount(sku.assignedUsers),
+            })}
           </option>
         ))}
       </Select>

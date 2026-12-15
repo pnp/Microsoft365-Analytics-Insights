@@ -60,7 +60,7 @@ namespace Tests.UnitTests
 
                 var licence = overview.Licences.OrderByDescending(l => l.AssignedUsers).First();
                 var bands = licence.Workloads.Single(w => w.Workload == "copilot");
-                int measured = bands.High + bands.Moderate + bands.Low + bands.Zero;
+                var measured = bands.High + bands.Moderate + bands.Low + bands.Zero;
                 Assert.IsTrue(measured > 0,
                     $"Every holder of {licence.SkuId} was unknown for Copilot; the portal renders that as \"Not measured\".");
 

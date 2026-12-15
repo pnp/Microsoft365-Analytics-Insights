@@ -266,7 +266,7 @@ VALUES
                 var model = await sql.LoadReadModelAsync(Query(), sources, null, CancellationToken.None);
                 await Compare(sql, model, Query(), sources);
                 Assert.IsTrue(model.BuildOverview(Query(), CancellationToken.None).Licences
-                    .SelectMany(sku => sku.Workloads).All(workload => workload.Zero == 0));
+                    .SelectMany(sku => sku.Workloads).All(workload => !workload.Zero.HasValue));
             }
         }
 
@@ -419,7 +419,7 @@ UPDATE dbo.teams_user_activity_log SET last_activity_date=NULL WHERE user_id=1;"
                 // one of their two measured services.
                 var addOn = overview.Licences.Single(l => l.SkuId == "CONTOSO_ADDON");
                 var addOnCopilot = addOn.Workloads.Single(w => w.Workload == "copilot");
-                Assert.AreEqual(presetDays == 28 ? 2 : 0, addOnCopilot.High);
+                Assert.AreEqual(presetDays == 28 ? (int?)2 : null, addOnCopilot.High);
                 Assert.AreEqual(presetDays == 28 ? 0 : 2, addOnCopilot.Unknown);
                 Assert.AreEqual(presetDays == 28 ? 75.0 : 50.0, addOn.AdoptionScore);
 

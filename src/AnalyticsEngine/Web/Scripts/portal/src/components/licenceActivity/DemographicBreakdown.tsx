@@ -1,17 +1,13 @@
-import { memo, useMemo } from 'react';
+import { memo } from 'react';
 import { makeStyles, tokens, Card, Text, MessageBar, MessageBarBody } from '@fluentui/react-components';
 import type { LicenceActivityDemographic, LicenceActivityDistribution } from '../../types/licenceActivity';
 import { WORKLOADS } from '../../types/licenceActivity';
-import { compareStrings, plural, useT } from '../../i18n';
+import { plural, useT } from '../../i18n';
 import { formatCount } from './format';
 import { useLaTableStyles } from './tableStyles';
 import { MiniDistribution, BandLegend } from './MiniDistribution';
 
-/** Hard client-side cap so a tenant with hundreds of departments can't render an unbounded table.
- *  The backend also truncates (demographicsTruncated); either way the note below makes it explicit. */
-const MAX_ROWS = 50;
-
-const EMPTY: LicenceActivityDistribution = { workload: '', high: 0, moderate: 0, low: 0, zero: 0, unknown: 0 };
+const EMPTY: LicenceActivityDistribution = { workload: '', high: null, moderate: null, low: null, zero: null, unknown: null };
 
 const useStyles = makeStyles({
   card: {
@@ -76,18 +72,6 @@ function DemographicBreakdown({ title, segmentLabel, rows, truncated, otherGroup
   const table = useLaTableStyles();
   const t = useT();
 
-  const sorted = useMemo(
-    () =>
-      [...rows].sort(
-        (a, b) =>
-          Number(a.other ?? false) - Number(b.other ?? false) ||
-          b.assignedUsers - a.assignedUsers ||
-          compareStrings(a.name ?? '', b.name ?? ''),
-      ),
-    [rows],
-  );
-  const shown = sorted.slice(0, MAX_ROWS);
-  const capped = truncated || sorted.length > MAX_ROWS;
   const combinedNote =
     rows.some((row) => row.other) && minimumGroupSize != null
       ? t('licenceActivity.demographics.otherNote', { count: formatCount(minimumGroupSize) })
@@ -112,10 +96,10 @@ function DemographicBreakdown({ title, segmentLabel, rows, truncated, otherGroup
         <BandLegend />
       </div>
 
-      {capped && (
+      {truncated && (
         <MessageBar intent="info">
           <MessageBarBody>
-            {t('licenceActivity.demographics.capped', { count: formatCount(shown.length) })}
+            {t('licenceActivity.demographics.capped', { count: formatCount(rows.length) })}
           </MessageBarBody>
         </MessageBar>
       )}
@@ -134,11 +118,13 @@ function DemographicBreakdown({ title, segmentLabel, rows, truncated, otherGroup
             </tr>
           </thead>
           <tbody>
-            {shown.map((seg) => (
+            {rows.map((seg) => (
               <tr key={seg.id}>
                 <td className={table.td}>{demographicName(t, seg, otherGroups)}</td>
                 <td className={`${table.td} ${table.tdNumeric}`}>{formatCount(seg.assignedUsers)}</td>
-                {WORKLOADS.map((w) => {
+                {seg.withheld ? (
+                  <td className={table.td} colSpan={WORKLOADS.length}>{t('licenceActivity.withheld.privacy')}</td>
+                ) : WORKLOADS.map((w) => {
                   const dist = seg.workloads.find((d) => d.workload === w.key) ?? { ...EMPTY, workload: w.key };
                   return (
                     <td key={w.key} className={table.td}>
