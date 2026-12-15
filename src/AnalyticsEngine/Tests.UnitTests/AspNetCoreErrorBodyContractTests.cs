@@ -68,6 +68,9 @@ namespace Tests.UnitTests
                 var usersId = (string)(await Json(host.Client, $"api/LicenceActivity/users?overviewId={overviewId}&licenceTypeId=1"))["snapshotId"];
                 var otherOverviewId = (string)(await Json(host.Client, "api/LicenceActivity/overview?departmentId=7"))["snapshotId"];
                 await AssertCodedError(host.Client, $"api/LicenceActivity/export?overviewId={otherOverviewId}&usersId={usersId}",
+                    HttpStatusCode.BadRequest, "invalidRequest",
+                    "That request wasn't valid. Check the selected dates and filters.");
+                await AssertCodedError(host.Client, $"api/LicenceActivity/export?overviewId={otherOverviewId}&usersId={usersId}&tab=people",
                     HttpStatusCode.Conflict, "summaryUsersMismatch",
                     "The summary and the user list are no longer from the same set of figures. Refresh the report before exporting.");
 

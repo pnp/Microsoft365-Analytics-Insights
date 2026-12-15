@@ -398,7 +398,7 @@ jobs:
             -c Release --no-build --nologo `
             --logger "trx;LogFileName=net10-stable-1869.trx" `
             --results-directory "$env:RUNNER_TEMP\testresults\stable-1869" `
-            --filter "FullyQualifiedName~CoreSignInRecoveryTests|FullyQualifiedName~PortalHostingTests|FullyQualifiedName~PromptCategoryTests.Schedule_|FullyQualifiedName~FoundryInstallConfigTests|FullyQualifiedName~DemoGeneratorTests|FullyQualifiedName~DemoInteractiveTests|FullyQualifiedName~MigrationSnapshotTests|FullyQualifiedName~InstallEngineTests.NewConfigSchemaVersionMarksVersion2Secrets"
+            --filter "FullyQualifiedName~CoreSignInRecoveryTests|FullyQualifiedName~PortalHostingTests|FullyQualifiedName~PromptCategoryTests.Schedule_|FullyQualifiedName~FoundryInstallConfigTests|FullyQualifiedName~DemoGeneratorTests|FullyQualifiedName~DemoInteractiveTests|FullyQualifiedName~MigrationSnapshotTests|FullyQualifiedName~InstallEngineTests.NewConfigSchemaVersionMarksVersion2Secrets|FullyQualifiedName~WebApiCompatibleJsonTests|FullyQualifiedName~AspNetCoreErrorBodyContractTests"
           exit $LASTEXITCODE
 
       - name: Check portal translation invariants

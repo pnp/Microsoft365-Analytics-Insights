@@ -98,7 +98,19 @@ namespace Tests.UnitTests
         public void NamingStrategyAttributes_AreStillHonoured()
         {
             // LicenceActivityOverview carries [JsonObject(NamingStrategyType = CamelCase)].
-            StringAssert.Contains(Serialise(new LicenceActivityOverview()), "\"distinctAssignedUsers\":0");
+            StringAssert.Contains(Serialise(new LicenceActivityOverview { DistinctAssignedUsers = 17 }),
+                "\"distinctAssignedUsers\":17");
+        }
+
+        [TestMethod]
+        public void WithheldCounts_StayNullUnderTheirAttributeNames()
+        {
+            var json = Newtonsoft.Json.Linq.JObject.Parse(Serialise(
+                new LicenceActivityOverview { Suppressed = true, DistinctAssignedUsers = null }));
+
+            Assert.IsTrue(json.ContainsKey("distinctAssignedUsers"), "The camel-case field must remain on the wire.");
+            Assert.AreEqual(Newtonsoft.Json.Linq.JTokenType.Null, json["distinctAssignedUsers"].Type,
+                "A withheld count is unknown, not zero.");
         }
 
         [TestMethod]
