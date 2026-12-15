@@ -91,7 +91,7 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(report.Requirements.Count, report.Requirements.Select(r => r.Id).Distinct().Count());
             Assert.IsTrue(report.Requirements.Where(r => r.Category == PrerequisiteCategory.OptionalEnrichment)
                 .Any(r => r.Name == "OnlineMeetings.Read.All"));
-            StringAssert.Contains(report.ToMarkdown(), "## Optional extra permissions");
+            StringAssert.Contains(report.ToMarkdown(), "## Optional extras");
             var sites = report.Requirements.Single(r => r.Name == "Sites.Read.All");
             Assert.AreEqual(PrerequisiteCategory.OptionalEnrichment, sites.Category);
             Assert.AreEqual(2, sites.Workloads.Count, "Usage reports and Copilot audit share one optional Sites.Read.All grant.");
@@ -187,7 +187,7 @@ namespace Tests.UnitTests.InstallTests
                 && p.Workload == "Teams deep analytics").Why, "Group.Read.All");
             var markdown = report.ToMarkdown();
             Assert.IsTrue(markdown.IndexOf("## Runtime API permissions by selected workload", StringComparison.Ordinal)
-                < markdown.IndexOf("## Runtime application permissions", StringComparison.Ordinal),
+                < markdown.IndexOf("## Application permissions", StringComparison.Ordinal),
                 "The per-import list must be prominent, not buried in the consolidated categories.");
         }
 
@@ -419,7 +419,10 @@ namespace Tests.UnitTests.InstallTests
             var readers = report.Requirements.Single(r => r.Id == "sql-conversation-content-readers");
             StringAssert.Contains(readers.Name, "conversation_content_reader");
             StringAssert.Contains(readers.Responsibility, "adds no one");
+            CollectionAssert.AreEqual(new[] { PrerequisiteOwner.DatabaseOwner }, readers.Owners.ToArray());
+            Assert.AreEqual(PrerequisiteStage.AfterDeployment, readers.Stage);
             var approval = report.Requirements.Single(r => r.Id == "check-conversation-content");
+            CollectionAssert.Contains(approval.Owners.ToArray(), PrerequisiteOwner.PrivacyOwner);
             CollectionAssert.Contains(approval.Workloads.ToArray(), "Copilot AI interaction history");
             StringAssert.Contains(approval.Purpose, "Reads through the portal or the read procedure are audited",
                 "Only reads through the portal or the procedure are audited; administrators can read around that.");
@@ -441,11 +444,14 @@ namespace Tests.UnitTests.InstallTests
             Assert.IsFalse(access.Purpose.Contains("inference calls only"), "The role is not limited to inference calls.");
             StringAssert.EndsWith(access.Reference, "#cognitive-services-openai-user", "Link the role's own definition, which lists everything it grants.");
             StringAssert.Contains(access.Responsibility, "no assignment on a separate summary resource");
+            CollectionAssert.AreEqual(new[] { PrerequisiteOwner.AzureOwner }, access.Owners.ToArray());
             StringAssert.Contains(access.AdminAction, "shared Azure OpenAI",
                 "The installer does assign the role on the shared resource it deploys.");
             StringAssert.Contains(access.AdminAction, "unless the runtime app already holds it");
             var resource = report.Requirements.Single(r => r.Id == "resource-conversation-summaries");
             StringAssert.Contains(resource.Responsibility, "creates and changes nothing on this separate resource");
+            CollectionAssert.AreEqual(new[] { PrerequisiteOwner.AzureOwner }, resource.Owners.ToArray());
+            Assert.AreEqual(PrerequisiteStage.BeforeDeployment, resource.Stage);
             StringAssert.Contains(resource.AdminAction, "max_tokens", "A model that rejects the importer's request parameters never summarises.");
             StringAssert.Contains(resource.AdminAction, "synthetic text");
             StringAssert.Contains(resource.AdminAction, "isn't retried",
@@ -488,6 +494,7 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-conversation-summaries").Responsibility,
                 "connects summaries automatically");
             var access = report.Requirements.Single(r => r.Id == "access-conversation-summaries");
+            CollectionAssert.Contains(access.Owners.ToArray(), PrerequisiteOwner.Installer);
             StringAssert.Contains(access.AdminAction, "even with categorisation off");
             StringAssert.Contains(access.AdminAction, "No manual summary-specific assignment");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-conversation-summaries-network").AdminAction,
@@ -676,13 +683,15 @@ namespace Tests.UnitTests.InstallTests
             {
                 Id = "synthetic-backslashes", Category = PrerequisiteCategory.RuntimeAccess, Name = @"Contoso a\|b",
                 Identity = @"C:\\<share>", Scope = "Contoso\\\r\nshare", Purpose = @"Copy it to C:\<folder>.", AdminAction = "None.",
-                Responsibility = "Contoso", Reference = "https://contoso.example"
+                Responsibility = "Contoso", Reference = "https://contoso.example",
+                Owners = new[] { PrerequisiteOwner.SolutionOperator }
             };
             var lineBreaks = new DeploymentRequirement
             {
                 Id = "synthetic-line-breaks", Category = PrerequisiteCategory.RuntimeAccess, Name = "Contoso line breaks",
                 Identity = "Fabrikam\\\rshare", Scope = "Northwind\\\nshare", Purpose = "None.", AdminAction = "None.",
-                Responsibility = "Contoso", Reference = "https://contoso.example"
+                Responsibility = "Contoso", Reference = "https://contoso.example",
+                Owners = new[] { PrerequisiteOwner.SolutionOperator }
             };
             report.Requirements = report.Requirements.Concat(new[] { synthetic, lineBreaks }).ToArray();
             var markdown = report.ToMarkdown();
@@ -803,6 +812,46 @@ namespace Tests.UnitTests.InstallTests
         }
 
         [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void CallsWithoutServiceBus_IsABlockerForTheOperatorBeforeDeployment(bool serviceBus)
+        {
+            var config = MinimalConfig();
+            config.ServiceBusEnabled = serviceBus;
+            config.SolutionConfig.ImportTaskSettings.Calls = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var bus = report.Requirements.Single(r => r.Id == "resource-service-bus");
+            Assert.AreEqual(serviceBus ? PrerequisiteStatus.Required : PrerequisiteStatus.Blocker, bus.Status);
+            Assert.AreEqual(serviceBus ? PrerequisiteOwner.Installer : PrerequisiteOwner.SolutionOperator, bus.Owners[0],
+                "The installer cannot create a namespace while the operator has Service Bus turned off.");
+            Assert.AreEqual(serviceBus ? PrerequisiteStage.DuringDeployment : PrerequisiteStage.BeforeDeployment, bus.Stage);
+            Assert.AreEqual(serviceBus ? 0 : 1, report.Requirements.Count(r => r.Status == PrerequisiteStatus.Blocker));
+        }
+
+        [TestMethod]
+        public void Markdown_OpensWithEachOwnersChecklist()
+        {
+            var config = MinimalConfig();
+            config.ServiceBusEnabled = true;
+            config.SolutionConfig.ImportTaskSettings.Calls = true;
+            config.SolutionConfig.ImportTaskSettings.GraphTeams = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var markdown = report.ToMarkdown();
+            var start = markdown.IndexOf("## Checklist by owner", StringComparison.Ordinal);
+            var end = markdown.IndexOf("## How setup is divided", StringComparison.Ordinal);
+            Assert.IsTrue(start >= 0 && start < end, "The owner checklists come before the background sections.");
+            var checklist = markdown.Substring(start, end - start).Split('\n');
+            Assert.AreEqual(report.Requirements.Sum(r => r.Owners.Count), checklist.Count(line => line.StartsWith("- ")),
+                "An item with several owners is listed under each of them.");
+            var installer = "### " + DeploymentPrerequisiteReport.OwnerTitle(PrerequisiteOwner.Installer) + " (";
+            Assert.IsTrue(checklist.TakeWhile(line => !line.StartsWith(installer)).Any(line => line.StartsWith("- [ ] **")));
+            var automatic = checklist.SkipWhile(line => !line.StartsWith(installer)).Skip(1)
+                .TakeWhile(line => !line.StartsWith("### ")).ToArray();
+            Assert.IsTrue(automatic.Any(line => line.StartsWith("- **")));
+            Assert.IsFalse(automatic.Any(line => line.StartsWith("- [ ]")), "Nobody has to tick off what the installer does itself.");
+        }
+
+        [DataTestMethod]
         [DataRow(700, 640, 1.0f)]
         [DataRow(600, 500, 1.0f)]
         [DataRow(900, 750, 1.5f)]
@@ -824,11 +873,23 @@ namespace Tests.UnitTests.InstallTests
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
-                    Assert.AreEqual(page.Report.WorkloadPermissions.Count, grid.Rows.Count);
                     var category = Find<ComboBox>(page, "prerequisiteCategory");
-                    Assert.AreEqual("Runtime API by workload", category.SelectedItem.ToString(),
-                        "Runtime permissions must be the initial view when imports are selected.");
+                    Assert.AreEqual("What to grant", category.SelectedItem.ToString(),
+                        "What has to be granted must be the initial view when imports are selected.");
+                    Assert.AreEqual(page.Report.Requirements.Count(r => r.Status == PrerequisiteStatus.Blocker
+                        || r.Category != PrerequisiteCategory.AzureResources && r.Category != PrerequisiteCategory.OperationalChecks), grid.Rows.Count,
+                        "What to grant leaves Azure resources and setup checks to All requirements, except blockers.");
+                    Assert.IsFalse(grid.Columns["Why"].Visible);
+                    Assert.IsTrue(grid.Columns["Status"].Visible && grid.Columns["Owner"].Visible && grid.Columns["When"].Visible);
+                    Assert.IsFalse(grid.Controls.OfType<HScrollBar>().Single().Visible,
+                        "The requirement columns must fit the page; the details pane repeats any column left out. "
+                        + "Grid: " + grid.ClientSize + "; " + string.Join(", ", grid.Columns.Cast<DataGridViewColumn>()
+                            .Where(column => column.Visible).Select(column => column.Name + "=" + column.Width + " (minimum " + column.MinimumWidth + ")")));
+                    Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row => row.Tag is DeploymentRequirement));
+                    category.SelectedItem = category.Items.Cast<object>().Single(item => item.ToString() == "Why, by workload");
+                    Assert.AreEqual(page.Report.WorkloadPermissions.Count, grid.Rows.Count);
                     Assert.IsTrue(grid.Columns["Why"].Visible);
+                    Assert.IsFalse(grid.Columns["Status"].Visible);
                     Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row => row.Tag is WorkloadPermissionRow));
                     category.SelectedItem = category.Items.Cast<object>().Single(item => item.ToString() == "Application permissions");
                     Assert.IsTrue(category.Width >= category.Items.Cast<object>()
@@ -838,7 +899,7 @@ namespace Tests.UnitTests.InstallTests
                     Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row =>
                         ((DeploymentRequirement)row.Tag).Category == PrerequisiteCategory.ApplicationPermissions));
                     grid.CurrentCell = grid.Rows[grid.Rows.Count - 1].Cells[0];
-                    StringAssert.Contains(Find<TextBox>(page, "prerequisiteDetails").Text,
+                    StringAssert.Contains(Find<RichTextBox>(page, "prerequisiteDetails").Text,
                         ((DeploymentRequirement)grid.CurrentRow.Tag).Name);
                     foreach (var name in new[] { "exportPrerequisites", "prerequisiteDetails", "prerequisiteReference" })
                     {
@@ -851,7 +912,7 @@ namespace Tests.UnitTests.InstallTests
                     }
                     Assert.IsFalse(page.HorizontalScroll.Visible, "The page must wrap rather than require horizontal scrolling.");
                     Assert.IsTrue(grid.Height >= 100, "Keep a useful requirements viewport.");
-                    Assert.IsTrue(Find<TextBox>(page, "prerequisiteDetails").Height >= 80, "Keep a useful detail viewport.");
+                    Assert.IsTrue(Find<RichTextBox>(page, "prerequisiteDetails").Height >= 80, "Keep a useful detail viewport.");
                     var directory = Environment.GetEnvironmentVariable("INSTALLER_PREVIEW_DIR");
                     if (!string.IsNullOrEmpty(directory))
                     {
@@ -908,7 +969,8 @@ namespace Tests.UnitTests.InstallTests
                     Application.DoEvents();
                     var views = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
-                    Assert.AreEqual("Runtime API by workload", views.SelectedItem.ToString());
+                    Assert.AreEqual("What to grant", views.SelectedItem.ToString());
+                    views.SelectedItem = views.Items.Cast<object>().Single(item => item.ToString() == "Why, by workload");
                     Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().Any(row =>
                         (row.Tag as WorkloadPermissionRow)?.Permission == "Mail.Read"));
                     Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row => !string.IsNullOrWhiteSpace((string)row.Cells["Why"].Value)));
@@ -921,7 +983,7 @@ namespace Tests.UnitTests.InstallTests
                     Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row => row.Tag is OptionalAzureComponent));
                     var bus = grid.Rows.Cast<DataGridViewRow>().Single(row => ((OptionalAzureComponent)row.Tag).Id == "service-bus");
                     grid.CurrentCell = bus.Cells[0];
-                    StringAssert.Contains(Find<TextBox>(page, "prerequisiteDetails").Text, "First deselect Teams calls");
+                    StringAssert.Contains(Find<RichTextBox>(page, "prerequisiteDetails").Text, "First deselect Teams calls");
                     StringAssert.Contains(Find<Label>(page, "prerequisiteCategoryHelp").Text, "does not delete");
                     Assert.IsFalse(page.HorizontalScroll.Visible);
                     Assert.IsTrue(grid.Height >= 100);
@@ -930,9 +992,13 @@ namespace Tests.UnitTests.InstallTests
                     CaptureView("selected-resources");
                     config.ServiceBusEnabled = config.CognitiveServicesEnabled = config.FoundryPromptEnabled = false;
                     page.RefreshConfiguration(config);
-                    Assert.AreEqual("Runtime API by workload", views.SelectedItem.ToString());
+                    Assert.AreEqual("What to grant", views.SelectedItem.ToString(),
+                        "A chosen view that no longer applies falls back to the default view.");
                     Assert.IsFalse(views.Items.Cast<object>().Any(item => item.ToString() == "Selected optional resources"));
                     StringAssert.Contains(Find<Label>(page, "prerequisiteWorkloads").Text, "Service Bus provisioning is currently off");
+                    StringAssert.Contains(Find<Label>(page, "prerequisiteSummary").Text, "Blockers: 1");
+                    Assert.AreEqual("resource-service-bus", ((DeploymentRequirement)grid.Rows[0].Tag).Id,
+                        "Calls without Service Bus is pinned first, although Azure resources are otherwise left to All requirements.");
 
                     void CaptureView(string name)
                     {
@@ -990,8 +1056,8 @@ namespace Tests.UnitTests.InstallTests
                     config.SolutionConfig.ImportTaskSettings.Copilot = false;
                     page.RefreshConfiguration(config);
                     Assert.IsFalse(categories.Items.Cast<object>().Any(item => item.ToString() == "Optional extras"));
-                    Assert.AreEqual("All requirements", categories.SelectedItem.ToString());
-                    Assert.IsFalse(page.Report.ToMarkdown().Contains("## Optional extra permissions"));
+                    Assert.AreEqual("What to grant", categories.SelectedItem.ToString());
+                    Assert.IsFalse(page.Report.ToMarkdown().Contains("## Optional extras"));
                     foreach (var item in categories.Items.Cast<object>().ToArray())
                     {
                         categories.SelectedItem = item;
@@ -999,6 +1065,50 @@ namespace Tests.UnitTests.InstallTests
                         Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row =>
                             row.Tag is DeploymentRequirement && !string.IsNullOrEmpty(((DeploymentRequirement)row.Tag).Responsibility)));
                     }
+                }
+            });
+        }
+
+        [TestMethod]
+        public void OwnerFilter_NarrowsTheListToOneOwnerAndBlockersStayOnTop()
+        {
+            RunSta(() =>
+            {
+                var config = MinimalConfig();
+                config.SolutionConfig.ImportTaskSettings.GraphUsersMetadata = true;
+                config.SolutionConfig.ImportTaskSettings.Calls = true;
+                using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
+                using (var host = new Form { ClientSize = new Size(900, 750), ShowInTaskbar = false })
+                {
+                    page.RefreshConfiguration(config);
+                    host.Controls.Add(page);
+                    host.Show();
+                    Application.DoEvents();
+                    var views = Find<ComboBox>(page, "prerequisiteCategory");
+                    var grid = Find<DataGridView>(page, "prerequisiteRequirements");
+                    var help = Find<Label>(page, "prerequisiteCategoryHelp");
+                    Assert.IsFalse(Find<Label>(page, "prerequisiteWorkloads").UseMnemonic,
+                        "Workload names such as User & licence inventory must keep their ampersand.");
+                    StringAssert.Contains(Find<Label>(page, "prerequisiteSummary").Text, "Blockers: 1");
+                    Assert.AreEqual(PrerequisiteStatus.Blocker, ((DeploymentRequirement)grid.Rows[0].Tag).Status);
+                    Assert.IsTrue(grid.Rows[0].InheritedStyle.Font.Bold, "A blocker must stand out.");
+                    Assert.IsFalse(grid.Rows[1].InheritedStyle.Font.Bold);
+                    var owners = Find<ComboBox>(page, "prerequisiteOwner");
+                    Assert.AreEqual(0, owners.SelectedIndex);
+                    StringAssert.StartsWith(owners.Text, "Everyone (");
+
+                    owners.SelectedItem = owners.Items.Cast<object>().Single(item =>
+                        item.ToString().StartsWith(DeploymentPrerequisiteReport.OwnerTitle(PrerequisiteOwner.EntraAdmin) + " ("));
+                    Assert.AreEqual("All requirements", views.SelectedItem.ToString(),
+                        "What to grant is already grouped by owner, so one owner's items are shown from All requirements.");
+                    Assert.AreEqual(page.Report.ByOwner().Single(g => g.Key == PrerequisiteOwner.EntraAdmin).Value.Count, grid.Rows.Count);
+                    Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row =>
+                        ((DeploymentRequirement)row.Tag).Owners.Contains(PrerequisiteOwner.EntraAdmin)));
+                    StringAssert.Contains(help.Text, "Choose Everyone");
+
+                    views.SelectedItem = views.Items.Cast<object>().Single(item => item.ToString() == "What to grant");
+                    Assert.AreEqual(0, owners.SelectedIndex, "A view that is not filtered by owner resets the filter to Everyone.");
+                    Assert.IsFalse(help.Text.Contains("Choose Everyone"));
                 }
             });
         }
