@@ -783,6 +783,80 @@ INSERT INTO dbo.outlook_user_activity_log (user_id, [date], email_send_count, em
         }
 
         /// <summary>
+        /// Deleting a person's Copilot interactions deletes their conversation content by cascade, and deleting their
+        /// watermark deletes their read record - the record that vouches their conversations were all read. A purge commits
+        /// a step at a time and can stop between steps, so the interactions step deletes the watermarks first: a purge stopped
+        /// right after it never leaves a read record standing for content that is gone. The watermarks keep their own,
+        /// later step, because a purge saves the number of the step it is on and one started by 3.6 must resume on the same
+        /// table.
+        /// </summary>
+        [TestMethod]
+        public void Plan_RevokesTheReadRecordBeforeAnyContentGoes_WithoutRenumberingItsSteps()
+        {
+            var tables = UserScopePurgePlan.Steps.Select(s => s.DisplayTable).ToList();
+            Assert.AreEqual(PlanStepCountIn36, UserScopePurgePlan.StepCount, "A purge 3.6 saved resumes at the step number it saved.");
+            CollectionAssert.AreEqual(new[]
+            {
+                "copilot_interaction_keywords", "copilot_prompt_classifications", "copilot_interactions",
+                "copilot_interaction_sessions", "copilot_interaction_user_watermarks",
+            }, tables.Skip(CopilotKeywordsStepIn36 - 1).Take(5).ToList(), "The Copilot interaction steps keep the numbers 3.6 gave them.");
+
+            var interactions = UserScopePurgePlan.Steps[CopilotKeywordsStepIn36 + 1];
+            var watermarks = UserScopePurgePlan.Steps[CopilotKeywordsStepIn36 + 3];
+            Assert.AreSame(watermarks, interactions.Before, "The interactions step first runs the watermarks step's own delete.");
+            Assert.AreEqual(1, UserScopePurgePlan.Steps.Count(s => s.Before != null), "No other step runs another first.");
+        }
+
+        /// <summary>The steps of a 3.6 purge (with the first, working out who to purge) and where its Copilot steps start.</summary>
+        private const int PlanStepCountIn36 = 79, CopilotKeywordsStepIn36 = 56;
+
+        [TestMethod]
+        public async Task Purge_StoppedRightAfterTheCopilotInteractionsStep_LeavesNoReadRecordForThePersonWhoseContentWent()
+        {
+            Seed seed = null;
+            try
+            {
+                seed = await SeedAsync();
+                await ExecuteAsync($@"
+INSERT INTO dbo.copilot_interaction_user_watermarks (user_id, consecutive_empty_or_failed) VALUES ({seed.Pilot}, 0), ({seed.Outsider}, 0);
+INSERT INTO conversation_content.user_reads (user_id, read_from_utc, read_to_utc)
+VALUES ({seed.Pilot}, '2026-01-01', '2026-02-01'), ({seed.Outsider}, '2026-01-01', '2026-02-01');
+INSERT INTO conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 1, 1, 0, 0x FROM dbo.copilot_interactions WHERE user_id IN ({seed.Pilot}, {seed.Outsider});");
+                var jobId = await StartJobWithCandidatesAsync(seed.Outsider);
+
+                var engine = NewEngine();
+                engine.AfterWindow = async (step, window) =>
+                {
+                    // Once the window holding the outsider's interactions is done, however many other rows the table has.
+                    if (UserScopePurgePlan.Steps[step - 1].Table == "copilot_interactions"
+                        && await CountAsync("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE user_id = @id", ("@id", seed.Outsider)) == 0)
+                        await State.RequestCancelAsync(jobId);
+                };
+                Assert.AreEqual(UserScopePurgeRunOutcome.Cancelled, await engine.RunAsync(jobId, null));
+
+                var job = await State.GetAsync(jobId);
+                Assert.IsTrue(job.StepIndex <= CopilotKeywordsStepIn36 + 3,
+                    $"It stopped before the watermarks' own step, on {UserScopePurgePlan.Steps[job.StepIndex - 1].Table}.");
+                Assert.AreEqual(0, await CountAsync("SELECT COUNT(*) FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id WHERE i.user_id = @id",
+                    ("@id", seed.Outsider)), "The outsider's content is gone...");
+                Assert.AreEqual(0, await CountAsync("SELECT COUNT(*) FROM dbo.copilot_interaction_user_watermarks WHERE user_id = @id", ("@id", seed.Outsider)),
+                    "...and so is their watermark...");
+                Assert.AreEqual(0, await CountAsync("SELECT COUNT(*) FROM conversation_content.user_reads WHERE user_id = @id", ("@id", seed.Outsider)),
+                    "...and with it the record that their conversations were read.");
+                Assert.AreEqual(1L, job.RowsAffected["copilot_interaction_user_watermarks"], "Counted under the watermarks, as their own step counts them.");
+                Assert.AreEqual(1, await CountAsync("SELECT COUNT(*) FROM conversation_content.user_reads WHERE user_id = @id", ("@id", seed.Pilot)),
+                    "The pilot's read record stays...");
+                Assert.AreEqual(1, await CountAsync("SELECT COUNT(*) FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id WHERE i.user_id = @id",
+                    ("@id", seed.Pilot)), "...with their content.");
+            }
+            finally
+            {
+                await CleanupAsync(seed);
+            }
+        }
+
+        /// <summary>
         /// The importers keep running during a purge. Someone whose data arrives after their share of a table was purged
         /// is kept - their user row and the new data - and counted as skipped, rather than failing the purge or leaving
         /// orphaned rows. The others are still removed, even from the same batch.

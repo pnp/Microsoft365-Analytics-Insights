@@ -26,7 +26,8 @@ namespace Tests.FakeDataGen.Demo
         /// </summary>
         internal static string RequiredImportJobSettings => ImportSettings(DemoArea.All);
 
-        internal static void PrintPortalSetup(string database, Action<string> write, DemoArea areas = DemoArea.All)
+        internal static void PrintPortalSetup(string database, Action<string> write, DemoArea areas = DemoArea.All,
+            bool fullContent = false, bool responseSummaries = false)
         {
             if (write == null) return;
             write(string.Empty);
@@ -57,6 +58,15 @@ namespace Tests.FakeDataGen.Demo
                 write("labels them as retained history from a switched-off collector unless CopilotCostManagement=True");
                 write("is in ImportJobSettings AND the separate app setting CopilotCostConnectionEnabled = true.");
                 write("Do NOT connect a real Graph reader to a demo web application: the balances are synthetic.");
+            }
+            if (fullContent || responseSummaries)
+            {
+                write("The Copilot conversations page requires Portal.ConversationContent, and Portal.SeePII additionally reveals");
+                write("names; with portal role enforcement disabled (EnforcePortalRoles=false) every signed-in user has both.");
+                write("SQL reads still use the audited reader procedure;");
+                write("the portal database identity needs conversation_content_service (dbo already passes). No roles are granted here.");
+                write("This NEW demo has a synthetic 3650-day content-retention policy; read coverage ends at --as-of.");
+                write("Summaries are synthetic, not model output. Do not configure a live summary endpoint or enable live capture.");
             }
             write("Use these flags on the demo portal, not on live import jobs connected to the synthetic database.");
         }

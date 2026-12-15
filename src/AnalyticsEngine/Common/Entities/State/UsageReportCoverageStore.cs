@@ -212,6 +212,23 @@ namespace Common.Entities.State
         internal async Task<bool> IsActivePurgeAsync(string runToken, CancellationToken token) =>
             await _store.GetStringAsync(ScopePurgeKey, token).ConfigureAwait(false) == "active:" + runToken;
 
+        /// <summary>How far apart two hosts' clocks may be when comparing a purge's end with another host's time.</summary>
+        internal static readonly TimeSpan ScopePurgeClockSkew = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// Whether a user scope purge may have run at or after <paramref name="sinceUtc"/>: one is running, one ended no more than
+        /// <see cref="ScopePurgeClockSkew"/> before it, or the fence holds a value this build does not know. Without durable
+        /// state no purge records its fence, so this is false and only the purge's SQL lock shows it is running.
+        /// </summary>
+        public async Task<bool> ScopePurgeMayOverlapAsync(DateTime sinceUtc, CancellationToken token = default)
+        {
+            if (!_durable) return false;
+            var fence = await _store.GetStringAsync(ScopePurgeKey, token).ConfigureAwait(false);
+            if (fence == null) return false;
+            if (!long.TryParse(fence, NumberStyles.None, CultureInfo.InvariantCulture, out var endedTicks) || endedTicks <= 0) return true;
+            return endedTicks >= sinceUtc.Ticks - ScopePurgeClockSkew.Ticks;
+        }
+
         internal async Task EndScopePurgeAsync(string runToken, DateTime endedUtc)
         {
             var fence = await Conditional.GetVersionedAsync(ScopePurgeKey).ConfigureAwait(false);

@@ -224,8 +224,7 @@ namespace Tests.FakeDataGen
 
         /// <summary>
         /// Generates the per-turn Copilot "prompt history" tables so interaction reports can be built and
-        /// measured without a real tenant. No prompt text is generated or stored - the real import keeps only
-        /// counts, so this does too.
+        /// measured without a real tenant, with independent opt-ins for synthetic originals and summaries.
         /// </summary>
         private static void RunCopilotInteractionHistoryGenerator(string connectionString)
         {
@@ -246,11 +245,13 @@ namespace Tests.FakeDataGen
             int daysBack = PromptInt("How many days back should history be spread across?", 90, 1, 3650);
             int cognitivePercent = PromptInt("Percentage of prompts with sentiment / language / key phrases (0-100)", 70, 0, 100);
             int sharedPercent = PromptInt("Percentage of conversations shared with a second user (0-100)", 5, 0, 100);
+            bool fullContent = PromptYesNo("Include entirely synthetic full prompts and responses?", false);
+            bool summaries = PromptYesNo("Include synthetic response summaries (no model calls)?", false);
 
             Console.WriteLine();
             var generator = new CopilotInteractionHistoryGenerator(connectionString);
             generator.GenerateInteractionHistory(userCount, sessionsPerUser, turnsPerSession, daysBack,
-                cognitivePercent, sharedPercent);
+                cognitivePercent, sharedPercent, fullContent: fullContent, responseSummaries: summaries);
 
             Console.WriteLine();
             Console.WriteLine("Copilot prompt history generation completed successfully!");

@@ -77,7 +77,6 @@ namespace Web.AnalyticsWeb.Controllers
         [JsonProperty(PortalPermissionNames.SeePii)]
         public bool SeePii { get; set; }
 
-        /// <summary>Read from the app role even when role checks are switched off.</summary>
         [JsonProperty(PortalPermissionNames.ConversationContent)]
         public bool ConversationContent { get; set; }
     }

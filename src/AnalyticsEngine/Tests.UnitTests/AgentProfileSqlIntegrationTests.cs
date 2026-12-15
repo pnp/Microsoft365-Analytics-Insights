@@ -452,6 +452,32 @@ namespace Tests.UnitTests
                 "Billing is read by key alone: a key no interaction record carried can still have been billed.");
         }
 
+        /// <summary>
+        /// Final critique round 1's A4: a date SQL's <c>datetime</c> cannot hold, or one whose period works out to such a date,
+        /// failed the statements and came back as a 500 (<c>agentProfileLoadFailed</c>), as if the database were unreachable.
+        /// </summary>
+        [TestMethod]
+        public async Task ADateSqlCannotHold_IsABadRequest_NotAProfileThatFailedToLoad()
+        {
+            var periods = new (string From, string To)[] { ("0001-01-01", "0001-01-01"), (null, "9999-12-31"), ("1752-12-31", "1753-03-01") };
+            foreach (var (from, to) in periods)
+            {
+                var answers = new Dictionary<string, (HttpStatusCode Status, JObject Body)>
+                {
+                    ["summary"] = await Execute(await NewController(seePii: true).Summary(CancellationToken.None, AgentKey, null, from, to)),
+                    ["people"] = await Execute(await NewController(seePii: true).People(CancellationToken.None, AgentKey, null, from, to)),
+                    ["costs"] = await Execute(await NewController(seePii: false).Costs(CancellationToken.None, AgentKey, null, from, to)),
+                };
+
+                foreach (var answer in answers)
+                {
+                    Assert.AreEqual(HttpStatusCode.BadRequest, answer.Value.Status, $"{answer.Key} from={from} to={to}: {answer.Value.Body}");
+                    Assert.AreEqual("invalidRequest", (string)answer.Value.Body["code"], answer.Key);
+                    StringAssert.Contains((string)answer.Value.Body["message"], "from 1900-01-01 to 9000-12-31", answer.Key);
+                }
+            }
+        }
+
         [TestMethod]
         public async Task ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts()
         {

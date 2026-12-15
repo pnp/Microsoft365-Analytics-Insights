@@ -36,11 +36,13 @@ namespace Common.Entities.AgentProfile
         /// the agent's turns in the period, every figure is theirs, so all are withheld - never shown as zero. Otherwise:
         /// <list type="bullet">
         /// <item>A date with fewer than <paramref name="minimumPeople"/> people behind its turns is withheld. The period's
-        /// turns less the dates shown would then be those dates' turns, so the shown date with the fewest people of at least
-        /// the minimum is withheld with them (<see cref="SmallPopulations.WithholdOverlappingComplement"/>: one person can be
-        /// behind several dates, so the dates' people are never added up). People per date are shown only with See PII:
-        /// alongside the period's people they would give the number of people absent on a date (critique round 3, #1). So a
-        /// date shown carries its turns, and its people are null.</item>
+        /// turns less the dates shown would then be those dates' turns, and so would the turns of the date's Monday-based week
+        /// less its dates shown, which the weekly agent report gives this reader. So within the date's week, and then over the
+        /// period unless a date withheld already has the minimum, the shown date with the fewest people of at least the
+        /// minimum is withheld with it (<see cref="SmallPopulations.WithholdOverlappingComplement"/>: one person can be
+        /// behind several dates, so the dates' people are never added up; <see cref="WithoutSmallDays"/>). People per date
+        /// are shown only with See PII: alongside the period's people they would give the number of people absent on a date
+        /// (critique round 3, #1). So a date shown carries its turns, and its people are null.</item>
         /// <item>Departments split the people between them, before the list is cut or floored. A department of fewer than the
         /// minimum is left out, and with it the smallest department still listed, as is the smallest when the list goes on
         /// past <see cref="AgentProfileSql.TopDepartments"/> rows: what the period's people less the rows listed give back
@@ -66,6 +68,17 @@ namespace Common.Entities.AgentProfile
         /// turns no person was found for, and exactly those turns when everyone else made one turn each. The #955 review
         /// found the same reasoning through the turns of the departments left out, which this reader is no longer shown;
         /// complement suppression allows it wherever a row carries both people and turns (a known gap, #955 review).
+        /// </para>
+        /// <para>
+        /// Across reports (final critique round 1, C1): a week with a small date withheld always has a date of at least
+        /// <paramref name="minimumPeople"/> people withheld too, or every date of that week with anyone behind it, so the
+        /// weekly agent report less the dates shown never isolates a small date. A week of small dates only is then that
+        /// report's own figure, held to its floor (a known gap there, #844), so it is withheld whole: every date of it in the
+        /// period is listed withheld, whether anyone used the agent on it or not, and the first or last date the agent was
+        /// used on is null when it falls in such a week. Listing only its dates with turns would say which days the weekly
+        /// report's figure was made on, and with one such date, that date's turns (final critique round 2, C1;
+        /// <see cref="WithSmallWeeksWithheldWhole"/>). A week cut by either end of the period reaches dates of another window
+        /// (the gap between windows, #955); see <see cref="WithoutSmallDays"/>.
         /// </para>
         /// The copy never carries <see cref="AgentProfileSummary.UnattributedTurns"/>; the floor reads it from
         /// <paramref name="built"/>.
@@ -93,7 +106,10 @@ namespace Common.Entities.AgentProfile
                 return copy;
             }
 
-            copy.Trend = WithoutSmallDays(built.Trend, minimumPeople);
+            var smallWeeks = WeeksOfSmallDatesOnly(built.Trend, minimumPeople);
+            copy.Trend = WithSmallWeeksWithheldWhole(WithoutSmallDays(built.Trend, minimumPeople), smallWeeks, built.From, built.To);
+            if (copy.FirstActiveDate.HasValue && smallWeeks.Contains(MondayOf(copy.FirstActiveDate.Value))) copy.FirstActiveDate = null;
+            if (copy.LastActiveDate.HasValue && smallWeeks.Contains(MondayOf(copy.LastActiveDate.Value))) copy.LastActiveDate = null;
             copy.Departments = WithoutSmallDepartments(built.Departments, minimumPeople, built.UnattributedTurns, out var leftOut);
             copy.MoreDepartments = leftOut > 0 || built.Departments.Count > AgentProfileSql.TopDepartments;
             return copy;
@@ -107,12 +123,29 @@ namespace Common.Entities.AgentProfile
         internal static int PeopleBehind(int people, long turns) => people == 0 && turns > 0 ? 1 : people;
 
         /// <summary>
-        /// The trend with each date of too few people withheld, and the date that protects them (see
-        /// <see cref="WithoutSmallGroups"/>). A withheld date stays in the list, with no figures, so the reader can tell it
-        /// from a date nobody used the agent on. A date shown keeps its turns but never its people: the period's people less
-        /// a date's people would be the people absent that date, which can be one to four (critique round 3, #1). Which
-        /// dates are withheld is still decided on the built people per date. A new list of new rows.
+        /// The trend with each date of too few people withheld, and the dates that protect them (see
+        /// <see cref="WithoutSmallGroups"/>): first within each Monday-based week, then over the period. A withheld date stays
+        /// in the list, with no figures, so the reader can tell it from a date nobody used the agent on. A date shown keeps its
+        /// turns but never its people: the period's people less a date's people would be the people absent that date, which
+        /// can be one to four (critique round 3, #1). Which dates are withheld is still decided on the built people per date.
+        /// A new list of new rows.
         /// </summary>
+        /// <remarks>
+        /// The weekly agent report (<c>ReportsAPIController.BuildCopilotAgentsQuery</c>) gives this reader each Monday-based
+        /// UTC week's turns of an agent five or more people used across its window, counted as these dates count them. That
+        /// week's turns less the dates of the week shown here are the week's withheld dates together, so a small date is
+        /// protected within its own week first (final critique round 1, C1): a week with a small date withheld then always
+        /// has a date of at least <paramref name="minimumPeople"/> people withheld too, or every date of that week with anyone
+        /// behind it, and the weekly report less the dates shown never isolates a small date. A week whose dates with anyone
+        /// behind them are all small is withheld in full, and its turns are the weekly report's own figure, held to that
+        /// report's floor (a known gap there, #844); <see cref="WithoutSmallGroups"/> then lists every date of that week in
+        /// the period withheld, so the list does not say which of the week's dates the figure was made on (final critique
+        /// round 2, C1; <see cref="WithSmallWeeksWithheldWhole"/>). The period's active days and turns are still given, so
+        /// where they leave no choice, as many active days as the period has dates, they say which dates had turns;
+        /// <c>PortalPrivacyFloorTests.Registry</c> records that (hardening critique round 5, #2). A week cut by either end
+        /// of the period is compared with a whole week of turns, some of them from dates outside it: those dates belong to
+        /// another window, under the gap between windows already decided (#955).
+        /// </remarks>
         internal static List<AgentProfileDay> WithoutSmallDays(IReadOnlyList<AgentProfileDay> days, int minimumPeople)
         {
             var all = days ?? new List<AgentProfileDay>();
@@ -120,6 +153,15 @@ namespace Common.Entities.AgentProfile
             // other small date: the complement skips a withheld row with nobody behind it.
             var people = all.Select(d => PeopleBehind(d.Users ?? 0, d.Turns ?? 0)).ToList();
             var withheld = people.Select(p => SmallPopulations.IsSmall(p, minimumPeople)).ToArray();
+            foreach (var week in Enumerable.Range(0, all.Count).GroupBy(i => MondayOf(all[i].Date)))
+            {
+                var dates = week.ToList();
+                var withheldInWeek = dates.Select(i => withheld[i]).ToArray();
+                SmallPopulations.WithholdOverlappingComplement(dates.Select(i => people[i]).ToList(), withheldInWeek, minimumPeople);
+                for (var k = 0; k < dates.Count; k++) withheld[dates[k]] = withheldInWeek[k];
+            }
+
+            // Once any week withheld a date of at least the minimum, this adds nothing.
             SmallPopulations.WithholdOverlappingComplement(people, withheld, minimumPeople);
             return all
                 .Select((day, i) => withheld[i]
@@ -127,6 +169,67 @@ namespace Common.Entities.AgentProfile
                     : new AgentProfileDay { Date = day.Date, Turns = day.Turns, Users = null, Withheld = false })
                 .ToList();
         }
+
+        /// <summary>
+        /// The Monday-based weeks whose dates with anyone behind them are all of fewer than <paramref name="minimumPeople"/>
+        /// people, judged on the built people per date as <see cref="WithoutSmallDays"/> judges them. That method withholds
+        /// every such date, and the weekly agent report gives this reader the week's turns, which are then those dates' alone;
+        /// see <see cref="WithSmallWeeksWithheldWhole"/>.
+        /// </summary>
+        internal static HashSet<DateTime> WeeksOfSmallDatesOnly(IReadOnlyList<AgentProfileDay> days, int minimumPeople)
+        {
+            var all = days ?? new List<AgentProfileDay>();
+            return new HashSet<DateTime>(all
+                .Where(d => PeopleBehind(d.Users ?? 0, d.Turns ?? 0) > 0)
+                .GroupBy(d => MondayOf(d.Date))
+                .Where(week => week.All(d => SmallPopulations.IsSmall(PeopleBehind(d.Users ?? 0, d.Turns ?? 0), minimumPeople)))
+                .Select(week => week.Key));
+        }
+
+        /// <summary>
+        /// <paramref name="days"/>, from <see cref="WithoutSmallDays"/>, with each week of <paramref name="weeks"/> withheld
+        /// whole: in place of that week's rows, a withheld row with no figures for every date of the week from
+        /// <paramref name="from"/> to <paramref name="to"/>, whether anyone used the agent on it or not, and for any date of
+        /// the week the list has outside them, so no date with turns drops out. The weekly agent report gives a reader
+        /// without See PII such a week's turns, which are its small dates' alone, so listing only those dates would say which
+        /// days the figure was made on, and with one such date, that date's turns (final critique round 2, C1). A new list,
+        /// oldest first, as <paramref name="days"/> is.
+        /// </summary>
+        internal static List<AgentProfileDay> WithSmallWeeksWithheldWhole(IReadOnlyList<AgentProfileDay> days, ISet<DateTime> weeks,
+            DateTime from, DateTime to)
+        {
+            var all = days ?? new List<AgentProfileDay>();
+            if (weeks == null || weeks.Count == 0) return all.ToList();
+
+            var result = new List<AgentProfileDay>();
+            // The list is oldest first, so each week's rows are together, and the weeks come in order.
+            foreach (var week in all.GroupBy(d => MondayOf(d.Date)))
+            {
+                if (!weeks.Contains(week.Key))
+                {
+                    result.AddRange(week);
+                    continue;
+                }
+
+                // Each date is the week's Monday plus whole days, so it is written as the dates the build read are.
+                for (var date = week.Key; date <= week.Key.AddDays(6); date = date.AddDays(1))
+                {
+                    var current = date;
+                    if ((current >= from.Date && current <= to.Date) || week.Any(d => d.Date.Date == current))
+                    {
+                        result.Add(new AgentProfileDay { Date = current, Withheld = true });
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The Monday on or before <paramref name="date"/>: the week the weekly agent report counts the date in, worked out as
+        /// <c>ReportsAPIController.MondayOf</c> does.
+        /// </summary>
+        internal static DateTime MondayOf(DateTime date) => date.Date.AddDays(-(((int)date.DayOfWeek + 6) % 7));
 
         /// <summary>
         /// The departments a reader without See PII is shown, from a list ranked by people and read up to

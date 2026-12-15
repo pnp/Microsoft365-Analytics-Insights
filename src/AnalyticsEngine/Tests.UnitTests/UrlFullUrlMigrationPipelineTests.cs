@@ -121,9 +121,11 @@ namespace Tests.UnitTests
         // ledger for the agent profile, and AddCopilotConversationContent adds the governed conversation_content
         // schema (milestone 27: full prompts, responses and response summaries, read only through audited
         // procedures). All three are raw-SQL and reuse the predecessor snapshot verbatim: none of their tables
-        // or indexes is in the EF model. As the chain head its snapshot is the one EF compares the live entity
+        // or indexes is in the EF model. AddConversationThreads then adds the list_threads and read_thread
+        // procedures and three NULLable read_audit columns for the conversation browser; also raw-SQL with the
+        // predecessor snapshot verbatim. As the chain head its snapshot is the one EF compares the live entity
         // model against.
-        private const string LatestId = "202612041500001_AddCopilotConversationContent";
+        private const string LatestId = "202612141500001_AddConversationThreads";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

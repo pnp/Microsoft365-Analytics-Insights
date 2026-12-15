@@ -121,9 +121,19 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private int _usersTruncated;
         private int _usersUnavailable;
 
-        /// <summary>Test seams for conversation-content capture; production uses SQL and the configured summary model.</summary>
+        /// <summary>Test seams for conversation-content capture; production uses SQL, the configured summary model and the
+        /// default memory cap per chunk.</summary>
         internal IConversationContentSink ConversationContentSink { get; set; }
         internal Common.Entities.ConversationContent.IResponseSummaryBackend ResponseSummaryBackend { get; set; }
+        internal long ConversationContentChunkBudgetBytes { get; set; } = ConversationContentCapture.DefaultChunkBudgetBytes;
+        /// <summary>Test seam: whether a user scope purge may have run at or after the given time. Production asks the purge's
+        /// fence in durable state (<see cref="Common.Entities.State.UsageReportCoverageStore.ScopePurgeMayOverlapAsync"/>).</summary>
+        internal Func<DateTime, System.Threading.CancellationToken, Task<bool>> ScopePurgeMayOverlap { get; set; }
+        /// <summary>Test seam: how long one check of the purge's fence may take before it counts as failed.</summary>
+        internal TimeSpan ScopePurgeFenceTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+        private Common.Entities.State.UsageReportCoverageStore _scopePurgeFence;
+        private bool _scopePurgeFenceFailed;
 
         public CopilotInteractionHistoryImporter(
             AnalyticsLogger logger,
@@ -178,9 +188,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var runLog = new CopilotInteractionImportLog { RunStartedUtc = _clock.UtcNow };
             _usersTruncated = 0;
             _usersUnavailable = 0;
+            _scopePurgeFenceFailed = false;
             _cognitiveCycle = (_cognitiveEnricher as IInteractionCognitiveCycleCounters)?.BeginCycle() ?? new InteractionCognitiveCycleStats();
             _promptClassifier = _promptClassifier ?? await PromptCategoryClassifier.CreateAsync(_settings);
-            _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend);
+            _content = await ConversationContentCapture.StartAsync(_settings, _logger, _clock, ConversationContentSink, ResponseSummaryBackend,
+                ConversationContentChunkBudgetBytes);
 
             var stoppedEarly = false;
             try
@@ -201,7 +213,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             $"No enabled users are in scope for the Copilot interaction history import{DescribeScopeForLog()}, " +
                             "so there is nothing to do. Check the group name(s) and the licence settings.");
                     }
-                    else if (_userGroupsFilter.Patterns.Count > 0)
+                    else if (_userGroupsFilter.IsNarrowing)
                     {
                         _logger.LogWarning(
                             $"No users matched the UserGroupsFilter ('{_settings.UserGroupsFilter}') for the Copilot " +
@@ -244,7 +256,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 var carried = new List<UserImportState>();
                 for (int i = 0; i < due.Count || carried.Count > 0;)
                 {
-                    if (CognitiveBudgetSpent(runLog, due.Count - i))
+                    // Users still waiting: those not yet taken, and those the last chunk carried over unloaded.
+                    if (CognitiveBudgetSpent(runLog, due.Count - i + carried.Count))
                     {
                         stoppedEarly = true;
                         break;
@@ -362,8 +375,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 {
                     _logger.LogWarning(
                         $"Copilot interaction history: UserGroupsFilter ('{_settings.UserGroupsFilter}') matches every " +
-                        "group, so it is not narrowing anything. Treating this cycle as unscoped - every enabled user " +
-                        "is eligible, capped per cycle as usual. Name the pilot group(s) to actually narrow the import, " +
+                        "group, so it is not narrowing anything. Treating this cycle as unscoped" +
+                        (_settings.CopilotInteractionHistoryCopilotLicensedOnly ? " by group - " : " - ") + EligibleUsersForLog +
+                        ", capped per cycle as usual. Name the pilot group(s) to actually narrow the import, " +
                         "or clear the filter to make the intent explicit.");
                 }
                 else
@@ -379,19 +393,32 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 // would make an admin who wants tenant-wide history opt in twice.
                 //
                 // It is logged at warning level anyway, because the scope is materially wider than the narrowed
-                // case and nothing else says so at run time: every enabled user's prompt history is read, and
-                // where Cognitive Services is configured that prompt text is sent to Azure AI Language. An admin
+                // case and nothing else says so at run time: every enabled user's prompt history is read (every
+                // Copilot seat holder's, with CopilotInteractionHistoryCopilotLicensedOnly), and while prompt
+                // enrichment is on, eligible prompt text can be sent to Azure AI Language. An endpoint with every
+                // analysis switched off sends nothing, so the warning says so only when the enricher is on. An admin
                 // reading the log should be able to tell which of the two modes they are in without inspecting
                 // config.
                 _logger.LogWarning(
-                    "Copilot interaction history: no UserGroupsFilter is configured, so this import is tenant-wide - "
-                    + "every enabled user is eligible, capped per cycle. Where Cognitive Services is configured, "
-                    + "prompt text for those users is sent to Azure AI Language for enrichment. Set UserGroupsFilter "
-                    + "to the pilot group name(s) to narrow it.");
+                    "Copilot interaction history: no UserGroupsFilter is configured, so "
+                    + (_settings.CopilotInteractionHistoryCopilotLicensedOnly ? "no group narrows this import - " : "this import is tenant-wide - ")
+                    + EligibleUsersForLog + ", capped per cycle. "
+                    + (_cognitiveEnricher.IsEnabled
+                        ? "Prompt enrichment is on, so eligible prompt text for those users can be sent to Azure AI Language. "
+                        : string.Empty)
+                    + "Set UserGroupsFilter to the pilot group name(s) to narrow it.");
             }
 
             return await SelectDueUsersAcrossDirectoryAsync(runLog, now, cap);
         }
+
+        /// <summary>Who the directory path takes, for its warnings: <c>CopilotInteractionHistoryCopilotLicensedOnly</c> is
+        /// the only thing that can still narrow it there.</summary>
+        private string EligibleUsersForLog =>
+            _settings.CopilotInteractionHistoryCopilotLicensedOnly
+                ? "only enabled users with an imported Microsoft 365 Copilot seat assignment are eligible " +
+                  "(CopilotInteractionHistoryCopilotLicensedOnly), and nobody is if none has been imported"
+                : "every enabled user is eligible";
 
         /// <summary>
         /// Narrowed path: resolve the group's members from Graph, then fetch just those users.
@@ -693,25 +720,28 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 ? _settings.CopilotInteractionHistoryGroupsFilter
                 : string.Join(";", _historyGroupsFilter.Patterns);
 
-        /// <summary>What narrows this import, for the log, e.g. " (narrowed by UserGroupsFilter 'Pilot')".</summary>
+        /// <summary>What narrows this import, for the log, e.g. " (narrowed by UserGroupsFilter 'Pilot')". A
+        /// <c>UserGroupsFilter</c> that matches every group (<c>*</c>) narrows nothing, so it is never named as narrowing.</summary>
         private string DescribeScopeForLog()
         {
             var narrowing = new List<string>();
-            if (_userGroupsFilter.Patterns.Count > 0)
+            if (_userGroupsFilter.IsNarrowing)
                 narrowing.Add($"UserGroupsFilter '{_settings.UserGroupsFilter}'");
             if (_historyGroupsFilter.IsNarrowing)
                 narrowing.Add($"CopilotInteractionHistoryGroupsFilter '{_settings.CopilotInteractionHistoryGroupsFilter}'");
             if (_settings.CopilotInteractionHistoryCopilotLicensedOnly)
                 narrowing.Add("Microsoft 365 Copilot seat holders only (CopilotInteractionHistoryCopilotLicensedOnly)");
 
-            return narrowing.Count == 0
-                ? " (no UserGroupsFilter set - every enabled user is eligible)"
-                : $" (narrowed by {string.Join(", ", narrowing)})";
+            if (narrowing.Count > 0) return $" (narrowed by {string.Join(", ", narrowing)})";
+            return _userGroupsFilter.Patterns.Count > 0
+                ? $" (no narrowing group filter - UserGroupsFilter '{_settings.UserGroupsFilter}' matches every group, so every enabled user is eligible)"
+                : " (no UserGroupsFilter set - every enabled user is eligible)";
         }
 
         /// <summary>
         /// True once this cycle has sent <c>CopilotInteractionCognitiveMaxPromptsPerCycle</c> prompts to Azure AI
-        /// Language. The remaining due users are then left for this import's next run with their watermarks untouched,
+        /// Language. The remaining due users, including any a chunk carried over unloaded at the conversation-content
+        /// memory cap, are then left for this import's next run with their watermarks untouched,
         /// so they sort first then: users are taken least-recently-run first. That run is the next one the cadence gate
         /// lets through. The gate counts elapsed time from this import's last successful run, not WebJob loops, so that
         /// run is normally the first loop once <c>CopilotInteractionHistoryIntervalHours</c> (24 hours by default) has
@@ -761,6 +791,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// </remarks>
         private async Task<List<UserImportState>> ProcessUserChunkAsync(List<UserImportState> chunk, CopilotInteractionImportLog runLog)
         {
+            // Taken before anything is read: a user scope purge that ran since then may have deleted what this chunk finds held.
+            var chunkStartedUtc = _clock.UtcNow;
             var loaded = await LoadChunkInParallelAsync(chunk);
 
             var withData = loaded.Where(r => r.Stats.Count > 0).ToList();
@@ -794,10 +826,54 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             // A person's read is recorded only once the watermark that ends it is saved: the record needs that row, and
             // a save that fails leaves the window to be read again.
             var reads = await UpdateWatermarksAsync(loaded, runLog);
-            if (_content != null) await _content.RecordReadsAsync(reads);
+            if (_content != null)
+                await _content.RecordReadsAsync(reads, reads?.Count > 0 && await ScopePurgeMayHaveRunAsync(chunkStartedUtc));
 
             var loadedStates = new HashSet<UserImportState>(loaded.Select(r => r.State));
             return chunk.Where(state => !loadedStates.Contains(state)).ToList();
+        }
+
+        /// <summary>
+        /// Whether a user scope purge may have run since <paramref name="chunkStartedUtc"/>, so the chunk's reads may only extend
+        /// read records that exist. A purge deletes a person's watermark, and their read record with it, before it deletes their
+        /// conversations; a record this chunk started in between would vouch for conversations the purge then deletes. The
+        /// database assumes this by itself while the purge holds its SQL lock; this covers the rest of its run, such as a
+        /// reconnect, a pause, or a purge that ended after the chunk started. When it can't be checked, the purge may have run,
+        /// and the rest of the cycle assumes so without asking again, so a fence that doesn't answer holds up one chunk, not
+        /// every chunk. A clear answer is never reused: each chunk asks about its own start.
+        /// </summary>
+        private async Task<bool> ScopePurgeMayHaveRunAsync(DateTime chunkStartedUtc)
+        {
+            if (_scopePurgeFenceFailed) return true;
+            try
+            {
+                using (var timeout = new System.Threading.CancellationTokenSource(ScopePurgeFenceTimeout))
+                {
+                    Task<bool> check;
+                    if (ScopePurgeMayOverlap != null) check = ScopePurgeMayOverlap(chunkStartedUtc, timeout.Token);
+                    else
+                    {
+                        _scopePurgeFence = _scopePurgeFence ?? Common.Entities.State.UsageReportCoverageStore.Open(_settings, _logger);
+                        check = _scopePurgeFence.ScopePurgeMayOverlapAsync(chunkStartedUtc, timeout.Token);
+                    }
+                    // Don't wait on a transport that ignores the deadline, and observe whatever it ends with.
+                    if (await Task.WhenAny(check, Task.Delay(System.Threading.Timeout.Infinite, timeout.Token)) != check)
+                    {
+                        _ = check.ContinueWith(t => { _ = t.Exception; }, System.Threading.CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                        throw new TimeoutException();
+                    }
+                    return await check;
+                }
+            }
+            catch (Exception ex)
+            {
+                _scopePurgeFenceFailed = true;
+                _logger.LogWarning($"Copilot conversation content: could not check whether a user scope purge is running " +
+                    $"({ex.GetType().Name}), so for the rest of this cycle read records are only extended, without checking again. " +
+                    "The next cycle checks again.");
+                return true;
+            }
         }
 
         /// <summary>

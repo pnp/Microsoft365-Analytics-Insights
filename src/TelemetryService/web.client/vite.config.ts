@@ -60,6 +60,20 @@ export default defineConfig(({ command }) => ({
             '@': fileURLToPath(new URL('./src', import.meta.url))
         }
     },
+    build: {
+        rolldownOptions: {
+            output: {
+                codeSplitting: {
+                    groups: [
+                        {
+                            name: 'msal',
+                            test: /[\\/]node_modules[\\/]@azure[\\/]msal-(browser|common)[\\/]/
+                        }
+                    ]
+                }
+            }
+        }
+    },
     server: {
         proxy: {
             '^/api': {

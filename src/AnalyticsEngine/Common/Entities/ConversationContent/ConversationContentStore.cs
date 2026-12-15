@@ -85,8 +85,9 @@ namespace Common.Entities.ConversationContent
     }
 
     /// <summary>
-    /// gzip-compressed UTF-16LE: the bytes SQL Server's <c>COMPRESS()</c> writes for an <c>nvarchar</c> value, so
-    /// <c>CAST(DECOMPRESS(body) AS nvarchar(max))</c> reads a stored body back.
+    /// The text as UTF-16LE, gzip-compressed by .NET's <see cref="GZipStream"/> and stored in <c>varbinary(max)</c>. SQL
+    /// Server's <c>DECOMPRESS()</c> reads gzip, so <c>CAST(DECOMPRESS(body) AS nvarchar(max))</c> reads a stored body back.
+    /// The bytes need not match what SQL Server's <c>COMPRESS()</c> would write for the same text.
     /// </summary>
     /// <remarks>Compressed here, not in SQL: it cuts what crosses the network and what the transaction log holds, and
     /// row or page compression would not compress a value stored off-row.</remarks>
@@ -289,7 +290,188 @@ namespace Common.Entities.ConversationContent
         /// bound, and delete content, between the two.
         /// </summary>
         public DateTime? RetainedFromUtc { get; set; }
+
+        /// <summary>
+        /// The key the next page resumes after: the last message this page kept, which is the last row returned unless
+        /// expiry or a purge deleted that message's content while the page was read. Page from it whenever
+        /// <see cref="MoreAvailable"/> is true, even when <see cref="Rows"/> is empty. Null when the page kept nothing.
+        /// </summary>
+        public DateTime? ResumeAfterCreatedUtc { get; set; }
+
+        /// <inheritdoc cref="ResumeAfterCreatedUtc"/>
+        public int? ResumeAfterInteractionId { get; set; }
         public List<ConversationContentRow> Rows { get; set; } = new List<ConversationContentRow>();
+    }
+
+    /// <summary>What <c>list_threads</c> is asked for: the threads (Copilot sessions) that hold content in a period, newest
+    /// first, or with <see cref="Search"/> only those with a message that contains the text.</summary>
+    public sealed class ConversationThreadListRequest
+    {
+        public ConversationReadReason ReasonCode { get; set; }
+
+        /// <inheritdoc cref="ConversationReadRequest.CaseReference"/>
+        public string CaseReference { get; set; }
+        public DateTime FromUtc { get; set; }
+        public DateTime ToUtc { get; set; }
+        public int? UserId { get; set; }
+
+        /// <summary>Text to find in a prompt, a response or a response summary, at most 100 characters, ignoring case and
+        /// accents. Null lists every thread. Recorded in the access audit.</summary>
+        public string Search { get; set; }
+        public int MaxThreads { get; set; } = 50;
+        public int MaxScanned { get; set; } = 20000;
+        public DateTime? AfterCreatedUtc { get; set; }
+        public int? AfterInteractionId { get; set; }
+
+        /// <inheritdoc cref="ConversationReadRequest.PortalUserUpn"/>
+        public string PortalUserUpn { get; set; }
+        public Guid? PortalUserObjectId { get; set; }
+    }
+
+    /// <summary>One thread <c>list_threads</c> listed, described from every message it still holds.</summary>
+    public sealed class ConversationThreadRow
+    {
+        public int SessionId { get; set; }
+        public int? UserId { get; set; }
+
+        /// <summary>When its first message was sent, kept or not.</summary>
+        public DateTime? ThreadStartedUtc { get; set; }
+        public DateTime? FirstKeptUtc { get; set; }
+        public DateTime? LastKeptUtc { get; set; }
+        public int MessageCount { get; set; }
+        public int PromptCount { get; set; }
+
+        /// <summary>Graph's <c>appClass</c> of its first message, such as <c>IPM.SkypeTeams.Message.Copilot.Word</c>.</summary>
+        public string AppClass { get; set; }
+
+        /// <summary>It started before the first message it still holds: its opening expired, was purged or wasn't captured.</summary>
+        public bool EarlierNotKept { get; set; }
+
+        /// <summary>The message it was listed at: its newest before the period's end, or with a search its newest match.</summary>
+        public DateTime ListedCreatedUtc { get; set; }
+        public int ListedInteractionId { get; set; }
+
+        /// <summary>The message that opens it: its first kept prompt with text, or else its first kept message.</summary>
+        public int? PreviewInteractionId { get; set; }
+        public ConversationInteractionKind? PreviewKind { get; set; }
+        public ConversationContentFormat? PreviewFormat { get; set; }
+
+        /// <summary>The stored original, plain text cut to 2,000 characters. Render it with
+        /// <see cref="ConversationContentRendering.ToPlainText"/>.</summary>
+        public string PreviewText { get; set; }
+        public string PreviewSummary { get; set; }
+    }
+
+    /// <summary>A message that may contain the search text. Each thread's candidates end at its first
+    /// <see cref="Certain"/> one.</summary>
+    public sealed class ConversationThreadMatchRow
+    {
+        public int SessionId { get; set; }
+        public int InteractionId { get; set; }
+        public DateTime CreatedUtc { get; set; }
+        public ConversationInteractionKind Kind { get; set; }
+
+        /// <summary>The number of prompts in the thread up to and including this message.</summary>
+        public int? Turn { get; set; }
+        public ConversationContentFormat? BodyFormat { get; set; }
+
+        /// <summary>The stored original when <see cref="InBody"/>, otherwise null.</summary>
+        public string BodyText { get; set; }
+
+        /// <summary>The response summary when <see cref="InSummary"/>, otherwise null.</summary>
+        public string SummaryText { get; set; }
+        public bool InBody { get; set; }
+        public bool InSummary { get; set; }
+
+        /// <summary>The text was found in plain text or a summary. A match in HTML or an envelope may be in markup nobody
+        /// reads, so check it against the rendered text.</summary>
+        public bool Certain { get; set; }
+    }
+
+    public sealed class ConversationThreadListResult
+    {
+        public long? AuditId { get; set; }
+        public bool MoreAvailable { get; set; }
+
+        /// <inheritdoc cref="ConversationReadResult.RetainedFromUtc"/>
+        public DateTime? RetainedFromUtc { get; set; }
+
+        /// <summary>Where the next page starts. Page from it whenever <see cref="MoreAvailable"/> is true, even when
+        /// <see cref="Threads"/> is empty: a search reads for about five seconds a page.</summary>
+        public DateTime? ResumeAfterCreatedUtc { get; set; }
+
+        /// <inheritdoc cref="ResumeAfterCreatedUtc"/>
+        public int? ResumeAfterInteractionId { get; set; }
+
+        /// <summary>How many messages this page read.</summary>
+        public int Scanned { get; set; }
+        public List<ConversationThreadRow> Threads { get; set; } = new List<ConversationThreadRow>();
+        public List<ConversationThreadMatchRow> Matches { get; set; } = new List<ConversationThreadMatchRow>();
+    }
+
+    /// <summary>What <c>read_thread</c> is asked for: one thread, oldest message first.</summary>
+    public sealed class ConversationThreadReadRequest
+    {
+        public ConversationReadReason ReasonCode { get; set; }
+
+        /// <inheritdoc cref="ConversationReadRequest.CaseReference"/>
+        public string CaseReference { get; set; }
+        public int SessionId { get; set; }
+
+        /// <summary>The search that led to the thread, if any. Only recorded in the access audit.</summary>
+        public string Search { get; set; }
+        public int MaxRows { get; set; } = 200;
+        public DateTime? AfterCreatedUtc { get; set; }
+        public int? AfterInteractionId { get; set; }
+
+        /// <inheritdoc cref="ConversationReadRequest.PortalUserUpn"/>
+        public string PortalUserUpn { get; set; }
+        public Guid? PortalUserObjectId { get; set; }
+    }
+
+    public sealed class ConversationThreadMessageRow
+    {
+        public int InteractionId { get; set; }
+        public DateTime CreatedUtc { get; set; }
+        public string RequestId { get; set; }
+        public ConversationInteractionKind Kind { get; set; }
+
+        /// <inheritdoc cref="ConversationThreadMatchRow.Turn"/>
+        public int? Turn { get; set; }
+        public ConversationContentFormat? BodyFormat { get; set; }
+        public int? BodyCharCount { get; set; }
+
+        /// <inheritdoc cref="ConversationContentRow.BodyText"/>
+        public string BodyText { get; set; }
+        public ResponseSummaryOutcome? SummaryOutcome { get; set; }
+        public string SummaryText { get; set; }
+    }
+
+    public sealed class ConversationThreadReadResult
+    {
+        public long? AuditId { get; set; }
+        public bool MoreAvailable { get; set; }
+
+        /// <inheritdoc cref="ConversationReadResult.RetainedFromUtc"/>
+        public DateTime? RetainedFromUtc { get; set; }
+
+        /// <inheritdoc cref="ConversationReadResult.ResumeAfterCreatedUtc"/>
+        public DateTime? ResumeAfterCreatedUtc { get; set; }
+
+        /// <inheritdoc cref="ConversationReadResult.ResumeAfterCreatedUtc"/>
+        public int? ResumeAfterInteractionId { get; set; }
+
+        /// <summary>Whose thread it is. Null, with <see cref="ThreadStartedUtc"/> and <see cref="AppClass"/>, when the
+        /// thread does not exist.</summary>
+        public int? ThreadUserId { get; set; }
+        public DateTime? ThreadStartedUtc { get; set; }
+
+        /// <inheritdoc cref="ConversationThreadRow.EarlierNotKept"/>
+        public bool EarlierNotKept { get; set; }
+
+        /// <inheritdoc cref="ConversationThreadRow.AppClass"/>
+        public string AppClass { get; set; }
+        public List<ConversationThreadMessageRow> Rows { get; set; } = new List<ConversationThreadMessageRow>();
     }
 
     /// <summary>
@@ -315,6 +497,7 @@ namespace Common.Entities.ConversationContent
         public const int ReasonMissing = 51113;
         public const int RangeRefused = 51114;
         public const int CaseReferenceTooLong = 51118;
+        public const int SearchRefused = 51119;
         public const int ExpiryNotAuthorised = 51121;
         public const int AuditExpiryNotAuthorised = 51125;
         public const int StateNotAuthorised = 51131;
@@ -497,10 +680,12 @@ namespace Common.Entities.ConversationContent
         /// Records the periods over which the importer has read these people's conversations, for those it read completely
         /// with every message it could not keep recorded as a gap; each needs the person's watermark saved first. With the
         /// switches it captured with: the procedure records nothing unless they match the recorded ones and one is on.
-        /// Returns how many people's records it wrote.
+        /// With <paramref name="extendOnly"/>, which the procedure also assumes while a user scope purge holds its lock, it
+        /// only extends records that exist and whose end the read's window reaches. Returns how many people's records it wrote.
         /// </summary>
         public static async Task<int> RecordUserReadsAsync(string connectionString, IReadOnlyList<UserReadRow> reads,
-            bool fullCaptureEnabled, bool summariesEnabled, CancellationToken cancellationToken = default(CancellationToken))
+            bool fullCaptureEnabled, bool summariesEnabled, bool extendOnly = false,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             var table = new DataTable();
             table.Columns.Add("user_id", typeof(int));
@@ -519,6 +704,7 @@ namespace Common.Entities.ConversationContent
                 { TypeName = "conversation_content.user_read_list", Value = table });
                 Add(command, "@full_capture_enabled", SqlDbType.Bit, fullCaptureEnabled);
                 Add(command, "@summaries_enabled", SqlDbType.Bit, summariesEnabled);
+                Add(command, "@extend_only", SqlDbType.Bit, extendOnly);
                 var recorded = Output(command, "@recorded", SqlDbType.Int);
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 return recorded.Value is int n ? n : 0;
@@ -633,54 +819,63 @@ namespace Common.Entities.ConversationContent
         public static async Task<ConversationContentStatus> GetStatusAsync(string connectionString, DateTime? fromUtc = null,
             DateTime? toUtc = null, int? userId = null, CancellationToken cancellationToken = default(CancellationToken))
         {
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            {
+                return await ReadStatusAsync(connection, fromUtc, toUtc, userId, cancellationToken);
+            }
+        }
+
+        /// <summary><see cref="GetStatusAsync"/> on a connection that is already open.</summary>
+        internal static async Task<ConversationContentStatus> ReadStatusAsync(SqlConnection connection, DateTime? fromUtc, DateTime? toUtc,
+            int? userId, CancellationToken cancellationToken)
+        {
             try
             {
-                using (var connection = await OpenAsync(connectionString, cancellationToken))
+                if (!await IsStampedAsync(connection, cancellationToken)) return new ConversationContentStatus { Installed = false };
+                using (var command = connection.CreateCommand())
                 {
-                    if (!await IsStampedAsync(connection, cancellationToken)) return new ConversationContentStatus { Installed = false };
-                    using (var command = Procedure(connection, "conversation_content.get_content_status", 60))
+                    command.CommandText = StatusBatch;
+                    command.CommandTimeout = 60;
+                    Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
+                    Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
+                    Add(command, "@user_id", SqlDbType.Int, userId);
+                    using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                     {
-                        Add(command, "@from_utc", SqlDbType.DateTime, fromUtc);
-                        Add(command, "@to_utc", SqlDbType.DateTime, toUtc);
-                        Add(command, "@user_id", SqlDbType.Int, userId);
-                        using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                        if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
+                        return new ConversationContentStatus
                         {
-                            if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
-                            return new ConversationContentStatus
-                            {
-                                Installed = true,
-                                StateRecorded = Value<bool>(reader, "state_recorded"),
-                                FullCaptureEnabled = Value<bool>(reader, "full_capture_enabled"),
-                                SummariesEnabled = Value<bool>(reader, "summaries_enabled"),
-                                RetentionDays = Nullable<int>(reader, "retention_days"),
-                                FullCaptureSinceUtc = Utc(reader, "full_capture_since_utc"),
-                                SummariesSinceUtc = Utc(reader, "summaries_since_utc"),
-                                SummaryModelDeployment = reader["summary_model_deployment"] as string,
-                                AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
-                                LastCycleUtc = Utc(reader, "last_cycle_utc"),
-                                CoveredFromUtc = Utc(reader, "covered_from_utc"),
-                                LastExpiryUtc = Utc(reader, "last_expiry_utc"),
-                                LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
-                                FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
-                                FailedSummaries = Convert.ToInt64(reader["failed_summaries"]),
-                                LastCaptureFailureUtc = Utc(reader, "last_capture_failure_utc"),
-                                RetainedFromUtc = Utc(reader, "retained_from_utc"),
-                                OldestBodyUtc = Utc(reader, "oldest_body_utc"),
-                                NewestBodyUtc = Utc(reader, "newest_body_utc"),
-                                OldestSummaryUtc = Utc(reader, "oldest_summary_utc"),
-                                NewestSummaryUtc = Utc(reader, "newest_summary_utc"),
-                                ContentOverdueHours = Convert.ToInt32(reader["content_overdue_hours"]),
-                                OldestAuditUtc = Utc(reader, "oldest_audit_utc"),
-                                AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
-                                PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
-                                PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
-                                UserReadFromUtc = Utc(reader, "user_read_from_utc"),
-                                UserReadToUtc = Utc(reader, "user_read_to_utc"),
-                                CallerIsReader = Value<bool>(reader, "caller_is_reader"),
-                                CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
-                                CallerIsService = Value<bool>(reader, "caller_is_service"),
-                            };
-                        }
+                            Installed = true,
+                            StateRecorded = Value<bool>(reader, "state_recorded"),
+                            FullCaptureEnabled = Value<bool>(reader, "full_capture_enabled"),
+                            SummariesEnabled = Value<bool>(reader, "summaries_enabled"),
+                            RetentionDays = Nullable<int>(reader, "retention_days"),
+                            FullCaptureSinceUtc = Utc(reader, "full_capture_since_utc"),
+                            SummariesSinceUtc = Utc(reader, "summaries_since_utc"),
+                            SummaryModelDeployment = reader["summary_model_deployment"] as string,
+                            AuditRetentionDays = Nullable<int>(reader, "audit_retention_days"),
+                            LastCycleUtc = Utc(reader, "last_cycle_utc"),
+                            CoveredFromUtc = Utc(reader, "covered_from_utc"),
+                            LastExpiryUtc = Utc(reader, "last_expiry_utc"),
+                            LastAuditExpiryUtc = Utc(reader, "last_audit_expiry_utc"),
+                            FailedBodies = Convert.ToInt64(reader["failed_bodies"]),
+                            FailedSummaries = Convert.ToInt64(reader["failed_summaries"]),
+                            LastCaptureFailureUtc = Utc(reader, "last_capture_failure_utc"),
+                            RetainedFromUtc = Utc(reader, "retained_from_utc"),
+                            OldestBodyUtc = Utc(reader, "oldest_body_utc"),
+                            NewestBodyUtc = Utc(reader, "newest_body_utc"),
+                            OldestSummaryUtc = Utc(reader, "oldest_summary_utc"),
+                            NewestSummaryUtc = Utc(reader, "newest_summary_utc"),
+                            ContentOverdueHours = Convert.ToInt32(reader["content_overdue_hours"]),
+                            OldestAuditUtc = Utc(reader, "oldest_audit_utc"),
+                            AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
+                            PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
+                            PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
+                            UserReadFromUtc = Utc(reader, "user_read_from_utc"),
+                            UserReadToUtc = Utc(reader, "user_read_to_utc"),
+                            CallerIsReader = Value<bool>(reader, "caller_is_reader"),
+                            CallerIsAuditor = Value<bool>(reader, "caller_is_auditor"),
+                            CallerIsService = Value<bool>(reader, "caller_is_service"),
+                        };
                     }
                 }
             }
@@ -689,6 +884,24 @@ namespace Common.Entities.ConversationContent
                 return new ConversationContentStatus { Installed = false };
             }
         }
+
+        /// <summary>
+        /// Runs <c>get_content_status</c>. SQL Server refuses an identity that is in none of the content roles and has no
+        /// EXECUTE on the whole database before the procedure runs, with permission error 229, which reads as an
+        /// unexplained SQL error. The batch turns that refusal into the procedure's own (51161), so the caller reports a
+        /// missing content role. Every other error, a missing procedure (2812) included, is raised unchanged. The
+        /// permission is checked only after the call fails, because HAS_PERMS_BY_NAME returns 0, not NULL, for a procedure
+        /// that doesn't exist.
+        /// </summary>
+        private const string StatusBatch = @"
+BEGIN TRY
+    EXEC conversation_content.get_content_status @from_utc = @from_utc, @to_utc = @to_utc, @user_id = @user_id;
+END TRY
+BEGIN CATCH
+    IF ERROR_NUMBER() = 229 AND HAS_PERMS_BY_NAME(N'conversation_content.get_content_status', N'OBJECT', N'EXECUTE') = 0
+        THROW 51161, N'get_content_status: needs membership of conversation_content_reader, conversation_content_auditor or conversation_content_service.', 1;
+    THROW;
+END CATCH;";
 
         /// <summary>The migration that creates the governed store.</summary>
         public static readonly string MigrationId = ((IMigrationMetadata)new AddCopilotConversationContent()).Id;
@@ -743,6 +956,8 @@ namespace Common.Entities.ConversationContent
                 var more = Output(command, "@more_available", SqlDbType.Bit);
                 var retainedFrom = Output(command, "@retained_from_utc", SqlDbType.DateTime2);
                 retainedFrom.Scale = 7;
+                var resumeCreated = Output(command, "@resume_after_created_utc", SqlDbType.DateTime);
+                var resumeId = Output(command, "@resume_after_interaction_id", SqlDbType.Int);
                 var result = new ConversationReadResult();
                 using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 {
@@ -768,6 +983,157 @@ namespace Common.Entities.ConversationContent
                 result.AuditId = auditId.Value is long id ? id : (long?)null;
                 result.MoreAvailable = more.Value is bool m && m;
                 result.RetainedFromUtc = retainedFrom.Value is DateTime floor ? DateTime.SpecifyKind(floor, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterCreatedUtc = resumeCreated.Value is DateTime resumeUtc ? DateTime.SpecifyKind(resumeUtc, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterInteractionId = resumeId.Value is int resumeAfter ? resumeAfter : (int?)null;
+                return result;
+            }
+        }
+
+        /// <summary>
+        /// Lists threads through <c>list_threads</c>, which writes the access-audit row, with the search text, before it
+        /// reads. A database without <c>AddConversationThreads</c> fails with <see cref="ProcedureMissing"/>.
+        /// </summary>
+        public static async Task<ConversationThreadListResult> ListThreadsAsync(string connectionString, ConversationThreadListRequest request,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.list_threads", 120))
+            {
+                Add(command, "@reason_code", SqlDbType.TinyInt, (byte)request.ReasonCode);
+                Add(command, "@from_utc", SqlDbType.DateTime, request.FromUtc);
+                Add(command, "@to_utc", SqlDbType.DateTime, request.ToUtc);
+                Add(command, "@case_reference", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.CaseReference) ? null : request.CaseReference.Trim(), 200);
+                Add(command, "@user_id", SqlDbType.Int, request.UserId);
+                Add(command, "@search", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.Search) ? null : request.Search.Trim(), 200);
+                Add(command, "@max_threads", SqlDbType.Int, request.MaxThreads);
+                Add(command, "@max_scanned", SqlDbType.Int, request.MaxScanned);
+                Add(command, "@after_created_utc", SqlDbType.DateTime, request.AfterCreatedUtc);
+                Add(command, "@after_interaction_id", SqlDbType.Int, request.AfterInteractionId);
+                Add(command, "@portal_user_upn", SqlDbType.NVarChar, request.PortalUserUpn, 256);
+                Add(command, "@portal_user_object_id", SqlDbType.UniqueIdentifier, request.PortalUserObjectId);
+                var auditId = Output(command, "@audit_id", SqlDbType.BigInt);
+                var more = Output(command, "@more_available", SqlDbType.Bit);
+                var retainedFrom = Output(command, "@retained_from_utc", SqlDbType.DateTime2);
+                retainedFrom.Scale = 7;
+                var resumeCreated = Output(command, "@resume_after_created_utc", SqlDbType.DateTime);
+                var resumeId = Output(command, "@resume_after_interaction_id", SqlDbType.Int);
+                var scanned = Output(command, "@scanned", SqlDbType.Int);
+                var result = new ConversationThreadListResult();
+                using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                {
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        result.Threads.Add(new ConversationThreadRow
+                        {
+                            SessionId = Value<int>(reader, "session_id"),
+                            UserId = Nullable<int>(reader, "user_id"),
+                            ThreadStartedUtc = Utc(reader, "thread_started_utc"),
+                            FirstKeptUtc = Utc(reader, "first_created_utc"),
+                            LastKeptUtc = Utc(reader, "last_created_utc"),
+                            MessageCount = Value<int>(reader, "message_count"),
+                            PromptCount = Value<int>(reader, "prompt_count"),
+                            AppClass = reader["app_class"] as string,
+                            EarlierNotKept = reader["earlier_not_kept"] is bool earlier && earlier,
+                            ListedCreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "listed_created_utc"), DateTimeKind.Utc),
+                            ListedInteractionId = Value<int>(reader, "listed_interaction_id"),
+                            PreviewInteractionId = Nullable<int>(reader, "preview_interaction_id"),
+                            PreviewKind = (ConversationInteractionKind?)Nullable<byte>(reader, "preview_kind"),
+                            PreviewFormat = (ConversationContentFormat?)Nullable<byte>(reader, "preview_format"),
+                            PreviewText = reader["preview_text"] as string,
+                            PreviewSummary = reader["preview_summary"] as string,
+                        });
+                    }
+
+                    if (await reader.NextResultAsync(cancellationToken))
+                    {
+                        while (await reader.ReadAsync(cancellationToken))
+                        {
+                            result.Matches.Add(new ConversationThreadMatchRow
+                            {
+                                SessionId = Value<int>(reader, "session_id"),
+                                InteractionId = Value<int>(reader, "interaction_id"),
+                                CreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "created_utc"), DateTimeKind.Utc),
+                                Kind = (ConversationInteractionKind)Value<byte>(reader, "interaction_kind"),
+                                Turn = Nullable<int>(reader, "turn"),
+                                BodyFormat = (ConversationContentFormat?)Nullable<byte>(reader, "body_format"),
+                                BodyText = reader["body_text"] as string,
+                                SummaryText = reader["summary_text"] as string,
+                                InBody = reader["in_body"] is bool inBody && inBody,
+                                InSummary = reader["in_summary"] is bool inSummary && inSummary,
+                                Certain = reader["certain"] is bool certain && certain,
+                            });
+                        }
+                    }
+                }
+                // Output parameters arrive once the reader is closed.
+                result.AuditId = auditId.Value is long id ? id : (long?)null;
+                result.MoreAvailable = more.Value is bool m && m;
+                result.RetainedFromUtc = retainedFrom.Value is DateTime floor ? DateTime.SpecifyKind(floor, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterCreatedUtc = resumeCreated.Value is DateTime resumeUtc ? DateTime.SpecifyKind(resumeUtc, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterInteractionId = resumeId.Value is int resumeAfter ? resumeAfter : (int?)null;
+                result.Scanned = scanned.Value is int read ? read : 0;
+                return result;
+            }
+        }
+
+        /// <summary>Reads one thread through <c>read_thread</c>, which writes the access-audit row before it reads.</summary>
+        public static async Task<ConversationThreadReadResult> ReadThreadAsync(string connectionString, ConversationThreadReadRequest request,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (request == null) throw new ArgumentNullException(nameof(request));
+            using (var connection = await OpenAsync(connectionString, cancellationToken))
+            using (var command = Procedure(connection, "conversation_content.read_thread", 120))
+            {
+                Add(command, "@reason_code", SqlDbType.TinyInt, (byte)request.ReasonCode);
+                Add(command, "@session_id", SqlDbType.Int, request.SessionId);
+                Add(command, "@case_reference", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.CaseReference) ? null : request.CaseReference.Trim(), 200);
+                Add(command, "@search", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.Search) ? null : request.Search.Trim(), 200);
+                Add(command, "@max_rows", SqlDbType.Int, request.MaxRows);
+                Add(command, "@after_created_utc", SqlDbType.DateTime, request.AfterCreatedUtc);
+                Add(command, "@after_interaction_id", SqlDbType.Int, request.AfterInteractionId);
+                Add(command, "@portal_user_upn", SqlDbType.NVarChar, request.PortalUserUpn, 256);
+                Add(command, "@portal_user_object_id", SqlDbType.UniqueIdentifier, request.PortalUserObjectId);
+                var auditId = Output(command, "@audit_id", SqlDbType.BigInt);
+                var more = Output(command, "@more_available", SqlDbType.Bit);
+                var retainedFrom = Output(command, "@retained_from_utc", SqlDbType.DateTime2);
+                retainedFrom.Scale = 7;
+                var resumeCreated = Output(command, "@resume_after_created_utc", SqlDbType.DateTime);
+                var resumeId = Output(command, "@resume_after_interaction_id", SqlDbType.Int);
+                var threadUser = Output(command, "@thread_user_id", SqlDbType.Int);
+                var threadStarted = Output(command, "@thread_started_utc", SqlDbType.DateTime);
+                var earlierNotKept = Output(command, "@earlier_not_kept", SqlDbType.Bit);
+                var appClass = Output(command, "@app_class", SqlDbType.NVarChar);
+                appClass.Size = 100;
+                var result = new ConversationThreadReadResult();
+                using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                {
+                    while (await reader.ReadAsync(cancellationToken))
+                    {
+                        result.Rows.Add(new ConversationThreadMessageRow
+                        {
+                            InteractionId = Value<int>(reader, "interaction_id"),
+                            CreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "created_utc"), DateTimeKind.Utc),
+                            RequestId = reader["request_id"] as string,
+                            Kind = (ConversationInteractionKind)Value<byte>(reader, "interaction_kind"),
+                            Turn = Nullable<int>(reader, "turn"),
+                            BodyFormat = (ConversationContentFormat?)Nullable<byte>(reader, "body_format"),
+                            BodyCharCount = Nullable<int>(reader, "body_char_count"),
+                            BodyText = reader["body_text"] as string,
+                            SummaryOutcome = (ResponseSummaryOutcome?)Nullable<byte>(reader, "summary_outcome"),
+                            SummaryText = reader["summary_text"] as string,
+                        });
+                    }
+                }
+                result.AuditId = auditId.Value is long id ? id : (long?)null;
+                result.MoreAvailable = more.Value is bool m && m;
+                result.RetainedFromUtc = retainedFrom.Value is DateTime floor ? DateTime.SpecifyKind(floor, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterCreatedUtc = resumeCreated.Value is DateTime resumeUtc ? DateTime.SpecifyKind(resumeUtc, DateTimeKind.Utc) : (DateTime?)null;
+                result.ResumeAfterInteractionId = resumeId.Value is int resumeAfter ? resumeAfter : (int?)null;
+                result.ThreadUserId = threadUser.Value is int user ? user : (int?)null;
+                result.ThreadStartedUtc = threadStarted.Value is DateTime started ? DateTime.SpecifyKind(started, DateTimeKind.Utc) : (DateTime?)null;
+                result.EarlierNotKept = earlierNotKept.Value is bool earlier && earlier;
+                result.AppClass = appClass.Value as string;
                 return result;
             }
         }
@@ -820,6 +1186,7 @@ namespace Common.Entities.ConversationContent
                 case ReasonMissing: return "reason-missing";
                 case RangeRefused: return "range-refused";
                 case CaseReferenceTooLong: return "case-reference-too-long";
+                case SearchRefused: return "search-refused";
                 case -2: return "timeout";
                 case 1205: return "deadlock";
                 default: return "sql-error";

@@ -5,17 +5,17 @@ import { broadlyScopedSecrets, contractProblems, jobs, triggers } from './workfl
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const real = () => ({
-  ciPaths: JSON.parse(read('../ci-paths.json')),
-  workflows: Object.fromEntries(['ci.yml', 'pr.yml', 'tests.yml', 'secret-scan.yml'].map(name => [name, read(`../workflows/${name}`)])),
+  workflows: Object.fromEntries(readdirSync(new URL('../workflows/', import.meta.url))
+    .filter(name => name.endsWith('.yml')).map(name => [name, read(`../workflows/${name}`)])),
 });
 
 // The real files with one workflow's text changed. The change must really change it: a fixture that stops matching
 // the file would otherwise keep "proving" a drift that is no longer there.
 function drifted(workflow, from, to) {
-  const { ciPaths, workflows } = real();
+  const { workflows } = real();
   const changed = workflows[workflow].replace(from, to);
   assert.notEqual(changed, workflows[workflow], `The fixture no longer matches ${workflow}.`);
-  return { ciPaths, workflows: { ...workflows, [workflow]: changed } };
+  return { workflows: { ...workflows, [workflow]: changed } };
 }
 
 function problemsMatching(input, expected, total = 1) {
@@ -26,20 +26,23 @@ function problemsMatching(input, expected, total = 1) {
 
 const onlyProblem = (input, expected) => problemsMatching(input, expected, 1);
 
-test('the real workflows and ci-paths.json hold the contract', () => {
+test('the real workflows keep PRs lightweight and gate stable publication', () => {
   assert.deepEqual(contractProblems(real()), []);
 });
 
 test('the parser reads what the contract relies on from the real files', () => {
   const { workflows } = real();
   assert.ok(triggers(workflows['ci.yml']).push.paths.includes('.nvmrc'));
-  assert.ok(triggers(workflows['pr.yml']).pull_request.paths.includes('src/AnalyticsEngine/**'));
+  assert.deepEqual(triggers(workflows['ci.yml']).push.branches, ['main']);
+  assert.deepEqual(Object.keys(triggers(workflows['pr.yml'])), ['workflow_dispatch']);
   assert.equal(triggers(workflows['tests.yml']).pull_request.filtered, false);
   assert.equal(triggers(workflows['secret-scan.yml']).pull_request.filtered, false);
   const tests = jobs(workflows['tests.yml']);
   assert.equal(tests.test_dotnet.check, 'test_dotnet (Release)');
   assert.equal(tests.test_aitracker.check, 'test_aitracker');
-  assert.deepEqual(tests.test_dotnet.needs, ['setup_tests', 'workflow_checks', 'build_tests', 'test_shards', 'test_portal']);
+  assert.deepEqual(tests.test_dotnet.needs, ['setup_tests', 'test_aitracker', 'build_tests', 'test_shards', 'test_portal']);
+  assert.equal(tests.setup_tests.steps.find(step => step.id === 'validation').env.CI_REF, '${{ github.ref }}');
+  assert.equal(jobs(workflows['ci.yml']).tests.inputs.stable_release, 'true');
   assert.equal(jobs(workflows['secret-scan.yml']).gitleaks.check, 'gitleaks');
 });
 
@@ -52,29 +55,45 @@ test('the secret scan covers commits introduced by the push or pull request', ()
   assert.match(workflow, /--log-opts "\$base_sha\.\.\$head_sha"/);
 });
 
-test('a path that ci-paths.json selects tests for but a build does not start on is reported for each build', () => {
+test('automatic packaging, benchmarks and telemetry PR tests cannot creep back in', () => {
+  onlyProblem(drifted('pr.yml', '  workflow_dispatch:', '  pull_request:'), /pr\.yml must run on demand only/);
+  onlyProblem(drifted('usage-report-coverage-benchmark.yml', '  workflow_dispatch:', '  push:\n  workflow_dispatch:'), /benchmark\.yml must run on demand only/);
+  onlyProblem(drifted('telemetry-service.yml', /^on:/m, 'on:\n  pull_request:'), /must not run workload tests on PRs/);
+});
+
+test('manual tests and non-stable reusable calls cannot start the full suite', () => {
+  onlyProblem(drifted('tests.yml', '  workflow_call:', '  workflow_dispatch:\n  workflow_call:'), /only lightweight pull_request checks/);
+  onlyProblem(drifted('ci.yml', "if: github.ref == 'refs/heads/main'", "if: github.ref != 'refs/heads/main'"), /only for stable main releases/);
+  onlyProblem(drifted('ci.yml', 'stable_release: true', 'stable_release: false'), /stable_release=true/);
+  onlyProblem(drifted('pr.yml', './.github/workflows/build-packages.yml', './.github/workflows/tests.yml'), /outside the stable release pipeline/);
+  onlyProblem(drifted('ci.yml', 'branches: [main]', 'branches: [main, dev]'), /automatic releases must be restricted to main/);
+});
+
+test('workload runners and tracker steps cannot bypass the event/ref eligibility decision', () => {
+  for (const id of ['build_tests', 'test_shards', 'test_portal']) {
+    onlyProblem(drifted('tests.yml', new RegExp(`(^  ${id}:[\\s\\S]*?\\n    )if: [^\\r\\n]+`, 'm'), '$1if: true'),
+      /must require stable full-suite eligibility before starting/);
+  }
+  onlyProblem(drifted('tests.yml', /(- name: Run AI Tracker tests\r?\n +)if: [^\r\n]+/, '$1if: true'), /Tracker step "Run AI Tracker tests" must require/);
+  onlyProblem(drifted('tests.yml', 'STABLE_RELEASE: ${{ inputs.stable_release || false }}', 'STABLE_RELEASE: true'), /actual event, ref and stable-release input/);
+  onlyProblem(drifted('tests.yml', 'run_full_suite: ${{ steps.validation.outputs.full_suite }}', 'run_full_suite: true'), /actual event, ref and stable-release input/);
+});
+
+test('testing-build skips are explicit and a release cannot mutate assets before validating the real test result', () => {
+  onlyProblem(drifted('ci.yml', 'if: always() && !cancelled()', 'if: !cancelled()'), /handle skipped testing-build validation explicitly/);
+  onlyProblem(drifted('ci.yml', 'TEST_RESULT: ${{ needs.tests.result }}', 'TEST_RESULT: success'), /actual branch and hosted test result/);
   const input = real();
-  input.ciPaths.dotnet.push('deploy/**');
-  const problems = contractProblems(input);
-  assert.equal(problems.length, 2, problems.join('\n'));
-  assert.match(problems[0], /^ci\.yml does not start on "deploy\/\*\*"/);
-  assert.match(problems[1], /^pr\.yml does not start on "deploy\/\*\*"/);
+  const text = input.workflows['ci.yml'];
+  const guard = text.match(/^ {6}- name: Require stable-release validation\r?\n[\s\S]*?run: node \.github\/scripts\/ci\.mjs release\r?\n/m)?.[0];
+  assert.ok(guard, 'The fixture no longer matches ci.yml.');
+  input.workflows['ci.yml'] = text.replace(guard, '').replace('      - name: Download candidate', `${guard}      - name: Download candidate`);
+  onlyProblem(input, /Release creation\/publication must first require/);
 });
 
-test('a pattern is covered by a broader trigger, but a narrower trigger does not cover a broader pattern', () => {
-  const broader = real();
-  broader.ciPaths.spfx.push('src/AnalyticsEngine/Web/Scripts/portal/**');
-  assert.deepEqual(contractProblems(broader), []);
-  const narrower = real();
-  narrower.ciPaths.portal.push('src/**');
-  assert.equal(contractProblems(narrower).length, 2);
-});
-
-test('the pull request build must start on everything the release build starts on', () => {
-  // Reported twice, by the ci-paths.json check and by the comparison with ci.yml; either alone would catch it.
-  problemsMatching(drifted('pr.yml', /^ +- \.nvmrc\r?\n/m, ''), /^pr\.yml does not start on "\.nvmrc", which ci\.yml does/, 2);
-  // A trigger ci-paths.json knows nothing about is only caught by the comparison.
-  problemsMatching(drifted('ci.yml', /^( +- \.nvmrc\r?\n)/m, '$1      - docs/**\n'), /^pr\.yml does not start on "docs\/\*\*", which ci\.yml does/, 1);
+test('secret scans do not duplicate feature pushes or discard queued protected-branch commit ranges', () => {
+  onlyProblem(drifted('secret-scan.yml', /^ {4}branches: \[main, dev, net10\]\r?\n/m, ''), /never queue away a protected push range/);
+  onlyProblem(drifted('secret-scan.yml', 'github.event.pull_request.number || github.run_id', 'github.event.pull_request.number || github.ref'), /never queue away a protected push range/);
+  onlyProblem(drifted('secret-scan.yml', "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", 'cancel-in-progress: true'), /cancel only superseded PRs/);
 });
 
 test('losing a build trigger altogether is reported', () => {
@@ -92,7 +111,7 @@ test('a path filter on a required workflow is reported, because the check would 
   const filtered = drifted('tests.yml', /(^ {2}pull_request:\r?\n {4}types: .*\r?\n)/m, '$1    paths:\n      - src/**\n');
   onlyProblem(filtered, /^tests\.yml filters its pull_request trigger by path/);
   onlyProblem(drifted('secret-scan.yml', /^ {2}pull_request:/m, '  pull_request:\n    paths-ignore:\n      - docs/**'), /^secret-scan\.yml filters its pull_request trigger by path/);
-  onlyProblem(drifted('tests.yml', /^ {2}pull_request:/m, '  pull_request_target:'), /^tests\.yml does not run on pull_request/);
+  problemsMatching(drifted('tests.yml', /^ {2}pull_request:/m, '  pull_request_target:'), /^tests\.yml does not run on pull_request/, 2);
 });
 
 test('the aggregate check cannot be skipped into a pass, and waits for every job', () => {

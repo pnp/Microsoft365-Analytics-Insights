@@ -1,9 +1,6 @@
 name: Usage report coverage benchmark
 
 on:
-  push:
-    branches:
-      - benchmark/899-table-coverage
   workflow_dispatch:
 
 permissions:

@@ -72,7 +72,8 @@ namespace Common.Entities.UserScope.Purge
     {
         internal UserScopePurgeStep(string phase, string table, string keyColumn, UserScopePurgeStepKind kind, string match,
             IReadOnlyList<string> handles, string set = null, int window = UserScopePurgePlan.DefaultWindow,
-            UserScopePurgeLookup lookup = null, IReadOnlyList<string> requires = null, string schema = "dbo")
+            UserScopePurgeLookup lookup = null, IReadOnlyList<string> requires = null, string schema = "dbo",
+            UserScopePurgeStep before = null)
         {
             Phase = phase;
             Table = table;
@@ -85,6 +86,26 @@ namespace Common.Entities.UserScope.Purge
             Lookup = lookup;
             Requires = requires ?? Array.Empty<string>();
             Schema = schema;
+            Before = before;
+        }
+
+        /// <summary>
+        /// A delete this step runs to its end before its own first window, or null: from the start of its table every time
+        /// this step starts or resumes, and without saving where it got to, so this step's saved position keeps its meaning.
+        /// Running it again is safe, because a delete finds what an earlier run removed already gone. Its rows are counted
+        /// under its own table, as a step of its own would count them.
+        /// </summary>
+        public UserScopePurgeStep Before { get; }
+
+        /// <summary>This step, running <paramref name="before"/> to its end first (see <see cref="Before"/>).</summary>
+        internal UserScopePurgeStep RunningFirst(UserScopePurgeStep before)
+        {
+            if (before == null || before.Kind != UserScopePurgeStepKind.Delete || before.Lookup != null || before.Requires.Count != 0
+                || before.Before != null)
+            {
+                throw new ArgumentException("Only a plain delete step can run before another.", nameof(before));
+            }
+            return new UserScopePurgeStep(Phase, Table, KeyColumn, Kind, Match, Handles, Set, Window, Lookup, Requires, Schema, before);
         }
 
         public string Phase { get; }
@@ -327,6 +348,9 @@ namespace Common.Entities.UserScope.Purge
             var searchTerms = Lookup("search_term_id", "search_terms", "searches.search_term_id");
             var keywords = Lookup("keyword_id", "keywords", "copilot_interaction_keywords.keyword_id", "teams_channel_stats_log_keywords.keyword_id");
 
+            // A step of its own, which the Copilot interactions step also runs first.
+            var watermarks = Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_user_watermarks", "id", ByUser("user_id"), "user_id");
+
             var steps = new List<UserScopePurgeStep>
             {
                 // Audit events and everything hanging off them. copilot_chats (and the tables below it) are keyed by the
@@ -435,11 +459,18 @@ namespace Common.Entities.UserScope.Purge
                 // Deleting an interaction also deletes its conversation content (conversation_content.interaction_bodies and
                 // .response_summaries) through their ON DELETE CASCADE foreign keys. No step of its own: the schema denies
                 // DELETE to everyone but its owner, and cascades are not permission-checked on the referencing table.
-                Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interactions", "id", ByUser("user_id"), "user_id", "session_id"),
+                // Before it deletes any interaction, the step deletes the people's watermarks, and with them their read
+                // records (below): a purge that stops part-way never leaves a record vouching that a person's conversations
+                // were all read once some of their content has gone.
+                Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interactions", "id", ByUser("user_id"), "user_id", "session_id")
+                    .RunningFirst(watermarks),
                 Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_sessions", "id", ByUser("user_id"), "user_id"),
                 // Deleting a watermark also deletes the person's read record (conversation_content.user_reads) through its
-                // ON DELETE CASCADE foreign key, for the same reason as the content above.
-                Delete(UserScopePurgePhases.CopilotInteractions, "copilot_interaction_user_watermarks", "id", ByUser("user_id"), "user_id"),
+                // ON DELETE CASCADE foreign key, for the same reason as the content above. The interactions step has
+                // normally deleted them already, so this step finds nothing. It stays here rather than moving before the
+                // interactions because a purge saves the number of the step it is on: a purge an earlier version started
+                // has to resume on the same table.
+                watermarks,
 
                 Delete(UserScopePurgePhases.LicencesAndCredits, "user_license_history", "id", ByUser("user_id"), "user_id"),
                 Delete(UserScopePurgePhases.LicencesAndCredits, "user_license_type_lookups", "id", ByUser("user_id"), "user_id"),

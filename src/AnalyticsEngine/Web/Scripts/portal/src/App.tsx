@@ -257,6 +257,8 @@ function AppShell() {
     (reportAvailability.areas !== null && reportPageEnabled(route.reportPage, reportAvailability.areas)),
   );
   const inAdministration = currentArea === 'admin';
+  // Role checks off give everyone conversation text too, so the warning shows wherever that text is read.
+  const showsConversationText = ROUTES.find(route => route.path === location.pathname)?.requires === 'conversationContent';
 
   const goTo = useCallback(
     (target: string) => {
@@ -431,7 +433,7 @@ function AppShell() {
                         <MessageBarBody>{t('access.checkFailed')}</MessageBarBody>
                       </MessageBar>
                     )}
-                    {!access.enforced && inAdministration && (
+                    {!access.enforced && (inAdministration || showsConversationText) && (
                       <MessageBar intent="warning" className={styles.shellMessage}>
                         <MessageBarBody>{t('access.enforcementOff')}</MessageBarBody>
                       </MessageBar>

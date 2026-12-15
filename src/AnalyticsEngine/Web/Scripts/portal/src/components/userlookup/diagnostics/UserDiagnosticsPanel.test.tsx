@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { renderWithProvider } from '../../../test/renderWithProvider';
+import { loadCatalog } from '../../../i18n';
 import type { LiveLicenceComparison, ReportLicenceVerdict, UserDiagnostics, UserRefreshRequest } from '../../../types/userDiagnostics';
 import UserDiagnosticsPanel from './UserDiagnosticsPanel';
 import TroubleshootUserLink, { USER_LOOKUP_PATH } from '../TroubleshootUserLink';
@@ -171,6 +172,7 @@ describe('UserRefreshCard', () => {
   });
 
   it('reads in Spanish, including the recent requests', async () => {
+    await loadCatalog('es');
     const done = refreshRequest({ id: 'r0', state: 'completed', outcome: 'unchanged' });
     renderWithProvider(
       <UserDiagnosticsPanel diagnostics={diagnostics({ refresh: { available: true, reason: null, active: null, recent: [done] } })} />,

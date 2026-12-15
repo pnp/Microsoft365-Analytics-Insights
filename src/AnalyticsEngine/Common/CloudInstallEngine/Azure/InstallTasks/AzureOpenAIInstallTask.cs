@@ -21,7 +21,7 @@ namespace CloudInstallEngine.Azure.InstallTasks
 
     public static class FoundryPromptAppSettings
     {
-        public static Dictionary<string, string> Build(bool enabled, FoundryPromptInfo service)
+        public static Dictionary<string, string> Build(bool enabled, FoundryPromptInfo service, bool categorisationEnabled = true)
         {
             if (enabled &&
                 (service == null || !IsValidEndpoint(service.Endpoint) ||
@@ -30,10 +30,11 @@ namespace CloudInstallEngine.Azure.InstallTasks
                 throw new InstallException("Azure AI Foundry is enabled, but provisioning did not return a valid Azure OpenAI endpoint and deployment. Re-run the installer after resolving the provisioning failure.");
             }
 
+            var useCategorisation = enabled && categorisationEnabled;
             return new Dictionary<string, string>
             {
-                ["FoundryPromptCategorisationEndpoint"] = enabled ? service.Endpoint : string.Empty,
-                ["FoundryPromptCategorisationDeployment"] = enabled ? service.Deployment : string.Empty,
+                ["FoundryPromptCategorisationEndpoint"] = useCategorisation ? service.Endpoint : string.Empty,
+                ["FoundryPromptCategorisationDeployment"] = useCategorisation ? service.Deployment : string.Empty,
                 ["FoundryPromptCategorisationKey"] = string.Empty,
                 // Clear the former namespace on upgrade so it cannot reactivate a disabled service.
                 ["FoundryPromptEndpoint"] = string.Empty,

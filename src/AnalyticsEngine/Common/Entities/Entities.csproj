@@ -81,6 +81,13 @@
       <DependentUpon>202612041500001_AddCopilotConversationContent.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612041500001_AddCopilotConversationContent.manual.sql" />
+    <Compile Update="Migrations\202612141500001_AddConversationThreads.Designer.cs">
+      <DependentUpon>202612141500001_AddConversationThreads.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612141500001_AddConversationThreads.resx">
+      <DependentUpon>202612141500001_AddConversationThreads.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612141500001_AddConversationThreads.manual.sql" />
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System" />
     <Reference Include="System.ComponentModel.Composition" />
@@ -693,6 +700,9 @@
     <PackageReference Include="EntityFramework">
       <Version>6.5.2</Version>
     </PackageReference>
+    <PackageReference Include="Microsoft.Bcl.Cryptography">
+      <Version>10.0.16</Version>
+    </PackageReference>
     <PackageReference Include="Microsoft.Data.SqlClient">
       <Version>6.1.4</Version>
     </PackageReference>
@@ -721,7 +731,7 @@
       <Version>10.0.11</Version>
     </PackageReference>
     <PackageReference Include="System.IO.Pipelines">
-      <Version>10.0.11</Version>
+      <Version>10.0.16</Version>
     </PackageReference>
     <PackageReference Include="System.Memory.Data">
       <Version>10.0.11</Version>
@@ -745,7 +755,7 @@
       <Version>4.3.2</Version>
     </PackageReference>
     <PackageReference Include="System.Text.Json">
-      <Version>10.0.11</Version>
+      <Version>10.0.16</Version>
     </PackageReference>
     <PackageReference Include="System.Threading.Channels">
       <Version>10.0.11</Version>

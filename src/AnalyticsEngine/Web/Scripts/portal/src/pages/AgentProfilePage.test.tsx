@@ -193,6 +193,43 @@ describe('AgentProfilePage', () => {
     expect(screen.queryByText(/The busiest day had/)).not.toBeInTheDocument();
   });
 
+  it('greys every day of a week withheld whole, and withholds a first or last date in it', async () => {
+    const week = ['09', '10', '11', '12', '13', '14', '15'].map((day) => ({
+      date: `2026-11-${day}T00:00:00`,
+      turns: null,
+      users: null,
+      withheld: true,
+    }));
+    vi.mocked(fetchAgentProfileSummary).mockResolvedValue(
+      summary({
+        minPeople: 5,
+        activeDays: 4,
+        firstActiveDate: null,
+        trend: [
+          ...week,
+          { date: '2026-11-20T00:00:00', turns: 2000, users: null, withheld: false },
+          { date: '2026-11-27T00:00:00', turns: null, users: null, withheld: true },
+          { date: '2026-12-03T00:00:00', turns: 821, users: null, withheld: false },
+        ],
+      }),
+    );
+    const { unmount } = renderWithProvider(<AgentProfileView agentKey={AGENT_KEY} />, { access: { administration: false, seePii: false } });
+
+    const trend = await screen.findByRole('list', { name: 'Counted turns per day' });
+    expect(within(trend).getAllByRole('listitem', { name: /withheld$/ })).toHaveLength(8);
+    expect(screen.getByText('First used in the period: withheld')).toBeInTheDocument();
+    expect(screen.getByText(/the whole week is grey, days it was not used included/)).toBeInTheDocument();
+    unmount();
+
+    vi.mocked(fetchAgentProfileSummary).mockResolvedValue(
+      summary({ minPeople: 5, activeDays: 7, firstActiveDate: null, lastActiveDate: null, trend: week }),
+    );
+    renderWithProvider(<AgentProfileView agentKey={AGENT_KEY} />, { access: { administration: false, seePii: false } });
+
+    expect(await screen.findByText('Withheld')).toBeInTheDocument();
+    expect(screen.getByText('First used in the period: withheld')).toBeInTheDocument();
+  });
+
   it('labels a date shown without See PII by its counted turns alone, never with a people figure', async () => {
     vi.mocked(fetchAgentProfileSummary).mockResolvedValue(
       summary({

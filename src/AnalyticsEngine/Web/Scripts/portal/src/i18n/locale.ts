@@ -82,6 +82,14 @@ export function formatDateParts(date: Date, options: Intl.DateTimeFormatOptions)
   return dateFormatter(options).format(date);
 }
 
+/**
+ * A span of dates in the active locale's conventions, written once where the ends share a month or year: "1–7 Dec 2026",
+ * "1–7 dic 2026". The first date must not be after the second.
+ */
+export function formatDateRange(from: Date, to: Date, options: Intl.DateTimeFormatOptions): string {
+  return dateFormatter(options).formatRange(from, to);
+}
+
 /** A list joined in the active locale's conventions. */
 export function formatList(parts: string[], options: Intl.ListFormatOptions = { style: 'long', type: 'conjunction' }): string {
   return listFormatter(options).format(parts);

@@ -27,18 +27,26 @@ namespace App.ControlPanel.Frames
         private bool _isWorking;
         // Advanced config-file setting: retain it when the wizard reconstructs a saved configuration.
         private int _teamsMaxChannelsPerTeamPerCycle;
-        private ConversationContentInstallConfig _conversationContent = new ConversationContentInstallConfig();
         private readonly List<Panel> _pages = new List<Panel>();
         private Panel _selectedPage;
         private readonly Panel tabOverview = new Panel { Name = "tabOverview", Text = "Overview" };
         private readonly ConfigurationOverviewControl _overview = new ConfigurationOverviewControl { Dock = DockStyle.Fill };
         private readonly Panel tabPrerequisites = new Panel { Name = "tabPrerequisites", Text = "Prerequisites" };
         private readonly DeploymentPrerequisitesControl _prerequisites = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill };
+        private readonly Panel tabConversationContent = new Panel { Name = "tabConversationContent", Text = "Conversation content" };
+        private readonly ConversationContentConfigControl _conversationContent = new ConversationContentConfigControl { Dock = DockStyle.Fill };
         public event EventHandler OpenConfigurationRequested;
         public event EventHandler NewConfigurationRequested;
         public InstallSPOSitesControl()
         {
             InitializeComponent();
+            _conversationContent.SummariesEnabledChanged += (sender, args) =>
+                azureAIConfigControl1.ConversationSummariesEnabled = _conversationContent.SummariesEnabled;
+            azureAIConfigControl1.ConversationSummariesEnabledChanged += (sender, args) =>
+                _conversationContent.SummariesEnabled = azureAIConfigControl1.ConversationSummariesEnabled;
+            azureAIConfigControl1.OpenAISettingsChanged += (sender, args) =>
+                _conversationContent.SetSharedOpenAIConfiguration(azureAIConfigControl1.FoundryPromptEnabled,
+                    azureAIConfigControl1.FoundryPromptResourceName, azureAIConfigControl1.FoundryPromptDeploymentName);
             lblStep.UseMnemonic = false;
             ConfigureSourcesLayout();
             _logger = new InstallSPOSitesControlLogger(this);
@@ -47,11 +55,13 @@ namespace App.ControlPanel.Frames
             pageHost.Controls.Add(tabOverview);
             tabPrerequisites.Controls.Add(_prerequisites);
             pageHost.Controls.Add(tabPrerequisites);
+            tabConversationContent.Controls.Add(_conversationContent);
+            pageHost.Controls.Add(tabConversationContent);
             _prerequisites.ConfigurationProvider = GetConfigFromGUI;
             _overview.OpenRequested += (sender, args) => OpenConfigurationRequested?.Invoke(this, args);
             _overview.NewRequested += (sender, args) => NewConfigurationRequested?.Invoke(this, args);
             _overview.ContinueRequested += (sender, args) => SelectPage(tabTargets);
-            _pages.AddRange(new[] { tabOverview, tabTargets, tabCredentials, tabPageAzureConfig, tabAzureResources,
+            _pages.AddRange(new[] { tabOverview, tabTargets, tabConversationContent, tabCredentials, tabPageAzureConfig, tabAzureResources,
                 tabAzureAI, tabAzureStorage, tabNetworking, tabPrerequisites, tabSharePoint, tabSources, tabInstall });
             foreach (var page in _pages)
             {
@@ -129,6 +139,8 @@ namespace App.ControlPanel.Frames
             page.BringToFront();
             if (page == tabOverview) _overview.RefreshConfiguration(GetConfigFromGUI(), SelectedWorkloadCount());
             if (page == tabPrerequisites) _prerequisites.RefreshConfiguration(GetConfigFromGUI());
+            if (page == tabConversationContent)
+                _conversationContent.HistoryImportSelected = importJobSettingsSelection.Config.ImportTaskSettings.CopilotInteractionHistory;
             var node = navigator.Nodes.Cast<TreeNode>().SelectMany(group => group.Nodes.Cast<TreeNode>())
                 .FirstOrDefault(item => item.Tag == page);
             if (navigator.SelectedNode != node) navigator.SelectedNode = node;
@@ -144,7 +156,7 @@ namespace App.ControlPanel.Frames
             var deployment = navigator.Nodes.Add("Deployment");
             foreach (var page in _pages)
             {
-                var group = page == tabOverview || page == tabTargets || page == tabCredentials ? configuration
+                var group = page == tabOverview || page == tabTargets || page == tabConversationContent || page == tabCredentials ? configuration
                     : page == tabPrerequisites || page == tabSharePoint || page == tabSources || page == tabInstall ? deployment : infrastructure;
                 group.Nodes.Add(new TreeNode(PageTitle(page)) { Name = page.Name, Tag = page });
             }
@@ -226,7 +238,7 @@ namespace App.ControlPanel.Frames
                 ServiceBusEnabled = azureStorageConfigControl1.ServiceBusEnabled,
                 AllowTelemetry = installSolutionControl1.AllowTelemetry,
                 TeamsMaxChannelsPerTeamPerCycle = _teamsMaxChannelsPerTeamPerCycle,
-                ConversationContent = _conversationContent,
+                ConversationContent = _conversationContent.Config,
                 SolutionConfig = importJobSettingsSelection.Config,
                 TasksConfig = installSolutionControl1.TasksConfig,
                 AppServiceWebAppName = azurePaaSConfigControl1.AppServiceWebAppName,
@@ -240,6 +252,7 @@ namespace App.ControlPanel.Frames
                 KeyVaultName = azurePaaSConfigControl1.KeyVaultName,
                 AutomationAccountName = azurePaaSConfigControl1.AutomationAccountName,
                 FoundryPromptEnabled = azureAIConfigControl1.FoundryPromptEnabled,
+                FoundryPromptCategorisationEnabled = azureAIConfigControl1.FoundryPromptCategorisationEnabled,
                 FoundryPromptResourceName = azureAIConfigControl1.FoundryPromptResourceName,
                 FoundryPromptDeploymentName = azureAIConfigControl1.FoundryPromptDeploymentName,
                 FoundryPromptModelName = azureAIConfigControl1.FoundryPromptModelName,
@@ -308,7 +321,7 @@ namespace App.ControlPanel.Frames
         {
             _configurationState = config;
             _teamsMaxChannelsPerTeamPerCycle = config.TeamsMaxChannelsPerTeamPerCycle;
-            _conversationContent = config.ConversationContent ?? new ConversationContentInstallConfig();
+            _conversationContent.Config = config.ConversationContent;
             // Set GUI
             importJobSettingsSelection.Config = config.SolutionConfig;
 
@@ -338,6 +351,7 @@ namespace App.ControlPanel.Frames
             azurePaaSConfigControl1.KeyVaultName = config.KeyVaultName;
             azurePaaSConfigControl1.AutomationAccountName = config.AutomationAccountName;
             azureAIConfigControl1.FoundryPromptEnabled = config.FoundryPromptEnabled;
+            azureAIConfigControl1.FoundryPromptCategorisationEnabled = config.FoundryPromptCategorisationEnabled;
             azureAIConfigControl1.FoundryPromptResourceName = config.FoundryPromptResourceName;
             azureAIConfigControl1.FoundryPromptDeploymentName = config.FoundryPromptDeploymentName;
             azureAIConfigControl1.FoundryPromptModelName = config.FoundryPromptModelName;

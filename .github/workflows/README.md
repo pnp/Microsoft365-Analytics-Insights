@@ -1,11 +1,13 @@
 # Github actions
 
-`ci` and `pr` use the same reusable `build-packages.yml` workflow. Their triggers include the
-AnalyticsEngine, SharePoint tracker, reports, Node pin and shared build/CI implementation.
-`tests` always starts for a non-draft pull request so required checks cannot disappear. Its
-workload filters live in [`.github/ci-paths.json`](../ci-paths.json), with regression tests for
-workflow-only, toolchain-only and workload-specific changes. Telemetry-service source has its
-own workflow; changing only that source does not build AnalyticsEngine.
+**Local validation is required before every PR merge.** Record the tested head, exact local
+build/test/lint commands, results and unverified skips in the PR. See
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md#running-the-tests) for workload commands.
+Hosted PR checks are deliberately lightweight and Linux-only; their legacy names do not prove
+workload tests ran. The complete hosted .NET/portal/tracker suite runs once per stable-release
+pipeline on the exact `main` commit, before release creation/publication. Testing builds skip it.
+Packaging uses the shared `build-packages.yml`, for releases or explicit manual requests only.
+Telemetry-service deployment has its own Linux workflow and does not run on PRs.
 
 ## Node.js version
 
@@ -22,8 +24,12 @@ Note that .NET build jobs also need Node:
 ## ci
 
 * Runs on relevant pushes to `main`, or on demand on a selected branch.
-* Calls the complete test workflow with `force_run=true`, testing the exact release SHA.
-* Builds/signs with `build-packages.yml`; publication waits for both tests and packages.
+* On `main` only, calls the complete test workflow once with `stable_release=true`, testing
+  the exact release SHA. There is no separate PR or push-to-main full test workflow.
+* Manual non-`main` testing builds skip the full suite and rely on local validation.
+* Builds/signs with `build-packages.yml`. Before creating any release, `ci.mjs` requires
+  successful full validation on `main`, or an intentionally skipped suite for testing builds.
+  A failed/cancelled/skipped stable suite cannot create or publish a release.
 * Validates all five ZIPs, including portal assets and singleton WebJob settings.
 * Compares against the last published stable tag and exports matching migration manual SQL
   and changed `repair_*.sql` directly from git blobs, preserving LF and Unicode bytes.
@@ -38,15 +44,15 @@ Note that .NET build jobs also need Node:
 
 ## pr
 
-* Builds non-draft PRs and subsequent commits, or runs on demand.
-* Calls the same packaging workflow as releases, without signing.
-* Cancels obsolete builds for the same PR.
+* Named **Build packages on demand**; runs only by manual dispatch, not PR updates.
+* Calls the same packaging workflow as releases, without signing or a full test run.
+* Cancels obsolete manual builds for the same branch.
 
 ## Release packages
 
 `ci` and `pr` both zip each .NET package with
 [`.github/scripts/Build-ReleasePackage.ps1`](../scripts/Build-ReleasePackage.ps1) rather than a bare
-`Compress-Archive`, so a pull request build is packaged exactly like the release it would become. The
+`Compress-Archive`, so an on-demand package is validated like the release it would become. The
 script:
 
 * **prunes** what a package never uses: satellite resource assemblies for languages the product
@@ -58,6 +64,10 @@ script:
   `ControlPanelApp.zip`, or the Graph SDK and importer engines in `Website.zip` - or is missing its
   entry point;
 * writes each package's size to the job summary.
+
+Transient ZIP and reusable test-binary artifacts expire after one day; TRX/JUnit results after
+seven days. Download an on-demand package before it expires or build it again. Assets attached
+to a GitHub release are not affected by Actions artifact retention.
 
 The dependency rules exist because every package references `Common/DataUtils` and
 `Common/Entities`: a package reference added there ships in all four zips. If the check fails, move
@@ -94,16 +104,27 @@ carry the same version:
 
 It runs in two places:
 
-* in `tests`' required `test_aitracker` check, when the extension, the package or the script changes;
-* in the shared packaging workflow, before either a PR or release tracker ZIP is built.
+* in stable-release `tests`' `test_aitracker` job;
+* in the shared packaging workflow, before an on-demand or release tracker ZIP is built.
 
-If it fails, rebuild the extension and commit the package, as
+Run it locally before merging an affected PR. If it fails, rebuild the extension and commit the package, as
 [`src/SPO/.github/copilot-instructions.md`](../../src/SPO/.github/copilot-instructions.md) describes.
 
 ## tests
 
-* Runs on every non-draft PR, on demand, and as a reusable workflow called by releases.
-  There is no duplicate push-to-main test run.
+### Pull requests
+
+* Runs on every non-draft PR without a path filter, including release PRs, so required checks
+  always report. Runs the CI helper regression tests and checksum-pinned actionlint on Linux.
+* Preserves required-compatible names `test_dotnet (Release)` and `test_aitracker`, but explicitly
+  reports that .NET, portal and tracker workload tests **did not run**. Green is not pre-merge
+  test evidence: maintainers must verify the local results for the current PR head.
+* Cancels superseded PR runs. No Windows runner, npm workload install or package build starts.
+
+### Stable releases
+
+* Only `ci.yml` on `main` can opt in to the complete suite; there is no standalone manual test
+  dispatch. The selector rejects other events/refs, and testing builds do not call it.
 * Builds .NET test binaries once, then runs four exhaustive, disjoint VSTest filters on
   separate Windows runners: demo, migrations/upgrades, reports and everything else.
   New tests automatically join a shard; no category or test is dropped.
@@ -125,25 +146,22 @@ If it fails, rebuild the extension and commit the package, as
   every step limited to one shard names a shard that exists, so such a step can't silently stop running.
 * Downloadable test binaries contain synthetic configuration only. Credentials are substituted
   into the executing runner's config after download, and that config is never re-uploaded.
-* Dependabot and fork pull requests get no repository secrets, so their runs have no client secret.
-  A test that never calls the test tenant must not need one: give it its dependencies without a
-  credential (`OfflineSqlActivityPersistence` for the audit-event SQL path). A test that does call it
-  starts with `LiveCredentials.RequireGraphClientSecret`, which makes it Inconclusive without a secret.
-  Every other run sets `REQUIRE_LIVE_CREDENTIALS=true`, which turns that skip into a failure. Don't
-  add the secrets as Dependabot secrets: dependency code, npm lifecycle scripts included, would run
-  beside them.
+* Sets `REQUIRE_LIVE_CREDENTIALS=true`, so a missing live-test credential fails rather than silently
+  skipping coverage. Offline tests must still work without credentials
+  (`OfflineSqlActivityPersistence` for the audit-event SQL path); locally, a live test starts with
+  `LiveCredentials.RequireGraphClientSecret` and reports Inconclusive when not configured. Record
+  such local skips honestly. Never add repository secrets as Dependabot secrets.
 * Runs portal production/test type checks and the complete Vitest suite independently on Linux.
   The i18n suite is included. `npm run typecheck:tests` uses `tsconfig.tests.json`, because
   production TypeScript excludes test files and Vitest alone does not type-check them.
 * Uploads per-shard TRX and portal JUnit results. Each shard's job summary lists its slowest .NET
   tests and every test that did not run, with the reason it gave, and warns when a test that needs
   a live credential was skipped, so a green run doesn't overstate what ran.
-* Preserves required checks `test_dotnet (Release)` and `test_aitracker`. The former is a final
-  gate that fails if any applicable build, shard, portal or CI-helper check fails or is cancelled.
-  `workflow-contract.test.mjs` pins those names (and `gitleaks`), that their workflows report on
-  every pull request, that the gate cannot be skipped into a pass and waits for every job, and
-  that the `ci` and `pr` path triggers cover everything `ci-paths.json` selects tests for.
-* Cancels superseded PR runs; jobs have explicit timeouts. CI helpers and actionlint run without
+* `test_dotnet (Release)` is a final gate that fails if any build, shard, tracker, portal or
+  CI-helper check fails or is cancelled. `workflow-contract.test.mjs` protects the legacy names
+  (and `gitleaks`), always-reporting PR checks, stable-only workload eligibility, on-demand
+  packaging and fail-closed release validation, including deliberately skipped testing-build tests.
+* Jobs have explicit timeouts. CI helpers and actionlint run without
   tenant credentials. NuGet caches are keyed on dependency manifests, not build outputs.
 * Downloaded tools are pinned by SHA-256 and their downloads retry a transient failure: actionlint
   here, gitleaks in `secret-scan.yml`. Change a tool's version and its checksum together, taking the
@@ -180,7 +198,8 @@ actionlint -shellcheck=''
 * Builds, tests and deploys the maintainer-side telemetry dashboard (`src/TelemetryService`).
 * Separate from the workflows above because it is a .NET 10 Linux web app deployed straight to
   App Service, not a .NET Framework build published as a GitHub release.
-* Only runs when `src/TelemetryService/**` (or the shared `UsageReporting` project) changes.
+* Automatic runs occur only on relevant `main` pushes, not PRs. Run the local server/client
+  checks before merging telemetry or shared upload/signature changes.
 * Deploys relevant pushes to `main` to production; never from a pull request or a fork.
 * Manual runs default to `deployment=none` (build/test only). `development` is permitted only
   from `dev`, `production` only from `main`. Development requires a distinct configured App
@@ -190,6 +209,14 @@ actionlint -shellcheck=''
   in GitHub settings as appropriate; workflow files do not create those policies or Azure resources.
 * Requires the repository secrets/variables listed in
   [`src/TelemetryService/README.md`](../../src/TelemetryService/README.md#continuous-delivery).
+
+## Other low-cost checks
+
+* `secret-scan.yml` scans PRs and pushes to `main`, `dev` and `net10`, not feature-branch pushes
+  followed by a duplicate PR scan. Only superseded PR scans are cancelled; protected push ranges
+  have unique concurrency groups so pending scans cannot discard an earlier range.
+* Copilot-adoption guidance links are checked on Linux, weekly or for narrowly related PRs.
+* The Windows usage-report coverage benchmark is manual-only.
 
 ## infra-drift
 

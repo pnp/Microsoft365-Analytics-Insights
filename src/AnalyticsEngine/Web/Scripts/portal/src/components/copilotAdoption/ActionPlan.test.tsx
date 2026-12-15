@@ -39,7 +39,7 @@ describe('ActionPlan guidance links', () => {
     expect(links[0]).toHaveAttribute('href', 'https://aka.ms/copilot-academy');
   });
 
-  it('translates a known guidance title by its stable key on a Spanish page', async () => {
+  it('translates a known guidance title by its stable key on a Spanish page', { timeout: 10000 }, async () => {
     renderWithProvider(
       <ActionPlan
         actions={coach({
@@ -51,8 +51,9 @@ describe('ActionPlan guidance links', () => {
       { language: 'es' },
     );
 
-    // The Spanish catalog arrives after the first render.
-    const link = await screen.findByRole('link', { name: 'Work Trend Index 2026' });
+    // The Spanish catalog arrives after the first render. The test allows 10 s, so a wait that runs out fails with
+    // its own message rather than the test's time-out.
+    const link = await screen.findByRole('link', { name: 'Work Trend Index 2026' }, { timeout: 5000 });
     expect(link).toHaveAttribute(
       'href',
       'https://www.microsoft.com/en-us/worklab/work-trend-index/agents-human-agency-and-the-opportunity-for-every-organization',

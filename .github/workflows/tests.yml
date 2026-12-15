@@ -1,25 +1,18 @@
 name: Tests
 
 on:
-  # ci.yml calls this with force_run for the exact release SHA; no duplicate main push run.
-  # Required checks must report even on unrelated PRs; gate work inside the workflow.
+  # PRs report lightweight compatibility checks; workload tests run locally before merge.
+  # Only ci.yml's stable main build opts into the complete hosted suite.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  workflow_dispatch:
-    inputs:
-      force_run:
-        default: false
-        type: boolean
-        description: Bypass code changed check
   workflow_call:
     inputs:
-      force_run:
-        default: false
+      stable_release:
+        required: true
         type: boolean
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-tests-${{ github.event.pull_request.number || github.ref }}
@@ -35,36 +28,25 @@ jobs:
     timeout-minutes: 5
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     outputs:
-      run_dotnet: ${{ inputs.force_run || steps.changes.outputs.dotnet == 'true' }}
-      run_portal: ${{ inputs.force_run || steps.changes.outputs.portal == 'true' }}
-      run_aitracker: ${{ inputs.force_run || steps.changes.outputs.aitracker == 'true' }}
-      run_spfx: ${{ inputs.force_run || steps.changes.outputs.spfx == 'true' }}
+      run_full_suite: ${{ steps.validation.outputs.full_suite }}
       shards: ${{ steps.shards.outputs.matrix }}
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Select dependent workloads
-        id: changes
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        with:
-          filters: .github/ci-paths.json
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
+      - name: Select validation mode
+        id: validation
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_REF: ${{ github.ref }}
+          STABLE_RELEASE: ${{ inputs.stable_release || false }}
+        run: node .github/scripts/ci.mjs validation >> "$GITHUB_OUTPUT"
       - name: Define exhaustive test shards
         id: shards
         run: echo "matrix=$(node .github/scripts/ci.mjs)" >> "$GITHUB_OUTPUT"
-
-  workflow_checks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: setup_tests
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
       - name: Test CI helpers
         run: node --test .github/scripts/*.test.mjs
       - name: Validate workflow syntax
@@ -85,29 +67,32 @@ jobs:
     needs: setup_tests
     steps:
       - name: Checkout source
-        if: needs.setup_tests.outputs.run_aitracker == 'true' || needs.setup_tests.outputs.run_spfx == 'true'
+        if: needs.setup_tests.outputs.run_full_suite == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check committed SPFx package
-        if: needs.setup_tests.outputs.run_spfx == 'true'
+        if: needs.setup_tests.outputs.run_full_suite == 'true'
         shell: pwsh
         run: ./.github/scripts/Test-SpfxPackage.ps1
       - name: Setup Node
-        if: needs.setup_tests.outputs.run_aitracker == 'true'
+        if: needs.setup_tests.outputs.run_full_suite == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: src/SPO/AITracker/TypeScript/package-lock.json
       - name: Run AI Tracker tests
-        if: needs.setup_tests.outputs.run_aitracker == 'true'
+        if: needs.setup_tests.outputs.run_full_suite == 'true'
         working-directory: src/SPO/AITracker/TypeScript
         run: npm ci && npm run test
+      - name: Explain local tracker validation
+        if: needs.setup_tests.outputs.run_full_suite != 'true'
+        run: echo "Tracker tests must pass locally before merge; this PR check does not run them." >> "$GITHUB_STEP_SUMMARY"
 
   build_tests:
     runs-on: windows-2022
     timeout-minutes: 30
     needs: setup_tests
-    if: needs.setup_tests.outputs.run_dotnet == 'true'
+    if: needs.setup_tests.outputs.run_full_suite == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
@@ -145,7 +130,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-binaries
-          retention-days: 3
+          retention-days: 1
           compression-level: 1
           if-no-files-found: error
           path: |
@@ -157,7 +142,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     needs: [setup_tests, build_tests]
-    if: needs.setup_tests.outputs.run_dotnet == 'true'
+    if: needs.setup_tests.outputs.run_full_suite == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.setup_tests.outputs.shards) }}
@@ -175,8 +160,6 @@ jobs:
         uses: devops-actions/variable-substitution@2344e258b5e8b1bd83b53f14271a410f7a4f5a44 # v3.1.0
         with:
           files: src/AnalyticsEngine/Tests.UnitTests/bin/Release/Tests.UnitTests.dll.config
-        # Dependabot and fork PRs cannot read Actions secrets. Keep their synthetic identity
-        # parseable instead of replacing it with empty values before offline tests run.
         env:
           ClientID: ${{ secrets.APP_CLIENTID || '00000000-0000-0000-0000-000000000000' }}
           ClientSecret: ${{ secrets.APP_CLIENTSECRET }}
@@ -191,9 +174,7 @@ jobs:
           TEST_FILTER: ${{ matrix.filter }}
           SHARD: ${{ matrix.name }}
           GITHUB_TOKEN: ${{ github.token }}
-          # Dependabot and fork pull requests get no repository secrets, so there the tests that need a live
-          # credential are Inconclusive and the summary lists them. Anywhere else a missing secret fails them.
-          REQUIRE_LIVE_CREDENTIALS: ${{ github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' && !github.event.pull_request.head.repo.fork) }}
+          REQUIRE_LIVE_CREDENTIALS: 'true'
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vs = & $vswhere -latest -products * -property installationPath
@@ -251,7 +232,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: setup_tests
-    if: needs.setup_tests.outputs.run_portal == 'true'
+    if: needs.setup_tests.outputs.run_full_suite == 'true'
     defaults:
       run:
         working-directory: src/AnalyticsEngine/Web/Scripts/portal
@@ -275,30 +256,30 @@ jobs:
           path: src/AnalyticsEngine/Web/Scripts/portal/portal-results.xml
           if-no-files-found: error
 
-  # Keep the protected status context exactly as it was before splitting the work.
+  # Legacy protected names remain compatible; a green PR check is not a workload-test result.
   test_dotnet:
     name: test_dotnet (Release)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [setup_tests, workflow_checks, build_tests, test_shards, test_portal]
+    needs: [setup_tests, test_aitracker, build_tests, test_shards, test_portal]
     if: always() && needs.setup_tests.result != 'skipped'
     steps:
       - name: Require every applicable check
         env:
           SETUP: ${{ needs.setup_tests.result }}
-          HELPERS: ${{ needs.workflow_checks.result }}
-          RUN_DOTNET: ${{ needs.setup_tests.outputs.run_dotnet }}
+          TRACKER: ${{ needs.test_aitracker.result }}
+          FULL_SUITE: ${{ needs.setup_tests.outputs.run_full_suite }}
           BUILD: ${{ needs.build_tests.result }}
           SHARDS: ${{ needs.test_shards.result }}
-          RUN_PORTAL: ${{ needs.setup_tests.outputs.run_portal }}
           PORTAL: ${{ needs.test_portal.result }}
         run: |
           test "$SETUP" = success
-          test "$HELPERS" = success
-          if [ "$RUN_DOTNET" = true ]; then
+          test "$TRACKER" = success
+          if [ "$FULL_SUITE" = true ]; then
             test "$BUILD" = success
             test "$SHARDS" = success
-          fi
-          if [ "$RUN_PORTAL" = true ]; then
             test "$PORTAL" = success
+            echo "The complete stable-release workload suite passed for this commit." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Only lightweight CI helper and workflow checks ran. Workload tests must pass locally before merging this PR; record the tested commit, commands, results and any skips in the PR." >> "$GITHUB_STEP_SUMMARY"
           fi

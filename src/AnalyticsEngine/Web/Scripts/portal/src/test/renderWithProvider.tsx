@@ -12,7 +12,7 @@ export interface PortalRenderOptions extends RenderOptions {
   language?: Language;
   /**
    * Portal access to render with. Defaults to `ALL_GRANTED_PORTAL_ACCESS` so existing tests keep their old
-   * shape; like the server's blanket grant, it never includes conversation content.
+   * shape; it leaves out conversation content, which a test opts in to.
    */
   access?: PortalAccessProviderValue;
 }

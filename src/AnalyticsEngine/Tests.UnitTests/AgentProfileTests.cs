@@ -7,6 +7,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.Data.SqlTypes;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Formatting;
@@ -92,6 +93,204 @@ namespace Tests.UnitTests
             Assert.IsFalse(shown.Withheld);
             Assert.IsTrue(shown.Trend.All(d => d.Withheld));
             Assert.AreEqual(6, shown.Users);
+        }
+
+        /// <summary>
+        /// The shape of final critique round 1's C1, all synthetic. The weekly agent report gives a reader without See PII each
+        /// Monday-based week's turns of an agent five or more people used across its window, counted as this profile counts
+        /// them, on the same UTC dates (<c>ReportsAPIController.BuildCopilotAgentsQuery</c>). A week's turns less the dates
+        /// of that week shown here are the week's withheld dates together, so the date of five or more people that protects a
+        /// small date has to be in the small date's own week: one in another week leaves the small date alone in its week.
+        /// </summary>
+        [TestMethod]
+        public void ADateOfOneToFourPeople_IsWithheldWithADateOfFiveOrMoreOfItsOwnWeek_SoTheWeeklyAgentReportLessTheDatesShownNeverGivesItBack()
+        {
+            // Tuesday 1 and Wednesday 2 September 2026 are in the week of Monday 31 August; Tuesday 8 September is in the next.
+            var built = Dated(7, (Day0, 1, 0L), (Day0.AddDays(1), 6, 0L), (Day0.AddDays(7), 5, 0L));
+
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            Assert.IsFalse(shown.Withheld);
+            CollectionAssert.AreEqual(new[] { true, true, false }, shown.Trend.Select(d => d.Withheld).ToArray(),
+                "The one-person date is withheld with the six-person date of its own week, so the five-person date of the next "
+                + "week is shown.");
+
+            var weeks = WeeksLessTheDatesShown(built, shown);
+            Assert.AreEqual(built.Trend[0].Turns + built.Trend[1].Turns, weeks[MondayOn(Day0)],
+                "The week's turns less its dates shown are the one person's turns together with the six people's, never alone.");
+            Assert.AreEqual(0L, weeks[MondayOn(Day0.AddDays(7))], "The next week's only date is shown.");
+            Assert.AreEqual(weeks[MondayOn(Day0)], shown.Turns - shown.Trend.Where(d => !d.Withheld).Sum(d => d.Turns),
+                "The period's turns less the dates shown give back the same two dates together.");
+        }
+
+        /// <summary>
+        /// The shape of final critique round 2's C1, all synthetic: a whole Monday-based week whose only date anyone used the
+        /// agent on is of one to four people, in a period another week's five or more people qualify. The weekly agent report
+        /// gives a reader without See PII that week's turns, which are that date's alone, so listing the date, even withheld,
+        /// would say which date they were made on. Every date of the week is listed withheld, whether anyone used the agent
+        /// on it or not, and the first date the agent was used on, which is that date, is not given. This is about the trend
+        /// and those dates only: the period's active days and turns stay, and where they leave no choice they can still say
+        /// which dates had turns (hardening critique round 5, #2; recorded in <c>PortalPrivacyFloorTests.Registry</c>).
+        /// </summary>
+        [TestMethod]
+        public void AWeekWhoseDatesAreAllOfOneToFourPeople_IsListedWholeAndWithheld_SoTheTrendNeverSaysWhichDayTheWeeklyAgentReportsFigureCameFrom()
+        {
+            // Wednesday 9 September 2026 is the only date of the week of Monday 7 September; the next week has the people.
+            var monday = new DateTime(2026, 9, 7, 0, 0, 0, DateTimeKind.Utc);
+            var built = Dated(9, (monday.AddDays(2), 2, 0L), (monday.AddDays(8), 7, 0L), (monday.AddDays(10), 6, 0L));
+            built.From = monday.AddDays(-7);
+            built.To = monday.AddDays(20);
+
+            var shown = AgentProfileFloor.ForReader(built, Min);
+
+            Assert.IsFalse(shown.Withheld);
+            CollectionAssert.AreEqual(Enumerable.Range(0, 7).Select(i => monday.AddDays(i)).ToArray(),
+                shown.Trend.Where(d => MondayOn(d.Date) == monday).Select(d => d.Date).ToArray(),
+                "Every date of the week is listed, so the reader cannot tell which of them the weekly report's figure was made on.");
+            Assert.IsTrue(shown.Trend.Where(d => MondayOn(d.Date) == monday).All(d => d.Withheld && d.Turns == null && d.Users == null));
+            Assert.IsNull(shown.FirstActiveDate, "The first date the agent was used on is the week's only date.");
+            Assert.AreEqual(monday.AddDays(10), shown.LastActiveDate, "The last is in a week of five or more people, and is given.");
+            Assert.AreEqual(3, shown.ActiveDays, "Active days stay: here they say how many dates, not which.");
+            Assert.AreEqual(built.Turns, shown.Turns);
+            Assert.AreEqual(9, shown.Users);
+            CollectionAssert.AreEqual(new[] { "2026-09-15:21", "2026-09-17:withheld" },
+                shown.Trend.Where(d => MondayOn(d.Date) != monday)
+                    .Select(d => $"{d.Date:yyyy-MM-dd}:{(d.Withheld ? "withheld" : d.Turns.ToString())}").ToArray(),
+                "No date of the next week is small, so the period's six-person date protects the two people's date there.");
+
+            var weeks = WeeksLessTheDatesShown(built, shown);
+            Assert.AreEqual(built.Trend[0].Turns, weeks[monday],
+                "The weekly report less the dates shown is still the week's figure, and the trend no longer says which of the week's dates it was made on.");
+            Assert.AreEqual(3, built.Trend.Count, "The shared build is never edited.");
+            Assert.AreEqual(monday.AddDays(2), built.FirstActiveDate);
+
+            var withSeePii = AgentProfileFloor.ForReader(built, null);
+            CollectionAssert.AreEqual(built.Trend.Select(d => d.Date).ToArray(), withSeePii.Trend.Select(d => d.Date).ToArray(),
+                "A reader with See PII is given the dates as built.");
+            Assert.AreEqual(monday.AddDays(2), withSeePii.FirstActiveDate);
+        }
+
+        /// <summary>
+        /// The weekly guarantee over many synthetic trends: weeks across a month's or a year's end, trends that start
+        /// mid-week, gaps, dates whose only turns no person was found for, and a seeded random batch. In every Monday-based
+        /// week with a withheld date of one to four people, the week's withheld dates include a date of five or more, or they
+        /// are every date of that week with anyone behind it (the week's turns are then the weekly report's own figure, held
+        /// to that report's floor), and such a week is listed whole: every date of it in the period, each withheld, and the
+        /// first or last date the agent was used on is not given when it falls in it (final critique round 2, C1). The
+        /// period's guarantee holds as before, and a date of five or more is withheld only to protect a small date: the
+        /// fewest people of its week, one at most a week, or the period's when no week needed one.
+        /// </summary>
+        [TestMethod]
+        public void InEveryWeek_TheDatesWithheldIncludeADateOfFiveOrMore_OrEveryDateOfThatWeek_AndThePeriodsGuaranteeStillHolds()
+        {
+            DateTime D(int year, int month, int day) => new DateTime(year, month, day);
+            bool IsSmall(int people) => people > 0 && people < Min;
+
+            var trends = new List<(DateTime Date, int People, long Unattributed)[]>
+            {
+                // The critique's shape.
+                new[] { (Day0, 1, 0L), (Day0.AddDays(1), 6, 0L), (Day0.AddDays(7), 5, 0L) },
+                // The week of Monday 28 September 2026 runs to Sunday 4 October, across a month's end.
+                new[] { (D(2026, 9, 30), 2, 0L), (D(2026, 10, 1), 9, 0L), (D(2026, 10, 2), 7, 0L), (D(2026, 10, 5), 5, 0L) },
+                // Starting on a Saturday, with a small date in each week.
+                new[] { (D(2026, 9, 5), 1, 0L), (D(2026, 9, 6), 8, 0L), (D(2026, 9, 7), 6, 0L), (D(2026, 9, 9), 3, 0L), (D(2026, 9, 10), 12, 0L) },
+                // A week of small dates only, one of them of turns no person was found for, then a week of none.
+                new[] { (D(2026, 9, 14), 2, 0L), (D(2026, 9, 15), 0, 4L), (D(2026, 9, 21), 5, 0L), (D(2026, 9, 22), 10, 0L) },
+                // Across a year's end, with gaps.
+                new[] { (D(2026, 12, 29), 6, 0L), (D(2026, 12, 31), 1, 0L), (D(2027, 1, 3), 5, 2L), (D(2027, 1, 6), 4, 0L), (D(2027, 1, 8), 9, 0L) },
+            };
+
+            var random = new Random(968);
+            for (var n = 0; n < 300; n++)
+            {
+                var start = new DateTime(2026, 1, 1).AddDays(random.Next(365));
+                var length = 1 + random.Next(60);
+                var dates = new List<(DateTime Date, int People, long Unattributed)>();
+                for (var i = 0; i < length; i++)
+                {
+                    if (random.Next(4) == 0) continue;
+                    var people = random.Next(3) == 0 ? random.Next(0, Min) : random.Next(Min, 13);
+                    dates.Add((start.AddDays(i), people, people == 0 || random.Next(6) == 0 ? 1L + random.Next(5) : 0L));
+                }
+
+                trends.Add(dates.ToArray());
+            }
+
+            var weeksChecked = 0;
+            var weeksListedWhole = 0;
+            foreach (var trend in trends)
+            {
+                var built = Dated(40, trend);
+                var shown = AgentProfileFloor.ForReader(built, Min);
+                var builtByDate = built.Trend.ToDictionary(d => d.Date);
+                var trace = string.Join(", ", shown.Trend.Select(s => builtByDate.TryGetValue(s.Date, out var b)
+                    ? $"{s.Date:yyyy-MM-dd}:{b.Users}/{b.Turns}{(s.Withheld ? " withheld" : string.Empty)}"
+                    : $"{s.Date:yyyy-MM-dd}:none{(s.Withheld ? " withheld" : string.Empty)}"));
+
+                CollectionAssert.AreEqual(shown.Trend.Select(d => d.Date).Distinct().OrderBy(d => d).ToArray(),
+                    shown.Trend.Select(d => d.Date).ToArray(), "One row per date, oldest first: " + trace);
+                var shownByDate = shown.Trend.ToDictionary(d => d.Date);
+                Assert.IsTrue(built.Trend.All(b => shownByDate.ContainsKey(b.Date)), "A date anyone used the agent on is always listed: " + trace);
+                Assert.IsTrue(shown.Trend.All(d => d.Withheld ? d.Turns == null && d.Users == null : d.Users == null), trace);
+                var dates = built.Trend
+                    .Select(b => (b.Date, People: AgentProfileFloor.PeopleBehind(b.Users ?? 0, b.Turns ?? 0), shownByDate[b.Date].Withheld))
+                    .ToList();
+                Assert.IsTrue(dates.All(d => !IsSmall(d.People) || d.Withheld), "Every date of one to four people is withheld: " + trace);
+
+                var wholeWeeks = dates
+                    .Where(d => d.People > 0)
+                    .GroupBy(d => MondayOn(d.Date))
+                    .Where(week => week.All(d => IsSmall(d.People)))
+                    .Select(week => week.Key)
+                    .ToList();
+                foreach (var monday in wholeWeeks)
+                {
+                    weeksListedWhole++;
+                    CollectionAssert.AreEqual(
+                        Enumerable.Range(0, 7).Select(i => monday.AddDays(i)).Where(d => d >= built.From && d <= built.To).ToArray(),
+                        shown.Trend.Where(d => MondayOn(d.Date) == monday).Select(d => d.Date).ToArray(),
+                        $"The week of {monday:yyyy-MM-dd} has only dates of one to four people, so every date of it in the period is listed: {trace}");
+                    Assert.IsTrue(shown.Trend.Where(d => MondayOn(d.Date) == monday).All(d => d.Withheld), trace);
+                }
+
+                Assert.IsTrue(shown.Trend.Where(d => !builtByDate.ContainsKey(d.Date)).All(d => wholeWeeks.Contains(MondayOn(d.Date))),
+                    "A date nobody used the agent on is listed only in a week listed whole: " + trace);
+                Assert.AreEqual(built.FirstActiveDate.HasValue && !wholeWeeks.Contains(MondayOn(built.FirstActiveDate.Value)) ? built.FirstActiveDate : null,
+                    shown.FirstActiveDate, "The first date is given unless it falls in a week listed whole: " + trace);
+                Assert.AreEqual(built.LastActiveDate.HasValue && !wholeWeeks.Contains(MondayOn(built.LastActiveDate.Value)) ? built.LastActiveDate : null,
+                    shown.LastActiveDate, "The last date is given unless it falls in a week listed whole: " + trace);
+                Assert.AreEqual(built.ActiveDays, shown.ActiveDays, trace);
+
+                foreach (var week in dates.GroupBy(d => MondayOn(d.Date)))
+                {
+                    if (!week.Any(d => d.Withheld && IsSmall(d.People))) continue;
+                    weeksChecked++;
+                    Assert.IsTrue(week.Any(d => d.Withheld && d.People >= Min) || week.All(d => d.Withheld || d.People == 0),
+                        $"The week of {week.Key:yyyy-MM-dd}'s turns less its dates shown would be dates of one to four people alone: {trace}");
+                }
+
+                if (dates.Any(d => d.Withheld && IsSmall(d.People)))
+                {
+                    Assert.IsTrue(dates.Any(d => d.Withheld && d.People >= Min) || dates.All(d => d.Withheld || d.People == 0),
+                        "The period's turns less the dates shown would be dates of one to four people alone: " + trace);
+                }
+
+                var protectors = dates.Where(d => d.Withheld && d.People >= Min).ToList();
+                foreach (var protector in protectors)
+                {
+                    var week = dates.Where(d => MondayOn(d.Date) == MondayOn(protector.Date)).ToList();
+                    var forItsWeek = week.Any(d => d.Withheld && IsSmall(d.People));
+                    var among = forItsWeek ? week : dates;
+                    Assert.IsTrue(forItsWeek || (protectors.Count == 1 && dates.Any(d => d.Withheld && IsSmall(d.People))),
+                        $"{protector.Date:yyyy-MM-dd} is withheld with no small date to protect: {trace}");
+                    Assert.AreEqual(1, among.Count(d => d.Withheld && d.People >= Min), "One date of five or more protects them: " + trace);
+                    Assert.IsFalse(among.Any(d => !d.Withheld && d.People >= Min && d.People < protector.People),
+                        $"{protector.Date:yyyy-MM-dd} is withheld while a date of fewer people that protects as well is shown: {trace}");
+                }
+            }
+
+            Assert.IsTrue(weeksChecked > 100, $"Only {weeksChecked} weeks with a small date withheld were checked.");
+            Assert.IsTrue(weeksListedWhole > 20, $"Only {weeksListedWhole} weeks of small dates only were checked.");
         }
 
         [TestMethod]
@@ -461,6 +660,54 @@ namespace Tests.UnitTests
             Assert.ThrowsException<ArgumentException>(() => AgentProfileController.ParseWindow(now, null, "the first of September", null));
         }
 
+        /// <summary>
+        /// Final critique round 1's A4: a date SQL's <c>datetime</c> cannot hold, or one whose period works out to such a date,
+        /// was a 500 (<c>agentProfileLoadFailed</c>). Every date given is checked before any other date is worked out from it.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow("0001-01-01", "0001-01-01", "to")]
+        [DataRow(null, "0001-01-01", "to")]
+        [DataRow(null, "9999-12-31", "to")]
+        [DataRow("1752-12-31", "1753-03-01", "to")]
+        [DataRow("1752-12-31", "2026-09-10", "from")]
+        [DataRow("0001-01-01", null, "from")]
+        [DataRow("1899-12-31", "1900-01-01", "from")]
+        [DataRow("2026-09-01", "9001-01-01", "to")]
+        public void ADateBefore1900OrAfter9000_IsABadRequest_BeforeAnyDateIsWorkedOutFromIt(string from, string to, string refused)
+        {
+            var now = new DateTime(2026, 9, 30, 8, 0, 0, DateTimeKind.Utc);
+
+            var error = Assert.ThrowsException<ArgumentException>(() => AgentProfileController.ParseWindow(now, null, from, to));
+
+            Assert.AreEqual(refused, error.ParamName);
+            StringAssert.Contains(error.Message, "from 1900-01-01 to 9000-12-31");
+        }
+
+        [TestMethod]
+        public void TheFirstAndLastDatesAccepted_GiveAPeriodSqlCanHold_EvenWhereItsOtherEndIsWorkedOut()
+        {
+            var now = new DateTime(2026, 9, 30, 8, 0, 0, DateTimeKind.Utc);
+            var periods = new (string From, string To)[]
+            {
+                ("1900-01-01", "1900-01-01"),
+                (null, "1900-01-01"),
+                ("9000-12-31", "9000-12-31"),
+                ("9000-12-31", null),
+                ("1900-01-01", "9000-12-31"),
+            };
+
+            foreach (var (from, to) in periods)
+            {
+                var window = AgentProfileController.ParseWindow(now, null, from, to);
+                Assert.IsTrue(window.From >= SqlDateTime.MinValue.Value && window.ToExclusive <= SqlDateTime.MaxValue.Value,
+                    $"from={from} to={to} gave {window.Key}");
+            }
+
+            Assert.AreEqual("1899-12-05..1900-01-01", AgentProfileController.ParseWindow(now, null, null, "1900-01-01").Key,
+                "28 dates ending on the first date accepted.");
+            Assert.AreEqual(new DateTime(9001, 1, 1), AgentProfileController.ParseWindow(now, null, null, "9000-12-31").ToExclusive);
+        }
+
         [TestMethod]
         public void TheAgentKey_IsRequired_AndNoLongerThanAnyAgentId()
         {
@@ -518,6 +765,55 @@ namespace Tests.UnitTests
         }
 
         #endregion
+
+        /// <summary>
+        /// A built summary of <paramref name="users"/> people over the dates given: each date with 3 turns per person and the
+        /// turns no person was found for as given, in date order, and one department of every person.
+        /// </summary>
+        private static AgentProfileSummary Dated(int users, params (DateTime Date, int People, long Unattributed)[] dates)
+        {
+            var trend = dates
+                .OrderBy(d => d.Date)
+                .Select(d => new AgentProfileDay { Date = d.Date, Users = d.People, Turns = d.People * 3L + d.Unattributed })
+                .ToList();
+            return new AgentProfileSummary
+            {
+                Agent = new AgentProfileAgent { AgentKey = DeclarativeKey, Name = "Contoso Travel Assistant" },
+                From = trend.Count > 0 ? trend[0].Date : Day0,
+                To = trend.Count > 0 ? trend[trend.Count - 1].Date : Day0,
+                Turns = trend.Sum(d => d.Turns ?? 0),
+                Users = users,
+                UnattributedTurns = dates.Sum(d => d.Unattributed),
+                ActiveDays = trend.Count,
+                FirstActiveDate = trend.Count > 0 ? trend[0].Date : (DateTime?)null,
+                LastActiveDate = trend.Count > 0 ? trend[trend.Count - 1].Date : (DateTime?)null,
+                Trend = trend,
+                Departments = new List<AgentProfileDepartment>
+                {
+                    new AgentProfileDepartment { Name = "Department 1", Users = users, Turns = users * 2L },
+                },
+            };
+        }
+
+        /// <summary>The Monday on or before <paramref name="date"/>: the week the weekly agent report counts it in.</summary>
+        private static DateTime MondayOn(DateTime date)
+        {
+            var monday = date.Date;
+            while (monday.DayOfWeek != DayOfWeek.Monday) monday = monday.AddDays(-1);
+            return monday;
+        }
+
+        /// <summary>
+        /// For each Monday-based week of <paramref name="built"/>, the week's turns as the weekly agent report gives them, less
+        /// the turns of that week's dates <paramref name="shown"/> carries: what a reader of both works out.
+        /// </summary>
+        private static Dictionary<DateTime, long> WeeksLessTheDatesShown(AgentProfileSummary built, AgentProfileSummary shown) =>
+            built.Trend
+                .GroupBy(d => MondayOn(d.Date))
+                .ToDictionary(
+                    week => week.Key,
+                    week => week.Sum(d => d.Turns ?? 0)
+                        - shown.Trend.Where(d => !d.Withheld && MondayOn(d.Date) == week.Key).Sum(d => d.Turns ?? 0));
 
         /// <summary>
         /// A built summary: <paramref name="days"/> people per date from <see cref="Day0"/>, each with 3 turns per person, and

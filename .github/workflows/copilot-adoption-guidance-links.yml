@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   check_links:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout source
@@ -26,4 +26,4 @@ jobs:
 
       - name: Validate guidance link content
         shell: pwsh
-        run: .\.github\scripts\Test-CopilotAdoptionGuidanceLinks.ps1
+        run: ./.github/scripts/Test-CopilotAdoptionGuidanceLinks.ps1

@@ -26,22 +26,27 @@ namespace Web.AnalyticsWeb
         /// <summary>Application Insights operation name for Teams connection failures.</summary>
         internal const string TeamsConnectionTelemetryContext = "Web Teams connection";
 
+        private const string SignInRetryProperty = "Portal.SignInRetry";
+
         public void ConfigureAuth(IAppBuilder app)
         {
             var config = new AppConfig();
             // Entra's identity-provider claim is optional; bind anti-forgery tokens to the OIDC subject.
             System.Web.Helpers.AntiForgeryConfig.UniqueClaimTypeIdentifier = ClaimTypes.NameIdentifier;
 
-            // One logger for the life of the app (loggers share one Application Insights channel per connection string).
+            // Loggers share one Application Insights channel per connection string.
             var teamsConnectionLog = new Lazy<AnalyticsLogger>(
                 () => new AnalyticsLogger(config.AppInsightsConnectionString, TeamsConnectionTelemetryContext));
+            var signInLog = new Lazy<AnalyticsLogger>(
+                () => new AnalyticsLogger(config.AppInsightsConnectionString, "Web sign-in"));
 
             var tokenCapture = new DelegatedGraphTokenCapture(
                 redeemCode: (code, scopes) => RefreshOAuthToken.GetAccessToken(code, scopes, config),
                 report: (message, exception) => ReportTeamsConnectionFailure(teamsConnectionLog.Value, message, exception));
 
             ConfigureAuth(app, CreateOpenIdConnectOptions(
-                config.ClientID, config.Authority, config.WebAppURL, tokenCapture, app.GetDefaultCookieManager()));
+                config.ClientID, config.Authority, config.WebAppURL, tokenCapture, app.GetDefaultCookieManager(),
+                message => signInLog.Value.LogWarning(message)));
             app.UseOpenIdConnectAuthentication(AgentCostConsent.CreateOptions(config));
         }
 
@@ -64,7 +69,8 @@ namespace Web.AnalyticsWeb
             string authority,
             string webAppUrl,
             DelegatedGraphTokenCapture tokenCapture,
-            ICookieManager cookieManager)
+            ICookieManager cookieManager,
+            Action<string> logSignInWarning = null)
         {
             return new OpenIdConnectAuthenticationOptions
             {
@@ -144,17 +150,45 @@ namespace Web.AnalyticsWeb
                     AuthorizationCodeReceived = context =>
                         tokenCapture.OnAuthorizationCodeReceivedAsync(context.AuthenticationTicket, context.Code),
 
-                    // Entra ID refusing a Teams connection (consent missing, prompt declined) sends the admin
-                    // back to the Teams permissions page, still signed in. Any other failure keeps Katana's
-                    // default handling.
                     AuthenticationFailed = context =>
                     {
+                        // A Teams connection has its own recovery path, even when its nonce is missing.
+                        var properties = DelegatedGraphConsent.ReadStateProperties(
+                            context.ProtocolMessage?.State, context.Options.StateDataFormat);
                         var returnUri = tokenCapture.OnAuthenticationFailed(
-                            context.ProtocolMessage, context.Exception, context.Options.StateDataFormat);
+                            context.ProtocolMessage, context.Exception, properties);
                         if (returnUri != null)
                         {
                             context.HandleResponse();
                             context.Response.Redirect(returnUri);
+                        }
+                        else if (context.Exception is OpenIdConnectProtocolInvalidNonceException && !IsApiRequest(context.Request))
+                        {
+                            context.HandleResponse();
+                            // Reject the callback. Mark a fresh challenge in protected state, not another cookie:
+                            // even a browser that drops every cookie must stop after one retry.
+                            var retry = properties != null && !properties.Dictionary.ContainsKey(SignInRetryProperty);
+                            if (retry)
+                            {
+                                var fresh = new AuthenticationProperties { RedirectUri = "/" };
+                                fresh.Dictionary[SignInRetryProperty] = "1";
+                                context.OwinContext.Authentication.Challenge(fresh, context.Options.AuthenticationType);
+                            }
+                            else
+                            {
+                                context.Response.Redirect("/Scripts/portal/build/sign-in.html");
+                            }
+
+                            try
+                            {
+                                logSignInWarning?.Invoke(retry
+                                    ? "Portal sign-in: nonce validation failed. Starting a fresh sign-in."
+                                    : "Portal sign-in: nonce validation failed. Showing the sign-in recovery page.");
+                            }
+                            catch (Exception)
+                            {
+                                // Telemetry must not interrupt recovery.
+                            }
                         }
 
                         return Task.CompletedTask;

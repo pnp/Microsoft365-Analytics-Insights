@@ -21,6 +21,12 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken);
 
+        /// <summary>A page of threads: see <see cref="ConversationContentStore.ListThreadsAsync"/>.</summary>
+        Task<ConversationThreadListResult> ListThreadsAsync(ConversationThreadListRequest request, CancellationToken cancellationToken);
+
+        /// <summary>A page of one thread: see <see cref="ConversationContentStore.ReadThreadAsync"/>.</summary>
+        Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken);
+
         /// <summary>The <c>users.id</c> of a user principal name, or null when the database does not know it.</summary>
         Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken);
 
@@ -43,6 +49,12 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         public Task<ConversationReadResult> ReadAsync(ConversationReadRequest request, CancellationToken cancellationToken) =>
             ConversationContentStore.ReadAsync(_connectionString, request, cancellationToken);
+
+        public Task<ConversationThreadListResult> ListThreadsAsync(ConversationThreadListRequest request, CancellationToken cancellationToken) =>
+            ConversationContentStore.ListThreadsAsync(_connectionString, request, cancellationToken);
+
+        public Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken) =>
+            ConversationContentStore.ReadThreadAsync(_connectionString, request, cancellationToken);
 
         public async Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken)
         {
@@ -131,6 +143,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     {
         internal const string Content = "content";
         internal const string NoActivity = "noActivity";
+        /// <summary>A search found nothing, and the stored content covers the whole period.</summary>
+        internal const string NoMatches = "noMatches";
         internal const string Unavailable = "unavailable";
     }
 
@@ -147,11 +161,17 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <para>Content expiry can delete rows between the status read and the audited read, so a read is classified
     /// against the later of the status's floor and the floor the read reports
     /// (<see cref="ConversationReadResult.RetainedFromUtc"/>), never the status's alone.</para>
+    /// <para>A purge can revoke a person's read record while their page is read, so a person's read is classified
+    /// against the part of their period that the records before and after it both vouch for
+    /// (<see cref="TryIntersectReadRecords"/>).</para>
     /// </remarks>
     internal static class ConversationContentCoverage
     {
+        /// <param name="personStatusAfterRead">For one person: the status read again after the audited read, whose read
+        /// record is intersected with <paramref name="status"/>'s. One without a record - a failed read is passed as an
+        /// empty status - leaves the person unread. Null when there was no second read.</param>
         internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc,
-            bool forPerson = false, DateTime? readRetainedFromUtc = null)
+            bool forPerson = false, DateTime? readRetainedFromUtc = null, ConversationContentStatus personStatusAfterRead = null)
         {
             if (status == null || !status.Installed) return NotCoveredAtAll(ConversationCoverageReasons.NotInstalled);
             if (!status.CallerIsService) return NotCoveredAtAll(ConversationCoverageReasons.ServiceRoleMissing);
@@ -162,7 +182,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                 ?? (status.RetentionDays.HasValue ? nowUtc.AddDays(-status.RetentionDays.Value) : nowUtc);
             if (readRetainedFromUtc.HasValue && readRetainedFromUtc.Value > retainedFrom) retainedFrom = readRetainedFromUtc.Value;
             var read = forPerson
-                ? new ReadRecord(status.UserReadFromUtc, status.UserReadToUtc, ConversationCoverageReasons.PersonNotRead)
+                ? PersonReadRecord(status, personStatusAfterRead)
                 : new ReadRecord(status.CoveredFromUtc, status.LastCycleUtc, ConversationCoverageReasons.PendingImport);
 
             var textReasons = new List<string>();
@@ -186,11 +206,44 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         }
 
         /// <summary>The read's result: content when there is any, and "no activity" only when the text covered the whole
-        /// period with nothing failed, pending or expired.</summary>
-        internal static string ResultState(int rows, ConversationCoverageModel coverage)
+        /// period with nothing failed, pending or expired, and <paramref name="readComplete"/>: the read started at the
+        /// beginning of the period and nothing is left to read. An empty page with more to read, or one that resumes a
+        /// read, can't say the period had no activity, because expiry or a purge can empty a page that still had a key.</summary>
+        internal static string ResultState(int rows, ConversationCoverageModel coverage, bool readComplete = true)
         {
             if (rows > 0) return ConversationResultStates.Content;
-            return coverage?.Text == ConversationCoverageStates.Covered ? ConversationResultStates.NoActivity : ConversationResultStates.Unavailable;
+            return readComplete && coverage?.Text == ConversationCoverageStates.Covered
+                ? ConversationResultStates.NoActivity : ConversationResultStates.Unavailable;
+        }
+
+        /// <summary>
+        /// The part of a person's period that two read records both vouch for: the later start and the earlier end. False
+        /// when either record is absent or they do not overlap - a record a purge revoked, or one that restarted after the
+        /// other ended.
+        /// </summary>
+        internal static bool TryIntersectReadRecords(DateTime? firstFromUtc, DateTime? firstToUtc, DateTime? secondFromUtc, DateTime? secondToUtc,
+            out DateTime fromUtc, out DateTime toUtc)
+        {
+            fromUtc = default(DateTime);
+            toUtc = default(DateTime);
+            if (!firstFromUtc.HasValue || !firstToUtc.HasValue || !secondFromUtc.HasValue || !secondToUtc.HasValue) return false;
+
+            var from = firstFromUtc.Value > secondFromUtc.Value ? firstFromUtc.Value : secondFromUtc.Value;
+            var to = firstToUtc.Value < secondToUtc.Value ? firstToUtc.Value : secondToUtc.Value;
+            if (to <= from) return false;
+
+            fromUtc = from;
+            toUtc = to;
+            return true;
+        }
+
+        private static ReadRecord PersonReadRecord(ConversationContentStatus status, ConversationContentStatus afterRead)
+        {
+            if (afterRead == null) return new ReadRecord(status.UserReadFromUtc, status.UserReadToUtc, ConversationCoverageReasons.PersonNotRead);
+            return TryIntersectReadRecords(status.UserReadFromUtc, status.UserReadToUtc, afterRead.UserReadFromUtc, afterRead.UserReadToUtc,
+                    out var fromUtc, out var toUtc)
+                ? new ReadRecord(fromUtc, toUtc, ConversationCoverageReasons.PersonNotRead)
+                : new ReadRecord(null, null, ConversationCoverageReasons.PersonNotRead);
         }
 
         private static string Window(DateTime from, DateTime end, DateTime since, DateTime retainedFrom, ReadRecord read, long? gapItems,
@@ -295,11 +348,14 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         }
     }
 
-    /// <summary>Page boundary: the last row's <c>created_utc</c> ticks and interaction id.</summary>
+    /// <summary>Page boundary: the <c>created_utc</c> ticks and interaction id of the last message a page kept
+    /// (<see cref="ConversationReadResult.ResumeAfterCreatedUtc"/>).</summary>
     internal static class ConversationCursor
     {
-        /// <summary>SQL Server <c>datetime</c> starts in 1753; an earlier cursor could never have come from a page.</summary>
+        /// <summary>SQL Server <c>datetime</c> runs from 1753 to 9999-12-31 23:59:59.997, and the store binds the cursor as one:
+        /// a cursor outside that range could never have come from a page.</summary>
         private static readonly long MinimumTicks = new DateTime(1753, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
+        private static readonly long MaximumTicks = new DateTime(9999, 12, 31, 23, 59, 59, 997, DateTimeKind.Utc).Ticks;
 
         internal static string Format(DateTime createdUtc, int interactionId) =>
             createdUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "." + interactionId.ToString(CultureInfo.InvariantCulture);
@@ -314,7 +370,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             if (parts.Length != 2
                 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
                 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-                || ticks < MinimumTicks || ticks > DateTime.MaxValue.Ticks || id <= 0)
+                || ticks < MinimumTicks || ticks > MaximumTicks || id <= 0)
             {
                 return false;
             }
@@ -361,6 +417,62 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         /// <summary>One person's content, by user principal name. Needs the See PII app role.</summary>
         [JsonProperty("userPrincipalName")]
         public string UserPrincipalName { get; set; }
+
+        /// <summary>The previous page's <c>nextCursor</c>.</summary>
+        [JsonProperty("cursor")]
+        public string Cursor { get; set; }
+    }
+
+    /// <summary>Body of <c>POST api/ConversationContent/threads</c>. In the body, never the URL: request logs record URLs.</summary>
+    public sealed class ConversationThreadsBody
+    {
+        /// <summary>investigation, legal, compliance, userRequest or other. Required; recorded in the access audit.</summary>
+        [JsonProperty("reason")]
+        public string Reason { get; set; }
+
+        /// <summary>Optional case or ticket number, at most 100 characters. Recorded in the access audit.</summary>
+        [JsonProperty("caseReference")]
+        public string CaseReference { get; set; }
+
+        /// <summary>First day, <c>yyyy-MM-dd</c>, UTC.</summary>
+        [JsonProperty("from")]
+        public string From { get; set; }
+
+        /// <summary>Last day, inclusive, <c>yyyy-MM-dd</c>, UTC.</summary>
+        [JsonProperty("to")]
+        public string To { get; set; }
+
+        /// <summary>One person's threads, by user principal name. Needs the See PII app role.</summary>
+        [JsonProperty("userPrincipalName")]
+        public string UserPrincipalName { get; set; }
+
+        /// <summary>Only threads with a prompt, a response or a response summary holding this text, at most 100 characters,
+        /// ignoring case and accents. Recorded in the access audit.</summary>
+        [JsonProperty("search")]
+        public string Search { get; set; }
+
+        /// <summary>The previous page's <c>nextCursor</c>.</summary>
+        [JsonProperty("cursor")]
+        public string Cursor { get; set; }
+    }
+
+    /// <summary>Body of <c>POST api/ConversationContent/thread</c>.</summary>
+    public sealed class ConversationThreadBody
+    {
+        /// <summary>As for a list of threads. Required; recorded in the access audit.</summary>
+        [JsonProperty("reason")]
+        public string Reason { get; set; }
+
+        [JsonProperty("caseReference")]
+        public string CaseReference { get; set; }
+
+        /// <summary>The thread's <c>conversationId</c>, from a list of threads.</summary>
+        [JsonProperty("conversationId")]
+        public int? ConversationId { get; set; }
+
+        /// <summary>The search that led to the thread, if any. Recorded in the access audit; it changes nothing that is read.</summary>
+        [JsonProperty("search")]
+        public string Search { get; set; }
 
         /// <summary>The previous page's <c>nextCursor</c>.</summary>
         [JsonProperty("cursor")]
@@ -472,7 +584,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("personKey")]
         public string PersonKey { get; set; }
 
-        /// <summary>Only for a reader holding the See PII app role itself.</summary>
+        /// <summary>Only for a reader with See PII.</summary>
         [JsonProperty("userPrincipalName", NullValueHandling = NullValueHandling.Ignore)]
         public string UserPrincipalName { get; set; }
 
@@ -519,6 +631,231 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         [JsonProperty("messages")]
         public List<ConversationMessageModel> Messages { get; set; } = new List<ConversationMessageModel>();
+    }
+
+    /// <summary>The message a thread opens with, as one short line: its first kept prompt with text, or else its first kept message.</summary>
+    internal sealed class ConversationOpeningModel
+    {
+        [JsonProperty("interactionId")]
+        public int? InteractionId { get; set; }
+
+        /// <summary>prompt or response.</summary>
+        [JsonProperty("kind")]
+        public string Kind { get; set; }
+
+        /// <summary>Plain text, whitespace collapsed, at most <see cref="ConversationThreadText.OpeningLength"/> characters.
+        /// Null when only a response summary is kept, or the stored original cannot be read.</summary>
+        [JsonProperty("text")]
+        public string Text { get; set; }
+
+        /// <summary>The text or summary was shortened.</summary>
+        [JsonProperty("clipped")]
+        public bool Clipped { get; set; }
+
+        /// <summary>The response summary, shortened as the text is, when it is all that is kept of the message. Untrusted:
+        /// render it as text.</summary>
+        [JsonProperty("summary")]
+        public string Summary { get; set; }
+    }
+
+    /// <summary>
+    /// Where a thread holds the search text: one message, and the words around the match. <c>text</c> is the match as it
+    /// appears in the message, between <c>before</c> and <c>after</c>; it is empty when the database found the text but this
+    /// server could not place it, in which case <c>after</c> is the start of the message.
+    /// </summary>
+    internal sealed class ConversationMatchModel
+    {
+        [JsonProperty("interactionId")]
+        public int InteractionId { get; set; }
+
+        [JsonProperty("createdUtc")]
+        public DateTime CreatedUtc { get; set; }
+
+        /// <summary>prompt or response.</summary>
+        [JsonProperty("kind")]
+        public string Kind { get; set; }
+
+        /// <summary>The number of prompts in the thread up to and including this message. Null before the first prompt.</summary>
+        [JsonProperty("turn")]
+        public int? Turn { get; set; }
+
+        /// <summary>message, or summary when it was the response summary that held the text.</summary>
+        [JsonProperty("foundIn")]
+        public string FoundIn { get; set; }
+
+        [JsonProperty("before")]
+        public string Before { get; set; }
+
+        [JsonProperty("text")]
+        public string Text { get; set; }
+
+        [JsonProperty("after")]
+        public string After { get; set; }
+
+        /// <summary>The message goes on before <c>before</c>.</summary>
+        [JsonProperty("clippedStart")]
+        public bool ClippedStart { get; set; }
+
+        /// <summary>The message goes on after <c>after</c>.</summary>
+        [JsonProperty("clippedEnd")]
+        public bool ClippedEnd { get; set; }
+    }
+
+    /// <summary>One conversation (a Copilot session) in a list of threads.</summary>
+    internal sealed class ConversationThreadModel
+    {
+        /// <summary>Opens the thread: <c>POST api/ConversationContent/thread</c>.</summary>
+        [JsonProperty("conversationId")]
+        public int ConversationId { get; set; }
+
+        /// <summary>Pseudonymous label: the same person has the same key until the web app restarts.</summary>
+        [JsonProperty("personKey")]
+        public string PersonKey { get; set; }
+
+        /// <summary>Only for a reader with See PII.</summary>
+        [JsonProperty("userPrincipalName", NullValueHandling = NullValueHandling.Ignore)]
+        public string UserPrincipalName { get; set; }
+
+        /// <summary>The app the thread was held in, as Graph names it (for example <c>IPM.SkypeTeams.Message.Copilot.Word</c>).
+        /// Null when unknown.</summary>
+        [JsonProperty("app")]
+        public string App { get; set; }
+
+        /// <summary>When its first message was sent, kept or not.</summary>
+        [JsonProperty("startedUtc")]
+        public DateTime? StartedUtc { get; set; }
+
+        [JsonProperty("firstKeptUtc")]
+        public DateTime? FirstKeptUtc { get; set; }
+
+        [JsonProperty("lastKeptUtc")]
+        public DateTime? LastKeptUtc { get; set; }
+
+        /// <summary>Messages kept, prompts and responses.</summary>
+        [JsonProperty("messageCount")]
+        public int MessageCount { get; set; }
+
+        /// <summary>Prompts kept.</summary>
+        [JsonProperty("promptCount")]
+        public int PromptCount { get; set; }
+
+        /// <summary>The thread started before the first message it still holds: its opening expired, was purged or was never captured.</summary>
+        [JsonProperty("earlierNotKept")]
+        public bool EarlierNotKept { get; set; }
+
+        [JsonProperty("opening")]
+        public ConversationOpeningModel Opening { get; set; }
+
+        /// <summary>Only in a search: the newest message that holds the search text.</summary>
+        [JsonProperty("match", NullValueHandling = NullValueHandling.Ignore)]
+        public ConversationMatchModel Match { get; set; }
+    }
+
+    /// <summary><c>api/ConversationContent/threads</c>: a page of threads, newest activity first.</summary>
+    internal sealed class ConversationThreadsModel
+    {
+        [JsonProperty("auditId")]
+        public long? AuditId { get; set; }
+
+        [JsonProperty("namesVisible")]
+        public bool NamesVisible { get; set; }
+
+        /// <summary>Whether this was a search: then every thread has a <c>match</c>.</summary>
+        [JsonProperty("searched")]
+        public bool Searched { get; set; }
+
+        /// <summary>content, noActivity, noMatches (a search the whole period was covered for) or unavailable. Only the first
+        /// page of a list or search can say noActivity or noMatches; for later pages, every page and its coverage decide.</summary>
+        [JsonProperty("resultState")]
+        public string ResultState { get; set; }
+
+        [JsonProperty("coverage")]
+        public ConversationCoverageModel Coverage { get; set; }
+
+        /// <summary>The period is not finished: ask again with <c>nextCursor</c>. A search can stop on time or on the messages
+        /// it may read in one call before it has found a thread, so a page can be empty while more is available.</summary>
+        [JsonProperty("moreAvailable")]
+        public bool MoreAvailable { get; set; }
+
+        [JsonProperty("nextCursor")]
+        public string NextCursor { get; set; }
+
+        /// <summary>Messages this call looked through.</summary>
+        [JsonProperty("scanned")]
+        public int Scanned { get; set; }
+
+        [JsonProperty("threads")]
+        public List<ConversationThreadModel> Threads { get; set; } = new List<ConversationThreadModel>();
+    }
+
+    internal sealed class ConversationThreadMessageModel
+    {
+        [JsonProperty("interactionId")]
+        public int InteractionId { get; set; }
+
+        [JsonProperty("createdUtc")]
+        public DateTime CreatedUtc { get; set; }
+
+        /// <summary>prompt or response.</summary>
+        [JsonProperty("kind")]
+        public string Kind { get; set; }
+
+        /// <summary>The number of prompts in the thread up to and including this message, counted over every message the
+        /// thread has had: a jump of more than one between two messages means messages between them are not kept.</summary>
+        [JsonProperty("turn")]
+        public int? Turn { get; set; }
+
+        /// <summary>The stored original's form: text, html or envelope. Null when only a summary is held.</summary>
+        [JsonProperty("originalFormat")]
+        public string OriginalFormat { get; set; }
+
+        [JsonProperty("charCount")]
+        public int? CharCount { get; set; }
+
+        /// <summary>The message as plain text, converted on the server. Never markup.</summary>
+        [JsonProperty("text")]
+        public string Text { get; set; }
+
+        [JsonProperty("summary")]
+        public ConversationSummaryModel Summary { get; set; }
+    }
+
+    /// <summary><c>api/ConversationContent/thread</c>: a page of one thread, oldest message first.</summary>
+    internal sealed class ConversationThreadReadModel
+    {
+        [JsonProperty("auditId")]
+        public long? AuditId { get; set; }
+
+        [JsonProperty("namesVisible")]
+        public bool NamesVisible { get; set; }
+
+        [JsonProperty("conversationId")]
+        public int ConversationId { get; set; }
+
+        [JsonProperty("personKey")]
+        public string PersonKey { get; set; }
+
+        /// <summary>Only for a reader with See PII.</summary>
+        [JsonProperty("userPrincipalName", NullValueHandling = NullValueHandling.Ignore)]
+        public string UserPrincipalName { get; set; }
+
+        [JsonProperty("app")]
+        public string App { get; set; }
+
+        [JsonProperty("startedUtc")]
+        public DateTime? StartedUtc { get; set; }
+
+        [JsonProperty("earlierNotKept")]
+        public bool EarlierNotKept { get; set; }
+
+        [JsonProperty("moreAvailable")]
+        public bool MoreAvailable { get; set; }
+
+        [JsonProperty("nextCursor")]
+        public string NextCursor { get; set; }
+
+        [JsonProperty("messages")]
+        public List<ConversationThreadMessageModel> Messages { get; set; } = new List<ConversationThreadMessageModel>();
     }
 
     internal static class ConversationWireNames

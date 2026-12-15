@@ -206,7 +206,7 @@ export const ROUTES: PortalRoute[] = [
     icon: <ChatMultiple20Regular />,
     element: <CopilotConversationsPage />,
     workload: 'copilot',
-    // The text of prompts and responses: never granted to everyone, even when portal roles are not enforced.
+    // The text of prompts and responses. With portal roles not enforced everyone holds this, and the shell warns here.
     requires: 'conversationContent',
   },
   {

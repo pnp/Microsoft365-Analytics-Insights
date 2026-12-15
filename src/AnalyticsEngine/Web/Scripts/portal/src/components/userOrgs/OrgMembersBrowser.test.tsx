@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../../test/renderWithProvider';
+import { loadCatalog } from '../../i18n';
 import OrgMembersBrowser from './OrgMembersBrowser';
 import type { UserOrgMemberPage, UserOrgType, UserOrgValuePage } from '../../types/userOrgs';
 
@@ -278,6 +279,7 @@ describe('OrgMembersBrowser', () => {
     // Five digits: Spanish does not group a four-digit number, so 1234 would prove nothing.
     fetchOrgValues.mockResolvedValue(values({ items: [{ id: 11, name: 'Retail', memberCount: 12345 }], total: 1 }));
     fetchOrgMembers.mockResolvedValue(members());
+    await loadCatalog('es');
 
     renderWithProvider(<OrgMembersBrowser types={TYPES} selectedTypeId={1} onSelectType={vi.fn()} />, {
       language: 'es',
