@@ -228,7 +228,15 @@ namespace App.ControlPanel.Frames.InstallWizard
             });
             choice.Margin = new Padding(0);
             pair.Controls.Add(choice);
+            choice.SizeChanged += Choice_SizeChanged;
+            Choice_SizeChanged(choice, EventArgs.Empty);
             return pair;
+        }
+
+        private static void Choice_SizeChanged(object sender, EventArgs e)
+        {
+            var choice = (ComboBox)sender;
+            choice.Parent.MinimumSize = new Size(0, choice.Height + choice.Margin.Vertical);
         }
 
         private static DataGridViewTextBoxColumn Column(string name, string title, int weight) =>
@@ -587,7 +595,7 @@ namespace App.ControlPanel.Frames.InstallWizard
         }
 
         /// <summary>
-        /// On a narrow page, leaves out Category and then Needed for, which the details pane repeats, so that the
+        /// On a narrow page, leaves out secondary columns, which the details pane repeats, so that the
         /// Requirement column keeps its room instead of the grid scrolling sideways.
         /// </summary>
         private void FitColumnsToWidth()
@@ -596,16 +604,25 @@ namespace App.ControlPanel.Frames.InstallWizard
             var columns = _requirements.Columns;
             var view = SelectedView;
             var key = view?.Key ?? GrantsView;
+            columns["Identity"].Visible = true;
             if (key == WorkloadsView || key == OptionalResourcesView)
             {
                 columns["Category"].Visible = false;
                 columns["Workloads"].Visible = true;
                 return;
             }
-            var room = _requirements.ClientSize.Width - SystemInformation.VerticalScrollBarWidth;
-            var needed = Font.Height * 9 + new[] { "Status", "Identity", "Owner", "When", "Workloads" }.Sum(name => columns[name].MinimumWidth);
-            columns["Category"].Visible = view?.Category.HasValue != true && needed + columns["Category"].MinimumWidth <= room;
-            columns["Workloads"].Visible = needed <= room;
+            var room = _requirements.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 2;
+            columns["Category"].Visible = view?.Category.HasValue != true;
+            columns["Workloads"].Visible = true;
+            columns["When"].Visible = true;
+            foreach (var secondary in new[] { "Category", "Workloads", "Identity", "When" })
+            {
+                var needed = Math.Max(Font.Height * 9, columns["Requirement"].MinimumWidth)
+                    + columns.Cast<DataGridViewColumn>().Where(column => column.Visible && column.Name != "Requirement")
+                        .Sum(column => column.MinimumWidth);
+                if (needed <= room) break;
+                columns[secondary].Visible = false;
+            }
         }
 
         private void Requirements_Resize(object sender, EventArgs e) => FitColumnsToWidth();
