@@ -24,14 +24,17 @@ namespace Tests.UnitTests.InstallTests
             Assert.IsTrue(config.ValidatInputAndGetErrors().All(error => !error.Contains("Azure AI Foundry") && !error.Contains("Azure OpenAI")));
         }
 
-        [TestMethod]
-        public void FoundrySettings_RoundTripThroughSavedInstallerConfig()
+        [DataTestMethod]
+        [DataRow(null, "copilot-conversations")]
+        [DataRow("prompt-categories", "prompt-categories")]
+        public void FoundrySettings_RoundTripThroughSavedInstallerConfig(string deploymentOverride, string expectedDeployment)
         {
             var config = SolutionInstallConfig.NewConfig();
             config.FoundryPromptEnabled = true;
             config.FoundryPromptCategorisationEnabled = false;
             config.FoundryPromptResourceName = "contoso-prompt-ai";
-            config.FoundryPromptDeploymentName = "prompt-categories";
+            if (deploymentOverride != null)
+                config.FoundryPromptDeploymentName = deploymentOverride;
             config.FoundryPromptModelName = "gpt-4o-mini";
             config.FoundryPromptModelVersion = "2024-07-18";
             config.FoundryPromptCapacity = 2;
@@ -43,7 +46,7 @@ namespace Tests.UnitTests.InstallTests
             Assert.IsTrue(loaded.FoundryPromptEnabled);
             Assert.IsFalse(loaded.FoundryPromptCategorisationEnabled);
             Assert.AreEqual("contoso-prompt-ai", loaded.FoundryPromptResourceName);
-            Assert.AreEqual("prompt-categories", loaded.FoundryPromptDeploymentName);
+            Assert.AreEqual(expectedDeployment, loaded.FoundryPromptDeploymentName);
             Assert.AreEqual("gpt-4o-mini", loaded.FoundryPromptModelName);
             Assert.AreEqual("2024-07-18", loaded.FoundryPromptModelVersion);
             Assert.AreEqual(2, loaded.FoundryPromptCapacity);

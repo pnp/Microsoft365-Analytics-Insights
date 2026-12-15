@@ -1,3 +1,4 @@
+using Common.Entities.Installer;
 using System.Linq;
 
 namespace App.ControlPanel.Frames.InstallWizard
@@ -42,7 +43,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             };
             this.txtFoundryDeploymentName = new System.Windows.Forms.TextBox
             {
-                Name = "txtFoundryDeploymentName", Text = "prompt-categories"
+                Name = "txtFoundryDeploymentName", Text = BaseSolutionInstallConfig.DefaultFoundryPromptDeploymentName
             };
             this.txtFoundryModelName = new System.Windows.Forms.TextBox { Name = "txtFoundryModelName", Text = "gpt-4o-mini" };
             this.txtFoundryModelVersion = new System.Windows.Forms.TextBox { Name = "txtFoundryModelVersion" };
