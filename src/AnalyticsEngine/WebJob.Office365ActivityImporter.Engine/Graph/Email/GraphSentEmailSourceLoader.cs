@@ -105,7 +105,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
             }
             catch (Exception ex)
             {
-                _logger.LogWarning($"Could not verify Mail.Read permission on access token: {ex.Message}. Assuming access is not granted.");
+                _logger.LogWarning($"Could not verify the Graph mail permission on the access token: {ex.Message}. Assuming access is not granted.");
                 return false;
             }
         }
