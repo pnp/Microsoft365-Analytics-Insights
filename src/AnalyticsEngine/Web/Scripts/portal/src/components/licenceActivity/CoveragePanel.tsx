@@ -151,11 +151,11 @@ export default function CoveragePanel({ generatedUtc, expiresUtc, coverage, now 
                   observed: formatMaybeCount(entry.observedSamples, unknown),
                   expected: formatMaybeCount(entry.expectedSamples, unknown),
                 })}
-                {entry.unmatchedUsers > 0
+                {entry.unmatchedUsers != null && entry.unmatchedUsers > 0
                   ? ` \u00b7 ${t('licenceActivity.common.peopleCouldNotBeMatched', {
                       count: formatCount(entry.unmatchedUsers),
                     })}`
-                  : ''}
+                  : entry.unmatchedUsersWithheld ? ` \u00b7 ${t('licenceActivity.workbook.unmatchedWithheld')}` : ''}
               </Text>
 
               {coverageMessage(entry.messageKey, entry.message, t) && (

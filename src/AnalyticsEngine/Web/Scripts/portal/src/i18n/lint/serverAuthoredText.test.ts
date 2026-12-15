@@ -3160,6 +3160,29 @@ describe('Copilot spend server keys', () => {
   });
 });
 
+describe('Licence activity workbook wording', () => {
+  it('has a catalog entry for every worksheet, heading and reason the workbook reads', async () => {
+    const source = readFileSync(join(LICENCE_ACTIVITY_DIR, 'LicenceActivityWorkbook.cs'), 'utf8');
+    const keys = sortedUnique([...source.matchAll(/"((?:workbook|withheld|common|page|band|overview|note|users|scope|coverage|compare|demographics)\.[A-Za-z][A-Za-z.]*)"/g)]
+      .map((m) => `licenceActivity.${m[1]}`));
+    expect(keys.length).toBeGreaterThan(50);
+    expect(keys.filter((key) => !(key in EN_CATALOG))).toEqual([]);
+    expect(catalogKeys('licenceActivity.workbook.').filter((key) => !keys.includes(key))).toEqual([]);
+    await loadCatalog('es');
+    const sheets: TranslationKey[] = [
+      'licenceActivity.workbook.summary', 'licenceActivity.workbook.coverage',
+      'licenceActivity.page.tabLicences', 'licenceActivity.workbook.serviceDetail',
+      'licenceActivity.page.byDepartment', 'licenceActivity.page.byCountry',
+      'licenceActivity.users.mostActive', 'licenceActivity.users.leastActive', 'licenceActivity.workbook.peoplePage',
+    ];
+    for (const language of ['en', 'es'] as const) {
+      const names = sheets.map((key) => translateStatic(language, key));
+      expect(names.filter((name) => name.length > 31 || /[[\]:*?/\\]/.test(name))).toEqual([]);
+      expect(new Set(names.map((name) => name.toLowerCase())).size).toBe(sheets.length);
+    }
+  });
+});
+
 describe('Copilot investment workbook wording', () => {
   // The workbook is written on the server from this catalog (Common.Entities embeds it). A key the server reads that the
   // catalog lacks fails in production, not here; a workbook key the server no longer reads is dead text nobody reviews.

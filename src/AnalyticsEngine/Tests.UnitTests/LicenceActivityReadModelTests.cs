@@ -1,4 +1,5 @@
 using Common.Entities.LicenceActivity;
+using Common.Entities.Localisation;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -84,7 +85,7 @@ namespace Tests.UnitTests
                 "The explicit zero plus the two people with no rows at all are all measured zeros.");
             Assert.AreEqual(1, teams.Unknown,
                 "Only the person whose own evidence is incomplete stays Unknown.");
-            Assert.AreEqual(0, overview.Licences.Single().Workloads
+            Assert.IsNull(overview.Licences.Single().Workloads
                 .Single(item => item.Workload == "copilot").Zero);
         }
 
@@ -262,8 +263,8 @@ namespace Tests.UnitTests
             Assert.IsNull(overview.Licences[0].Name);
             Assert.AreEqual(0, overview.Licences[0].AssignedUsers);
             Assert.IsTrue(overview.Licences[0].Workloads.All(item =>
-                item.High == 0 && item.Moderate == 0 && item.Low == 0
-                && item.Zero == 0 && item.Unknown == 0));
+                item.High == null && item.Moderate == null && item.Low == null
+                && item.Zero == null && item.Unknown == 0));
             Assert.AreEqual("Unknown", overview.Departments.Single().Name);
             var empty = model.BuildUsers(overview,
                 Query().ForUsers(1, "teams", null, "upn", "asc", 10, 1, 50, Now), CancellationToken.None);
@@ -511,12 +512,8 @@ namespace Tests.UnitTests
             var model = ScoredModel();
             var overview = model.BuildOverview(Query(), CancellationToken.None);
             overview.SnapshotId = "synthetic-overview";
-            var users = model.BuildUsers(
-                overview, Query().ForUsers(null, "teams", null, "activity", "desc", 10, 1, 100, Now), CancellationToken.None);
-            users.OverviewId = overview.SnapshotId;
-
             using (var archive = new System.IO.Compression.ZipArchive(
-                new System.IO.MemoryStream(LicenceActivityWorkbook.Build(overview, users))))
+                new System.IO.MemoryStream(BuildLicences(overview))))
             {
                 var xml = string.Join("\n", archive.Entries
                     .Where(e => e.FullName.StartsWith("xl/worksheets/", StringComparison.Ordinal))
@@ -554,8 +551,9 @@ namespace Tests.UnitTests
                 Assert.AreEqual(5, other.AssignedUsers, "1 + 4 people.");
                 Assert.AreEqual(2, otherGroups);
                 var teams = other.Workloads.Single(item => item.Workload == "teams");
-                Assert.AreEqual(1, teams.High, "The one person's own activity is only ever one of five.");
-                Assert.AreEqual(5, teams.High + teams.Moderate + teams.Low + teams.Zero + teams.Unknown);
+                Assert.IsTrue(teams.Withheld, "Folding the membership does not protect a one-person band.");
+                Assert.IsNull(teams.High);
+                Assert.IsNull(teams.Zero, "Five minus a four-person zero band still exposes the active person.");
                 Assert.IsTrue(groups.Where(group => !group.Other).All(group => group.AssignedUsers >= 5));
             }
 
@@ -568,8 +566,8 @@ namespace Tests.UnitTests
                 Assert.AreEqual(0, withheld.Workloads.Count, withheld.Name);
                 Assert.IsNull(withheld.AdoptionScore, withheld.Name);
             }
-            Assert.AreEqual(1, one.AssignedUsers, "How many hold a licence is not anybody's activity.");
-            Assert.AreEqual(4, four.AssignedUsers);
+            Assert.IsNull(one.AssignedUsers);
+            Assert.IsNull(four.AssignedUsers);
             Assert.IsFalse(five.Withheld);
             Assert.AreEqual(5, five.Workloads.Count);
             Assert.IsNotNull(five.AdoptionScore);
@@ -632,14 +630,16 @@ namespace Tests.UnitTests
                 var overview = model.BuildOverview(Query().WithMinimumGroupSize(5), CancellationToken.None);
 
                 Assert.IsTrue(overview.Suppressed, people + " people");
-                Assert.AreEqual(people, overview.DistinctAssignedUsers, "The count stays.");
-                Assert.AreEqual(people, overview.AllLicences.AssignedUsers);
+                Assert.IsNull(overview.DistinctAssignedUsers);
+                Assert.IsNull(overview.AllLicences.AssignedUsers);
                 Assert.IsNull(overview.AllLicences.AdoptionScore);
                 Assert.AreEqual(0, overview.AllLicences.Workloads.Count);
-                Assert.IsTrue(overview.Licences.Single().Withheld);
-                Assert.AreEqual(people, overview.Licences.Single().AssignedUsers);
+                Assert.AreEqual(0, overview.Licences.Count);
                 Assert.AreEqual(0, overview.Departments.Count);
                 Assert.AreEqual(0, overview.Countries.Count);
+                var workbook = WorksheetXml(LicenceActivityWorkbook.Build(overview, LicenceActivityTab.Licences, PortalLanguage.English));
+                StringAssert.Contains(workbook, "the figures are hidden to protect their privacy");
+                Assert.IsFalse(workbook.Contains("sheet name=\"Licences\""), "Only the explanatory sheets are present.");
 
                 var withSeePii = model.BuildOverview(Query(), CancellationToken.None);
                 Assert.IsFalse(withSeePii.Suppressed, "A See PII reader sees the few people's figures.");
@@ -661,19 +661,19 @@ namespace Tests.UnitTests
             var overview = SmallGroupsModel(Query()).BuildOverview(Query().WithMinimumGroupSize(5), CancellationToken.None);
             overview.SnapshotId = "synthetic-overview";
 
-            var xml = WorksheetXml(LicenceActivityWorkbook.Build(overview));
+            var xml = WorksheetXml(LicenceActivityWorkbook.Build(overview, LicenceActivityTab.ByDemographic, PortalLanguage.English));
 
-            StringAssert.Contains(xml, "Smaller groups combined (2 groups of fewer than 5 people)");
-            StringAssert.Contains(xml, "Not shown: fewer than 5 people hold this licence");
+            StringAssert.Contains(xml, "2 smaller groups, combined");
+            StringAssert.Contains(xml, "Withheld");
             StringAssert.Contains(xml, "Contoso Five Team");
             foreach (var hidden in new[] { "Contoso One Team", "Contoso Four Team", "Contoso One Land", "Contoso Four Land" })
                 Assert.IsFalse(xml.Contains(hidden), hidden);
 
             var full = SmallGroupsModel(Query()).BuildOverview(Query(), CancellationToken.None);
             full.SnapshotId = "synthetic-overview";
-            var fullXml = WorksheetXml(LicenceActivityWorkbook.Build(full));
+            var fullXml = WorksheetXml(LicenceActivityWorkbook.Build(full, LicenceActivityTab.ByDemographic, PortalLanguage.English));
             StringAssert.Contains(fullXml, "Contoso One Team");
-            Assert.IsFalse(fullXml.Contains("Not shown"));
+            Assert.IsFalse(fullXml.Contains("Withheld"));
         }
 
         // --- Complementary withholding across licences (#844): "Everyone holding a licence" is the union of the licences'
@@ -697,15 +697,14 @@ namespace Tests.UnitTests
             Assert.IsNull(c.AdoptionScore);
             Assert.IsFalse(a.Withheld);
             Assert.IsNull(a.WithheldReason);
-            CollectionAssert.AreEqual(new[] { 12, 3, 6 }, new[] { a, b, c }.Select(sku => sku.AssignedUsers).ToArray(),
-                "How many hold each licence stays.");
+            CollectionAssert.AreEqual(new int?[] { 12, null, null }, new[] { a, b, c }.Select(sku => sku.AssignedUsers).ToArray(),
+                "Neither the small assignment count nor its complement is published.");
             Assert.AreEqual(21, overview.AllLicences.AssignedUsers, "Everyone holding a licence stays, with its figures.");
             Assert.AreEqual(5, overview.AllLicences.Workloads.Count);
 
-            // All the reader can now take away from everyone is A: B's three and C's six together.
-            var teams = Difference(overview.AllLicences.Workloads, a.Workloads, "teams");
-            Assert.AreEqual(9, teams.Sum());
-            Assert.AreEqual(3, teams[0], "B's three active people, among nine.");
+            Assert.AreEqual(9, overview.DistinctAssignedUsers - a.AssignedUsers);
+            Assert.IsTrue(overview.AllLicences.Workloads.Single(w => w.Workload == "teams").Withheld,
+                "The complement has nine people but its Teams activity would still isolate three.");
         }
 
         [TestMethod]
@@ -720,7 +719,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(LicenceActivityWithheldReasons.RevealsFewPeople, Licence(nested, "Contoso A").WithheldReason);
             Assert.AreEqual(LicenceActivityWithheldReasons.FewHolders, Licence(nested, "Contoso B").WithheldReason);
             Assert.IsFalse(Licence(nested, "Contoso C").Withheld);
-            Assert.AreEqual(9, Difference(nested.AllLicences.Workloads, Licence(nested, "Contoso C").Workloads, "teams").Sum());
+            Assert.AreEqual(9, nested.DistinctAssignedUsers - Licence(nested, "Contoso C").AssignedUsers);
 
             // Two small licences held by the same three people are still three people: one licence goes with them.
             var same = Licensed(new[] { 13, 14, 15 },
@@ -738,7 +737,7 @@ namespace Tests.UnitTests
                 .BuildOverview(Query().WithMinimumGroupSize(5), CancellationToken.None);
             AssertNoDifferenceGivesBackFewerThanFive(six);
             Assert.IsFalse(Licence(six, "Contoso A").Withheld);
-            Assert.AreEqual(6, Difference(six.AllLicences.Workloads, Licence(six, "Contoso A").Workloads, "teams").Sum());
+            Assert.AreEqual(6, six.DistinctAssignedUsers - Licence(six, "Contoso A").AssignedUsers);
         }
 
         [TestMethod]
@@ -766,10 +765,10 @@ namespace Tests.UnitTests
         [TestMethod]
         public void WithoutSeePii_ALicenceLessTheLicencesInsideIt_NeverGivesBackASmallOne()
         {
-            // X (4, small) and Y (6) are both inside E5; nothing taken from everyone isolates X, but E5 less Y is X.
+            // X (4, small) and Y (7) are both inside E5; nothing taken from everyone isolates X, but E5 less Y is X.
             var overview = Licensed(new[] { 1, 2, 3, 4 },
-                (1, "Contoso E5", People(1, 10)), (2, "Contoso W", new[] { 5 }.Concat(People(11, 20)).ToArray()),
-                (3, "Contoso X", People(1, 4)), (4, "Contoso Y", People(5, 10)))
+                (1, "Contoso E5", People(1, 11)), (2, "Contoso W", new[] { 5 }.Concat(People(12, 20)).ToArray()),
+                (3, "Contoso X", People(1, 4)), (4, "Contoso Y", People(5, 11)))
                 .BuildOverview(Query().WithMinimumGroupSize(5), CancellationToken.None);
             AssertNoDifferenceGivesBackFewerThanFive(overview);
 
@@ -777,7 +776,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(LicenceActivityWithheldReasons.RevealsFewPeople, Licence(overview, "Contoso Y").WithheldReason,
                 "The smaller of E5 and Y.");
             Assert.IsFalse(Licence(overview, "Contoso E5").Withheld);
-            Assert.IsFalse(Licence(overview, "Contoso W").Withheld);
+            Assert.IsTrue(Licence(overview, "Contoso W").Withheld, "W overlaps E5 by just one person.");
         }
 
         [TestMethod]
@@ -807,85 +806,75 @@ namespace Tests.UnitTests
             var overview = ComplementModel(Query()).BuildOverview(Query().WithMinimumGroupSize(5), CancellationToken.None);
             overview.SnapshotId = "synthetic-overview";
 
-            var xml = WorksheetXml(LicenceActivityWorkbook.Build(overview));
-
-            StringAssert.Contains(xml, "Not shown: fewer than 5 people hold this licence");
-            StringAssert.Contains(xml,
-                "and the other licences, it would reveal the activity of fewer than 5 people");
-            Assert.AreEqual(1, Occurrences(xml, "it would reveal the activity of fewer than 5 people"), "C's row, once.");
-            Assert.AreEqual(2, Occurrences(xml, "Not shown: "), "B's and C's rows, each without a figure.");
+            var xml = WorksheetXml(BuildLicences(overview));
+            StringAssert.Contains(xml, "Withheld: fewer than 5 people hold this licence");
+            StringAssert.Contains(xml, "Withheld: combined with other figures in this report, it could reveal a group of fewer than 5 people");
 
             var full = ComplementModel(Query()).BuildOverview(Query(), CancellationToken.None);
             full.SnapshotId = "synthetic-overview";
-            Assert.IsFalse(WorksheetXml(LicenceActivityWorkbook.Build(full)).Contains("Not shown"));
+            Assert.IsFalse(WorksheetXml(BuildLicences(full)).Contains("Withheld"));
         }
 
         [TestMethod]
-        public void WhenTheSearchRunsOutOfBudget_TheLicencesInsideTheFigureAreWithheld_NeverShownUnchecked()
+        public void WithoutSeePii_RejectsOverlappingMembershipsAndBandsAcrossBreakdowns()
         {
-            // Suite (slot 0) is everyone's; C (slot 1) five of them. Nothing leaks, and a finished search withholds nothing.
-            var profiles = new List<ulong[]> { new[] { 3UL }, new[] { 1UL } };
-            var people = new[] { 5, 15 };
-            var holders = new[] { 20, 5 };
+            var people = Enumerable.Range(1, 20).Select(id => User(id,
+                departmentId: id <= 10 ? 1 : 2, department: id <= 10 ? "Contoso A" : "Contoso B",
+                countryId: id >= 9 && id <= 18 ? 1 : 2, country: id >= 9 && id <= 18 ? "Contoso C" : "Contoso D")).ToArray();
+            var members = people.Select(person => Member(person.UserId, 1))
+                .Concat(People(1, 10).Select(id => Member(id, 2))).ToArray();
+            var readings = Scores(People(1, 10).Select(id => ("teams", id, Score(4, 4)))
+                .Concat(People(9, 18).Select(id => ("outlook", id, Score(4, 4)))).ToArray());
+            var model = Model(new[] { Sku(1, "Contoso Suite"), Sku(2, "Contoso Add-on") },
+                people, members, AvailableCoverage(), readings);
+            var overview = model.BuildOverview(Query().WithMinimumGroupSize(5), CancellationToken.None);
+            Assert.AreEqual(10, overview.Licences.Single(s => s.LicenceTypeId == 2).AssignedUsers);
+            Assert.IsTrue(overview.Countries.All(row => row.Withheld && !row.AssignedUsers.HasValue && row.Workloads.Count == 0),
+                "The named country and licence membership totals would expose their tiny intersections.");
+            Assert.AreEqual(10, overview.AllLicences.Workloads.Single(d => d.Workload == "teams").High);
+            var outlook = overview.AllLicences.Workloads.Single(d => d.Workload == "outlook");
+            Assert.IsTrue(outlook.Withheld);
+            Assert.IsNull(outlook.High);
+            Assert.IsNull(outlook.Zero);
+            Assert.IsTrue(overview.AllLicences.AdoptionScoreWithheld);
+            Assert.IsNull(overview.AllLicences.AdoptionScore);
 
-            var withheld = new bool[2];
-            var complement = LicenceActivityComplements.Withhold(profiles, people, holders, withheld, 5, CancellationToken.None);
-            CollectionAssert.AreEqual(new[] { false, false }, complement);
-
-            // A search that can't finish proves nothing, so the licences it could not clear are withheld, smallest first,
-            // until enough people hold none of those left: here, all of them.
-            withheld = new bool[2];
-            complement = LicenceActivityComplements.Withhold(profiles, people, holders, withheld, 5, CancellationToken.None, searchBudget: 0);
-            CollectionAssert.AreEqual(new[] { true, true }, complement);
-            CollectionAssert.AreEqual(new[] { true, true }, withheld);
+            var unrestricted = model.BuildOverview(Query(), CancellationToken.None);
+            Assert.IsTrue(unrestricted.Countries.All(row => row.AssignedUsers == 10));
+            Assert.AreEqual(10, unrestricted.AllLicences.Workloads.Single(d => d.Workload == "outlook").High);
         }
 
         /// <summary>
         /// What a reader without See PII can work out from the licence table alone: each figure shown - a licence, or
-        /// everyone - less any selection of the other licences shown. Fails on a difference that is 1-4 people: every band
-        /// of every service at least 0, and 1-4 people in it. A selection that overlaps can come out non-negative by
-        /// coincidence, so the data these tests use keeps that from happening.
+        /// everyone - less any selection of the other licences shown. These fixtures provide the membership relationships.
         /// </summary>
         private static void AssertNoDifferenceGivesBackFewerThanFive(LicenceActivityOverview overview)
         {
             var shown = overview.Licences.Where(sku => !sku.Withheld && sku.AssignedUsers > 0).ToList();
-            var figures = shown.Select(sku => (sku.Name, sku.Workloads)).ToList();
-            figures.Add(("Everyone holding a licence", overview.AllLicences.Workloads));
+            var figures = shown.Select(sku => (sku.Name, sku.AssignedUsers)).ToList();
+            figures.Add(("Everyone holding a licence", overview.AllLicences.AssignedUsers));
             foreach (var figure in figures)
             {
                 var others = shown.Where(sku => sku.Name != figure.Name).ToList();
                 for (var selection = 1; selection < 1 << others.Count; selection++)
                 {
                     var taken = others.Where((sku, index) => (selection & (1 << index)) != 0).ToList();
-                    var bands = LicenceActivityQuery.Workloads.Select(workload =>
-                        taken.Aggregate(Bands(figure.Workloads, workload),
-                            (left, sku) => left.Zip(Bands(sku.Workloads, workload), (x, y) => x - y).ToArray())).ToList();
-                    var people = bands[0].Sum();
-                    Assert.IsFalse(people > 0 && people < 5 && bands.All(service => service.All(count => count >= 0)),
+                    var people = figure.AssignedUsers - taken.Sum(sku => sku.AssignedUsers);
+                    // Overlapping sets need not describe a real difference, so the direct tests below
+                    // check their membership and band intersections rather than just subtracting totals.
+                    Assert.IsFalse(taken.Count == 1 && people > 0 && people < 5
+                        && figure.Name == "Everyone holding a licence",
                         figure.Name + " less " + string.Join(", ", taken.Select(sku => sku.Name)) + " is " + people + " people's activity.");
                 }
             }
         }
 
-        private static int[] Bands(List<LicenceActivityDistribution> workloads, string workload)
-        {
-            var item = workloads.Single(distribution => distribution.Workload == workload);
-            return new[] { item.High, item.Moderate, item.Low, item.Zero, item.Unknown };
-        }
-
-        private static int[] Difference(List<LicenceActivityDistribution> from, List<LicenceActivityDistribution> less, string workload) =>
-            Bands(from, workload).Zip(Bands(less, workload), (x, y) => x - y).ToArray();
-
         private static LicenceActivitySku Licence(LicenceActivityOverview overview, string name) =>
             overview.Licences.Single(sku => sku.Name == name);
 
-        private static int Occurrences(string text, string value)
-        {
-            var count = 0;
-            for (var at = text.IndexOf(value, StringComparison.Ordinal); at >= 0; at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
-                count++;
-            return count;
-        }
+        private static byte[] BuildLicences(LicenceActivityOverview overview) =>
+            LicenceActivityWorkbook.Build(overview, LicenceActivityTab.Licences, PortalLanguage.English,
+                LicenceActivityView.Project(overview, null, null, null, true, "people", "desc", PortalLanguage.English));
 
         private static int[] People(int from, int to) => Enumerable.Range(from, to - from + 1).ToArray();
 

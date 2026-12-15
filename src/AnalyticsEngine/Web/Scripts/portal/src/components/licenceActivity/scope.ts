@@ -23,7 +23,7 @@ export function scopeLicence(overview: LicenceActivityOverview, scope: LicenceSc
 }
 
 /** The people a scope covers. */
-export function scopeAssignedUsers(overview: LicenceActivityOverview, scope: LicenceScope): number {
+export function scopeAssignedUsers(overview: LicenceActivityOverview, scope: LicenceScope): number | null {
   const licence = scopeLicence(overview, scope);
   if (licence) return licence.assignedUsers;
   return overview.allLicences?.assignedUsers ?? overview.distinctAssignedUsers;
@@ -72,7 +72,7 @@ export function workloadRank(
   licenceTypeId: number,
   workload: WorkloadKey | string,
 ): Rank | null {
-  const held = licences.filter((l) => l.assignedUsers > 0);
+  const held = licences.filter((l) => (l.assignedUsers ?? 0) > 0);
   const rate = (l: LicenceActivitySku) => {
     const d = distributionFor(l.workloads, workload);
     return d ? activeRatePct(d) : null;
@@ -83,7 +83,7 @@ export function workloadRank(
 
 /** Where one licence sits among the licences somebody holds, by adoption score. */
 export function scoreRank(licences: LicenceActivitySku[], licenceTypeId: number): Rank | null {
-  const held = licences.filter((l) => l.assignedUsers > 0);
+  const held = licences.filter((l) => (l.assignedUsers ?? 0) > 0);
   const self = held.find((l) => l.licenceTypeId === licenceTypeId);
   return self ? rankAmong(held.map((l) => l.adoptionScore ?? null), self.adoptionScore ?? null) : null;
 }
