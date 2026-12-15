@@ -38,7 +38,7 @@ namespace Tests.UnitTests
     /// EXECUTE AS USER.
     /// </summary>
     [TestClass]
-    public class ConversationContentMigrationScriptTests
+    public partial class ConversationContentMigrationScriptTests
     {
         private const string MigrationId = "202612041500001_AddCopilotConversationContent";
         private const string PredecessorId = "202612041400001_IndexAgentProfileLookups";
@@ -2833,6 +2833,20 @@ IF @captured <> 1 THROW 50000, N'expected the ten-day-old prompt to be captured'
                 Reads++;
                 _beforeRead?.Invoke();
                 return _store.ReadAsync(request, cancellationToken);
+            }
+
+            public Task<ConversationThreadListResult> ListThreadsAsync(ConversationThreadListRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                _beforeRead?.Invoke();
+                return _store.ListThreadsAsync(request, cancellationToken);
+            }
+
+            public Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                _beforeRead?.Invoke();
+                return _store.ReadThreadAsync(request, cancellationToken);
             }
 
             public Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken) =>

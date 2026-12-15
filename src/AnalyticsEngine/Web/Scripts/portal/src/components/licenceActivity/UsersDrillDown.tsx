@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   makeStyles,
   tokens,
@@ -17,6 +17,7 @@ import {
   WORKLOADS,
   type LicenceActivityCoverage,
   type LicenceActivitySku,
+  type LicenceActivityUsers,
   type SortDirection,
   type UsersParams,
   type UsersSortKey,
@@ -164,6 +165,8 @@ function TopCountInput({ value, onCommit, disabled }: { value: number; onCommit:
 }
 
 interface UsersDrillDownProps {
+  /** A hidden tab retains its controls, but cannot load or publish a snapshot. */
+  active?: boolean;
   overviewId: string;
   /** The overview's LOGICAL scope identity - the reporting window and demographic filters that
    *  define WHICH population this drill-down is browsing. Unlike `overviewId` (a per-snapshot
@@ -177,12 +180,12 @@ interface UsersDrillDownProps {
   /** The licence whose holders to list, or null for everyone holding any licence. */
   licence: LicenceActivitySku | null;
   /** How many people hold any licence - the "everyone" population's size, for its heading. */
-  allAssignedUsers: number;
+  allAssignedUsers: number | null;
   /** The overview's per-workload coverage, used to explain why a workload can't be ranked. */
   coverage: LicenceActivityCoverage[];
-  /** Reports the snapshot id of the loaded users list, for the exact-snapshot export. Null while
+  /** Reports the loaded users snapshot for export. Null while
    *  loading / on error. Should be a stable reference. */
-  onUsersSnapshot: (usersId: string | null) => void;
+  onUsersSnapshot: (snapshot: LicenceActivityUsers | null) => void;
   /** Reloads the overview - the correct fix when a users request fails because the figures it
    *  referenced are no longer held. */
   onRefreshOverview: () => void;
@@ -200,6 +203,7 @@ interface UsersDrillDownProps {
  * bounded rows" for the export. All fetching is cancellable and stale-safe.
  */
 export default function UsersDrillDown({
+  active = true,
   overviewId,
   overviewScope,
   licence,
@@ -278,7 +282,7 @@ export default function UsersDrillDown({
     [overviewId, licenceTypeId, workload, top, search, sort, direction, page],
   );
 
-  const { data, loading, error, reload } = useUsersQuery(params);
+  const { data, loading, error, reload } = useUsersQuery(active ? params : null, refreshToken);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.totalUsers / PAGE_SIZE)) : 1;
   // Preserve a renewed page only while it still exists. Adjust during render so an expired
@@ -286,21 +290,11 @@ export default function UsersDrillDown({
   // the scope-bound hook will fetch the last valid page (page 1 for an empty population).
   if (data && page > totalPages) setPage(totalPages);
 
-  // A parent-driven forced refresh (e.g. after an export 410). Re-mint the current view's snapshot
-  // without changing any params, so the licence/workload/page/filters the admin is looking at are all
-  // preserved. Skip the initial mount (token 0/undefined) so this never double-fetches on first load.
-  const firstRefreshToken = useRef(refreshToken);
-  useEffect(() => {
-    if (refreshToken === firstRefreshToken.current) return;
-    firstRefreshToken.current = refreshToken;
-    reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshToken]);
-
-  // Keep the page's export in step with the list currently on screen.
-  useEffect(() => {
-    onUsersSnapshot(data?.snapshotId ?? null);
-  }, [data?.snapshotId, onUsersSnapshot]);
+  const ready = active && !loading && page <= totalPages ? data : null;
+  useLayoutEffect(() => {
+    onUsersSnapshot(ready);
+    return () => onUsersSnapshot(null);
+  }, [ready, onUsersSnapshot]);
 
   const errorKind = describeError(error, '').kind;
   const retry = errorKind === 'expired' ? onRefreshOverview : reload;

@@ -166,6 +166,9 @@
     <PackageReference Include="System.Memory.Data">
       <Version>10.0.11</Version>
     </PackageReference>
+    <PackageReference Include="System.Net.Http.WinHttpHandler">
+      <Version>10.0.16</Version>
+    </PackageReference>
     <PackageReference Include="System.Runtime">
       <Version>4.3.1</Version>
     </PackageReference>
@@ -173,7 +176,7 @@
       <Version>4.3.1</Version>
     </PackageReference>
     <PackageReference Include="System.Text.Json">
-      <Version>10.0.11</Version>
+      <Version>10.0.16</Version>
     </PackageReference>
   </ItemGroup>
 </Project>

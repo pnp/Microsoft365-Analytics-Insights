@@ -102,23 +102,23 @@ export function frequencyPct(activeSamples: number, observedSamples: number): nu
   return observedSamples > 0 ? (activeSamples / observedSamples) * 100 : null;
 }
 
-export function bandCount(distribution: LicenceActivityDistribution, key: BandKey): number {
+export function bandCount(distribution: LicenceActivityDistribution, key: BandKey): number | null {
   return distribution[key];
 }
 
 /** Everyone the distribution accounts for, measured or not. */
 export function distributionTotal(distribution: LicenceActivityDistribution): number {
-  return distribution.high + distribution.moderate + distribution.low + distribution.zero + distribution.unknown;
+  return measuredCount(distribution) + (distribution.unknown ?? 0);
 }
 
 /** Users with any measured activity (high + moderate + low). */
 export function activeCount(distribution: LicenceActivityDistribution): number {
-  return distribution.high + distribution.moderate + distribution.low;
+  return (distribution.high ?? 0) + (distribution.moderate ?? 0) + (distribution.low ?? 0);
 }
 
 /** Users measured at all (everyone except the unknown tier). */
 export function measuredCount(distribution: LicenceActivityDistribution): number {
-  return distributionTotal(distribution) - distribution.unknown;
+  return activeCount(distribution) + (distribution.zero ?? 0);
 }
 
 /**
@@ -130,5 +130,5 @@ export function measuredCount(distribution: LicenceActivityDistribution): number
  */
 export function activeRatePct(distribution: LicenceActivityDistribution): number | null {
   const measured = measuredCount(distribution);
-  return measured <= 0 ? null : (activeCount(distribution) / measured) * 100;
+  return distribution.withheld || measured <= 0 ? null : (activeCount(distribution) / measured) * 100;
 }

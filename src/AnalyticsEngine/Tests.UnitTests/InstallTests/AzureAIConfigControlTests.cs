@@ -201,8 +201,77 @@ namespace Tests.UnitTests.InstallTests
                     StringAssert.Contains(text, "connects the runtime automatically");
                     StringAssert.Contains(text, "'Copilot AI interaction history' on Workloads");
                     StringAssert.Contains(text, "Administration > Prompt categories");
-                    Assert.AreEqual("Enable prompt categorisation service", Find<CheckBox>(ai, "chkFoundryEnable").Text);
+                    StringAssert.Contains(text, "shared Azure OpenAI");
+                    Assert.AreEqual("Enable shared Azure OpenAI resource", Find<CheckBox>(ai, "chkFoundryEnable").Text);
+                    Assert.AreEqual("copilot-conversations", Find<TextBox>(ai, "txtFoundryDeploymentName").Text);
                     Assert.IsFalse(ai.FoundryPromptEnabled);
+                }
+            });
+        }
+
+        [TestMethod]
+        public void AzureAI_SharedModelAndIndependentFunctionSelectionsStayInSyncAcrossPagesAndSavedConfig()
+        {
+            RunOnSta(() =>
+            {
+                using (var wizard = new InstallSPOSitesControl())
+                {
+                    wizard.ConfigureUI(SolutionInstallConfig.NewConfig());
+                    var ai = Find<AzureAIConfigControl>(wizard, "azureAIConfigControl1");
+                    ai.FoundryPromptEnabled = true;
+                    ai.FoundryPromptResourceName = "contoso-shared-ai";
+                    ai.FoundryPromptDeploymentName = "shared-model";
+                    var summary = Find<CheckBox>(wizard, "chkConversationSummaries");
+                    Find<CheckBox>(ai, "chkFoundrySummaries").Checked = true;
+                    Assert.IsTrue(summary.Checked);
+                    Assert.IsFalse(ai.FoundryPromptCategorisationEnabled);
+                    var shared = wizard.GetConfigurationState();
+                    Assert.IsTrue(shared.ConversationContent.UsesSharedModel);
+                    Assert.IsFalse(shared.ConversationContent.FullCaptureEnabled);
+                    Assert.IsFalse(shared.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory);
+                    Assert.IsFalse(shared.ValidatInputAndGetErrors().Any(error => error.Contains("ConversationContent.")));
+                    ai.FoundryPromptDeploymentName = "updated-model";
+                    StringAssert.Contains(Find<Label>(wizard, "lblConversationSummaryModel").Text, "updated-model");
+                    var saved = wizard.GetConfigurationState();
+                    wizard.ConfigureUI(SolutionInstallConfig.LoadFromJson(saved.ToJson("synthetic-password"), "synthetic-password").Config);
+                    AssertAIEqual(saved, wizard.GetConfigurationState());
+                    Assert.IsTrue(ai.ConversationSummariesEnabled);
+                    summary.Checked = false;
+                    Assert.IsFalse(ai.ConversationSummariesEnabled);
+                    ai.FoundryPromptCategorisationEnabled = true;
+                    Assert.IsFalse(wizard.GetConfigurationState().ConversationContent.SummariesEnabled);
+                    Assert.IsTrue(wizard.GetConfigurationState().FoundryPromptEnabled);
+                    wizard.ConfigureUI(SolutionInstallConfig.NewConfig());
+                    Assert.IsFalse(ai.FoundryPromptEnabled || ai.FoundryPromptCategorisationEnabled || ai.ConversationSummariesEnabled);
+                }
+            });
+        }
+
+        [TestMethod]
+        public void AzureAI_ExistingSeparateSummaryModelIsPreservedUntilSharedModelIsChosen()
+        {
+            RunOnSta(() =>
+            {
+                var config = SolutionInstallConfig.NewConfig();
+                config.ConversationContent.SummariesEnabled = true;
+                config.ConversationContent.SummaryEndpoint = "https://contoso-separate.openai.azure.com/";
+                config.ConversationContent.SummaryDeployment = "separate-model";
+                using (var wizard = new InstallSPOSitesControl())
+                {
+                    wizard.ConfigureUI(config);
+                    var choice = Find<CheckBox>(wizard, "chkConversationSharedModel");
+                    Assert.IsFalse(choice.Checked);
+                    Assert.IsTrue(Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Enabled);
+                    choice.Checked = true;
+                    Assert.IsFalse(Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Enabled);
+                    var shared = wizard.GetConfigurationState().ConversationContent;
+                    Assert.AreEqual("", shared.SummaryEndpoint);
+                    Assert.AreEqual("", shared.SummaryDeployment);
+                    choice.Checked = false;
+                    Assert.AreEqual(config.ConversationContent.SummaryEndpoint, wizard.GetConfigurationState().ConversationContent.SummaryEndpoint);
+                    Assert.AreEqual(config.ConversationContent.SummaryDeployment, wizard.GetConfigurationState().ConversationContent.SummaryDeployment);
+                    Find<AzureAIConfigControl>(wizard, "azureAIConfigControl1").ConversationSummariesEnabled = false;
+                    Assert.AreEqual(config.ConversationContent.SummaryEndpoint, wizard.GetConfigurationState().ConversationContent.SummaryEndpoint);
                 }
             });
         }
@@ -221,6 +290,7 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(expected.CognitiveServicesEnabled, actual.CognitiveServicesEnabled);
             Assert.AreEqual(expected.CognitiveServiceName, actual.CognitiveServiceName);
             Assert.AreEqual(expected.FoundryPromptEnabled, actual.FoundryPromptEnabled);
+            Assert.AreEqual(expected.FoundryPromptCategorisationEnabled, actual.FoundryPromptCategorisationEnabled);
             Assert.AreEqual(expected.FoundryPromptResourceName, actual.FoundryPromptResourceName);
             Assert.AreEqual(expected.FoundryPromptDeploymentName, actual.FoundryPromptDeploymentName);
             Assert.AreEqual(expected.FoundryPromptModelName, actual.FoundryPromptModelName);

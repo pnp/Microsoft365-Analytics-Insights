@@ -136,7 +136,7 @@ describe('portal access navigation helpers', () => {
     }
   });
 
-  it('never opens Copilot conversations through a blanket grant: only the conversation-content role does', () => {
+  it('opens Copilot conversations only with Conversation content, which Administration and See PII do not imply', () => {
     const conversations = ROUTES.find((route) => route.path === '/insights/copilot-conversations')!;
     expect(conversations).toBeDefined();
     expect(ALL_GRANTED_PORTAL_ACCESS.conversationContent).toBe(false);

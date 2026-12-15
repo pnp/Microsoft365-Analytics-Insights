@@ -81,13 +81,12 @@ namespace Web.AnalyticsWeb
 
         /// <summary>
         /// Called from <c>AuthenticationFailed</c>. Returns where to send the browser when the failed round trip
-        /// was a Teams connection, or <c>null</c> for a sign-in, which keeps Katana's default handling.
+        /// was a Teams connection, or <c>null</c> for a sign-in.
         /// </summary>
-        public string OnAuthenticationFailed(OpenIdConnectMessage response, Exception exception, ISecureDataFormat<AuthenticationProperties> stateFormat)
+        public string OnAuthenticationFailed(OpenIdConnectMessage response, Exception exception, AuthenticationProperties properties)
         {
             try
             {
-                var properties = DelegatedGraphConsent.ReadStateProperties(response?.State, stateFormat);
                 if (!DelegatedGraphConsent.IsTeamsConnect(properties))
                 {
                     return null;

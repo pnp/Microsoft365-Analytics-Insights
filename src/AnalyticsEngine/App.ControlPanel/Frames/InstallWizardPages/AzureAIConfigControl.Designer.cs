@@ -1,3 +1,4 @@
+using Common.Entities.Installer;
 using System.Linq;
 
 namespace App.ControlPanel.Frames.InstallWizard
@@ -26,7 +27,15 @@ namespace App.ControlPanel.Frames.InstallWizard
             this.lblCognitiveName.Name = "lblCognitiveName";
             this.chkFoundryEnable = new System.Windows.Forms.CheckBox
             {
-                Name = "chkFoundryEnable", Text = "Enable prompt categorisation service", AutoSize = true
+                Name = "chkFoundryEnable", Text = "Enable shared Azure OpenAI resource", AutoSize = true
+            };
+            this.chkFoundryCategorisation = new System.Windows.Forms.CheckBox
+            {
+                Name = "chkFoundryCategorisation", Text = "Use for prompt categorisation", Checked = true, AutoSize = true
+            };
+            this.chkFoundrySummaries = new System.Windows.Forms.CheckBox
+            {
+                Name = "chkFoundrySummaries", Text = "Keep response summaries", AutoSize = true
             };
             this.txtFoundryResourceName = new System.Windows.Forms.TextBox
             {
@@ -34,7 +43,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             };
             this.txtFoundryDeploymentName = new System.Windows.Forms.TextBox
             {
-                Name = "txtFoundryDeploymentName", Text = "prompt-categories"
+                Name = "txtFoundryDeploymentName", Text = BaseSolutionInstallConfig.DefaultFoundryPromptDeploymentName
             };
             this.txtFoundryModelName = new System.Windows.Forms.TextBox { Name = "txtFoundryModelName", Text = "gpt-4o-mini" };
             this.txtFoundryModelVersion = new System.Windows.Forms.TextBox { Name = "txtFoundryModelVersion" };
@@ -66,12 +75,18 @@ namespace App.ControlPanel.Frames.InstallWizard
             ServicePageLayout.AddFields(cognitive, "Resource name:", txtCognitiveName);
             ServicePageLayout.AddRow(cognitive, lblCognitiveName);
             var foundry = ServicePageLayout.AddService(layout, "foundryService", "Azure OpenAI (Optional)",
-                "For prompt categorisation, the installer provisions Azure OpenAI and connects the runtime automatically. " +
-                "To categorise prompts, enable 'Copilot AI interaction history' on Workloads, " +
-                "then enable categorisation in Administration > Prompt categories in the portal.",
+                "The installer provisions one shared Azure OpenAI resource and model, and connects the runtime automatically. " +
+                "Choose categorisation, response summaries, or both independently. Enable 'Copilot AI interaction history' on Workloads. " +
+                "For categorisation, also enable processing in Administration > Prompt categories in the portal.",
                 global::App.ControlPanel.Properties.Resources.AzureOpenAI,
                 iconName: "picFoundry", descriptionName: "lblFoundryDescription");
             ServicePageLayout.AddRow(foundry, chkFoundryEnable);
+            ServicePageLayout.AddRow(foundry, chkFoundryCategorisation);
+            ServicePageLayout.AddRow(foundry, chkFoundrySummaries);
+            ServicePageLayout.AddRow(foundry, ServicePageLayout.Text(
+                "Summaries use this model automatically unless a separate model is selected on Conversation content. " +
+                "They retain response text and incur inference charges: get privacy approval first and review retention and limits " +
+                "on that page. Categorisation and summaries share the deployment's quota and capacity."));
             var modelGrid = ServicePageLayout.AddFieldGrid(foundry);
             ServicePageLayout.AddFieldGridRow(modelGrid, "Resource name:", txtFoundryResourceName);
             var endpointHint = ServicePageLayout.Text("Endpoint suffix: .openai.azure.com");
@@ -92,6 +107,10 @@ namespace App.ControlPanel.Frames.InstallWizard
             this.chkCognitiveEnable.CheckedChanged += this.AISettingsChanged;
             this.txtCognitiveName.TextChanged += this.AISettingsChanged;
             this.chkFoundryEnable.CheckedChanged += this.AISettingsChanged;
+            this.txtFoundryResourceName.TextChanged += this.AISettingsChanged;
+            this.txtFoundryDeploymentName.TextChanged += this.AISettingsChanged;
+            this.chkFoundrySummaries.CheckedChanged += (sender, args) =>
+                ConversationSummariesEnabledChanged?.Invoke(this, System.EventArgs.Empty);
             this.cmbFoundryDeploymentType.SelectedIndexChanged += this.AISettingsChanged;
             this.btnBrowseModels.Click += this.BrowseModels;
             this.Name = "AzureAIConfigControl";
@@ -104,6 +123,8 @@ namespace App.ControlPanel.Frames.InstallWizard
         private System.Windows.Forms.TextBox txtCognitiveName;
         private System.Windows.Forms.Label lblCognitiveName;
         private System.Windows.Forms.CheckBox chkFoundryEnable;
+        private System.Windows.Forms.CheckBox chkFoundryCategorisation;
+        private System.Windows.Forms.CheckBox chkFoundrySummaries;
         private System.Windows.Forms.TextBox txtFoundryResourceName;
         private System.Windows.Forms.TextBox txtFoundryDeploymentName;
         private System.Windows.Forms.TextBox txtFoundryModelName;

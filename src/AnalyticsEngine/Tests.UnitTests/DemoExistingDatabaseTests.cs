@@ -449,6 +449,24 @@ WHERE class=0 AND name=N'M365AnalyticsSyntheticDemoState' AND CONVERT(nvarchar(4
             });
         }
 
+        [TestMethod]
+        public void ConversationContentAppend_RefusesAMissingPolicyBeforeWritingAnything()
+        {
+            WithDatabase((name, options) =>
+            {
+                CreateSchema(options);
+                var contentOptions = DemoOptions.Parse(new[] { "--users", "30", "--days", "31",
+                    "--areas", "copilot-history", "--full-content", "--no-profiles" },
+                    DateTime.UtcNow, existingTarget: true);
+                using (var connection = Connect(name))
+                {
+                    AssertPreflightRefused(connection, contentOptions, "existing capture policy");
+                    Assert.AreEqual(0L, Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.capture_state;"));
+                    Assert.AreEqual(0L, Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.interaction_bodies;"));
+                }
+            });
+        }
+
         private static void AssertPreflightRefused(SqlConnection connection, DemoOptions options, string expected)
         {
             using (var database = new SqlExistingDemoDatabase(connection.ConnectionString, options, CancellationToken.None))
@@ -462,7 +480,7 @@ WHERE class=0 AND name=N'M365AnalyticsSyntheticDemoState' AND CONVERT(nvarchar(4
         }
 
         private static Dictionary<string, long> Counts(SqlConnection connection) =>
-            DemoTables.All.ToDictionary(t => t.Name, t => Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.[" + t.Name + "];"));
+            DemoTables.All.ToDictionary(t => t.Name, t => Scalar(connection, "SELECT COUNT_BIG(*) FROM " + t.SqlName + ";"));
 
         private static DemoOptions Options(string name, bool profiles = false) => DemoOptions.Parse(new[]
         {

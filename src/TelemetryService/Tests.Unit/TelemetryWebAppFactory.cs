@@ -20,8 +20,8 @@ namespace Tests.Unit;
 /// Hosts the real telemetry service in-process so the wiring itself can be tested.
 ///
 /// Everything the production composition root builds is kept, with three deliberate substitutions:
-/// the Cosmos-backed adaptors become <see cref="FakeTelemetryStore"/>, the Cosmos schema verifier
-/// is removed, and JWT bearer validation is replaced by a header-driven test scheme. What remains
+/// the Cosmos-backed stores become <see cref="FakeTelemetryStore"/> and <see cref="FakeClientAnnotationStore"/>,
+/// the Cosmos schema verifier is removed, and JWT bearer validation is replaced by a header-driven test scheme. What remains
 /// under test is exactly what unit tests cannot reach - routing, the authorisation policy wiring,
 /// model binding, and the DI graph - running as it does in Azure.
 /// </summary>
@@ -67,7 +67,7 @@ internal sealed class TelemetryWebAppFactory : WebApplicationFactory<Program>
             ["TelemetrySecret"] = SharedSecret,
 
             // WebAppConfig treats these as required and refuses to construct without them.
-            // Nothing ever connects: both adaptors are replaced in ConfigureTestServices.
+            // Nothing ever connects: all store interfaces are replaced in ConfigureTestServices.
             ["CosmosDb__AccountEndpoint"] = "https://telemetry-integration-tests.documents.azure.com:443/",
             ["CosmosDb__DatabaseName"] = "telemetry-tests",
             ["CosmosDb__ContainerNameCurrent"] = "current",
@@ -108,11 +108,12 @@ internal sealed class TelemetryWebAppFactory : WebApplicationFactory<Program>
                 services.Remove(schemaVerifier);
             }
 
-            // Registered last, so these win for both interfaces. StatsSaveService and
+            // Registered last, so these win for all store interfaces. StatsSaveService and
             // DashboardService are untouched and still the real implementations.
             services.AddSingleton(Store);
             services.AddSingleton<ITelemetrySaveAdaptor>(Store);
             services.AddSingleton<ITelemetryQueryAdaptor>(Store);
+            services.AddSingleton<IClientAnnotationStore>(new FakeClientAnnotationStore());
 
             // Overrides the JwtBearer default scheme set in Program.cs. ConfigureTestServices runs
             // after the app's own registrations, so this configuration of AuthenticationOptions wins.

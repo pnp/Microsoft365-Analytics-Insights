@@ -271,10 +271,8 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
-        /// <summary>Conversation content is a config-file setting the wizard has no page for: saving from the wizard
-        /// must keep it, or re-running the installer would silently switch capture off or on.</summary>
         [TestMethod]
-        public void ConversationContent_ConfigFileSettingSurvivesTheWizard()
+        public void ConversationContent_SavedSettingsSurviveTheWizard()
         {
             RunOnSta(() =>
             {
@@ -405,7 +403,7 @@ namespace Tests.UnitTests.InstallTests
             var kept = content.FullCaptureEnabled
                 ? content.SummariesEnabled ? "Full prompts and responses, and response summaries" : "Full prompts and responses"
                 : content.SummariesEnabled ? "Response summaries only" : null;
-            Assert.AreEqual(kept == null ? "New capture off (config file); earlier content readable until it expires"
+            Assert.AreEqual(kept == null ? "New capture off; earlier content readable until it expires"
                 : !historyOn ? "Configured, but history import is off: no new capture" : $"{kept}; kept {content.RetentionDays} days",
                 rows[0].SubItems[1].Text, where);
             // Switching capture off deletes nothing and takes no access away, so the same roles read earlier content until it expires.
@@ -800,7 +798,11 @@ namespace Tests.UnitTests.InstallTests
                     var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
                     ShowWizardPage(wizard, "tabPrerequisites");
                     var grid = Find<DataGridView>(wizard, "prerequisiteRequirements");
-                    Assert.AreEqual("Runtime permission", grid.Columns["Requirement"].HeaderText, "The page opens on the runtime permissions by workload.");
+                    var view = Find<ComboBox>(wizard, "prerequisiteCategory");
+                    Assert.AreEqual("What to grant", view.SelectedItem.ToString());
+                    view.SelectedItem = view.Items.Cast<object>().Single(item => item.ToString() == "Why, by workload");
+                    Application.DoEvents();
+                    Assert.AreEqual("Runtime permission", grid.Columns["Requirement"].HeaderText);
                     Assert.IsTrue(grid.Rows.Count > 0);
                     if (fontScale != 1f)
                     {

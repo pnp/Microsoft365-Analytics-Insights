@@ -17,6 +17,10 @@
 ## Project Guidelines
 - User prefers to keep the existing InsertBatch row-by-row implementation rather than replacing it with SqlBulkCopy.
 - **Prove an external API exists before coding against it.** Cite the Graph `$metadata` or Microsoft Learn evidence in the PR body, and never treat Graph's `Resource not found for the segment` 400 as "not available on this tenant". The full rule is *External APIs: prove they exist before coding against them* in the repo-wide [`.github/copilot-instructions.md`](../../../.github/copilot-instructions.md); the incident was #588, #632 and #692.
+- **Review the installer's prerequisites with every new feature.**
+  - A new import, toggle, external call, permission, Azure resource, setting or admin step goes into `App.ControlPanel.Engine/Prerequisites/DeploymentPrerequisites.cs` in the same PR.
+  - Update Test Configuration's check in `SolutionInstallVerifier.cs` and `DeploymentPrerequisitesTests` with it.
+  - The full rule is *Installer prerequisites: review them with every new feature* in the repo-wide [`.github/copilot-instructions.md`](../../../.github/copilot-instructions.md).
 - **Tag a test that can only fail outside UTC with `[TestCategory("TimeZone")]`**: one that converts between local time and UTC, where a host at UTC sees the same ticks either way. GitHub's runners are at UTC, so `tests.yml` runs that category again in Romance Standard Time and counts Inconclusive as failed there. Untagged, such a test never proves anything in CI. See *tests* in [`.github/workflows/README.md`](../../../.github/workflows/README.md).
 
 ## Web portal UI — no UI change without its translations
@@ -39,14 +43,15 @@ Existing component tests assert English wording, and `renderWithProvider` pins t
 Run both checks, `npm run typecheck:tests` and the relevant component tests **locally before merging** a portal PR. A branch that leaves a string untranslated must not be merged. `tests.yml` repeats the complete portal suite only for stable releases on `main`; green legacy PR status names do not prove those tests ran. The `release-manager` agent also runs the translation checks locally before cutting a release and refuses to release on a failure.
 
 ## Portal permissions — every Web API endpoint decides who may call it
-The portal has two permissions on top of "can sign in" (issues #660, #661), granted by **Entra ID app roles** on the runtime app registration and enforced unless the `EnforcePortalRoles` app setting is `false`:
+The portal has three permissions on top of "can sign in" (issues #660, #661), granted by **Entra ID app roles** on the runtime app registration and enforced unless the `EnforcePortalRoles` app setting is `false`:
 
 | Permission | App role | Grants |
 |---|---|---|
 | Administration | `Portal.Administration` | the Administration area (`/admin/*`) and its APIs |
 | See PII | `Portal.SeePII` | anything about an identifiable person: per-person rows, named lists (top users, organisers, champions, a roll-up labelled with a manager), their CSV/XLSX exports |
+| Conversation content | `Portal.ConversationContent` | the text of Copilot prompts, responses and summaries on the Copilot conversations page; names there also need See PII |
 
-They are independent — Administration does **not** imply See PII. Aggregates are for every signed-in user.
+They are independent — Administration does **not** imply See PII, and neither implies Conversation content. Aggregates are for every signed-in user. With `EnforcePortalRoles=false` every signed-in user holds all three, and the SPA warns about it in Administration and on Copilot conversations.
 
 - **A new Web API action must be classified.** `PortalPermissionTests.ExpectedAccess` lists every action with who may call it; `EveryWebApiAction_HasDecidedWhoMayCallIt` fails for one it does not know. Decide, then either put `[RequirePortalPermission(PortalPermission.X)]` (from `Web/Security`) on the action or controller, or record it as open to any signed-in user. Every controller also needs `[Authorize]` unless it is deliberately anonymous (the Graph webhook, the AITracker's `ImportConfig`).
 - **An action a reader without See PII can call must also hold the privacy floor** (#844): no figure about fewer than 5 people. Open to any signed-in user, or anonymous, it needs an entry in `PortalPrivacyFloorTests.Registry`: `NoGroupedFigures`, `Floored` (naming the code that applies the floor and the test that proves it) or `KnownGap` (what it serves unfloored: reported in the test output, not failed, for the maintainer to decide). A narrowing parameter it refuses without See PII is listed with the test that proves the refusal. `EveryActionAReaderWithoutSeePiiCanCall_IsClassifiedForThePrivacyFloor` fails for an action it does not know, and `EveryFloorAndRefusal_NamesCodeThatExists_AndATestThatProvesIt` fails when a named method or test is gone or proves nothing.
