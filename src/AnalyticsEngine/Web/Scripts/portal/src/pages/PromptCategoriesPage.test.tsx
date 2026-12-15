@@ -3,11 +3,11 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../test/renderWithProvider';
 import { loadCatalog } from '../i18n';
-import { fetchPromptCategoryAdmin, fetchPromptCategoryRuns, resetPromptCategories, savePromptCategories } from '../api/promptCategoriesApi';
+import { fetchPromptCategoryAdmin, fetchPromptCategoryRuns, fetchPromptCategorySchedule, resetPromptCategories, savePromptCategories } from '../api/promptCategoriesApi';
 import PromptCategoriesPage from './PromptCategoriesPage';
 
 vi.mock('../api/promptCategoriesApi', () => ({
-  fetchPromptCategoryAdmin: vi.fn(), fetchPromptCategoryRuns: vi.fn(),
+  fetchPromptCategoryAdmin: vi.fn(), fetchPromptCategoryRuns: vi.fn(), fetchPromptCategorySchedule: vi.fn(),
   resetPromptCategories: vi.fn(), savePromptCategories: vi.fn(),
   testPromptCategory: vi.fn(),
 }));
@@ -24,6 +24,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(fetchPromptCategoryAdmin).mockResolvedValue({ configuration: configuration(), storageAvailable: true, backendConfigured: true });
   vi.mocked(fetchPromptCategoryRuns).mockResolvedValue([]);
+  vi.mocked(fetchPromptCategorySchedule).mockResolvedValue({
+    importEnabled: true, intervalHours: 24, cadenceBypassed: false, lastCompletedUtc: null, nextEligibleUtc: null,
+  });
   vi.mocked(savePromptCategories).mockImplementation(async config => config);
   vi.mocked(resetPromptCategories).mockResolvedValue(configuration());
 });
@@ -107,6 +110,7 @@ describe('prompt categorisation editor', () => {
     await user.click(screen.getByRole('button', { name: 'Save taxonomy and opt-in' }));
     await waitFor(() => expect(savePromptCategories).toHaveBeenCalledWith(expect.objectContaining({ enabled: true, revision: 'synthetic-revision-1' })));
     expect(await screen.findByText('Configuration saved.')).toBeInTheDocument();
+    expect(fetchPromptCategorySchedule).toHaveBeenCalledTimes(2);
   });
 
   it('refuses to overwrite settings changed by someone else, keeps the edit on screen and reloads on request', async () => {
