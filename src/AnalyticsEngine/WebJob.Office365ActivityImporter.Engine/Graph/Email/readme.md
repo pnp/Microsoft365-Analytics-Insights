@@ -25,16 +25,25 @@ users.
 ## Required Graph permissions
 
 This feature requires an additional **application** permission beyond the base solution permissions.
-Admin consent is required.
+Admin consent is required. Which one depends on whether sentiment scoring is on (Azure AI Language
+configured):
 
-| API   | Permission | Reason                                                                 |
-|-------|------------|------------------------------------------------------------------------|
-| Graph | Mail.Read  | Read messages from each user's `sentitems` folder via the delta query. |
+| API   | Permission         | When                  | Reason                                                                                                   |
+|-------|--------------------|-----------------------|----------------------------------------------------------------------------------------------------------|
+| Graph | Mail.ReadBasic.All | Sentiment scoring off | Read the subject, sender, recipients and sent time of messages in each user's `sentitems` folder via the delta query. |
+| Graph | Mail.Read          | Sentiment scoring on  | Also read message bodies, which sentiment scoring sends to Azure AI Language.                            |
 
-> **Note:** `Mail.Read` grants the runtime app registration read access to **all** mailboxes in the
-> tenant. To limit which mailboxes the importer can read, configure an
-> [Application Access Policy](https://learn.microsoft.com/graph/auth-limit-mailbox-access) in
-> Exchange Online and scope it to the runtime service principal.
+Mail.Read also satisfies the import when sentiment scoring is off. The importer skips itself when its
+token carries none of Mail.Read, Mail.ReadBasic, Mail.ReadBasic.All or Mail.ReadWrite.
+
+> **Note:** these application permissions grant the runtime app registration read access to **all**
+> mailboxes in the tenant. To limit which mailboxes the importer can read, restrict the grant with an
+> Exchange Online application access policy (`New-ApplicationAccessPolicy -AccessRight RestrictAccess`)
+> scoped to the runtime service principal. Microsoft positions
+> [RBAC for Applications](https://learn.microsoft.com/exchange/permissions-exo/application-rbac) as the
+> replacement for application access policies, but its grants are additive: they cannot restrict an
+> Entra consent, and this build's importer looks for the Entra mail permission in its token, so an
+> RBAC-only setup makes the import skip itself.
 
 The base solution permissions (e.g. `User.Read.All`, `Reports.Read.All`, etc.) are documented in the
 [Prerequisites](https://github.com/pnp/Microsoft365-Analytics-Insights/wiki/Prerequisites) wiki page.
