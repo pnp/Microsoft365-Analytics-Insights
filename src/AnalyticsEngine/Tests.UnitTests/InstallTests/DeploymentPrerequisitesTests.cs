@@ -683,13 +683,15 @@ namespace Tests.UnitTests.InstallTests
             {
                 Id = "synthetic-backslashes", Category = PrerequisiteCategory.RuntimeAccess, Name = @"Contoso a\|b",
                 Identity = @"C:\\<share>", Scope = "Contoso\\\r\nshare", Purpose = @"Copy it to C:\<folder>.", AdminAction = "None.",
-                Responsibility = "Contoso", Reference = "https://contoso.example"
+                Responsibility = "Contoso", Reference = "https://contoso.example",
+                Owners = new[] { PrerequisiteOwner.SolutionOperator }
             };
             var lineBreaks = new DeploymentRequirement
             {
                 Id = "synthetic-line-breaks", Category = PrerequisiteCategory.RuntimeAccess, Name = "Contoso line breaks",
                 Identity = "Fabrikam\\\rshare", Scope = "Northwind\\\nshare", Purpose = "None.", AdminAction = "None.",
-                Responsibility = "Contoso", Reference = "https://contoso.example"
+                Responsibility = "Contoso", Reference = "https://contoso.example",
+                Owners = new[] { PrerequisiteOwner.SolutionOperator }
             };
             report.Requirements = report.Requirements.Concat(new[] { synthetic, lineBreaks }).ToArray();
             var markdown = report.ToMarkdown();

@@ -385,10 +385,10 @@ namespace App.ControlPanel.Engine.Prerequisites
                 foreach (var requirement in group.Value)
                 {
                     var category = CategoryTitle(requirement.Category);
-                    text.Append(automatic ? "- **" : "- [ ] **").Append(requirement.Name).Append("** - ")
+                    text.Append(automatic ? "- **" : "- [ ] **").Append(Prose(requirement.Name)).Append("** - ")
                         .Append(StatusTitle(requirement.Status)).Append(", ").Append(StageTitle(requirement.Stage).ToLowerInvariant()).Append(". ")
-                        .Append(string.Equals(requirement.Identity, category, StringComparison.OrdinalIgnoreCase) ? category : category + " (" + requirement.Identity + ")")
-                        .Append(". For: ").AppendLine(string.Join(", ", requirement.Workloads));
+                        .Append(Prose(string.Equals(requirement.Identity, category, StringComparison.OrdinalIgnoreCase) ? category : category + " (" + requirement.Identity + ")"))
+                        .Append(". For: ").AppendLine(Prose(string.Join(", ", requirement.Workloads)));
                 }
                 text.AppendLine();
             }
