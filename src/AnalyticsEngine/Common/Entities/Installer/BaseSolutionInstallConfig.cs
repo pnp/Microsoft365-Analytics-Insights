@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 
 namespace Common.Entities.Installer
 {
@@ -195,8 +196,13 @@ namespace Common.Entities.Installer
         /// <summary>Resource name for the optional Azure OpenAI account.</summary>
         public string FoundryPromptResourceName { get; set; } = string.Empty;
 
+        public const string DefaultFoundryPromptDeploymentName = "copilot-conversations";
+
         /// <summary>Shared model deployment name for the selected Azure OpenAI features.</summary>
-        public string FoundryPromptDeploymentName { get; set; } = "prompt-categories";
+        // A saved config that omitted the name must still point to the original deployment.
+        [DefaultValue("prompt-categories")]
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Populate)]
+        public string FoundryPromptDeploymentName { get; set; } = DefaultFoundryPromptDeploymentName;
 
         /// <summary>Azure OpenAI model name to deploy.</summary>
         public string FoundryPromptModelName { get; set; } = "gpt-4o-mini";

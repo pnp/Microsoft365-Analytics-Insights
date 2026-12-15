@@ -203,6 +203,7 @@ namespace Tests.UnitTests.InstallTests
                     StringAssert.Contains(text, "Administration > Prompt categories");
                     StringAssert.Contains(text, "shared Azure OpenAI");
                     Assert.AreEqual("Enable shared Azure OpenAI resource", Find<CheckBox>(ai, "chkFoundryEnable").Text);
+                    Assert.AreEqual("copilot-conversations", Find<TextBox>(ai, "txtFoundryDeploymentName").Text);
                     Assert.IsFalse(ai.FoundryPromptEnabled);
                 }
             });
