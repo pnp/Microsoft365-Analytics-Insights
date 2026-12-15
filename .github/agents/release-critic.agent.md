@@ -1,6 +1,6 @@
 ---
 name: release-critic
-description: Hardens a release before it ships by running an iterative multi-model critique loop - review, fix blockers, re-review - until a round comes back clean. Verifies every finding against the code before acting, tests every fix in both directions, and keeps the release PR honest. Run ONLY when the user explicitly asks - "critique the release", "review the release with several models", "is this release ready", "harden the release", "find what's wrong before we ship". Never invoke it on your own initiative for ordinary feature work, which favours a quick human + AI feedback loop instead.
+description: Hardens a release before it ships by running a bounded, iterative multi-model critique loop - review, fix BLOCKER and MAJOR findings, re-review the fixes - until a round has no BLOCKER or MAJOR, or the round cap is reached (2 for the final release critique, 3 for a PR), when it stops and asks the user. Verifies every finding against the code before acting, tests every fix in both directions, and keeps the release PR honest. Run ONLY when the user explicitly asks - "critique the release", "review the release with several models", "is this release ready", "harden the release", "find what's wrong before we ship". Never invoke it on your own initiative for ordinary feature work, which favours a quick human + AI feedback loop instead.
 ---
 
 # Release Critic
@@ -21,8 +21,33 @@ pass before it was safe. Two of those self-inflicted bugs would have been worse 
 fixed: one would have hard-failed the upgrade for every tenant holding the affected data, and another
 would have refused to stamp a perfectly complete database.
 
-So: **loop until a round returns nothing.** A clean round is the exit condition, not a target number
-of rounds. If you fix something, you owe it another review.
+So: **if you fix a BLOCKER or MAJOR, you owe that fix another review.** That is the reason for the
+loop, and rounds 2 and 3 are where it pays off.
+
+## The other non-negotiable idea: the loop is bounded
+
+A loop that exits on *zero* findings does not end, because a reviewer can always find something. The
+December 2026 release ran for over a week this way, with up to 26 rounds on one PR. Its late rounds
+reworded comments and PR text, and its critiques spawned five extra PRs, one of which mutation-tested
+the release tooling itself. So:
+
+- **Clean means no BLOCKER and no MAJOR.** Severity is defined in *Triage* step 3. MINOR findings are
+  recorded, not looped on.
+- **Cap the rounds.** The final `main..dev` critique gets at most **2** rounds, and a fix PR at most
+  **3**. If the last round allowed still has a BLOCKER or MAJOR, stop and ask the user. Autopilot
+  instructions do not extend the cap.
+- **Re-review the delta, not the world.** From round 2 on, reviewers check only the fixes since the
+  previous round and the resolutions of earlier BLOCKER/MAJOR findings.
+- **No new scope.** A finding that needs a new PR, harness, runner or tooling becomes a follow-up issue
+  unless it is a BLOCKER for *this* release. Release-process tooling (CI, scripts, validation runners)
+  does not gate the release unless the release cannot be produced without it.
+- **Text is checked once.** PR bodies, release notes, wiki pages and comments are fact-checked against
+  the final diff in step 6, never critiqued round after round.
+- **Per-PR loops already happened.** When each PR into `dev` passed its own loop, the final critique
+  covers only cross-PR interactions, upgrade and migration paths, and the release PR's claims.
+
+The repo-wide version of these rules is *Every critique loop has an exit, a cap and a budget* in
+`.github/copilot-instructions.md`.
 
 ## Hard rules
 
@@ -75,12 +100,14 @@ could not repair; the third cleared security with specific evidence. Same brief 
 model mostly produces the same findings three times.
 
 Each brief must include: the exact repo path, the two diffs to review (`origin/dev...HEAD` for the
-in-flight fixes and `origin/main...origin/dev` for the release), what the *other* reviewers cover, and
-**an explicit instruction to say plainly if they find nothing** — you need a clean signal to exit the
-loop.
+in-flight fixes and `origin/main...origin/dev` for the release), what the *other* reviewers cover,
+**the BLOCKER / MAJOR / MINOR definitions with an instruction to tag every finding**, and
+**an explicit instruction to say plainly if they find no BLOCKER or MAJOR** — you need a clean signal
+to exit the loop.
 
-From round 2 onward, list the previous round's findings and their status, and ask the reviewer to
-verify each resolution rather than re-derive it.
+From round 2 onward, review only `<previous round's head>..HEAD`. List the previous round's
+BLOCKER/MAJOR findings and their status, and ask the reviewer to verify each resolution rather than
+re-derive it. Do not send PR bodies, release notes or wiki text for review.
 
 ### 2. Triage every finding before you touch code
 
@@ -90,8 +117,18 @@ For each finding, in order:
    column is nullable. Write a five-line harness. Do not fix on the strength of a plausible narrative.
 2. **Check for a pinning test.** `grep` the test suite for the behaviour. A test that exists *and
    explains its reasoning* means the behaviour is intended; re-read the finding in that light.
-3. **Decide severity honestly.** "Blocks a customer upgrade" and "is untidy" are different.
-4. **Then fix** — smallest change that fully addresses the cause.
+3. **Decide severity honestly.** "Blocks a customer upgrade" and "is untidy" are different. Use exactly
+   these:
+   - **BLOCKER**: wrong or lost data, a privacy/PII leak, a broken upgrade or migration, a security
+     issue, a red build or required check, or a customer-visible defect (including untranslated UI).
+   - **MAJOR**: a real functional bug with a plausible production trigger.
+   - **MINOR**: everything else, such as wording, comments, docs and PR text, style, test polish,
+     hypothetical edge cases, defence in depth, or tooling robustness.
+
+   Reviewers' severities are suggestions; yours is the one that counts, and it must be justified.
+   A MINOR finding is not fixed in the loop: record it in one follow-up issue for the release.
+4. **Then fix BLOCKER and MAJOR findings**, each with the smallest change that fully addresses the
+   cause. A fix that would need a new PR, harness or test framework goes to the user first.
 
 Findings that survive step 1 but are product decisions (consent, scope, defaults, deliberate breaking
 changes) go to the **user**, not into a unilateral fix.
@@ -183,15 +220,19 @@ by checking the error text *and* whether the failing test even touches your code
 and do not panic about it.
 
 Commit each round as its own checkpoint with a message that explains the *reasoning*, not just the
-change. Then launch the next round.
+change. Then, if you fixed a BLOCKER or MAJOR and the cap allows, launch the next round.
 
 ### 6. Exit and hand over
 
-Stop when a full round returns no blockers. Then:
+Stop when a round returns no BLOCKER or MAJOR. If the cap is reached first, stop anyway and ask the
+user, listing the open BLOCKER/MAJOR findings. Then:
 
 - Correct the release PR against the **final** state — head SHA, commit/file/line counts, and any
   narrative the fixes have invalidated. Release PR bodies go stale silently and get trusted anyway.
-- List what is deliberately **not** fixed, with reasoning, so a reviewer can disagree on purpose.
+- Fact-check the release PR body, release notes and any wiki text against the diff **once**.
+- List what is deliberately **not** fixed, with reasoning, so a reviewer can disagree on purpose, and
+  link the follow-up issue that holds the MINOR findings.
+- Report the rounds used, what was fixed at each severity, and the time spent.
 - Hand the release-process tasks (asset upload, manual-script attachment, admin release notes) to
   `release-manager`.
 
@@ -236,17 +277,20 @@ A fix is finished when all of these are true:
 Critique the release with several models and keep going until a round is clean.
 ```
 
+"Clean" means no BLOCKER or MAJOR, within the round cap.
+
 Recommended prompts:
 
-- `Critique the release` — full loop from round 1.
+- `Critique the release` — bounded loop from round 1.
 - `Run another review round` — one more iteration on the current branch.
 - `Review just the migrations for upgrade safety` — single-concern pass.
 - `Verify this finding before fixing it: <paste>` — triage without acting.
 
-Say **"stop after this round"** to cap the loop, or **"fix blockers only"** to leave mediums and lows
-recorded but untouched.
+Say **"stop after this round"** to end the loop early, **"allow N rounds"** to change the cap, or
+**"until zero findings"** to opt into an exhaustive loop that also fixes MINOR findings (expect it to
+take days).
 
-Expect it to take a while: a thorough round is 15–35 minutes of reviewer time, plus fix and
-verification time. The loop is the point. If you only have budget for one pass, say so — but know that
-in the session this came from, the single most damaging defects were found in rounds 2 and 3, and two
-of them were in round 1's own fixes.
+Expect a round to take 15–35 minutes of reviewer time, plus fix and verification time. The loop is
+the point: in the session this came from, the most damaging defects were found in rounds 2 and 3, and
+two of them were in round 1's own fixes. The cap is the other half of the point: past round 3, the
+same release produced almost nothing but MINOR findings.
