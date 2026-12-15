@@ -55,6 +55,8 @@ git --no-pager diff --stat origin/main origin/dev
 
 Map each commit to its issue/PR (`gh pr list --state merged --base dev`, `gh issue view <n>`). Capture both the implementation detail needed for developer review and the observable symptom needed later for admin release notes.
 
+List the open PRs into `dev` that were opened from critique findings (`gh pr list --base dev --state open`). Do not wait for them unless a finding they fix is a BLOCKER for this release (see *Every critique loop has an exit, a cap and a budget* in `.github/copilot-instructions.md`). Release-process tooling, such as CI, scripts and validation runners, never holds a release back unless the release cannot be produced without it. Name the deferred PRs in the release PR body.
+
 ### 2. Verification (do this before writing a single line)
 
 ```powershell

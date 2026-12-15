@@ -107,6 +107,23 @@ The `release-manager` and `release-critic` agents apply the same three checks to
 - **New features favour a quick turnaround.** Build it, prove it with the targeted tests (and a visual check for UI work), push, and summarise concisely, so the user can iterate on it in a fast human + AI feedback loop.
 - **Multi-model review is for hardening releases** and similar high-stakes changes — typically via the `release-critic` agent — and even then only when the user asks for it.
 
+### Every critique loop has an exit, a cap and a budget
+A loop whose exit is "no findings at all" never ends, because a reviewer can always find something. The December 2026 release ran for over a week, with up to 26 rounds on a single PR. Late rounds were rewording comments and PR text, and critiques spawned five extra PRs, including one that mutation-tested the release tooling itself. So, for every critique/fix loop, whether per PR or for the whole release:
+
+- **Severity decides whether there is another round.** Tag every verified finding:
+  - **BLOCKER**: wrong or lost data, a privacy/PII leak, a broken upgrade or migration, a security issue, a red build or required check, or a customer-visible defect (including untranslated UI).
+  - **MAJOR**: a real functional bug with a plausible production trigger.
+  - **MINOR**: everything else, such as wording, comments, docs and PR text, style, test polish, hypothetical edge cases, defence in depth, or tooling robustness.
+
+  Only BLOCKER and MAJOR findings are fixed inside the loop and earn another round. Collect a PR's MINOR findings in **one** follow-up issue. A round is **clean** when it has no BLOCKER or MAJOR, not when it has no findings.
+- **Cap: 3 rounds per PR, and 2 for the final `main..dev` critique.** If the last round allowed still has a BLOCKER or MAJOR, stop and ask the user. "Autopilot" or "decide, don't ask" never authorises going past the cap.
+- **From round 2 on, re-review only the delta.** Reviewers check the fixes made since the last round and the stated resolutions of earlier BLOCKER/MAJOR findings. They do not re-read the whole PR.
+- **Text is checked, not looped.** Fact-check PR bodies, release notes, wiki pages and code comments once against the final diff. Wording is never a reason for another round.
+- **Findings don't create scope.** A finding whose fix needs a new PR, harness, runner or test infrastructure becomes a follow-up issue unless it is a BLOCKER for this release. Tooling for the release process itself (CI workflows, release scripts, validation runners) never gates a release unless the release cannot be produced without the fix.
+- **Fixes stay proportional.** Fix the cause with the smallest change, and give each BLOCKER/MAJOR fix a red/green test. Mutation testing and new test frameworks need the user's approval.
+- **Read users' words conservatively.** "Until no issues remain" or "until clean" means no BLOCKER or MAJOR remains. Run an exhaustive zero-findings loop only when the user explicitly says so.
+- **Report progress and stop when over budget.** After every merged PR, and at least once per working day, tell the user: the rounds used per PR, open BLOCKER/MAJOR findings, deferred MINOR issues, and an estimate of the time remaining. If the work reaches twice its original estimate, or a loop is producing only MINOR findings, stop and ask before continuing.
+
 ## Releases
 GitHub release notes are for operators and customers. They are a separate deliverable from the technical `dev`→`main` PR body.
 
@@ -140,7 +157,7 @@ Also:
   - **The merge compiles but can be semantically wrong.** `net10` has no XML configuration: settings come from `appsettings.json` via `AnalyticsConfig.AppSettings`. Any `ConfigurationManager.AppSettings` call site merged in from `main` **compiles cleanly and silently reads nothing**, so grep the merged diff for `ConfigurationManager` and port those call sites. Conversely, a `main` change that only touches `App.config` / `Web.config` / `*.Template.config` / binding redirects / `packages.config` is a legitimate no-op on `net10` — record it as deliberately dropped rather than reconstructing it.
   - Never add `net10` to `ci.yml` or `tests.yml`: that renames the required status checks and blocks PRs on `dev`/`main` (issue #270).
 - The `release-manager` agent (`.github/agents/release-manager.agent.md`) automates this end to end.
-- The `release-critic` agent (`.github/agents/release-critic.agent.md`) hardens a release *before* it ships: it runs an iterative multi-model critique loop — review, fix blockers, re-review — until a round comes back clean, verifying each finding against the code and testing each fix in both directions. Run it **only when the user asks for it**, typically when preparing a release that carries schema changes — it is not part of day-to-day feature work (see *Reviews* above). It is deliberately a loop: in the session it was derived from, four consecutive rounds each found a defect introduced by the *previous* round's fix, and the two most damaging would have broken upgrades for exactly the customers the change was meant to protect.
+- The `release-critic` agent (`.github/agents/release-critic.agent.md`) hardens a release *before* it ships: it runs an iterative multi-model critique loop — review, fix blockers, re-review — until a round comes back clean, verifying each finding against the code and testing each fix in both directions. Run it **only when the user asks for it**, typically when preparing a release that carries schema changes — it is not part of day-to-day feature work (see *Reviews* above). It is deliberately a loop: in the session it was derived from, four consecutive rounds each found a defect introduced by the *previous* round's fix, and the two most damaging would have broken upgrades for exactly the customers the change was meant to protect. It is also a **bounded** loop: it exits on no BLOCKER/MAJOR findings and is capped, as described in *Every critique loop has an exit, a cap and a budget* above.
 
 ## Documentation
 - The wiki repo for Microsoft365-Analytics-Insights is normally cloned as a sibling directory named `Microsoft365-Analytics-Insights.wiki` (e.g., `V:\Repos\Microsoft365-Analytics-Insights.wiki`).
