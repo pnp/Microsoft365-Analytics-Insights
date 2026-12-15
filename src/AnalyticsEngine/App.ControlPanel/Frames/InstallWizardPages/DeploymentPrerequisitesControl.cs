@@ -485,6 +485,7 @@ namespace App.ControlPanel.Frames.InstallWizard
         /// </summary>
         private void FitColumnsToLongestWords()
         {
+            _requirements.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             foreach (DataGridViewColumn column in _requirements.Columns)
             {
                 var cellStyle = column.InheritedStyle;
@@ -501,6 +502,7 @@ namespace App.ControlPanel.Frames.InstallWizard
                     widestHeading + headingStyle.Padding.Horizontal + 8));
             }
             FitColumnsToWidth();
+            _requirements.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         }
 
         private static int WidestWord(object text, Font font) =>
