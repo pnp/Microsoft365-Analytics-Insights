@@ -1,13 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
+import { useState, type ComponentProps } from 'react';
 import { screen, fireEvent } from '@testing-library/react';
 import { renderWithProvider } from '../../test/renderWithProvider';
-import ServiceDetail from './ServiceDetail';
+import Detail from './ServiceDetail';
 import type {
   LicenceActivityDistribution,
   LicenceActivityOverview,
   WorkloadKey,
 } from '../../types/licenceActivity';
 import { WORKLOADS } from '../../types/licenceActivity';
+import type { LicenceScope } from './scope';
 
 function dist(workload: WorkloadKey, active: number, zero: number): LicenceActivityDistribution {
   return { workload, high: active, moderate: 0, low: 0, zero, unknown: 0 };
@@ -35,6 +37,15 @@ function overview(): LicenceActivityOverview {
     demographicsTruncated: false,
     messages: [],
   };
+}
+
+function ServiceDetail(props: Omit<ComponentProps<typeof Detail>, 'compareWith' | 'onCompareWithChange'>) {
+  const [compareWith, setCompareWith] = useState<LicenceScope>('all');
+  const rank = props.scope === 'all' ? null : { rank: props.scope === 10 ? 1 : 2, of: 2 };
+  return <Detail
+    scoreRank={rank} workloadRanks={rank ? Object.fromEntries(WORKLOADS.map((w) => [w.key, rank])) : {}}
+    {...props} compareWith={compareWith} onCompareWithChange={setCompareWith}
+  />;
 }
 
 describe('ServiceDetail', () => {

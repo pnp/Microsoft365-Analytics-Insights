@@ -37,6 +37,8 @@
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\common.ts" LogicalName="Common.Entities.PortalCatalog.es.common.ts" />
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\en\copilotSpend.ts" LogicalName="Common.Entities.PortalCatalog.en.copilotSpend.ts" />
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\copilotSpend.ts" LogicalName="Common.Entities.PortalCatalog.es.copilotSpend.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\en\licenceActivity.ts" LogicalName="Common.Entities.PortalCatalog.en.licenceActivity.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\licenceActivity.ts" LogicalName="Common.Entities.PortalCatalog.es.licenceActivity.ts" />
   </ItemGroup>
 
   <ItemGroup>
@@ -62,7 +64,8 @@
     <PackageReference Include="Microsoft.NETCore.Targets" Version="5.0.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="10.0.11" />
-    <PackageReference Include="System.IO.Pipelines" Version="10.0.11" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="System.IO.Pipelines" Version="10.0.16" />
     <PackageReference Include="System.Memory.Data" Version="10.0.11" />
     <PackageReference Include="System.Runtime" Version="4.3.1" />
     <PackageReference Include="System.Runtime.InteropServices.RuntimeInformation" Version="4.3.0" />
@@ -70,7 +73,7 @@
     <PackageReference Include="System.Security.Cryptography.Algorithms" Version="4.3.1" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.11" />
     <PackageReference Include="System.Security.Cryptography.X509Certificates" Version="4.3.2" />
-    <PackageReference Include="System.Text.Json" Version="10.0.11" />
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <PackageReference Include="System.Threading.Channels" Version="10.0.11" />
   </ItemGroup>
 

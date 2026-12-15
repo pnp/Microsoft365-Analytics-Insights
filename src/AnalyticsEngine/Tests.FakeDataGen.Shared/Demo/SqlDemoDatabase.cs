@@ -346,7 +346,7 @@ IF @sql <> N'' EXEC sys.sp_executesql @sql;";
                 {
                     command.CommandText = @"SELECT c.name, c.is_nullable, c.is_identity, c.is_computed, c.default_object_id
 FROM sys.columns AS c WHERE c.object_id = OBJECT_ID(@table);";
-                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = "dbo." + table.Name;
+                    command.Parameters.Add("@table", SqlDbType.NVarChar, 256).Value = table.SqlName;
                     using (var reader = command.ExecuteReader())
                     {
                         while (reader.Read())
@@ -355,14 +355,14 @@ FROM sys.columns AS c WHERE c.object_id = OBJECT_ID(@table);";
                             columns.Add(name);
                             if (!reader.GetBoolean(1) && !reader.GetBoolean(2) && !reader.GetBoolean(3) && reader.GetInt32(4) == 0
                                 && !table.Columns.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-                                throw new InvalidOperationException("Generator does not supply required column dbo." + table.Name + "." + name);
+                                throw new InvalidOperationException("Generator does not supply required column " + table.SqlName + "." + name);
                         }
                     }
                 }
                 if (table.Columns.Any(c => !columns.Contains(c.Name)))
-                    throw new InvalidOperationException("Schema validation failed for dbo." + table.Name + "; generation was not started.");
-                if (Convert.ToInt32(Scalar(_connection, "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.[" + table.Name + "]) THEN 1 ELSE 0 END;")) != 0)
-                    throw new InvalidOperationException("Expected an empty new demo table: dbo." + table.Name + ". No existing rows will be reshaped.");
+                    throw new InvalidOperationException("Schema validation failed for " + table.SqlName + "; generation was not started.");
+                if (Convert.ToInt32(Scalar(_connection, "SELECT CASE WHEN EXISTS (SELECT 1 FROM " + table.SqlName + ") THEN 1 ELSE 0 END;")) != 0)
+                    throw new InvalidOperationException("Expected an empty new demo table: " + table.SqlName + ". No existing rows will be reshaped.");
             }
         }
 
@@ -374,7 +374,7 @@ FROM sys.columns AS c WHERE c.object_id = OBJECT_ID(@table);";
             {
                 _cancellation.ThrowIfCancellationRequested();
                 summary.Rows.TryGetValue(table.Name, out long expected);
-                if (Convert.ToInt64(Scalar(_connection, "SELECT COUNT_BIG(*) FROM dbo.[" + table.Name + "];")) != expected)
+                if (Convert.ToInt64(Scalar(_connection, "SELECT COUNT_BIG(*) FROM " + table.SqlName + ";")) != expected)
                     throw new InvalidOperationException("Persisted row count differs from the generated stream for " + table.Name);
             }
             if (_options.CompileProfiles && !_options.HasAllDailyWorkloads)
@@ -488,8 +488,8 @@ ELSE EXEC sys.sp_addextendedproperty @name=@name, @value=@value;";
                         command.Transaction = transaction;
                         command.CommandTimeout = 120;
                         var sql = new StringBuilder();
-                        if (table.SupplyIdentity) sql.Append("SET IDENTITY_INSERT dbo.[").Append(table.Name).Append("] ON;");
-                        sql.Append("INSERT INTO dbo.[").Append(table.Name).Append("] (")
+                        if (table.SupplyIdentity) sql.Append("SET IDENTITY_INSERT ").Append(table.SqlName).Append(" ON;");
+                        sql.Append("INSERT INTO ").Append(table.SqlName).Append(" (")
                             .Append(string.Join(",", table.Columns.Select(c => "[" + c.Name + "]"))).Append(") VALUES ");
                         int parameter = 0;
                         foreach (var row in rows)
@@ -510,7 +510,7 @@ ELSE EXEC sys.sp_addextendedproperty @name=@name, @value=@value;";
                             sql.Append(")");
                         }
                         sql.Append(";");
-                        if (table.SupplyIdentity) sql.Append("SET IDENTITY_INSERT dbo.[").Append(table.Name).Append("] OFF;");
+                        if (table.SupplyIdentity) sql.Append("SET IDENTITY_INSERT ").Append(table.SqlName).Append(" OFF;");
                         command.CommandText = sql.ToString();
                         using (_cancellation.Register(command.Cancel)) command.ExecuteNonQuery();
                     }

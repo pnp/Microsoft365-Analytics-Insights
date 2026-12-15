@@ -428,6 +428,9 @@ namespace Tests.UnitTests
                 Tuple.Create(DemoTables.ChannelStats, DemoTables.ChannelKeywords),
                 Tuple.Create(DemoTables.EmailAddresses, DemoTables.SentEmails),
                 Tuple.Create(DemoTables.SentEmails, DemoTables.EmailRecipients),
+                Tuple.Create(DemoTables.Users, DemoTables.ConversationUserReads),
+                Tuple.Create(DemoTables.Interactions, DemoTables.InteractionBodies),
+                Tuple.Create(DemoTables.Interactions, DemoTables.ResponseSummaries),
                 Tuple.Create(DemoTables.Hits, DemoTables.Clicks),
                 Tuple.Create(DemoTables.Sessions, DemoTables.Searches)
             }) Assert.IsTrue(all.IndexOf(pair.Item1) < all.IndexOf(pair.Item2), pair.Item2.Name);
@@ -449,6 +452,10 @@ namespace Tests.UnitTests
             CollectionAssert.AreEqual(all.OrderBy(t => t.Block).ToList(), all, "All is ordered by block.");
             Assert.AreEqual(DemoTables.CoreBlock, DemoTables.Users.Block);
             Assert.AreEqual(DemoTables.CoreBlock, DemoTables.Hits.Block);
+            Assert.AreEqual(DemoTables.CoreBlock, DemoTables.InteractionBodies.Block);
+            Assert.AreEqual(DemoTables.CoreBlock, DemoTables.ResponseSummaries.Block);
+            Assert.AreEqual(DemoTables.CoreBlock, DemoTables.ConversationUserReads.Block);
+            Assert.AreEqual(DemoTables.CoreBlock, DemoTables.ConversationCaptureState.Block);
             Assert.AreEqual(DemoTables.CollaborationBlock, DemoTables.Clicks.Block);
             Assert.AreEqual(DemoTables.PowerPlatformBlock, DemoTables.PowerApps.Block);
         }

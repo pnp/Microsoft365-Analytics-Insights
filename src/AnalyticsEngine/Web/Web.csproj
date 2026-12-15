@@ -36,16 +36,14 @@
     <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.20.2" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.4" />
     <PackageReference Include="Microsoft.EntityFramework.SqlServer" Version="6.5.2" />
-    <PackageReference Include="Microsoft.Identity.Client" Version="4.88.0" />
-    <!-- 4.0.0, not 3.16.0: that version was never published, so NuGet silently resolved up to 4.0.0
-         and warned (NU1603). Pinning what is actually used makes the build reproducible - a floating
-         resolution is one package publish away from changing the auth stack underneath us. -->
-    <PackageReference Include="Microsoft.Identity.Web" Version="4.0.0" />
+    <PackageReference Include="Microsoft.Identity.Client" Version="4.90.1" />
+    <!-- Preserve the Core host's 4.x family, patched for GHSA-699m-v2jh-245p. -->
+    <PackageReference Include="Microsoft.Identity.Web" Version="4.16.1" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.11" />
     <!-- Controllers serialise with Newtonsoft configured as Web API 2 was, not System.Text.Json:
          the shared models' [JsonProperty]/[JsonIgnore] attributes ARE the portal's wire contract.
          See WebApiCompatibleJson. -->
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.NewtonsoftJson" Version="10.0.11" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.NewtonsoftJson" Version="10.0.16" />
     <PackageReference Include="System.ClientModel" Version="1.15.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration" Version="10.0.11" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.11" />
@@ -55,13 +53,13 @@
     <PackageReference Include="System.ComponentModel.Annotations" Version="5.0.0" />
     <PackageReference Include="System.Configuration.ConfigurationManager" Version="10.0.11" />
     <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.11" />
-    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.22.0" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.23.0" />
     <PackageReference Include="System.IO.Packaging" Version="10.0.11" />
     <PackageReference Include="System.Memory.Data" Version="10.0.11" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.11" />
     <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.13" />
     <PackageReference Include="System.Runtime.Caching" Version="10.0.11" />
-    <PackageReference Include="System.Text.Json" Version="10.0.11" />
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <PackageReference Include="System.Threading.Tasks.Dataflow" Version="10.0.11" />
   </ItemGroup>
 

@@ -10,6 +10,7 @@ import { fetchAvailability } from './api/licenceActivityApi';
 import { fetchReportAreas, fetchReportArea } from './api/reportsApi';
 import { fetchActivityAnalysisAvailability, fetchActivityAnalysisReport } from './api/activityAnalysisApi';
 import { fetchCostConnection } from './api/copilotCostConnectionApi';
+import { fetchConversationStatus } from './api/conversationContentApi';
 import type { PortalAccessProviderValue } from './access';
 
 // Every test here mounts the whole app shell (Fluent header, TabList and NavDrawer) and then waits
@@ -32,6 +33,12 @@ vi.mock('./api/activityAnalysisApi', () => ({
   fetchActivityAnalysisAvailability: vi.fn(),
   fetchActivityAnalysisReport: vi.fn(),
   fetchActivityAnalysisPeople: vi.fn(),
+}));
+vi.mock('./api/conversationContentApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./api/conversationContentApi')>(),
+  fetchConversationStatus: vi.fn(),
+  listConversationThreads: vi.fn(),
+  readConversationThread: vi.fn(),
 }));
 // Stands in for any page with a render-time fault; no other test here opens the DLP page.
 vi.mock('./pages/DlpPage', () => ({
@@ -444,7 +451,7 @@ describe('Printed footer', () => {
 
 /**
  * The Administration permission (#660) in the shell: the tab, a deep link, the loading state and
- * the warning an administrator sees when role checks are switched off.
+ * the warning shown in Administration and on Copilot conversations when role checks are switched off.
  */
 describe('Portal permissions in the shell', () => {
   it('hides the Administration tab without the Administration permission', async () => {
@@ -500,6 +507,13 @@ describe('Portal permissions in the shell', () => {
 
   it('warns administrators when role enforcement is switched off', async () => {
     renderAt('/admin/health', { administration: true, seePii: true, enforced: false });
+
+    expect(await screen.findByText(/Role checks are switched off/)).toBeVisible();
+  });
+
+  it('warns on Copilot conversations too, because role checks off open the text to every signed-in user', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue({ entitled: true, namesVisible: true, installed: false, ready: false });
+    renderAt('/insights/copilot-conversations', { administration: true, seePii: true, conversationContent: true, enforced: false });
 
     expect(await screen.findByText(/Role checks are switched off/)).toBeVisible();
   });

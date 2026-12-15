@@ -82,6 +82,49 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow("threads")]
+        [DataRow("thread")]
+        public async Task ThreadRoutes_KeepCoreBindingHeadersAndPipelineRefusals(string route)
+        {
+            var body = JObject.FromObject(new
+            {
+                reason = "investigation", from = "2026-02-02", to = "2026-02-08",
+                conversationId = 7, search = "synthetic",
+            }).ToString();
+            var url = "api/ConversationContent/" + route;
+            using (var harness = new Harness(ConversationContentApiTests.Viewer(PortalRoles.ConversationContent)))
+            {
+                var accepted = await AssertReply(await harness.Host.Client.SendAsync(harness.ReadRequest(body, url: url)),
+                    HttpStatusCode.OK, null, route);
+                Assert.AreEqual(42, (long)accepted["auditId"]);
+                Assert.AreEqual(1, harness.Source.Reads);
+
+                await AssertReply(await harness.Host.Client.SendAsync(harness.ReadRequest("{\"reason\":", url: url)),
+                    HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, route + " malformed body");
+
+                harness.Source.ReadFailure = new TimeoutException("synthetic busy");
+                await AssertReply(await harness.Host.Client.SendAsync(harness.ReadRequest(body, url: url)),
+                    HttpStatusCode.ServiceUnavailable, ConversationContentErrors.BusyCode, route + " busy");
+                var reads = harness.Source.Reads;
+
+                using (var crossSite = await harness.Host.Client.SendAsync(harness.ReadRequest(body, portalScript: false, url: url)))
+                {
+                    Assert.AreEqual(HttpStatusCode.Forbidden, crossSite.StatusCode);
+                    Assert.AreEqual(string.Empty, await crossSite.Content.ReadAsStringAsync());
+                }
+
+                harness.Host.Principal = ConversationContentApiTests.Viewer(PortalRoles.SeePii);
+                await AssertPermissionRefusal(await harness.Host.Client.SendAsync(harness.ReadRequest(body, url: url)),
+                    "conversationContent", PortalRoles.ConversationContent);
+
+                harness.Host.Principal = PortalTestHost.Anonymous();
+                using (var anonymous = await harness.Host.Client.SendAsync(harness.ReadRequest(body, url: url)))
+                    Assert.AreEqual(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+                Assert.AreEqual(reads, harness.Source.Reads, "A pipeline refusal reached the thread store.");
+            }
+        }
+
         [TestMethod]
         public async Task Read_EveryRefusal_KeepsItsStatusAndCode_AndIsUncachedJson()
         {
@@ -351,9 +394,9 @@ namespace Tests.UnitTests
             internal Task<HttpResponseMessage> PostRaw(string body) => Host.Client.SendAsync(ReadRequest(body));
 
             /// <summary>A read as the portal's scripts send it, or, with <paramref name="portalScript"/> false, as another site's form would.</summary>
-            internal HttpRequestMessage ReadRequest(string body, bool portalScript = true)
+            internal HttpRequestMessage ReadRequest(string body, bool portalScript = true, string url = ReadUrl)
             {
-                var request = new HttpRequestMessage(HttpMethod.Post, ReadUrl)
+                var request = new HttpRequestMessage(HttpMethod.Post, url)
                 {
                     Content = new StringContent(body, Encoding.UTF8, "application/json"),
                 };
@@ -401,6 +444,20 @@ namespace Tests.UnitTests
                 Reads++;
                 if (ReadFailure != null) throw ReadFailure;
                 return Task.FromResult(new ConversationReadResult { AuditId = 42, Rows = new List<ConversationContentRow>() });
+            }
+
+            public Task<ConversationThreadListResult> ListThreadsAsync(ConversationThreadListRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                if (ReadFailure != null) throw ReadFailure;
+                return Task.FromResult(new ConversationThreadListResult { AuditId = 42 });
+            }
+
+            public Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken)
+            {
+                Reads++;
+                if (ReadFailure != null) throw ReadFailure;
+                return Task.FromResult(new ConversationThreadReadResult { AuditId = 42, ThreadStartedUtc = Now.AddDays(-2) });
             }
 
             public Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken)

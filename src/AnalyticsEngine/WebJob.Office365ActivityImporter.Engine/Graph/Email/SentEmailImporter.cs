@@ -142,8 +142,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
             if (!await _sourceLoader.HasMailReadAccessAsync())
             {
                 _logger.LogWarning(
-                    "Skipping sent emails import: the configured identity does not have Mail.Read permission. " +
-                    "Grant Mail.Read (application) to the app registration to enable this import.");
+                    "Skipping sent emails import: the configured identity has no Graph mail read permission. " +
+                    (_sentimentScorer.IsEnabled
+                        ? "Grant Mail.Read (application), which sentiment scoring needs to read message bodies, to the app registration to enable this import."
+                        : "Grant Mail.ReadBasic.All (application) to the app registration to enable this import; Mail.Read is needed only for sentiment scoring."));
                 return;
             }
 

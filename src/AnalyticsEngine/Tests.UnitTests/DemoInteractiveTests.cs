@@ -8,7 +8,9 @@ namespace Tests.UnitTests
 {
     /// <summary>
     /// The interactive menu option must stay a pure front end for the <c>demo</c> command line: it may only
-    /// choose flag values, never relax the target rules or drift away from the command line's defaults.
+    /// choose flag values, never relax the target rules or drift away from the command line's defaults - with
+    /// one deliberate exception: a new target includes the synthetic conversations, which the command line
+    /// leaves opt-in, so the Copilot conversations page has something to show.
     /// </summary>
     [TestClass]
     [TestCategory("DemoGenerator")]
@@ -17,14 +19,14 @@ namespace Tests.UnitTests
         private static readonly DateTime Now = new DateTime(2026, 9, 1, 13, 45, 30, DateTimeKind.Utc);
 
         [TestMethod]
-        public void DefaultAnswers_ProduceExactlyTheCommandLineDefaultsAgainstANewTarget()
+        public void DefaultAnswers_ProduceTheCommandLineDefaultsPlusSyntheticConversationsAgainstANewTarget()
         {
             var prompt = new ScriptedPrompt();
             var args = DemoInteractive.BuildArgs(prompt, Now);
 
             var options = DemoOptions.Parse(args, Now);
             var commandLineDefaults = DemoOptions.Parse(
-                new[] { "--database", "ContosoDemo_Reference", "--as-of", "2026-09-01" }, Now);
+                new[] { "--database", "ContosoDemo_Reference", "--as-of", "2026-09-01", "--full-content", "--response-summaries" }, Now);
 
             // The fingerprint covers every input that changes the generated data, so one comparison proves
             // an operator who just presses Enter gets the documented command line's data set.
@@ -39,8 +41,45 @@ namespace Tests.UnitTests
             // same window when it is read on a later day.
             CollectionAssert.Contains(args, "--as-of");
             CollectionAssert.Contains(args, "2026-09-01");
-            Assert.IsTrue(prompt.Output.Any(line => line.Contains("Tests.FakeDataGen.exe demo --database ContosoDemo_20260901_134530")),
-                "The equivalent command line should be shown before the run starts.");
+            Assert.IsTrue(prompt.Output.Any(line => line.Contains("Tests.FakeDataGen.exe demo --database ContosoDemo_20260901_134530")
+                    && line.EndsWith("--full-content --response-summaries")),
+                "The equivalent command line should be shown before the run starts, including the content switches.");
+        }
+
+        [TestMethod]
+        public void SyntheticConversations_AreAskedWithoutCustomising_AndDecliningThemGivesTheMetadataOnlyDefaults()
+        {
+            var args = DemoInteractive.BuildArgs(new ScriptedPrompt(
+                "n",   // preview?
+                "",    // target (timestamped default)
+                "n",   // customise?
+                "n",   // full prompts and responses?
+                "n"),  // response summaries?
+                Now);
+
+            var commandLineDefaults = DemoOptions.Parse(
+                new[] { "--database", "ContosoDemo_Reference", "--as-of", "2026-09-01" }, Now);
+            Assert.AreEqual(commandLineDefaults.Fingerprint, DemoOptions.Parse(args, Now).Fingerprint);
+        }
+
+        [TestMethod]
+        public void SyntheticConversations_DefaultOnForANewCopilotHistoryTargetAndOffForAnAppend()
+        {
+            var fresh = DemoOptions.Parse(DemoInteractive.BuildArgs(new ScriptedPrompt(), Now, DemoArea.CopilotHistory), Now);
+            Assert.IsTrue(fresh.FullContent);
+            Assert.IsTrue(fresh.ResponseSummaries);
+
+            // An append refuses content unless the target already has a capture policy, so it stays opt-in there.
+            var appendArgs = DemoInteractive.BuildArgs(new ScriptedPrompt(
+                "n",   // preview?
+                "n",   // customise?
+                "",    // full prompts and responses? (default)
+                "",    // response summaries? (default)
+                "y"),  // start now?
+                Now, DemoArea.CopilotHistory, existing: true);
+            var append = DemoOptions.Parse(appendArgs, Now, existingTarget: true);
+            Assert.IsFalse(append.FullContent);
+            Assert.IsFalse(append.ResponseSummaries);
         }
 
         [TestMethod]
@@ -87,6 +126,7 @@ namespace Tests.UnitTests
                 "n",                          // compile weekly profiles?
                 "10",                         // batch size
                 @"C:\temp\demo summary.json", // JSON summary
+                "n", "n",                     // full prompts and responses? response summaries?
                 ""), Now);                    // start now? (default yes)
 
             var options = DemoOptions.Parse(args, Now);
@@ -120,6 +160,19 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void SyntheticContentAnswers_ReachBothFlagsAndTheEquivalentCommandLine()
+        {
+            var answers = new List<string> { "n", "ContosoDemo_Content", "y" };
+            answers.AddRange(Enumerable.Repeat(string.Empty, 10));
+            answers.AddRange(new[] { "y", "y" });
+            var prompt = new ScriptedPrompt(answers.ToArray());
+            var options = DemoOptions.Parse(DemoInteractive.BuildArgs(prompt, Now), Now);
+            Assert.IsTrue(options.FullContent);
+            Assert.IsTrue(options.ResponseSummaries);
+            Assert.IsTrue(prompt.Output.Any(s => s.Contains("--full-content --response-summaries")));
+        }
+
+        [TestMethod]
         public void SummaryPathStartingWithADash_IsReAskedSoTheBuiltArgumentsStillParse()
         {
             var answers = new List<string> { "n", "ContosoDemo_Output", "y" };
@@ -140,7 +193,8 @@ namespace Tests.UnitTests
         [TestMethod]
         public void DecliningTheConfirmation_GeneratesNothing()
         {
-            Assert.IsNull(DemoInteractive.BuildArgs(new ScriptedPrompt("n", "", "n", "n"), Now));
+            // No preview, default target, no customising, default content switches, then decline.
+            Assert.IsNull(DemoInteractive.BuildArgs(new ScriptedPrompt("n", "", "n", "", "", "n"), Now));
         }
 
         [TestMethod]

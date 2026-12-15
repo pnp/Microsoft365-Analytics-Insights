@@ -2,6 +2,7 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.LicenceActivity;
+using AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities.LicenceActivity;
 using Microsoft.AspNetCore.Authentication;
@@ -55,7 +56,8 @@ namespace Tests.UnitTests
 
         internal LicenceActivityHttpHost(
             ILicenceActivityStore store, LicenceActivitySources sources, Func<DateTime> utcNow,
-            Func<IPrincipal> principal = null, Action<LicenceActivityDiagnosticEvent> diagnostic = null)
+            Func<IPrincipal> principal = null, Action<LicenceActivityDiagnosticEvent> diagnostic = null,
+            ReportScopeResolver scopes = null)
         {
             var overview = new LicenceActivitySnapshotCache<LicenceActivityOverview>(16, TimeSpan.FromMinutes(5), _slots,
                 utcNow, id => new LicenceActivityRunDiagnostics(id, item => { diagnostic?.Invoke(item); return true; }),
@@ -63,6 +65,8 @@ namespace Tests.UnitTests
             var users = new LicenceActivitySnapshotCache<LicenceActivityUsers>(32, TimeSpan.FromMinutes(2), _slots,
                 utcNow, id => new LicenceActivityRunDiagnostics(id, item => { diagnostic?.Invoke(item); return true; }),
                 reportFailure: (id, ex) => { });
+            var views = new LicenceActivitySnapshotCache<LicenceActivityView>(48, TimeSpan.FromMinutes(5), _slots,
+                utcNow, _ => null, reportFailure: (id, ex) => { });
 
             // Resolved per request, not captured once: several tests change the caller's identity
             // part-way through (anonymous first, then signed in) against the same host.
@@ -94,7 +98,8 @@ namespace Tests.UnitTests
                             .AddControllersAsServices();
 
                         services.AddScoped(_ => new LicenceActivityAPIController(
-                            () => new LicenceActivityRequestContext("synthetic-scope", sources, store), overview, users));
+                            () => new LicenceActivityRequestContext("synthetic-scope", sources, store),
+                            overview, users, scopes, views: views));
 
                         services.AddAuthentication(TestScheme)
                             .AddScheme<AuthenticationSchemeOptions, SuppliedPrincipalHandler>(TestScheme, null);
@@ -103,6 +108,11 @@ namespace Tests.UnitTests
                     });
                     web.Configure(app =>
                     {
+                        app.Use((context, next) =>
+                        {
+                            context.Items[typeof(PortalAccessPolicy)] = PortalAccessPolicy.Enforcing;
+                            return next(context);
+                        });
                         app.UseRouting();
                         app.UseAuthentication();
                         app.UseAuthorization();

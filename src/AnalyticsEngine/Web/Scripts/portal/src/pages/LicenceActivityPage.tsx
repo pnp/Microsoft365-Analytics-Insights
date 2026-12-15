@@ -18,12 +18,17 @@ import {
   type SelectTabEventHandler,
 } from '@fluentui/react-components';
 import { ArrowDownload16Regular } from '@fluentui/react-icons';
-import { fetchAvailability, fetchOverview, downloadExport } from '../api/licenceActivityApi';
-import { useT } from '../i18n';
+import { fetchAvailability, fetchLicenceView, fetchOverview, downloadExport, type ExportParams } from '../api/licenceActivityApi';
+import { useI18n, useT } from '../i18n';
 import type {
   DateRange,
   LicenceActivityAvailability,
   LicenceActivityOverview,
+  LicenceActivityTab,
+  LicenceActivityUsers,
+  LicenceSortKey,
+  LicenceViewParams,
+  SortDirection,
 } from '../types/licenceActivity';
 import Spinner from '../components/Spinner';
 import DateRangeControl from '../components/licenceActivity/DateRangeControl';
@@ -50,6 +55,7 @@ import {
 import { usePortalAccess } from '../access';
 import PiiHiddenNote from '../components/shared/PiiHiddenNote';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
+import { useReportSnapshot } from '../components/shared/useReportSnapshot';
 
 const useStyles = makeStyles({
   header: {
@@ -143,18 +149,6 @@ const useStyles = makeStyles({
 });
 
 /**
- * The report's top-level sections. The reporting window, demographic filters and the data-source summary
- * stay above the tabs because they scope every one of them.
- *
- * - Licences: every licence compared side by side, with the chosen licence's services (or everyone's)
- *   directly beneath - choosing a licence shows its detail in place, never on another tab.
- * - People: the most and least active people, for everyone holding a licence by default (the champions,
- *   whichever licence they hold) or for one licence.
- * - By department & country: where the licences sit in the organisation.
- */
-type LaTab = 'licences' | 'people' | 'byDemographic';
-
-/**
  * Licence activity report (issues #436 / #437).
  *
  * Answers, for a business leader or M365 admin: which licences are assigned, how much are the people
@@ -168,6 +162,7 @@ type LaTab = 'licences' | 'people' | 'byDemographic';
 export default function LicenceActivityPage() {
   const styles = useStyles();
   const t = useT();
+  const { language } = useI18n();
   const access = usePortalAccess();
   const canSeePii = access.seePii;
 
@@ -205,7 +200,11 @@ export default function LicenceActivityPage() {
   // default, or one licence chosen from the table (or either picker). One choice for the whole page, so
   // the licence chosen in the table is the one the People tab lists.
   const [scope, setScope] = useState<LicenceScope>(ALL_LICENCES);
-  const [usersId, setUsersId] = useState<string | null>(null);
+  const [compareWith, setCompareWith] = useState<LicenceScope>(ALL_LICENCES);
+  const [comparisonSearch, setComparisonSearch] = useState('');
+  const [hideUnassigned, setHideUnassigned] = useState(true);
+  const [licenceSort, setLicenceSort] = useState<{ key: LicenceSortKey; direction: SortDirection }>({ key: 'people', direction: 'desc' });
+  const [usersSnapshot, setUsersSnapshot] = useState<LicenceActivityUsers | null>(null);
   // Bumped to force the drill-down to re-mint its users snapshot after an expiry, without changing the
   // params (which stay put so the admin's licence/workload/page/filters are preserved).
   const [usersRefreshToken, setUsersRefreshToken] = useState(0);
@@ -215,8 +214,8 @@ export default function LicenceActivityPage() {
 
   // Which top-level tab is showing. Kept out of the overview scope key so it survives a date/filter
   // change - an admin reading the People tab stays on it when they widen the window.
-  const [tab, setTab] = useState<LaTab>('licences');
-  const onTabSelect: SelectTabEventHandler = (_e: unknown, data: { value: unknown }) => setTab(data.value as LaTab);
+  const [tab, setTab] = useState<LicenceActivityTab>('licences');
+  const onTabSelect: SelectTabEventHandler = (_e: unknown, data: { value: unknown }) => setTab(data.value as LicenceActivityTab);
 
   useEffect(() => {
     if (!canSeePii && tab === 'people') setTab('licences');
@@ -251,7 +250,7 @@ export default function LicenceActivityPage() {
   // previous overview and its snapshot id must vanish on the SAME render, so nothing stale can be shown
   // or exported against a scope the user has already moved on from.
   const overviewKey = availability?.available
-    ? JSON.stringify({ from: range.from, to: range.to, departmentId, countryId })
+    ? JSON.stringify({ from: range.from, to: range.to, departmentId, countryId, canSeePii })
     : null;
 
   // --- Overview (cancellable, stale-safe, request-scope bound) ------------------------------------
@@ -312,14 +311,12 @@ export default function LicenceActivityPage() {
     );
   }, [overview, departmentId, countryId]);
 
-  // A new overview snapshot invalidates any users snapshot captured for the export.
+  // A new tab or overview has its own export state.
   useEffect(() => {
-    setUsersId(null);
     setExportError(null);
-  }, [overview?.snapshotId]);
+  }, [overview?.snapshotId, tab]);
 
   const reloadOverview = useCallback(() => setOverviewReloadKey((k) => k + 1), []);
-  const handleUsersSnapshot = useCallback((id: string | null) => setUsersId(id), []);
 
   // The correct response to figures the server no longer holds (an export 410, or a users 410): pull a
   // fresh set in place. We drop the stale users id and error, force the drill-down to re-fetch (its
@@ -329,24 +326,59 @@ export default function LicenceActivityPage() {
   // export must be an explicit action, never a silent re-query of freshly loaded figures.
   const refreshSnapshots = useCallback(() => {
     setExportError(null);
-    setUsersId(null);
+    setUsersSnapshot(null);
     setUsersRefreshToken((t) => t + 1);
     setOverviewReloadKey((k) => k + 1);
   }, []);
 
   const selectedLicence = useMemo(() => (overview ? scopeLicence(overview, scope) : null), [overview, scope]);
+  const selectedScope = selectedLicence?.licenceTypeId ?? ALL_LICENCES;
+  const comparisonLicence = overview && selectedLicence && compareWith !== selectedScope ? scopeLicence(overview, compareWith) : null;
+  const comparisonScope = comparisonLicence?.licenceTypeId ?? ALL_LICENCES;
+  const selectScope = useCallback((next: LicenceScope) => {
+    setScope(next);
+    setCompareWith((previous) => previous === next ? ALL_LICENCES : previous);
+  }, []);
   const showPeople = useCallback(() => setTab('people'), []);
 
-  // Attach the current people list to the export whenever the reader may see it; otherwise the workbook
-  // is totals-only.
-  const exportUsersId = canSeePii ? usersId ?? undefined : undefined;
+  const viewParams: LicenceViewParams | null = overview && !overview.suppressed && !overviewLoading && tab === 'licences'
+    ? {
+        overviewId: overview.snapshotId,
+        licenceTypeId: selectedLicence?.licenceTypeId ?? null,
+        compareWithId: comparisonLicence?.licenceTypeId ?? null,
+        search: comparisonSearch.trim(),
+        hideUnassigned,
+        sort: licenceSort.key,
+        direction: licenceSort.direction,
+        language,
+      }
+    : null;
+  const view = useReportSnapshot(viewParams, fetchLicenceView, overviewReloadKey, viewParams?.search ? 150 : 0);
+  const visibleLicences = useMemo(() => {
+    if (!overview || !view.data) return null;
+    const licences = new Map(overview.licences.map((licence) => [licence.licenceTypeId, licence]));
+    return view.data.visibleLicenceIds.map((id) => licences.get(id)).filter((licence) => licence != null);
+  }, [overview, view.data]);
+
+  let exportParams: ExportParams | null = null;
+  if (overview && !overviewLoading) {
+    const base = { overviewId: overview.snapshotId, language };
+    if (overview.suppressed) exportParams = { ...base, tab: 'licences' };
+    else if (tab === 'byDemographic') exportParams = { ...base, tab };
+    else if (tab === 'licences' && view.data?.overviewId === overview.snapshotId && !view.loading && !view.error) {
+      exportParams = { ...base, tab, viewId: view.data.snapshotId };
+    } else if (tab === 'people' && canSeePii && usersSnapshot?.overviewId === overview.snapshotId
+      && (usersSnapshot.query.licenceTypeId ?? null) === (selectedLicence?.licenceTypeId ?? null)) {
+      exportParams = { ...base, tab, usersId: usersSnapshot.snapshotId };
+    }
+  }
 
   const onExport = async (): Promise<void> => {
-    if (!overview || overviewLoading) return;
+    if (!exportParams || exporting) return;
     setExporting(true);
     setExportError(null);
     try {
-      await downloadExport({ overviewId: overview.snapshotId, usersId: exportUsersId });
+      await downloadExport(exportParams);
     } catch (err) {
       setExportError(err);
     } finally {
@@ -355,6 +387,9 @@ export default function LicenceActivityPage() {
   };
 
   const exportExpired = describeError(exportError, '').kind === 'expired';
+  const exportTooltip = exportParams?.tab === 'people'
+    ? t('licenceActivity.page.exportPeopleTooltip')
+    : exportParams ? t('licenceActivity.page.exportCurrentTabTooltip') : t('licenceActivity.page.exportUnavailableTooltip');
 
   return (
     <div>
@@ -478,20 +513,11 @@ export default function LicenceActivityPage() {
               <div style={{ flexGrow: 1 }} />
 
               <div className={styles.exportWrap}>
-                <Tooltip
-                  relationship="description"
-                  content={
-                    overview && !overviewLoading
-                      ? exportUsersId
-                        ? t('licenceActivity.page.exportSummaryAndPeopleTooltip')
-                        : t('licenceActivity.page.exportSummaryTooltip')
-                      : t('licenceActivity.page.exportUnavailableTooltip')
-                  }
-                >
+                <Tooltip relationship="description" content={exportTooltip}>
                   <Button
                     appearance="primary"
                     icon={<ArrowDownload16Regular />}
-                    disabled={!overview || overviewLoading || exporting}
+                    disabled={!exportParams || exporting}
                     onClick={onExport}
                   >
                     {exporting ? t('licenceActivity.page.exporting') : t('licenceActivity.page.exportToExcel')}
@@ -590,10 +616,26 @@ export default function LicenceActivityPage() {
                   <LicenceComparisonTable
                     licences={overview.licences}
                     allLicences={overview.allLicences ?? null}
-                    selected={scope}
-                    onSelect={setScope}
+                    selected={selectedScope}
+                    onSelect={selectScope}
                     minimumGroupSize={overview.query.minimumGroupSize ?? null}
+                    visible={visibleLicences}
+                    truncated={view.data?.truncated}
+                    loading={view.loading}
+                    filter={comparisonSearch}
+                    onFilter={setComparisonSearch}
+                    hideEmpty={hideUnassigned}
+                    onHideEmpty={setHideUnassigned}
+                    sort={licenceSort}
+                    onSort={setLicenceSort}
                   />
+                  {view.error != null && (
+                    <ApiErrorBar
+                      error={view.error}
+                      fallback={t('licenceActivity.compare.failed')}
+                      onRetry={describeError(view.error, '').kind === 'expired' ? refreshSnapshots : view.reload}
+                    />
+                  )}
                   <div className={styles.sectionHead}>
                     <Text weight="semibold" size={500}>
                       {t('licenceActivity.page.activityByService')}
@@ -604,8 +646,13 @@ export default function LicenceActivityPage() {
                   </div>
                   <ServiceDetail
                     overview={overview}
-                    scope={scope}
-                    onScopeChange={setScope}
+                    scope={selectedScope}
+                    onScopeChange={selectScope}
+                    compareWith={comparisonScope}
+                    onCompareWithChange={setCompareWith}
+                    workloadRanks={view.data?.workloadRanks}
+                    scoreRank={view.data?.scoreRank != null && view.data.scoreRankOf != null
+                      ? { rank: view.data.scoreRank, of: view.data.scoreRankOf } : null}
                     onShowPeople={canSeePii ? showPeople : undefined}
                   />
                 </div>
@@ -638,19 +685,20 @@ export default function LicenceActivityPage() {
                         <LicenceScopePicker
                           licences={overview.licences}
                           allAssignedUsers={scopeAssignedUsers(overview, ALL_LICENCES)}
-                          value={scope}
-                          onChange={setScope}
+                          value={selectedScope}
+                          onChange={selectScope}
                           label={t('licenceActivity.common.licence')}
                         />
                       </Card>
                       <UsersDrillDown
                         key={selectedLicence?.licenceTypeId ?? ALL_LICENCES}
+                        active={tab === 'people' && !overviewLoading}
                         overviewId={overview.snapshotId}
                         overviewScope={overviewKey ?? ''}
                         licence={selectedLicence}
                         allAssignedUsers={scopeAssignedUsers(overview, ALL_LICENCES)}
                         coverage={overview.coverage}
-                        onUsersSnapshot={handleUsersSnapshot}
+                        onUsersSnapshot={setUsersSnapshot}
                         onRefreshOverview={refreshSnapshots}
                         refreshToken={usersRefreshToken}
                       />

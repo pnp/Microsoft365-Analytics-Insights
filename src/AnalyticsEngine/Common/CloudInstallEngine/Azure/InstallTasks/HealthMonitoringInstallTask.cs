@@ -325,9 +325,11 @@ namespace CloudInstallEngine.Azure.InstallTasks
             var expectedChecks = job == "Office365ActivityImporter" && latestContentDeployed
                 ? "'Sql', 'Credential', 'CopilotCostApi', 'CopilotStudioConsumption'"
                 : "'Sql', 'Credential'";
+            // Honour longer idle allowances without making old failures actionable or shortening the existing check grace.
+            var missingCheckMinutes = Math.Max(30, minutes);
             return "let Heartbeats = customEvents | where timestamp > ago(2d) " +
                 "| where name == 'ImporterHeartbeat' and tostring(customDimensions.JobName) == '" + job + "'; " +
-                "let Checks = customEvents | where timestamp > ago(30m) | where name == 'HealthCheck' " +
+                "let Checks = customEvents | where timestamp > ago(" + missingCheckMinutes + "m) | where name == 'HealthCheck' " +
                 "and tostring(customDimensions.Monitor) == 'DefaultHealth' " +
                 "and tostring(customDimensions.JobName) == '" + job + "' " +
                 "| summarize arg_max(timestamp, *) by Component=tostring(customDimensions.Component); " +
@@ -337,7 +339,7 @@ namespace CloudInstallEngine.Azure.InstallTasks
                 "FirstStart=min(todatetime(customDimensions.ProcessStartedUtc)) " +
                 "| where LastCycle < ago(24h) or (isnull(LastCycle) and FirstStart < ago(24h)) " +
                 "| project Signal='CycleOverdue'), " +
-                "(Checks | where tostring(customDimensions.Status) == 'Unhealthy' " +
+                "(Checks | where timestamp > ago(30m) | where tostring(customDimensions.Status) == 'Unhealthy' " +
                 "or (Component == 'Credential' and toint(customDimensions.DaysToExpiry) < 14) " +
                 "| project Signal=strcat(Component, 'UnhealthyOrExpiring')), " +
                 "(datatable(Component:string) [" + expectedChecks + "] | join kind=leftanti (Checks) on Component " +

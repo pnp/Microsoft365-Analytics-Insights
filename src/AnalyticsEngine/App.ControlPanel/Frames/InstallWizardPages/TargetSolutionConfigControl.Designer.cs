@@ -296,8 +296,8 @@
             this.lblCopilotDesc.TabIndex = 29;
             this.lblCopilotDesc.Text = "Interaction history stores prompt statistics and covers the whole tenant unless i" +
                 "t is scoped. Full prompts and responses, and response summaries, are captured onl" +
-                "y while switched on in the config file, and are kept until they expire - see Conv" +
-                "ersation content on the Overview page. With Cognitive Services configured, prompt" +
+                "y when enabled on the Conversation content page, and are kept until they expire" +
+                ". With Cognitive Services configured, prompt" +
                 " text is sent to Azure AI Language and the language, sentiment and keywords it ex" +
                 "tracts are stored.";
             // 

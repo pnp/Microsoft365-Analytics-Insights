@@ -137,7 +137,12 @@ namespace App.ControlPanel.Frames.InstallWizard
                 Tuple.Create("SQL server", Value(config.SQLServerName)),
                 Tuple.Create("Storage account", Value(config.StorageAccountName)),
                 Tuple.Create("Language service", config.CognitiveServicesEnabled ? Value(config.CognitiveServiceName) : "Disabled"),
-                Tuple.Create("Prompt categorisation", config.FoundryPromptEnabled ? Value(config.FoundryPromptResourceName) : "Disabled"),
+                Tuple.Create("Azure OpenAI", config.FoundryPromptEnabled ? Value(config.FoundryPromptResourceName) : "Disabled"),
+                Tuple.Create("Prompt categorisation", config.FoundryPromptEnabled && config.FoundryPromptCategorisationEnabled
+                    ? "Shared model available; enable processing in the portal" : "Disabled"),
+                Tuple.Create("Response-summary model", config.ConversationContent?.SummariesEnabled == true
+                    ? config.ConversationContent.UsesSharedModel ? "Shared Azure OpenAI model" : "Separate model (Conversation content)"
+                    : "Disabled"),
                 Tuple.Create("Conversation content", ConversationContent(config.ConversationContent,
                     config.SolutionConfig?.ImportTaskSettings?.CopilotInteractionHistory == true)),
                 Tuple.Create("Conversation access", ConversationAccess(config.ConversationContent)),
@@ -162,7 +167,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             };
         }
 
-        /// <summary>Set in the config file only; shown here so an operator can see it before deploying. Switching both
+        /// <summary>Shown here so an operator can see it before deploying. Switching both
         /// capture switches off stops new capture but deletes nothing: content kept earlier stays readable until it expires.
         /// Capture runs only inside the Copilot AI interaction history import, so with that workload deselected nothing new
         /// is captured, whatever the switches say; the saved switches are left as they are.</summary>
@@ -170,7 +175,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             bool historyImportSelected)
         {
             if (!IsKept(content))
-                return "New capture off (config file); earlier content readable until it expires";
+                return "New capture off; earlier content readable until it expires";
             if (!historyImportSelected)
                 return "Configured, but history import is off: no new capture";
             var kept = content.FullCaptureEnabled && content.SummariesEnabled ? "Full prompts and responses, and response summaries"

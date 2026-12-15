@@ -129,8 +129,9 @@ namespace Tests.UnitTests
         [TestMethod]
         public void NewConfigSchemaVersionMarksVersion2Secrets()
         {
-            Assert.AreEqual(new Version(3, 7, 0), new SolutionInstallConfig().ConfigSchemaVersion);
-            Assert.AreEqual(new Version(3, 7, 0), BaseSolutionInstallConfig.CurrentConfigSchemaVersion);
+            Assert.AreEqual(BaseSolutionInstallConfig.CurrentConfigSchemaVersion, new SolutionInstallConfig().ConfigSchemaVersion);
+            Assert.IsTrue(BaseSolutionInstallConfig.CurrentConfigSchemaVersion >= new Version(3, 6, 0),
+                "Version 2 secrets require schema version 3.6.0 or later.");
         }
 
         [TestMethod]

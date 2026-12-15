@@ -34,9 +34,8 @@ on:
 permissions:
   contents: read
 
-# The same configuration tests.yml supplies. Without it the integration tests cannot reach their
-# fakes or services and fail in bulk, which would make this workflow permanently red and therefore
-# ignored. The same secrets are passed; nothing new is exposed.
+# Synthetic configuration for builds and credentialless hard gates. The diagnostic full-suite step
+# below receives the existing service secrets at that step only; npm/build/image steps never do.
 #
 # They are plain environment variables here, where tests.yml substitutes them into App.Release.config
 # first. This branch has no XML configuration at all: `AnalyticsConfig` reads environment variables as
@@ -48,13 +47,13 @@ permissions:
 # convention: it is the same key Azure App Service produces from the `CUSTOMCONNSTR_`/`SQLAZURECONNSTR_`
 # variables it injects for the connection strings the installer writes, so CI and production agree.
 env:
-  ClientID: ${{ secrets.APP_CLIENTID }}
-  ClientSecret: ${{ secrets.APP_CLIENTSECRET }}
-  TenantGUID: ${{ secrets.APP_TENANTGUID }}
-  TenantDomain: ${{ secrets.APP_TENANTDOMAIN }}
-  CognitiveEndpoint: ${{ secrets.APP_COGNITIVEENDPOINT }}
-  CognitiveKey: ${{ secrets.APP_COGNITIVEKEY }}
-  ConnectionStrings__ServiceBus: ${{ secrets.CONNECTIONSTRINGS_SERVICEBUS }}
+  ClientID: "00000000-0000-0000-0000-000000000000"
+  ClientSecret: "synthetic-unit-test-secret"
+  TenantGUID: "00000000-0000-0000-0000-000000000000"
+  TenantDomain: "contoso.onmicrosoft.com"
+  CognitiveEndpoint: ""
+  CognitiveKey: ""
+  ConnectionStrings__ServiceBus: ""
   # The Azurite emulator started below, not a real account: runtime state lives in its tables, so every
   # run starts from an empty store, as it did with the per-run Redis container this replaced (#673).
   ConnectionStrings__Storage: "UseDevelopmentStorage=true"
@@ -387,6 +386,21 @@ jobs:
           if ($notRun.Count -gt 0) { exit 1 }
           "{0} tests ran and passed." -f @($run.TestRun.Results.UnitTestResult).Count
 
+      # These are semantic ports, not a textual carry-forward: Core's code-flow nonce recovery,
+      # its public recovery page, the completion-anchored schedule endpoint, the shared model's
+      # independent switches and the demo generator's flags/recreate compatibility. Keep them out
+      # of the diagnostic-only suite below so a future regression cannot leave this branch green.
+      - name: Check stable build 1869 sign-in, schedule, shared-model and demo ports
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          dotnet test src\AnalyticsEngine\Tests.UnitTests\Tests.UnitTests.csproj `
+            -c Release --no-build --nologo `
+            --logger "trx;LogFileName=net10-stable-1869.trx" `
+            --results-directory "$env:RUNNER_TEMP\testresults\stable-1869" `
+            --filter "FullyQualifiedName~CoreSignInRecoveryTests|FullyQualifiedName~PortalHostingTests|FullyQualifiedName~PromptCategoryTests.Schedule_|FullyQualifiedName~FoundryInstallConfigTests|FullyQualifiedName~DemoGeneratorTests|FullyQualifiedName~DemoInteractiveTests|FullyQualifiedName~MigrationSnapshotTests|FullyQualifiedName~InstallEngineTests.NewConfigSchemaVersionMarksVersion2Secrets"
+          exit $LASTEXITCODE
+
       - name: Check portal translation invariants
         shell: pwsh
         working-directory: src/AnalyticsEngine/Web/Scripts/portal
@@ -415,6 +429,13 @@ jobs:
       - name: Run the unit tests
         shell: pwsh
         env:
+          ClientID: ${{ secrets.APP_CLIENTID }}
+          ClientSecret: ${{ secrets.APP_CLIENTSECRET }}
+          TenantGUID: ${{ secrets.APP_TENANTGUID }}
+          TenantDomain: ${{ secrets.APP_TENANTDOMAIN }}
+          CognitiveEndpoint: ${{ secrets.APP_COGNITIVEENDPOINT }}
+          CognitiveKey: ${{ secrets.APP_COGNITIVEKEY }}
+          ConnectionStrings__ServiceBus: ${{ secrets.CONNECTIONSTRINGS_SERVICEBUS }}
           # Read-only public metadata; raises the anonymous GitHub API rate limit that
           # DownloadLatestReleaseZipsHaveContent would otherwise hit on a shared runner IP.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

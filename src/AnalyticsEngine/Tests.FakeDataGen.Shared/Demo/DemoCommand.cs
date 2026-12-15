@@ -98,7 +98,8 @@ namespace Tests.FakeDataGen.Demo
                     // Deliberately the real clock, not the demo's as-of: this reports what a portal opened
                     // now would be able to measure, which is different when a historical --as-of was used.
                     DemoPortalReadiness.PrintMeasuredCoverage(portalConnectionString, DateTime.UtcNow, Console.WriteLine);
-                    DemoPortalReadiness.PrintPortalSetup(options.Database, Console.WriteLine, options.Areas, options.TargetConnectionString);
+                    DemoPortalReadiness.PrintPortalSetup(options.Database, Console.WriteLine, options.Areas,
+                        options.TargetConnectionString, options.FullContent, options.ResponseSummaries);
                 }
                 if (summaryFile != null)
                 {
@@ -127,7 +128,7 @@ namespace Tests.FakeDataGen.Demo
         {
             Fingerprint = options.Fingerprint, Users = options.Users, Skus = options.Skus, Seed = options.Seed,
             AsOf = options.AsOf, FirstActivityDate = options.Start, LastReportDate = options.ReportEnd,
-            Areas = DemoAreas.Format(options.Areas)
+            Areas = DemoAreas.Format(options.Areas), FullContent = options.FullContent, ResponseSummaries = options.ResponseSummaries
         };
     }
 }

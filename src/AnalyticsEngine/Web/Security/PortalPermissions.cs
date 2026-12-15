@@ -17,7 +17,7 @@ namespace Web.AnalyticsWeb.Security
     /// Anyone who can sign in to the portal reads aggregate insights, as before. Each permission unlocks
     /// one thing on top of that, and they are deliberately independent: Administration does not imply
     /// See PII, so a deployment can be run by someone who never sees data about an individual, and neither
-    /// implies Conversation content.
+    /// implies Conversation content. Switching role checks off grants every signed-in user all of them.
     /// </remarks>
     public enum PortalPermission
     {
@@ -29,8 +29,7 @@ namespace Web.AnalyticsWeb.Security
 
         /// <summary>
         /// The text of Copilot conversations: full prompts, responses and their summaries, when a deployment keeps
-        /// them. Never granted by switching role checks off: <see cref="PortalAccessPolicy.Evaluate"/> always reads
-        /// the app role for it.
+        /// them. Like the others, granted to every signed-in user when role checks are switched off.
         /// </summary>
         ConversationContent,
     }
@@ -109,8 +108,9 @@ namespace Web.AnalyticsWeb.Security
 
         /// <summary>What <paramref name="principal"/> may see under this policy.</summary>
         /// <remarks>
-        /// Conversation content is read from the app role in both modes. Switching role checks off restores the
-        /// portal as it was before the roles existed, and conversation text was never part of that.
+        /// With role checks off, every signed-in user holds every permission, Conversation content included. That
+        /// only exposes conversation text where a deployment has chosen to keep it, and the portal warns about it on
+        /// the Copilot conversations page. An anonymous caller holds nothing in either mode.
         /// </remarks>
         public PortalAccessGrant Evaluate(IPrincipal principal)
         {
@@ -119,16 +119,15 @@ namespace Web.AnalyticsWeb.Security
                 return new PortalAccessGrant(Enforced, administration: false, seePii: false);
             }
 
-            var conversationContent = HasRole(principal, PortalRoles.ConversationContent);
             if (!Enforced)
             {
-                return new PortalAccessGrant(false, administration: true, seePii: true, conversationContent: conversationContent);
+                return new PortalAccessGrant(false, administration: true, seePii: true, conversationContent: true);
             }
 
             return new PortalAccessGrant(true,
                 administration: HasRole(principal, PortalRoles.Administration),
                 seePii: HasRole(principal, PortalRoles.SeePii),
-                conversationContent: conversationContent);
+                conversationContent: HasRole(principal, PortalRoles.ConversationContent));
         }
 
         /// <summary>
@@ -171,7 +170,10 @@ namespace Web.AnalyticsWeb.Security
         public bool Administration { get; }
         public bool SeePii { get; }
 
-        /// <summary>Holds the <see cref="PortalRoles.ConversationContent"/> app role, whatever the policy.</summary>
+        /// <summary>
+        /// May read conversation text: holds the <see cref="PortalRoles.ConversationContent"/> app role, or role
+        /// checks are off.
+        /// </summary>
         public bool ConversationContent { get; }
 
         public bool Has(PortalPermission permission)

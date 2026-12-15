@@ -38,6 +38,7 @@ import {
 } from '../copilotInvestment/investmentShared';
 import { agentOriginLabel } from '../copilotAdoption/serverText';
 import ResourceTypesPanel from '../copilotAdoption/ResourceTypesPanel';
+import { copilotAppName } from '../shared/copilotAppName';
 import WordCloud from '../charts/WordCloud';
 import SpendLineChart, { type SpendLinePoint } from './SpendLineChart';
 
@@ -54,8 +55,6 @@ const MODE_LABEL_KEYS: Record<string, TranslationKey> = {
 };
 
 const CREDIT_UNIT = 'copilotCredit';
-/** Graph's interaction `appClass` names the app after this prefix, for example `IPM.SkypeTeams.Message.Copilot.Word`. */
-const APP_CLASS_PREFIX = 'IPM.SkypeTeams.Message.Copilot.';
 
 const useStyles = makeStyles({
   surface: { maxWidth: 'min(1100px, calc(100vw - 32px))', width: '100%' },
@@ -97,13 +96,6 @@ const useStyles = makeStyles({
   agentName: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', overflowWrap: 'anywhere' },
   rule: { borderTop: `1px solid ${tokens.colorNeutralStroke2}`, margin: 0 },
 });
-
-/** An app as the source names it; Graph's interaction app class is shortened to the app's own name. */
-export function spendAppName(t: TFunction, app: string | null | undefined): string {
-  const trimmed = app?.trim();
-  if (!trimmed) return t('copilotSpend.person.usage.unknownApp');
-  return trimmed.startsWith(APP_CLASS_PREFIX) && trimmed.length > APP_CLASS_PREFIX.length ? trimmed.slice(APP_CLASS_PREFIX.length) : trimmed;
-}
 
 function goalLabel(t: TFunction, id: string | null, name: string | null, nameKey: string | null): string {
   if (id === 'other') return t('promptCategories.other');
@@ -432,7 +424,7 @@ function TurnsPart({ usage }: { usage: SpendPersonUsage }) {
     }));
   const apps: BarRowData[] = usage.apps.map((a) => ({
     key: a.app,
-    label: spendAppName(t, a.app),
+    label: copilotAppName(t, a.app),
     value: a.count,
     display: t(plural(a.count, 'copilotSpend.person.usage.turnsValue.one', 'copilotSpend.person.usage.turnsValue.other'), { count: formatNumber(a.count) }),
     note: t(plural(a.days, 'copilotSpend.person.usage.onDays.one', 'copilotSpend.person.usage.onDays.other'), { days: formatNumber(a.days) }),
@@ -562,7 +554,7 @@ function PromptsPart({ usage, failed }: { usage: SpendPersonUsage; failed: boole
   }
   const promptApps: BarRowData[] = usage.promptApps.map((a, i) => ({
     key: `${a.app}-${i}`,
-    label: spendAppName(t, a.app),
+    label: copilotAppName(t, a.app),
     value: a.count,
     display: promptCount(a.count),
   }));
@@ -638,7 +630,7 @@ function PromptsPart({ usage, failed }: { usage: SpendPersonUsage; failed: boole
                       <span className={styles.line}>{promptDay(r.createdUtc)}</span>
                       <span className={mergeClasses(styles.line, styles.muted)}>{promptClock(r.createdUtc)}</span>
                     </TableCell>
-                    <TableCell>{spendAppName(t, r.appClass)}</TableCell>
+                    <TableCell>{copilotAppName(t, r.appClass)}</TableCell>
                     <TableCell>{r.categoryId ? goalLabel(t, r.categoryId, r.categoryName, r.categoryNameKey) : '\u2014'}</TableCell>
                     <TableCell>{r.phrases.length > 0 ? r.phrases.join(', ') : '\u2014'}</TableCell>
                     <TableCell className={styles.num}>{formatNumber(r.words)}</TableCell>

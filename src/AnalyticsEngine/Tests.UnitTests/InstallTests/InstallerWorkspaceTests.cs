@@ -7,6 +7,7 @@ using App.ControlPanel.Engine.Entities;
 using Common.Entities.Installer;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json;
 using System;
 using System.Drawing;
 using System.IO;
@@ -38,6 +39,11 @@ namespace Tests.UnitTests.InstallTests
                     form.LoadedConfig.AppServicePlanName = "contoso-analytics-plan";
                     form.LoadedConfig.SolutionConfig.ImportTaskSettings.GraphUsageReports = true;
                     form.LoadedConfig.SolutionConfig.ImportTaskSettings.Copilot = true;
+                    form.LoadedConfig.FoundryPromptEnabled = true;
+                    form.LoadedConfig.FoundryPromptResourceName = "contoso-shared-ai";
+                    form.LoadedConfig.FoundryPromptCategorisationEnabled = false;
+                    form.LoadedConfig.ConversationContent.SummariesEnabled = true;
+                    form.LoadedConfig.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
                     form.LoadedConfig.SolutionConfig.ImportTaskSettings.WebTraffic = true;
                     form.Text = "Analytics Installer - synthetic design preview";
                     ((ToolStripStatusLabel)typeof(MainForm).GetField("txtConfigFile", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -53,7 +59,7 @@ namespace Tests.UnitTests.InstallTests
                     Application.DoEvents();
                     var navigator = Find<TreeView>(form, "navigator");
                     var prefix = Environment.GetEnvironmentVariable("INSTALLER_PREVIEW_STAGE") ?? "workspace";
-                    foreach (var name in new[] { "tabTargets", "tabOverview", "tabSources", "tabCredentials",
+                    foreach (var name in new[] { "tabTargets", "tabConversationContent", "tabOverview", "tabSources", "tabCredentials",
                         "tabPageAzureConfig", "tabNetworking", "tabSharePoint", "tabAzureResources",
                         "tabAzureStorage", "tabAzureAI", "tabInstall" })
                     {
@@ -278,6 +284,147 @@ namespace Tests.UnitTests.InstallTests
 
         private static System.Collections.Generic.IEnumerable<Control> Descendants(Control parent) =>
             parent.Controls.Cast<Control>().SelectMany(child => new[] { child }.Concat(Descendants(child)));
+
+        [TestMethod]
+        public void ConversationContent_EditsPersistAndCaptureChoicesStayIndependentOfEachOtherAndTheWorkload()
+        {
+            RunSta(() =>
+            {
+                using (var wizard = new InstallSPOSitesControl())
+                {
+                    wizard.ConfigureUI(SolutionInstallConfig.NewConfig());
+                    var navigation = Find<TreeView>(wizard, "navigator");
+                    var node = navigation.Nodes.Find("tabConversationContent", true).Single();
+                    Assert.AreEqual("Configuration", node.Parent.Text);
+                    navigation.SelectedNode = node;
+                    StringAssert.Contains(Find<Label>(wizard, "lblConversationHistoryStatus").Text, "No new capture");
+                    var full = Find<CheckBox>(wizard, "chkConversationFullCapture");
+                    var summaries = Find<CheckBox>(wizard, "chkConversationSummaries");
+                    Assert.IsFalse(full.Checked || summaries.Checked);
+                    Assert.IsFalse(Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Enabled);
+                    Find<CheckBox>(wizard, "chkConversationSharedModel").Checked = false;
+                    Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Text = "https://contoso-summaries.openai.azure.com/";
+                    Find<TextBox>(wizard, "txtConversationSummaryDeployment").Text = "contoso-summaries";
+                    Find<NumericUpDown>(wizard, "numConversationRetention").Value = 14;
+                    Find<NumericUpDown>(wizard, "numConversationAuditRetention").Value = 0;
+                    Find<NumericUpDown>(wizard, "numConversationSummaryLimit").Value = 50;
+                    summaries.Checked = true;
+                    Assert.IsFalse(full.Checked, "Summaries must not enable storage of full prompts and responses.");
+                    Assert.IsTrue(Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Enabled);
+                    var saved = wizard.GetConfigurationState();
+                    Assert.IsFalse(saved.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory,
+                        "Changing content settings must not silently enable a workload.");
+                    var json = JsonConvert.SerializeObject(saved.ConversationContent);
+                    wizard.ConfigureUI(JsonConvert.DeserializeObject<SolutionInstallConfig>(JsonConvert.SerializeObject(saved)));
+                    Assert.AreEqual(json, JsonConvert.SerializeObject(wizard.GetConfigurationState().ConversationContent));
+                    var settings = wizard.GetConfigurationState().ConversationContent.ToAppSettings();
+                    Assert.AreEqual("false", settings["ConversationContentFullCaptureEnabled"]);
+                    Assert.AreEqual("true", settings["ConversationContentSummariesEnabled"]);
+                    Assert.AreEqual("14", settings["ConversationContentRetentionDays"]);
+                    Assert.AreEqual("0", settings["ConversationContentAuditRetentionDays"]);
+                    Assert.AreEqual("50", settings["ConversationContentSummariesMaxPerCycle"]);
+                    Assert.AreEqual("https://contoso-summaries.openai.azure.com/", settings["FoundryResponseSummaryEndpoint"]);
+                    Assert.AreEqual("contoso-summaries", settings["FoundryResponseSummaryDeployment"]);
+                    Find<CheckBox>(wizard, "chkCopilotInteractionHistory").Checked = true;
+                    navigation.SelectedNode = navigation.Nodes.Find("tabTargets", true).Single();
+                    navigation.SelectedNode = navigation.Nodes.Find("tabConversationContent", true).Single();
+                    StringAssert.Contains(Find<Label>(wizard, "lblConversationHistoryStatus").Text, "history is selected");
+                    full.Checked = true;
+                    summaries.Checked = false;
+                    Assert.IsTrue(full.Checked, "Full capture must not depend on summaries.");
+                    Assert.IsFalse(Find<TextBox>(wizard, "txtConversationSummaryEndpoint").Enabled);
+                    var disabled = wizard.GetConfigurationState().ConversationContent;
+                    Assert.AreEqual("https://contoso-summaries.openai.azure.com/", disabled.SummaryEndpoint);
+                    Assert.AreEqual("contoso-summaries", disabled.SummaryDeployment);
+                    Assert.AreEqual(50, disabled.SummariesMaxPerCycle);
+                    Assert.AreEqual(string.Empty, disabled.ToAppSettings()["FoundryResponseSummaryEndpoint"]);
+                    wizard.ConfigureUI(SolutionInstallConfig.NewConfig());
+                    Assert.IsFalse(full.Checked || summaries.Checked, "New configurations must reset both switches to off.");
+                    Assert.AreEqual(30, wizard.GetConfigurationState().ConversationContent.RetentionDays);
+                    Assert.AreEqual(365, wizard.GetConfigurationState().ConversationContent.AuditRetentionDays);
+                }
+            });
+        }
+
+        [DataTestMethod]
+        [DataRow(null, null)]
+        [DataRow(" invalid disabled endpoint ", " invalid disabled deployment ")]
+        public void ConversationContent_LoadingKeepsInvalidValuesForValidationAndNullResetsToSafeDefaults(string endpoint, string deployment)
+        {
+            RunSta(() =>
+            {
+                using (var page = new ConversationContentConfigControl())
+                {
+                    var config = new ConversationContentInstallConfig
+                    {
+                        RetentionDays = int.MinValue, AuditRetentionDays = 29, SummariesMaxPerCycle = int.MaxValue,
+                        SummaryEndpoint = endpoint, SummaryDeployment = deployment
+                    };
+                    page.Config = config;
+                    Assert.AreEqual(JsonConvert.SerializeObject(config), JsonConvert.SerializeObject(page.Config));
+                    Assert.AreEqual(3, page.Config.GetErrors().Count, "Invalid numbers must be reported, not clamped or replaced.");
+                    Find<CheckBox>(page, "chkConversationSummaries").Checked = true;
+                    Assert.AreEqual(5, page.Config.GetErrors().Count, "An enabled summary model also needs a valid endpoint and deployment.");
+                    page.Config = null;
+                    Assert.AreEqual(0, page.Config.GetErrors().Count);
+                    Assert.IsFalse(page.Config.FullCaptureEnabled || page.Config.SummariesEnabled);
+                    Assert.IsFalse(Find<NumericUpDown>(page, "numConversationSummaryLimit").Enabled);
+                    Assert.IsTrue(Find<NumericUpDown>(page, "numConversationRetention").Enabled,
+                        "Retention must remain editable for content already stored while capture is off.");
+                }
+            });
+        }
+
+        [DataTestMethod]
+        [DataRow(730, 520, 1.0f, true)]
+        [DataRow(600, 400, 1.0f, true)]
+        [DataRow(900, 650, 1.5f, true)]
+        [DataRow(730, 520, 1.0f, false)]
+        [DataRow(600, 400, 1.0f, false)]
+        [DataRow(900, 650, 1.5f, false)]
+        public void ConversationContent_FieldsAndPrivacyGuidanceRemainReadableAndReachable(int width, int height, float scale, bool sharedModel)
+        {
+            RunSta(() =>
+            {
+                using (var page = new ConversationContentConfigControl { Dock = DockStyle.Fill })
+                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false,
+                    StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) })
+                {
+                    host.Controls.Add(page);
+                    host.Show();
+                    page.SetSharedOpenAIConfiguration(true, "contoso-shared-ai", "shared-model");
+                    Find<CheckBox>(page, "chkConversationSharedModel").Checked = sharedModel;
+                    if (scale != 1)
+                    {
+                        var fonts = Descendants(page).Select(control => new { Control = control, Font = control.Font }).ToArray();
+                        page.Scale(new SizeF(scale, scale));
+                        foreach (var item in fonts)
+                            item.Control.Font = new Font(item.Font.FontFamily, item.Font.Size * scale, item.Font.Style);
+                    }
+                    Find<CheckBox>(page, "chkConversationSummaries").Checked = true;
+                    Application.DoEvents();
+                    Assert.IsFalse(page.HorizontalScroll.Visible, "The page must wrap rather than require sideways scrolling.");
+                    foreach (var label in Descendants(page).OfType<Label>())
+                        Assert.IsTrue(label.Height >= label.GetPreferredSize(new Size(label.Width, 0)).Height,
+                            label.Name + " must wrap without clipping.");
+                    var directory = Environment.GetEnvironmentVariable("INSTALLER_PREVIEW_DIR");
+                    var prefix = $"conversation-content-{width}-{height}-{scale}-{(sharedModel ? "shared" : "separate")}";
+                    if (!string.IsNullOrEmpty(directory)) Capture(host, directory, prefix + "-top");
+                    foreach (var field in Descendants(page).Where(control => control.Visible &&
+                        (control is TextBox || control is NumericUpDown || control is CheckBox)))
+                    {
+                        page.ScrollControlIntoView(field);
+                        Application.DoEvents();
+                        var bounds = page.RectangleToClient(field.Parent.RectangleToScreen(field.Bounds));
+                        Assert.IsTrue(page.ClientRectangle.Contains(bounds), field.Name + " must remain reachable by scrolling: " + bounds);
+                        Assert.IsTrue(field.Height >= field.GetPreferredSize(new Size(field.Width, 0)).Height,
+                            field.Name + " must not clip its text.");
+                        if (field is TextBox) Assert.IsTrue(field.Width >= 100, field.Name + " needs a usable editing width.");
+                    }
+                    if (!string.IsNullOrEmpty(directory)) Capture(host, directory, prefix + "-model");
+                }
+            });
+        }
 
         [TestMethod]
         public void EveryInstallerForm_HidesItsIconOrUsesTheProductIcon()

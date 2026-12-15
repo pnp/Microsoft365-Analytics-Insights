@@ -1,27 +1,36 @@
+import { useEffect, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { renderWithProvider } from '../test/renderWithProvider';
+import { HashRouter, useLocation, type Location } from 'react-router-dom';
+import { renderWithProvider, type PortalRenderOptions } from '../test/renderWithProvider';
 import { ALL_GRANTED_PORTAL_ACCESS, type PortalAccessValue } from '../access';
 import { LanguageSwitcher, loadCatalog } from '../i18n';
 import CopilotConversationsPage from './CopilotConversationsPage';
 import {
+  ConversationContentError,
   fetchConversationStatus,
-  readConversations,
+  listConversationThreads,
+  readConversationThread,
   type ConversationCoverage,
-  type ConversationReadResult,
+  type ConversationMatch,
   type ConversationStatus,
+  type ConversationThread,
+  type ConversationThreadMessage,
+  type ConversationThreadResult,
+  type ConversationThreadsResult,
 } from '../api/conversationContentApi';
 
 vi.mock('../api/conversationContentApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/conversationContentApi')>()),
   fetchConversationStatus: vi.fn(),
-  readConversations: vi.fn(),
+  listConversationThreads: vi.fn(),
+  readConversationThread: vi.fn(),
 }));
 
 vi.setConfig({ testTimeout: 30000 });
 
-/** A reader who holds the conversation-content app role, which a blanket grant never includes. */
+/** A reader with Conversation content, which `ALL_GRANTED_PORTAL_ACCESS` leaves out. */
 const CONTENT_READER: PortalAccessValue = { ...ALL_GRANTED_PORTAL_ACCESS, conversationContent: true };
 
 const READY: ConversationStatus = {
@@ -40,111 +49,514 @@ const READY: ConversationStatus = {
   },
 };
 
-function page(overrides: Partial<ConversationReadResult> = {}): ConversationReadResult {
+const COVERED: ConversationCoverage = { text: 'covered', summaries: 'covered', reasons: [] };
+const EXPIRED: ConversationCoverage = { text: 'notCovered', summaries: 'notCovered', reasons: ['expired'] };
+
+function thread(conversationId: number, overrides: Partial<ConversationThread> = {}): ConversationThread {
+  return {
+    conversationId,
+    personKey: 'k9',
+    app: 'IPM.SkypeTeams.Message.Copilot.Word',
+    startedUtc: '2026-12-01T09:30:00',
+    firstKeptUtc: '2026-12-01T09:30:00',
+    lastKeptUtc: '2026-12-01T09:40:00',
+    messageCount: 5,
+    promptCount: 2,
+    earlierNotKept: false,
+    opening: { interactionId: conversationId * 100, kind: 'prompt', text: `Opening prompt ${conversationId}`, clipped: false, summary: null },
+    ...overrides,
+  };
+}
+
+function threadsPage(overrides: Partial<ConversationThreadsResult> = {}): ConversationThreadsResult {
   return {
     auditId: 41,
     namesVisible: false,
+    searched: false,
     resultState: 'content',
-    coverage: { text: 'partial', summaries: 'partial', reasons: ['beforeFullCapture'] },
+    coverage: COVERED,
     moreAvailable: false,
     nextCursor: null,
-    messages: [
-      {
-        interactionId: 7,
-        createdUtc: '2026-12-01T09:30:00',
-        conversationId: 3,
-        personKey: 'k9',
-        kind: 'prompt',
-        originalFormat: 'text',
-        charCount: 38,
-        text: 'Summarise the <b>Contoso</b> launch plan',
-        summary: null,
-      },
-      {
-        interactionId: 8,
-        createdUtc: '2026-12-01T09:30:05',
-        conversationId: 3,
-        personKey: 'k9',
-        kind: 'response',
-        originalFormat: 'envelope',
-        charCount: 120,
-        text: 'The Contoso launch is planned for spring.',
-        summary: { outcome: 'summary', text: 'Launch timing for Contoso.' },
-      },
-      {
-        interactionId: 9,
-        createdUtc: '2026-12-01T09:31:00',
-        conversationId: 3,
-        personKey: 'k9',
-        kind: 'response',
-        originalFormat: null,
-        charCount: null,
-        text: null,
-        summary: { outcome: 'refused', text: null },
-      },
-    ],
+    scanned: 1000,
+    threads: [thread(3)],
     ...overrides,
   };
+}
+
+function message(
+  interactionId: number,
+  turn: number | null,
+  kind: 'prompt' | 'response',
+  text: string | null,
+  overrides: Partial<ConversationThreadMessage> = {},
+): ConversationThreadMessage {
+  return {
+    interactionId,
+    createdUtc: `2026-12-01T09:${String(interactionId % 60).padStart(2, '0')}:00`,
+    kind,
+    turn,
+    originalFormat: 'text',
+    charCount: text?.length ?? null,
+    text,
+    summary: null,
+    ...overrides,
+  };
+}
+
+function threadPage(overrides: Partial<ConversationThreadResult> = {}): ConversationThreadResult {
+  return {
+    auditId: 51,
+    namesVisible: false,
+    conversationId: 3,
+    personKey: 'k9',
+    app: 'IPM.SkypeTeams.Message.Copilot.Word',
+    startedUtc: '2026-12-01T09:00:00',
+    earlierNotKept: false,
+    moreAvailable: false,
+    nextCursor: null,
+    messages: [],
+    ...overrides,
+  };
+}
+
+/** Fills in the form - the keyword when given - and runs the search. */
+async function runSearch(user: ReturnType<typeof userEvent.setup>, options: { keyword?: string; reason?: string } = {}) {
+  if (options.keyword) await user.type(await screen.findByLabelText('Keyword or phrase (optional)'), options.keyword);
+  await user.selectOptions(await screen.findByRole('combobox'), options.reason ?? 'investigation');
+  await user.click(screen.getByRole('button', { name: 'Show conversations' }));
+}
+
+/** Every location the router has shown since the page was rendered, oldest first. */
+let shown: Location[] = [];
+const latest = () => shown[shown.length - 1];
+
+function LocationLog() {
+  const location = useLocation();
+  useEffect(() => {
+    shown.push(location);
+  }, [location]);
+  return null;
+}
+
+/**
+ * Renders the page under HashRouter, the router main.tsx uses, over jsdom's real history, so a test can press the
+ * browser's own Back and Forward buttons. The current entry is replaced rather than pushed, so Back in one test cannot
+ * walk into another's; `onCurrentEntry` loads the page on whatever entry is current instead, as a refresh would.
+ */
+function renderPage(
+  options: PortalRenderOptions & { onCurrentEntry?: boolean } = {},
+  ui: ReactElement = <CopilotConversationsPage />,
+) {
+  const { onCurrentEntry, ...renderOptions } = options;
+  if (!onCurrentEntry) window.history.replaceState(null, '', '#/insights/copilot-conversations');
+  shown = [];
+  return renderWithProvider(
+    <HashRouter>
+      <LocationLog />
+      {ui}
+    </HashRouter>,
+    renderOptions,
+  );
+}
+
+/** The browser's Back or Forward button. jsdom moves through history in a later task, so this waits for it to land. */
+async function press(button: 'back' | 'forward') {
+  await act(async () => {
+    const moved = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+    window.history[button]();
+    await moved;
+  });
 }
 
 describe('Copilot conversations page', () => {
   beforeEach(() => {
     vi.mocked(fetchConversationStatus).mockReset();
-    vi.mocked(readConversations).mockReset();
+    vi.mocked(listConversationThreads).mockReset();
+    vi.mocked(readConversationThread).mockReset();
+    Element.prototype.scrollIntoView = vi.fn();
   });
 
   it('tells a reader without the role which app role they need, and offers no search', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue({ entitled: false });
-    renderWithProvider(<CopilotConversationsPage />);
+    renderPage();
 
     expect(await screen.findByText(/Portal\.ConversationContent app role/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show conversations' })).toBeNull();
-    expect(readConversations).not.toHaveBeenCalled();
+    expect(listConversationThreads).not.toHaveBeenCalled();
   });
 
-  it('reads with a reason, shows text as text, and never names people without See PII', async () => {
+  it('lists conversations by their opening prompt and app, as text, and folds the form away until the search is changed', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
-    vi.mocked(readConversations).mockResolvedValue(page());
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({
+        coverage: { text: 'partial', summaries: 'partial', reasons: ['beforeFullCapture'] },
+        threads: [
+          thread(3, { opening: { interactionId: 7, kind: 'prompt', text: 'Summarise the <b>Contoso</b> launch plan', clipped: true, summary: null } }),
+          thread(4, { app: null, earlierNotKept: true, opening: { interactionId: 9, kind: 'response', text: null, clipped: false, summary: 'Launch timing for Contoso.' } }),
+        ],
+      }),
+    );
     const user = userEvent.setup();
-    const { container } = renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
+    const { container } = renderPage({ access: CONTENT_READER });
 
-    const submit = await screen.findByRole('button', { name: 'Show conversations' });
-    expect(screen.queryByLabelText('Person (user principal name)')).toBeNull();
-    expect(screen.getByText(/needs the See PII permission/)).toBeTruthy();
-    expect(submit.hasAttribute('disabled')).toBe(true);
+    await user.click(await screen.findByRole('button', { name: 'Show conversations' }));
+    expect(await screen.findByText(/Choose why you are reading this content/)).toBeTruthy();
+    expect(listConversationThreads).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole('combobox'));
 
-    await user.selectOptions(screen.getByRole('combobox'), 'investigation');
     await user.type(screen.getByLabelText(/Case reference/), 'CASE-0001');
-    await user.click(submit);
+    await runSearch(user);
 
-    await waitFor(() => expect(readConversations).toHaveBeenCalledTimes(1));
-    const request = vi.mocked(readConversations).mock.calls[0][0];
+    await waitFor(() => expect(listConversationThreads).toHaveBeenCalledTimes(1));
+    const request = vi.mocked(listConversationThreads).mock.calls[0][0];
     expect(request).toMatchObject({ reason: 'investigation', caseReference: 'CASE-0001' });
-    expect(request.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(request.to).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(request).not.toHaveProperty('search');
     expect(request).not.toHaveProperty('userPrincipalName');
 
-    expect(await screen.findByText('Summarise the <b>Contoso</b> launch plan')).toBeTruthy();
+    const opened = await screen.findByRole('button', { name: /Summarise the <b>Contoso<\/b> launch plan/ });
+    expect(opened.textContent).toBe('Started withSummarise the <b>Contoso</b> launch plan…');
     expect(container.querySelector('b')).toBeNull();
-    expect(screen.getAllByText('Person k9')).toHaveLength(3);
-    expect(screen.getByText('Launch timing for Contoso.')).toBeTruthy();
-    expect(screen.getByText('Shown as plain text: the original was formatted.')).toBeTruthy();
-    expect(screen.getByText('The full text of this message is not kept.')).toBeTruthy();
-    expect(screen.getByText(/summarising model refused this response/)).toBeTruthy();
-    expect(screen.getByText(/before full prompts and responses were last switched on, so text from then may be missing/)).toBeTruthy();
+    expect(screen.getByText('Word')).toBeTruthy();
+    expect(screen.getAllByText('Person k9')).toHaveLength(2);
+    expect(screen.getByText('App not recorded')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Summary of the earliest response still kept, written by a model/ })).toBeTruthy();
+    expect(screen.getByText('Earlier messages are no longer kept.')).toBeTruthy();
+    expect(screen.getByText('2 conversations shown, newest activity first.')).toBeTruthy();
+    expect(screen.getByText(/before full prompts and responses were last switched on/)).toBeTruthy();
     expect(screen.getByText('Access audit reference: 41')).toBeTruthy();
+
+    // The search is summed up in one line; the form is gone until the reader asks for it.
+    const summary = screen.getByRole('region', { name: 'Current search' });
+    expect(within(summary).getByText('All conversations')).toBeTruthy();
+    expect(within(summary).getByText('Investigation')).toBeTruthy();
+    expect(within(summary).getByText('CASE-0001')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show conversations' })).toBeNull();
+
+    await user.click(within(summary).getByRole('button', { name: 'Change search' }));
+    const keyword = await screen.findByLabelText('Keyword or phrase (optional)');
+    await waitFor(() => expect(document.activeElement).toBe(keyword));
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('investigation');
+    expect((screen.getByLabelText(/Case reference/) as HTMLInputElement).value).toBe('CASE-0001');
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Change search' })));
+    expect(screen.getByText('2 conversations shown, newest activity first.')).toBeTruthy();
+    expect(listConversationThreads).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows where a search found its words, even in a later turn, with the words marked', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({
+        searched: true,
+        threads: [
+          thread(3, {
+            match: {
+              interactionId: 309,
+              createdUtc: '2026-12-01T09:39:00',
+              kind: 'response',
+              turn: 3,
+              foundIn: 'summary',
+              before: 'the Contoso ',
+              text: 'Launch Plan',
+              after: ' is ready',
+              clippedStart: true,
+              clippedEnd: true,
+            },
+          }),
+          thread(4, {
+            match: {
+              interactionId: 401,
+              createdUtc: '2026-12-01T09:01:00',
+              kind: 'prompt',
+              turn: 1,
+              foundIn: 'message',
+              before: '',
+              text: '',
+              after: 'Start of a message the server could not place the words in',
+              clippedStart: false,
+              clippedEnd: false,
+            },
+          }),
+        ],
+      }),
+    );
+    const user = userEvent.setup();
+    const { container } = renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { keyword: '  launch   plan ' });
+
+    await waitFor(() => expect(listConversationThreads).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(listConversationThreads).mock.calls[0][0].search).toBe('launch plan');
+    expect(await screen.findByText('Found in turn 3')).toBeTruthy();
+    expect(screen.getByText('Response summary')).toBeTruthy();
+    const mark = container.querySelector('mark');
+    expect(mark?.textContent).toBe('Launch Plan');
+    expect(mark?.parentElement?.textContent).toBe('…the Contoso Launch Plan is ready…');
+    expect(screen.getByText('Found in turn 1')).toBeTruthy();
+    expect(screen.getByText('This message holds the words, but they could not be highlighted. It starts:')).toBeTruthy();
+    expect(container.querySelectorAll('mark')).toHaveLength(1);
+    expect(within(screen.getByRole('region', { name: 'Current search' })).getByText('\u201Claunch plan\u201D')).toBeTruthy();
+  });
+
+  it('keeps searching by itself through empty pages at most five times, then lets the reader carry on', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    const empty = (page: number, more = true) =>
+      threadsPage({
+        auditId: 40 + page,
+        searched: true,
+        resultState: 'unavailable',
+        threads: [],
+        moreAvailable: more,
+        nextCursor: more ? `cursor-${page}` : null,
+      });
+    let release!: (page: ConversationThreadsResult) => void;
+    vi.mocked(listConversationThreads)
+      .mockResolvedValueOnce(empty(1))
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+      .mockResolvedValueOnce(empty(3))
+      .mockResolvedValueOnce(empty(4))
+      .mockResolvedValueOnce(empty(5))
+      .mockResolvedValueOnce(empty(6))
+      .mockResolvedValueOnce(empty(7, false));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { keyword: 'budget' });
+
+    expect(await screen.findByText('Looked through 1,000 messages so far...')).toBeTruthy();
+    release(empty(2));
+
+    const keepSearching = await screen.findByRole('button', { name: 'Keep searching' });
+    expect(listConversationThreads).toHaveBeenCalledTimes(6);
+    expect(
+      screen.getByText('Looked through 6,000 messages and found no conversation yet. Part of this period is still to be searched.'),
+    ).toBeTruthy();
+    const cursors = vi.mocked(listConversationThreads).mock.calls.map((call) => call[0].cursor);
+    expect(cursors).toEqual([undefined, 'cursor-1', 'cursor-2', 'cursor-3', 'cursor-4', 'cursor-5']);
+    expect(screen.queryByText(/No conversation was found/)).toBeNull();
+
+    await user.click(keepSearching);
+    // A search that took more than one call can't vouch for the whole period, so it says only that nothing was found.
+    expect(await screen.findByText('No conversation was found in this period that holds \u201Cbudget\u201D.')).toBeTruthy();
+    expect(listConversationThreads).toHaveBeenCalledTimes(7);
+    expect(vi.mocked(listConversationThreads).mock.calls[6][0]).toMatchObject({ search: 'budget', cursor: 'cursor-6' });
+    expect(screen.queryByRole('button', { name: 'Keep searching' })).toBeNull();
+    expect(screen.getByText('Access audit reference: 41, 42, 43, 44, 45, 46 and 47')).toBeTruthy();
+  });
+
+  it('loads more conversations on request and shows a thread that comes back on a later page only once', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, namesVisible: true });
+    vi.mocked(listConversationThreads)
+      .mockResolvedValueOnce(threadsPage({ threads: [thread(1), thread(2)], moreAvailable: true, nextCursor: 'cursor-1' }))
+      .mockResolvedValueOnce(
+        threadsPage({
+          auditId: 42,
+          threads: [thread(2, { opening: { interactionId: 1, kind: 'prompt', text: 'Repeated thread', clipped: false, summary: null } }), thread(5)],
+        }),
+      );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await user.type(await screen.findByLabelText('Person (user principal name)'), 'megan@contoso.com');
+    await runSearch(user, { reason: 'userRequest' });
+    await user.click(await screen.findByRole('button', { name: 'Load more conversations' }));
+
+    await waitFor(() => expect(listConversationThreads).toHaveBeenCalledTimes(2));
+    const [first, second] = vi.mocked(listConversationThreads).mock.calls.map((call) => call[0]);
+    expect(first.userPrincipalName).toBe('megan@contoso.com');
+    expect(second).toEqual({ ...first, cursor: 'cursor-1' });
+    expect(await screen.findByText('3 conversations shown, newest activity first.')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Opening prompt 2/ })).toHaveLength(1);
+    expect(screen.queryByText('Repeated thread')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Opening prompt 5/ })));
+    expect(screen.queryByRole('button', { name: 'Load more conversations' })).toBeNull();
+  });
+
+  it('opens a thread found by a search, reads on to the message that matched and marks it, and goes back without reading the list again', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    const match: ConversationMatch = {
+      interactionId: 350,
+      createdUtc: '2026-12-01T09:50:00',
+      kind: 'response',
+      turn: 5,
+      foundIn: 'message',
+      before: 'Here is the ',
+      text: 'budget',
+      after: ' for Contoso',
+      clippedStart: false,
+      clippedEnd: false,
+    };
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ searched: true, threads: [thread(3, { match })] }));
+    vi.mocked(readConversationThread)
+      .mockResolvedValueOnce(
+        threadPage({
+          moreAvailable: true,
+          nextCursor: 'page-2',
+          messages: [message(301, 1, 'prompt', 'Draft a plan for the Contoso offsite'), message(302, 1, 'response', 'Here is a plan.')],
+        }),
+      )
+      .mockResolvedValueOnce(
+        threadPage({
+          auditId: 52,
+          messages: [
+            message(303, 2, 'prompt', 'Add a venue'),
+            message(304, 2, 'response', 'Added a venue.'),
+            message(349, 5, 'prompt', 'What is the budget?'),
+            message(350, 5, 'response', 'Here is the budget for Contoso', {
+              summary: { outcome: 'summary', text: 'A budget for the offsite.' },
+            }),
+          ],
+        }),
+      );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { keyword: 'budget', reason: 'legal' });
+    await user.click(await screen.findByRole('button', { name: /Opening prompt 3/ }));
+
+    const badge = await screen.findByText('Search match');
+    const matched = badge.closest('article')!;
+    await waitFor(() => expect(document.activeElement).toBe(matched));
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    expect(readConversationThread).toHaveBeenCalledTimes(2);
+    const [first, second] = vi.mocked(readConversationThread).mock.calls.map((call) => call[0]);
+    expect(first).toEqual({ reason: 'legal', conversationId: 3, search: 'budget' });
+    expect(second).toEqual({ ...first, cursor: 'page-2' });
+
+    expect(within(matched).getAllByText('budget').every((element) => element.tagName === 'MARK')).toBe(true);
+    expect(within(matched).getByText('Written by a model. Check it against the response.')).toBeTruthy();
+    // Turns 3 and 4 are no longer kept, so the transcript says so where they were.
+    expect(screen.getAllByText('Messages in between are no longer kept')).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'Turn 5' })).toBeTruthy();
+    expect(screen.getByText('Access audit reference: 51 and 52')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Back to results' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Opening prompt 3/ })));
+    expect(listConversationThreads).toHaveBeenCalledTimes(1);
+  });
+
+  // Every read writes an access-audit row, so neither of the browser's buttons may read: Back closes, Forward opens nothing.
+  it('closes a thread with the browser Back button as "Back to results" does, and opens nothing on Forward', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ threads: [thread(3), thread(4)] }));
+    vi.mocked(readConversationThread).mockResolvedValue(
+      threadPage({ conversationId: 4, messages: [message(401, 1, 'prompt', 'Draft a plan for the Contoso team day')] }),
+    );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+    const url = window.location.href;
+
+    await runSearch(user, { keyword: 'offsite', reason: 'legal' });
+    await user.click(await screen.findByRole('button', { name: /Opening prompt 4/ }));
+    expect(await screen.findByText('Draft a plan for the Contoso team day')).toBeTruthy();
+    // One entry at the same URL, holding the conversation's ID and nothing of the search.
+    expect(latest().state).toEqual({ copilotConversationThread: 4 });
+    expect(window.location.href).toBe(url);
+
+    await press('back');
+
+    const card = screen.getByRole('button', { name: /Opening prompt 4/ });
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    expect(screen.getByRole('button', { name: /Opening prompt 3/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Back to results' })).toBeNull();
+    // One press reached the entry the page started on, so opening the thread added exactly one.
+    expect(latest().key).toBe(shown[0].key);
+    expect(listConversationThreads).toHaveBeenCalledTimes(1);
+    expect(readConversationThread).toHaveBeenCalledTimes(1);
+
+    await press('forward');
+
+    await waitFor(() => expect(latest().state).toBeNull());
+    expect(screen.getByRole('button', { name: /Opening prompt 4/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Back to results' })).toBeNull();
+    expect(readConversationThread).toHaveBeenCalledTimes(1);
+    expect(window.location.href).toBe(url);
+  });
+
+  it.each(['Back to results', 'Change search'])(
+    'takes the thread\'s history entry away with "%s", so the browser buttons stay in step and read nothing',
+    async (button) => {
+      vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+      vi.mocked(listConversationThreads).mockResolvedValue(threadsPage());
+      vi.mocked(readConversationThread).mockResolvedValue(threadPage({ messages: [message(301, 1, 'prompt', 'Add a venue')] }));
+      const user = userEvent.setup();
+      renderPage({ access: CONTENT_READER });
+
+      await runSearch(user);
+      await user.click(await screen.findByRole('button', { name: /Opening prompt 3/ }));
+      await screen.findByText('Add a venue');
+      await user.click(screen.getByRole('button', { name: button }));
+
+      await waitFor(() => expect(latest().key).toBe(shown[0].key));
+      expect(screen.queryByText('Add a venue')).toBeNull();
+
+      await press('forward');
+
+      await waitFor(() => expect(latest().state).toBeNull());
+      expect(screen.queryByText('Add a venue')).toBeNull();
+      expect(readConversationThread).toHaveBeenCalledTimes(1);
+      expect(listConversationThreads).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('opens nothing when the page loads on a thread left in the history, as after a refresh', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage());
+    vi.mocked(readConversationThread).mockResolvedValue(threadPage({ messages: [message(301, 1, 'prompt', 'Add a venue')] }));
+    const user = userEvent.setup();
+    const { unmount } = renderPage({ access: CONTENT_READER });
+    await runSearch(user);
+    await user.click(await screen.findByRole('button', { name: /Opening prompt 3/ }));
+    await screen.findByText('Add a venue');
+    unmount();
+
+    renderPage({ access: CONTENT_READER, onCurrentEntry: true });
+
+    expect(shown[0].state).toEqual({ copilotConversationThread: 3 });
+    await waitFor(() => expect(latest().state).toBeNull());
+    expect(await screen.findByRole('button', { name: 'Show conversations' })).toBeTruthy();
+    expect(screen.queryByText('Add a venue')).toBeNull();
+    expect(readConversationThread).toHaveBeenCalledTimes(1);
+    expect(listConversationThreads).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when the conversation opened is not in the database', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage());
+    vi.mocked(readConversationThread).mockRejectedValue(new ConversationContentError('conversationThreadNotFound', 404, 'Not found'));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user);
+    await user.click(await screen.findByRole('button', { name: /Opening prompt 3/ }));
+
+    expect(await screen.findByText('This database has no conversation with that ID.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('asks for the database upgrade when it cannot list conversations yet', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockRejectedValue(
+      new ConversationContentError('conversationThreadsNotInstalled', 412, 'Precondition failed'),
+    );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user);
+
+    expect(await screen.findByText(/has not been upgraded to the version that lists and searches conversations/)).toBeTruthy();
+    expect(listConversationThreads).toHaveBeenCalledTimes(1);
+    expect(readConversationThread).not.toHaveBeenCalled();
   });
 
   it('says content is unavailable rather than that nobody used Copilot', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
-    vi.mocked(readConversations).mockResolvedValue(
-      page({ resultState: 'unavailable', messages: [], coverage: { text: 'notCovered', summaries: 'notCovered', reasons: ['expired'] } }),
-    );
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ resultState: 'unavailable', threads: [], coverage: EXPIRED }));
     const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
+    renderPage({ access: CONTENT_READER });
 
-    await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
-    await user.click(screen.getByRole('button', { name: 'Show conversations' }));
+    await runSearch(user, { reason: 'compliance' });
 
     expect(await screen.findByText(/That does not mean nobody used Copilot/)).toBeTruthy();
     expect(screen.queryByText(/No Copilot conversations were found/)).toBeNull();
@@ -157,11 +569,9 @@ describe('Copilot conversations page', () => {
   it('words an expired period without naming a single cause, in Spanish too', async () => {
     await loadCatalog('es');
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
-    vi.mocked(readConversations).mockResolvedValue(
-      page({ resultState: 'unavailable', messages: [], coverage: { text: 'notCovered', summaries: 'notCovered', reasons: ['expired'] } }),
-    );
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ resultState: 'unavailable', threads: [], coverage: EXPIRED }));
     const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />, { language: 'es', access: CONTENT_READER });
+    renderPage({ language: 'es', access: CONTENT_READER });
 
     await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
     await user.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
@@ -171,6 +581,7 @@ describe('Copilot conversations page', () => {
         'El contenido de parte de este período ya no está disponible, por el período de retención o por una eliminación anterior.',
       ),
     ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cambiar la búsqueda' })).toBeTruthy();
   });
 
   it('with no import that read everyone, says so, and a covered person search shows its own result without contradicting it', async () => {
@@ -179,11 +590,9 @@ describe('Copilot conversations page', () => {
       namesVisible: true,
       policy: { ...READY.policy!, lastImportUtc: null },
     });
-    vi.mocked(readConversations).mockResolvedValue(
-      page({ resultState: 'noActivity', messages: [], coverage: { text: 'covered', summaries: 'covered', reasons: [] } }),
-    );
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ resultState: 'noActivity', threads: [] }));
     const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
+    renderPage({ access: CONTENT_READER });
 
     expect(
       await screen.findByText(
@@ -193,8 +602,7 @@ describe('Copilot conversations page', () => {
     expect(screen.queryByText(/The latest import that read everyone in scope/)).toBeNull();
 
     await user.type(screen.getByLabelText('Person (user principal name)'), 'megan@contoso.com');
-    await user.selectOptions(screen.getByRole('combobox'), 'userRequest');
-    await user.click(screen.getByRole('button', { name: 'Show conversations' }));
+    await runSearch(user, { reason: 'userRequest' });
 
     expect(
       await screen.findByText(
@@ -203,51 +611,7 @@ describe('Copilot conversations page', () => {
     ).toBeTruthy();
     expect(screen.queryByText(/for everyone the importer reads/)).toBeNull();
     expect(screen.queryByText('How complete these results are')).toBeNull();
-    expect(vi.mocked(readConversations).mock.calls[0][0].userPrincipalName).toBe('megan@contoso.com');
-  });
-
-  it('fetches the next page with the original search and its cursor', async () => {
-    vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, namesVisible: true });
-    vi.mocked(readConversations)
-      .mockResolvedValueOnce(page({ moreAvailable: true, nextCursor: 'cursor-1', messages: page().messages.slice(0, 1) }))
-      .mockResolvedValueOnce(page({ auditId: 42, messages: page().messages.slice(1, 2) }));
-    const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
-
-    await user.type(await screen.findByLabelText('Person (user principal name)'), 'megan@contoso.com');
-    await user.selectOptions(screen.getByRole('combobox'), 'userRequest');
-    await user.click(screen.getByRole('button', { name: 'Show conversations' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
-
-    await waitFor(() => expect(readConversations).toHaveBeenCalledTimes(2));
-    const [first, second] = vi.mocked(readConversations).mock.calls.map((call) => call[0]);
-    expect(first.userPrincipalName).toBe('megan@contoso.com');
-    expect(second).toEqual({ ...first, cursor: 'cursor-1' });
-    expect(await screen.findByText('Access audit reference: 41 and 42')).toBeTruthy();
-    expect(screen.getByText('2 messages shown.')).toBeTruthy();
-  });
-
-  // Expiry or a purge can empty a page that still had keys, so an empty result says nothing until the read ends.
-  it('shows no result banner beside Load more while nothing has loaded, and the period result once the read ends', async () => {
-    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
-    const covered: ConversationCoverage = { text: 'covered', summaries: 'covered', reasons: [] };
-    vi.mocked(readConversations)
-      .mockResolvedValueOnce(page({ resultState: 'unavailable', coverage: covered, moreAvailable: true, nextCursor: 'cursor-1', messages: [] }))
-      .mockResolvedValueOnce(page({ auditId: 42, resultState: 'unavailable', coverage: covered, messages: [] }));
-    const user = userEvent.setup();
-    renderWithProvider(<CopilotConversationsPage />, { access: CONTENT_READER });
-
-    await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
-    await user.click(screen.getByRole('button', { name: 'Show conversations' }));
-
-    const loadMore = await screen.findByRole('button', { name: 'Load more' });
-    expect(screen.queryByText(/No Copilot conversations were found/)).toBeNull();
-    expect(screen.queryByText(/That does not mean nobody used Copilot/)).toBeNull();
-
-    await user.click(loadMore);
-    expect(await screen.findByText(/That does not mean nobody used Copilot/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
-    expect(screen.queryByText(/No Copilot conversations were found/)).toBeNull();
+    expect(vi.mocked(listConversationThreads).mock.calls[0][0].userPrincipalName).toBe('megan@contoso.com');
   });
 
   // Last in this file: it switches the portal to Spanish.
@@ -255,12 +619,12 @@ describe('Copilot conversations page', () => {
     await loadCatalog('es');
     vi.mocked(fetchConversationStatus).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(READY);
     const user = userEvent.setup();
-    renderWithProvider(
+    renderPage(
+      { access: CONTENT_READER },
       <>
         <LanguageSwitcher />
         <CopilotConversationsPage />
       </>,
-      { access: CONTENT_READER },
     );
 
     expect(await screen.findByText("Couldn't reach the portal's server. Check your connection and try again.")).toBeTruthy();

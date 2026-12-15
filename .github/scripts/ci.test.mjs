@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { requireReleaseValidation, testShards, validationMode } from './ci.mjs';
+import { releaseChannel, requireReleaseValidation, testShards, validationMode } from './ci.mjs';
 
 test('PRs use local validation, including release PRs and attempted full-suite opt-ins', () => {
   for (const ref of ['refs/pull/42/merge', 'refs/heads/main', 'refs/heads/dev']) {
@@ -28,14 +28,24 @@ test('only an opted-in stable pipeline on main can select the complete hosted su
 
 test('stable publication requires a successful suite, while testing builds require it to be skipped', () => {
   for (const result of ['success', 'failure', 'cancelled', 'skipped', '']) {
-    for (const ref of ['refs/heads/main', 'refs/heads/dev']) {
-      const expected = ref.endsWith('/main') ? 'success' : 'skipped';
-      if (result === expected) assert.doesNotThrow(() => requireReleaseValidation({ ref, result }));
+    for (const ref of ['refs/heads/main', 'refs/heads/dev', 'refs/tags/main']) {
+      const expected = ref === 'refs/heads/main' ? 'success' : 'skipped';
+      if (result === expected) assert.equal(requireReleaseValidation({ ref, result }), releaseChannel(ref));
       else assert.throws(() => requireReleaseValidation({ ref, result }), /Release validation must be/);
     }
   }
   for (const ref of [undefined, '', 'main']) {
     assert.throws(() => requireReleaseValidation({ ref, result: 'skipped' }), /fully qualified branch or tag ref/);
+  }
+});
+
+test('only the main branch itself is stable, not a tag or branch whose short name looks like it', () => {
+  assert.equal(releaseChannel('refs/heads/main'), 'stable');
+  for (const ref of ['refs/tags/main', 'refs/heads/dev', 'refs/heads/mainline', 'refs/heads/feature/main', 'refs/heads/main/hotfix']) {
+    assert.equal(releaseChannel(ref), 'testing', ref);
+  }
+  for (const ref of [undefined, '', 'main', 'heads/main', 'refs/pull/42/merge']) {
+    assert.throws(() => releaseChannel(ref), /fully qualified branch or tag ref/, String(ref));
   }
 });
 
@@ -49,10 +59,12 @@ test('workflow commands handle boolean inputs and fail closed before creating an
   assert.equal(run('validation', { CI_EVENT: 'pull_request', CI_REF: 'refs/pull/42/merge', STABLE_RELEASE: 'false' }).trim(), 'full_suite=false');
   assert.equal(run('validation', { CI_EVENT: 'push', CI_REF: 'refs/heads/main', STABLE_RELEASE: 'true' }).trim(), 'full_suite=true');
   assert.throws(() => run('validation', { CI_EVENT: 'push', CI_REF: 'refs/heads/main', STABLE_RELEASE: 'false' }), /reserved for stable releases/);
-  assert.doesNotThrow(() => run('release', { CI_REF: 'refs/heads/main', TEST_RESULT: 'success' }));
+  assert.equal(run('release', { CI_REF: 'refs/heads/main', TEST_RESULT: 'success' }), 'stable=true\n');
   assert.throws(() => run('release', { CI_REF: 'refs/heads/main', TEST_RESULT: 'skipped' }), /Release validation must be success/);
-  assert.doesNotThrow(() => run('release', { CI_REF: 'refs/heads/dev', TEST_RESULT: 'skipped' }));
+  assert.equal(run('release', { CI_REF: 'refs/heads/dev', TEST_RESULT: 'skipped' }), 'stable=false\n');
   assert.throws(() => run('release', { CI_REF: 'refs/heads/dev', TEST_RESULT: 'failure' }), /Release validation must be skipped/);
+  assert.equal(run('release', { CI_REF: 'refs/tags/main', TEST_RESULT: 'skipped' }), 'stable=false\n');
+  assert.throws(() => run('release', { CI_REF: 'refs/tags/main', TEST_RESULT: 'success' }), /Release validation must be skipped/);
 });
 
 function matches(filter, name) {

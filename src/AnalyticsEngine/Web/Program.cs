@@ -24,6 +24,9 @@ builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestLineSize = 
 // it was under System.Web. Constructed once here so a misconfigured deployment fails at startup
 // rather than on the first request.
 var appConfig = new AppConfig();
+// Same shared Application Insights channel and fixed, content-free warning as the stable host.
+var signInLog = new Lazy<DataUtils.AnalyticsLogger>(
+    () => new DataUtils.AnalyticsLogger(appConfig.AppInsightsConnectionString, "Web sign-in"));
 
 builder.Services.AddAuthentication(options =>
 {
@@ -100,24 +103,8 @@ builder.Services.AddAuthentication(options =>
             DelegatedGraphConsent.CompleteTokenValidation(context.Properties, context.Principal);
             return Task.CompletedTask;
         },
-        OnRemoteFailure = context =>
-        {
-            if (!DelegatedGraphConsent.IsTeamsConnect(context.Properties))
-            {
-                return Task.CompletedTask;
-            }
-
-            var error = context.Request.Query["error"].ToString();
-            var description = context.Request.Query["error_description"].ToString();
-            var exception = context.Failure ?? new InvalidOperationException("The OpenID Connect request failed.");
-            if (!string.IsNullOrEmpty(error)) exception.Data["error"] = error;
-            if (!string.IsNullOrEmpty(description)) exception.Data["error_description"] = description;
-
-            var failure = DelegatedGraphConsent.DescribeAuthorizationFailure(null, exception);
-            context.HandleResponse();
-            context.Response.Redirect(DelegatedGraphConsent.FailureReturnUri(failure));
-            return Task.CompletedTask;
-        },
+        OnRemoteFailure = context => PortalSignInRecovery.OnRemoteFailureAsync(context,
+            message => signInLog.Value.LogWarning(message)),
     };
 })
 .AddOpenIdConnect(AgentCostConsent.AuthenticationType, options => AgentCostConsent.ConfigureOptions(options, appConfig));

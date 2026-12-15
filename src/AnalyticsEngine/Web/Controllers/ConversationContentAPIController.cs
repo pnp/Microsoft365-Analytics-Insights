@@ -21,10 +21,10 @@ namespace Web.AnalyticsWeb.Controllers
     /// which write the access audit before they read. Milestone 27.
     /// </summary>
     /// <remarks>
-    /// <para><b>Who sees what.</b> The text needs the Conversation content app role, read from the token even when role
-    /// checks are switched off (<c>EnforcePortalRoles=false</c>), so switching them off never opens it. Names - user
-    /// principal names, and choosing a person by one - also need the See PII app role itself, not the blanket grant
-    /// switching role checks off gives: without it, people are labelled pseudonymously (<see cref="ConversationPseudonyms"/>).</para>
+    /// <para><b>Who sees what.</b> The text needs the Conversation content permission and names - user principal names,
+    /// and choosing a person by one - also need See PII: without it, people are labelled pseudonymously
+    /// (<see cref="ConversationPseudonyms"/>). Both come from <see cref="PortalAccess.Evaluate"/>, so switching role
+    /// checks off (<c>EnforcePortalRoles=false</c>) gives every signed-in user the text and the names.</para>
     /// <para><b>Nothing leaks into logs.</b> The read is a POST, so the reason, the case reference and the person chosen
     /// travel in the body and never in a URL a request log records. Every answer is <c>no-store</c>, and a failure is
     /// logged as a fixed classification (<see cref="ConversationContentStore.Classify"/>), never an exception message,
@@ -224,8 +224,255 @@ namespace Web.AnalyticsWeb.Controllers
                 });
             });
 
-        /// <summary>The See PII app role itself. Switching role checks off grants See PII to everyone, but not here.</summary>
-        private bool NamesVisible() => PortalAccessPolicy.HasRole(User, PortalRoles.SeePii);
+        /// <summary>See PII as the policy grants it: the app role, or every signed-in user when role checks are off.</summary>
+        private bool NamesVisible() => PortalAccess.Evaluate(Request, User).SeePii;
+
+        /// <summary>Threads per page of a list or a search.</summary>
+        internal const int ThreadsPageSize = 50;
+
+        /// <summary>Messages per page of one thread.</summary>
+        internal const int ThreadPageSize = 100;
+
+        /// <summary>
+        /// One page of threads - conversations - for a period, newest activity first, optionally for one person and optionally
+        /// only those with a prompt, a response or a response summary that holds some text. Each thread comes with its
+        /// opening line and, in a search, the words around its newest match, however late in the thread that is. Every call
+        /// - every page - writes an access-audit row first, recording the search text with the reason and the scope.
+        /// </summary>
+        // POST: api/ConversationContent/threads
+        [HttpPost, Route("threads")]
+        [RequirePortalPermission(PortalPermission.ConversationContent)]
+        public Task<IActionResult> ListThreads([FromBody] ConversationThreadsBody body, CancellationToken cancellationToken = default(CancellationToken)) =>
+            ExecuteAsync("threads", async () =>
+            {
+                if (body == null)
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
+                }
+
+                if (string.IsNullOrWhiteSpace(body.Reason) || !ConversationReadReasons.ByName.TryGetValue(body.Reason.Trim(), out var reason))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.ReasonRequiredCode, ConversationContentErrors.ReasonRequiredMessage);
+                }
+
+                var caseReference = string.IsNullOrWhiteSpace(body.CaseReference) ? null : body.CaseReference.Trim();
+                if (caseReference != null && caseReference.Length > MaximumCaseReference)
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CaseReferenceTooLongCode, ConversationContentErrors.CaseReferenceTooLongMessage);
+                }
+
+                if (!TryParseRange(body.From, body.To, out var fromUtc, out var toUtc))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RangeInvalidCode, ConversationContentErrors.RangeInvalidMessage);
+                }
+
+                if (!ConversationThreadText.TryNormaliseSearch(body.Search, out var search))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.SearchInvalidCode, ConversationContentErrors.SearchInvalidMessage);
+                }
+
+                if (!ConversationCursor.TryParse(body.Cursor, out var afterCreatedUtc, out var afterInteractionId))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode, ConversationContentErrors.CursorInvalidMessage);
+                }
+
+                var namesVisible = NamesVisible();
+                var person = string.IsNullOrWhiteSpace(body.UserPrincipalName) ? null : body.UserPrincipalName.Trim();
+                if (person != null && !namesVisible)
+                {
+                    return PortalPermissionDenied.Result(Request, PortalPermission.SeePii);
+                }
+
+                var viewerUpn = PortalViewer.UserPrincipalNameOf(User);
+                var viewerObjectId = PortalViewer.ObjectIdOf(User);
+                if (viewerUpn == null || viewerObjectId == null)
+                {
+                    return Refuse(HttpStatusCode.Forbidden, ConversationContentErrors.IdentityUnavailableCode, ConversationContentErrors.IdentityUnavailableMessage);
+                }
+
+                var source = _source();
+                int? userId = null;
+                if (person != null) userId = await source.FindUserIdAsync(person, cancellationToken);
+
+                var status = await ReadStatusAsync(fromUtc, toUtc, cancellationToken, source, userId);
+                if (!status.Installed)
+                {
+                    return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.NotInstalledCode, ConversationContentErrors.NotInstalledMessage);
+                }
+                if (!status.CallerIsService)
+                {
+                    return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.ServiceRoleMissingCode, ConversationContentErrors.ServiceRoleMissingMessage);
+                }
+                if (person != null && userId == null)
+                {
+                    return Refuse(HttpStatusCode.NotFound, ConversationContentErrors.UserNotFoundCode, ConversationContentErrors.UserNotFoundMessage);
+                }
+
+                ConversationThreadListResult result;
+                try
+                {
+                    result = await source.ListThreadsAsync(new ConversationThreadListRequest
+                    {
+                        ReasonCode = reason,
+                        CaseReference = caseReference,
+                        FromUtc = fromUtc,
+                        ToUtc = toUtc,
+                        UserId = userId,
+                        Search = search,
+                        MaxThreads = ThreadsPageSize,
+                        AfterCreatedUtc = afterCreatedUtc,
+                        AfterInteractionId = afterInteractionId,
+                        PortalUserUpn = viewerUpn,
+                        PortalUserObjectId = viewerObjectId,
+                    }, cancellationToken);
+                }
+                catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.ProcedureMissing)
+                {
+                    return ThreadsNotInstalled("threads", ex);
+                }
+
+                // As for a read: the person's coverage rests only on what their read records before and after both vouch for.
+                var personStatusAfterRead = userId.HasValue
+                    ? await ReadPersonStatusAfterReadAsync(userId.Value, source, cancellationToken)
+                    : null;
+
+                var userIds = result.Threads.Where(t => t.UserId.HasValue).Select(t => t.UserId.Value).Distinct().ToList();
+                var names = namesVisible && userIds.Count > 0
+                    ? await source.UserPrincipalNamesAsync(userIds, cancellationToken)
+                    : null;
+                var threads = ConversationThreadText.Threads(result, search, names);
+                var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
+                    readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
+                var state = ConversationContentCoverage.ResultState(threads.Count, coverage,
+                    readComplete: afterCreatedUtc == null && !result.MoreAvailable);
+                if (search != null && state == ConversationResultStates.NoActivity) state = ConversationResultStates.NoMatches;
+                return Reply(HttpStatusCode.OK, new ConversationThreadsModel
+                {
+                    AuditId = result.AuditId,
+                    NamesVisible = namesVisible,
+                    Searched = search != null,
+                    ResultState = state,
+                    Coverage = coverage,
+                    MoreAvailable = result.MoreAvailable,
+                    NextCursor = result.MoreAvailable && result.ResumeAfterCreatedUtc.HasValue && result.ResumeAfterInteractionId.HasValue
+                        ? ConversationCursor.Format(result.ResumeAfterCreatedUtc.Value, result.ResumeAfterInteractionId.Value)
+                        : null,
+                    Scanned = result.Scanned,
+                    Threads = threads,
+                });
+            });
+
+        /// <summary>
+        /// One page of a thread, oldest message first: every message it still holds, whatever its date. Every call writes an
+        /// access-audit row first, recording the thread, and the search that led to it if any.
+        /// </summary>
+        // POST: api/ConversationContent/thread
+        [HttpPost, Route("thread")]
+        [RequirePortalPermission(PortalPermission.ConversationContent)]
+        public Task<IActionResult> ReadThread([FromBody] ConversationThreadBody body, CancellationToken cancellationToken = default(CancellationToken)) =>
+            ExecuteAsync("thread", async () =>
+            {
+                if (body == null || !body.ConversationId.HasValue || body.ConversationId.Value <= 0)
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
+                }
+
+                if (string.IsNullOrWhiteSpace(body.Reason) || !ConversationReadReasons.ByName.TryGetValue(body.Reason.Trim(), out var reason))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.ReasonRequiredCode, ConversationContentErrors.ReasonRequiredMessage);
+                }
+
+                var caseReference = string.IsNullOrWhiteSpace(body.CaseReference) ? null : body.CaseReference.Trim();
+                if (caseReference != null && caseReference.Length > MaximumCaseReference)
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CaseReferenceTooLongCode, ConversationContentErrors.CaseReferenceTooLongMessage);
+                }
+
+                if (!ConversationThreadText.TryNormaliseSearch(body.Search, out var search))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.SearchInvalidCode, ConversationContentErrors.SearchInvalidMessage);
+                }
+
+                if (!ConversationCursor.TryParse(body.Cursor, out var afterCreatedUtc, out var afterInteractionId))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode, ConversationContentErrors.CursorInvalidMessage);
+                }
+
+                var viewerUpn = PortalViewer.UserPrincipalNameOf(User);
+                var viewerObjectId = PortalViewer.ObjectIdOf(User);
+                if (viewerUpn == null || viewerObjectId == null)
+                {
+                    return Refuse(HttpStatusCode.Forbidden, ConversationContentErrors.IdentityUnavailableCode, ConversationContentErrors.IdentityUnavailableMessage);
+                }
+
+                var source = _source();
+                var status = await ReadStatusAsync(null, null, cancellationToken, source);
+                if (!status.Installed)
+                {
+                    return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.NotInstalledCode, ConversationContentErrors.NotInstalledMessage);
+                }
+                if (!status.CallerIsService)
+                {
+                    return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.ServiceRoleMissingCode, ConversationContentErrors.ServiceRoleMissingMessage);
+                }
+
+                ConversationThreadReadResult result;
+                try
+                {
+                    result = await source.ReadThreadAsync(new ConversationThreadReadRequest
+                    {
+                        ReasonCode = reason,
+                        CaseReference = caseReference,
+                        SessionId = body.ConversationId.Value,
+                        Search = search,
+                        MaxRows = ThreadPageSize,
+                        AfterCreatedUtc = afterCreatedUtc,
+                        AfterInteractionId = afterInteractionId,
+                        PortalUserUpn = viewerUpn,
+                        PortalUserObjectId = viewerObjectId,
+                    }, cancellationToken);
+                }
+                catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.ProcedureMissing)
+                {
+                    return ThreadsNotInstalled("thread", ex);
+                }
+
+                // A thread with no message at all, kept or not, is one this database does not have.
+                if (result.Rows.Count == 0 && !result.ThreadStartedUtc.HasValue)
+                {
+                    return Refuse(HttpStatusCode.NotFound, ConversationContentErrors.ThreadNotFoundCode, ConversationContentErrors.ThreadNotFoundMessage);
+                }
+
+                var namesVisible = NamesVisible();
+                var names = namesVisible && result.ThreadUserId.HasValue
+                    ? await source.UserPrincipalNamesAsync(new[] { result.ThreadUserId.Value }, cancellationToken)
+                    : null;
+                string upn = null;
+                if (names != null && result.ThreadUserId.HasValue && names.TryGetValue(result.ThreadUserId.Value, out var name)) upn = name;
+                return Reply(HttpStatusCode.OK, new ConversationThreadReadModel
+                {
+                    AuditId = result.AuditId,
+                    NamesVisible = namesVisible,
+                    ConversationId = body.ConversationId.Value,
+                    PersonKey = result.ThreadUserId.HasValue ? ConversationPseudonyms.For(result.ThreadUserId.Value) : null,
+                    UserPrincipalName = upn,
+                    App = result.AppClass,
+                    StartedUtc = result.ThreadStartedUtc,
+                    EarlierNotKept = result.EarlierNotKept,
+                    MoreAvailable = result.MoreAvailable,
+                    NextCursor = result.MoreAvailable && result.ResumeAfterCreatedUtc.HasValue && result.ResumeAfterInteractionId.HasValue
+                        ? ConversationCursor.Format(result.ResumeAfterCreatedUtc.Value, result.ResumeAfterInteractionId.Value)
+                        : null,
+                    Messages = result.Rows.Select(ConversationThreadText.Message).ToList(),
+                });
+            });
+
+        /// <summary>The content schema is there - the status read said so - but not the upgrade that lists and reads threads.</summary>
+        private IActionResult ThreadsNotInstalled(string action, Exception ex)
+        {
+            ReportFailure(action, ex);
+            return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.ThreadsNotInstalledCode, ConversationContentErrors.ThreadsNotInstalledMessage);
+        }
 
         private async Task<ConversationContentStatus> ReadStatusAsync(DateTime? fromUtc, DateTime? toUtc, CancellationToken cancellationToken,
             IConversationContentSource source = null, int? userId = null)
@@ -343,6 +590,8 @@ namespace Web.AnalyticsWeb.Controllers
                         return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RangeInvalidCode, ConversationContentErrors.RangeInvalidMessage);
                     case "case-reference-too-long":
                         return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CaseReferenceTooLongCode, ConversationContentErrors.CaseReferenceTooLongMessage);
+                    case "search-refused":
+                        return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.SearchInvalidCode, ConversationContentErrors.SearchInvalidMessage);
                     case "timeout":
                     case "deadlock":
                         return Refuse(HttpStatusCode.ServiceUnavailable, ConversationContentErrors.BusyCode, ConversationContentErrors.BusyMessage, retry: true);
@@ -408,6 +657,15 @@ namespace Web.AnalyticsWeb.Controllers
 
         internal const string CursorInvalidCode = "conversationCursorInvalid";
         internal const string CursorInvalidMessage = "That page of results is no longer valid. Search again.";
+
+        internal const string SearchInvalidCode = "conversationSearchInvalid";
+        internal const string SearchInvalidMessage = "Search for at most 100 characters of text.";
+
+        internal const string ThreadNotFoundCode = "conversationThreadNotFound";
+        internal const string ThreadNotFoundMessage = "This database has no conversation with that ID.";
+
+        internal const string ThreadsNotInstalledCode = "conversationThreadsNotInstalled";
+        internal const string ThreadsNotInstalledMessage = "This database has not been upgraded to the version that lists and searches conversations. Upgrade the database, or run the manual upgrade scripts in order.";
 
         internal const string IdentityUnavailableCode = "conversationIdentityUnavailable";
         internal const string IdentityUnavailableMessage = "Your sign-in did not include the user principal name and object ID that the access audit records, so conversation content cannot be read.";

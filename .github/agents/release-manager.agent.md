@@ -55,6 +55,8 @@ git --no-pager diff --stat origin/main origin/dev
 
 Map each commit to its issue/PR (`gh pr list --state merged --base dev`, `gh issue view <n>`). Capture both the implementation detail needed for developer review and the observable symptom needed later for admin release notes.
 
+List the open PRs into `dev` that were opened from critique findings (`gh pr list --base dev --state open`). Do not wait for them unless a finding they fix is a BLOCKER for this release (see *Every critique loop has an exit, a cap and a budget* in `.github/copilot-instructions.md`). Release-process tooling, such as CI, scripts and validation runners, never holds a release back unless the release cannot be produced without it. Name the deferred PRs in the release PR body.
+
 ### 2. Verification (do this before writing a single line)
 
 ```powershell
@@ -103,6 +105,30 @@ git --no-pager diff origin/main origin/dev | Select-String -Pattern 'not found f
 ```
 
 Record the result in the release PR (section 3): list each new external call with its evidence, or state "no new external calls".
+
+#### Verify the installer prerequisites cover every new feature
+
+The installer's Prerequisites page is the list admins grant from: see *Installer prerequisites* in
+`.github/copilot-instructions.md`. If a feature's permission or setup step is missing from it, the
+feature fails on first deployment for every admin who followed the list.
+
+```powershell
+# Did the release change the prerequisites or Test Configuration?
+git --no-pager diff --stat origin/main origin/dev -- "src/AnalyticsEngine/App.ControlPanel.Engine/Prerequisites" "src/AnalyticsEngine/App.ControlPanel.Engine/SolutionInstallVerifier.cs"
+# Worklist: import toggles and permission names the release adds
+git --no-pager diff origin/main origin/dev -- "src/AnalyticsEngine/Common/Entities/ImportTaskSettings.cs" | Select-String -Pattern '^\+.*\bpublic bool\b'
+git --no-pager diff origin/main origin/dev -- "src/AnalyticsEngine" | Select-String -Pattern '^\+.*"[A-Z][A-Za-z]+(\.[A-Z][A-Za-z]+)*\.Read[A-Za-z]*(\.All)?"'
+```
+
+Find the prerequisites entry for each of these in the release diff:
+- every new feature;
+- every new import toggle;
+- every new external call (from the check above);
+- every new permission.
+
+Each entry must name the least-privileged grant the code needs, and Test Configuration must check
+the same grant. A missing or wrong entry is a blocker: fix it on `dev` first. Record the result in
+the release PR: each new feature with its prerequisites, or "no new prerequisites".
 
 #### Verify the portal is fully translated
 
@@ -193,12 +219,13 @@ The `dev`→`main` PR is the first independent technical review of the combined 
 2. Technical implementation summary by subsystem.
 3. Tests, benchmark evidence and migration/manual-script proof.
 4. **Evidence that every new external call exists**: for each one, the `$metadata` element or Microsoft Learn reference that names it, or "no new external calls" (see *Verify every new external call exists*).
-5. Explicit database, fresh-install schema and installer-config effects, including each standalone repair script and the existing rows it changes.
-6. **Portal translation state** — either "no portal changes" or the result of the two commands in
+5. **Installer prerequisites coverage**: each new feature with its prerequisites entry, or "no new prerequisites" (see *Verify the installer prerequisites cover every new feature*).
+6. Explicit database, fresh-install schema and installer-config effects, including each standalone repair script and the existing rows it changes.
+7. **Portal translation state** — either "no portal changes" or the result of the two commands in
    *Verify the portal is fully translated*, with the number of catalog keys added per language and
    an explicit note on any `allowList.ts` addition and why it is language-neutral.
-7. Risks, hand-resolved merge areas, deferred work and reviewer hotspots.
-8. Issues addressed by the release.
+8. Risks, hand-resolved merge areas, deferred work and reviewer hotspots.
+9. Issues addressed by the release.
 
 Tone: concise but technically deep. Assume the reader knows the codebase and is reviewing correctness, not operating the product.
 

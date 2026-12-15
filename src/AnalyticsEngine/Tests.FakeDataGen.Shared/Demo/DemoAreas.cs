@@ -48,7 +48,7 @@ namespace Tests.FakeDataGen.Demo
         {
             new DemoAreaDescription(DemoArea.Directory, "directory", "Directory, demographics and current licences"),
             new DemoAreaDescription(DemoArea.Copilot, "copilot", "Copilot audit activity and official usage reports"),
-            new DemoAreaDescription(DemoArea.CopilotHistory, "copilot-history", "Copilot interaction history (metadata only)"),
+            new DemoAreaDescription(DemoArea.CopilotHistory, "copilot-history", "Copilot interaction history (optional synthetic content)"),
             new DemoAreaDescription(DemoArea.Teams, "teams", "Teams usage, calls and channel activity"),
             new DemoAreaDescription(DemoArea.Outlook, "outlook", "Outlook daily usage"),
             new DemoAreaDescription(DemoArea.SentEmail, "sent-email", "Sent email and synthetic sentiment"),

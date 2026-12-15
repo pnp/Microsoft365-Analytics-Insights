@@ -60,6 +60,7 @@ namespace Tests.UnitTests
             Directory.CreateDirectory(Path.Combine(_webRoot, "assets"));
             File.WriteAllText(Path.Combine(_webRoot, "index.html"), PortalPage);
             File.WriteAllText(Path.Combine(_webRoot, "assets", "app.js"), "console.log('synthetic asset');");
+            File.WriteAllText(Path.Combine(_webRoot, "sign-in.html"), "<!doctype html><title>Synthetic sign-in recovery</title>");
 
             // HomeController caches the stamped page process-wide; start clean so this host's file is served.
             MemoryCache.Default.Remove(HomeController.PortalIndexCacheKey);
@@ -139,6 +140,17 @@ namespace Tests.UnitTests
             {
                 Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
                 StringAssert.Contains(await response.Content.ReadAsStringAsync(), "synthetic asset");
+            }
+        }
+
+        [TestMethod]
+        public async Task SignInRecoveryPage_IsPublicAtTheCoreRoot_NotBehindPortalAuthorization()
+        {
+            using (var response = await _client.GetAsync("/sign-in.html"))
+            {
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                Assert.AreEqual("text/html", response.Content.Headers.ContentType?.MediaType);
+                StringAssert.Contains(await response.Content.ReadAsStringAsync(), "Synthetic sign-in recovery");
             }
         }
 
