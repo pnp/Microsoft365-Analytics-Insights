@@ -882,7 +882,9 @@ namespace Tests.UnitTests.InstallTests
                     Assert.IsFalse(grid.Columns["Why"].Visible);
                     Assert.IsTrue(grid.Columns["Status"].Visible && grid.Columns["Owner"].Visible && grid.Columns["When"].Visible);
                     Assert.IsFalse(grid.Controls.OfType<HScrollBar>().Single().Visible,
-                        "The requirement columns must fit the page; the details pane repeats any column left out.");
+                        "The requirement columns must fit the page; the details pane repeats any column left out. "
+                        + "Grid: " + grid.ClientSize + "; " + string.Join(", ", grid.Columns.Cast<DataGridViewColumn>()
+                            .Where(column => column.Visible).Select(column => column.Name + "=" + column.Width + " (minimum " + column.MinimumWidth + ")")));
                     Assert.IsTrue(grid.Rows.Cast<DataGridViewRow>().All(row => row.Tag is DeploymentRequirement));
                     category.SelectedItem = category.Items.Cast<object>().Single(item => item.ToString() == "Why, by workload");
                     Assert.AreEqual(page.Report.WorkloadPermissions.Count, grid.Rows.Count);
