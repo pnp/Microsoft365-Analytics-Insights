@@ -8,14 +8,22 @@ export function validationMode({ eventName, ref, stableRelease = false }) {
   throw new Error('Full hosted validation is reserved for stable releases on main.');
 }
 
-export function requireReleaseValidation({ ref, result }) {
+// Stable only for the main branch itself. A tag called main has the same short name (github.ref_name), so nothing that
+// decides a release's channel may use the short name.
+export function releaseChannel(ref) {
   if (typeof ref !== 'string' || !/^refs\/(heads|tags)\/.+/.test(ref)) {
     throw new Error('Release validation requires a fully qualified branch or tag ref.');
   }
-  const expected = ref === 'refs/heads/main' ? 'success' : 'skipped';
+  return ref === 'refs/heads/main' ? 'stable' : 'testing';
+}
+
+export function requireReleaseValidation({ ref, result }) {
+  const channel = releaseChannel(ref);
+  const expected = channel === 'stable' ? 'success' : 'skipped';
   if (result !== expected) {
     throw new Error(`Release validation must be ${expected} for ${ref}; got ${result}.`);
   }
+  return channel;
 }
 
 // Each group excludes every preceding group, so new tests always run exactly once.
@@ -46,7 +54,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     console.log(`full_suite=${mode === 'stable'}`);
   } else if (process.argv[2] === 'release') {
-    requireReleaseValidation({ ref: process.env.CI_REF, result: process.env.TEST_RESULT });
+    const channel = requireReleaseValidation({ ref: process.env.CI_REF, result: process.env.TEST_RESULT });
+    console.log(`stable=${channel === 'stable'}`);
   } else {
     console.log(JSON.stringify({ include: testShards() }));
   }

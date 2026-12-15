@@ -34,7 +34,7 @@ Confirmed non-secret test fixtures / sample data:
   audit-log SAMPLE payloads whose 'UserKey' field is a GUID event identifier, not a credential.
 - SharePointOnPremisesConfig.json holds a dev App Insights instrumentation key (write-only telemetry id).
 """
-targetRuleIDs = ["generic-api-key", "azure-ad-client-secret"]
+targetRules = ["generic-api-key", "azure-ad-client-secret"]
 paths = [
   '''src/AnalyticsEngine/Tests\.UnitTests/InstallTests/TestConfigs/InstallerTestConfig\.json''',
   '''src/AnalyticsEngine/Tests\.UnitTests/Resources/TestSolutionInstallConfig\.json''',
@@ -46,13 +46,16 @@ paths = [
 # --- Synthetic Teams crawl test delta-token false positive ---
 [[allowlists]]
 description = """
-The Teams channel crawler unit test uses a made-up prior delta-token sentinel. The Token property name
-and the sentinel's entropy trigger generic-api-key, but no credential is present. Scope the exception
-to the exact introducing commit and test file so future findings remain visible.
+The Teams channel crawler unit test once used a made-up prior delta-token sentinel. The Token property
+name and the sentinel's entropy trigger generic-api-key, but no credential is present. Only that exact
+captured value in that test file is exempt; other values stay visible. It is matched by value, not by
+commit, because the secret scan also reads each merge commit's own changes, and a merge that carried
+the line has a commit SHA of its own. Don't key an exception on a commit.
 """
 condition = "AND"
 targetRules = ["generic-api-key"]
-commits = ["0ec385f0bb0333147bade17878e22fb9e5ca813c"]
+regexTarget = "secret"
+regexes = ['''^previous-delta-2$''']
 paths = [
   '''^src/AnalyticsEngine/Tests\.UnitTests/TeamsCrawlTests\.cs$''',
 ]
@@ -99,18 +102,20 @@ paths = [
   '''^src/AnalyticsEngine/Web/Scripts/portal/src/components/licenceActivity/CoveragePanel\.test\.tsx$''',
 ]
 
-# --- Local build / IDE / dependency / generated artifacts ---
-# These are never committed (they're gitignored) and are absent from a fresh CI checkout; they only
-# appear in a local working-tree (`gitleaks dir`) scan. Allowlisting keeps the local scan meaningful.
+# --- Local build / IDE / dependency folders ---
+# These folders are gitignored and absent from a CI checkout; they only appear in a local working-tree
+# (`gitleaks dir`) scan, which this keeps readable. Configuration files are not exempt, even gitignored
+# ones: the repository tracks some App.config, Web.config and *.Debug.config files, and exempting a file
+# name hides those tracked files from every rule. So a local `gitleaks dir` scan reports the secrets in
+# your own generated configuration; to check only what you would push, scan your branch's commits with
+# `gitleaks git` (.github/workflows/README.md shows how). secret-scan.test.mjs fails if an allowlist that
+# exempts whole files, as this one does, covers any file git tracks.
 [[allowlists]]
-description = "Local build / IDE / dependency / generated-config artifacts (gitignored; absent from a CI checkout)."
+description = "Local build, IDE and dependency folders (gitignored; absent from a CI checkout)."
 paths = [
   '''(^|/)\.vs/''',
   '''(^|/)bin/''',
   '''(^|/)obj/''',
   '''(^|/)packages/''',
   '''(^|/)node_modules/''',
-  '''(^|/)Web\.config$''',
-  '''(^|/)App\.config$''',
-  '''(^|/)[^/]*\.Debug\.config$''',
 ]

@@ -71,11 +71,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
+      # Writes stable=true only for refs/heads/main itself. The release's name, prerelease flag and "latest" read that
+      # output, never github.ref_name, which is also "main" for a tag called main.
       - name: Require stable-release validation
+        id: gate
         env:
           CI_REF: ${{ github.ref }}
           TEST_RESULT: ${{ needs.tests.result }}
-        run: node .github/scripts/ci.mjs release
+        run: node .github/scripts/ci.mjs release >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: drop_*
@@ -104,9 +107,9 @@ jobs:
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
         with:
           draft: true
-          prerelease: ${{ github.ref_name != 'main' }}
+          prerelease: ${{ steps.gate.outputs.stable != 'true' }}
           makeLatest: false
-          name: ${{ github.ref_name == 'main' && 'Stable' || 'Testing' }} build ${{ env.RELEASE_TAG }}
+          name: ${{ steps.gate.outputs.stable == 'true' && 'Stable' || 'Testing' }} build ${{ env.RELEASE_TAG }}
           tag: ${{ env.RELEASE_TAG }}
           commit: ${{ github.sha }}
           generateReleaseNotes: true
@@ -120,5 +123,5 @@ jobs:
       - name: Publish only after verification
         if: vars.PUBLISH_RELEASES == 'true'
         env:
-          IS_STABLE: ${{ github.ref_name == 'main' }}
+          IS_STABLE: ${{ steps.gate.outputs.stable == 'true' }}
         run: gh release edit "$RELEASE_TAG" --draft=false --latest="$IS_STABLE"
