@@ -856,6 +856,7 @@ namespace Tests.UnitTests.InstallTests
         [DataRow(600, 500, 1.0f)]
         [DataRow(900, 750, 1.5f)]
         [DataRow(1200, 1000, 2.0f)]
+        [DataRow(950, 800, 2.0f)]
         public void PrerequisitesPage_KeepsActionsAndDetailsReachableAndExportsFreshSelections(int width, int height, float scale)
         {
             RunSta(() =>
@@ -880,7 +881,14 @@ namespace Tests.UnitTests.InstallTests
                         || r.Category != PrerequisiteCategory.AzureResources && r.Category != PrerequisiteCategory.OperationalChecks), grid.Rows.Count,
                         "What to grant leaves Azure resources and setup checks to All requirements, except blockers.");
                     Assert.IsFalse(grid.Columns["Why"].Visible);
-                    Assert.IsTrue(grid.Columns["Status"].Visible && grid.Columns["Owner"].Visible && grid.Columns["When"].Visible);
+                    Assert.IsTrue(grid.Columns["Status"].Visible, "Status must remain visible.");
+                    Assert.IsTrue(grid.Columns["Owner"].Visible, "Owner must remain visible.");
+                    if (width == 950 && scale == 2.0f)
+                        Assert.IsFalse(grid.Columns["When"].Visible, "Compact enlarged text must exercise the secondary-column fallback.");
+                    var selectedRequirement = (DeploymentRequirement)grid.CurrentRow.Tag;
+                    StringAssert.Contains(Find<RichTextBox>(page, "prerequisiteDetails").Text,
+                        DeploymentPrerequisiteReport.StageTitle(selectedRequirement.Stage),
+                        "The selected requirement's stage must remain readable when its grid column is hidden.");
                     Assert.IsFalse(grid.Controls.OfType<HScrollBar>().Single().Visible,
                         "The requirement columns must fit the page; the details pane repeats any column left out. "
                         + "Grid: " + grid.ClientSize + "; " + string.Join(", ", grid.Columns.Cast<DataGridViewColumn>()
