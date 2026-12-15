@@ -485,7 +485,6 @@ namespace App.ControlPanel.Frames.InstallWizard
         /// </summary>
         private void FitColumnsToLongestWords()
         {
-            _requirements.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             foreach (DataGridViewColumn column in _requirements.Columns)
             {
                 var cellStyle = column.InheritedStyle;
@@ -502,7 +501,6 @@ namespace App.ControlPanel.Frames.InstallWizard
                     widestHeading + headingStyle.Padding.Horizontal + 8));
             }
             FitColumnsToWidth();
-            _requirements.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         }
 
         private static int WidestWord(object text, Font font) =>
@@ -603,6 +601,7 @@ namespace App.ControlPanel.Frames.InstallWizard
         private void FitColumnsToWidth()
         {
             if (_requirements.Columns.Count == 0) return;
+            _requirements.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             var columns = _requirements.Columns;
             var view = SelectedView;
             var key = view?.Key ?? GrantsView;
@@ -611,6 +610,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             {
                 columns["Category"].Visible = false;
                 columns["Workloads"].Visible = true;
+                _requirements.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
                 return;
             }
             var room = _requirements.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 2;
@@ -625,6 +625,12 @@ namespace App.ControlPanel.Frames.InstallWizard
                 if (needed <= room) break;
                 columns[secondary].Visible = false;
             }
+            // Fill can overflow after a word minimum grows; reserve every minimum before sharing the spare space.
+            var visible = columns.Cast<DataGridViewColumn>().Where(column => column.Visible).ToArray();
+            var spare = Math.Max(0, room - visible.Sum(column => column.MinimumWidth));
+            var weight = visible.Sum(column => column.FillWeight);
+            foreach (var column in visible)
+                column.Width = column.MinimumWidth + (int)(spare * column.FillWeight / weight);
         }
 
         private void Requirements_Resize(object sender, EventArgs e) => FitColumnsToWidth();
