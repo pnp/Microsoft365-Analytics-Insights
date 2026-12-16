@@ -278,7 +278,7 @@ namespace Tests.UnitTests
         {
             internal readonly List<CopilotAdoptionEffectiveScoreSettings> Runs = new List<CopilotAdoptionEffectiveScoreSettings>();
 
-            public Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates, List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, RunTelemetry telemetry)
+            public Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates, List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, RunTelemetry telemetry, CopilotAdoptionAnalysis previous = null)
             {
                 lock (Runs) Runs.Add(scoreSettings);
                 return Task.FromResult(Analysis(scoreSettings));

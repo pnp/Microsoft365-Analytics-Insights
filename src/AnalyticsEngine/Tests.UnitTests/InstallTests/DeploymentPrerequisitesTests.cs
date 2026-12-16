@@ -424,8 +424,8 @@ namespace Tests.UnitTests.InstallTests
             var approval = report.Requirements.Single(r => r.Id == "check-conversation-content");
             CollectionAssert.Contains(approval.Owners.ToArray(), PrerequisiteOwner.PrivacyOwner);
             CollectionAssert.Contains(approval.Workloads.ToArray(), "Copilot AI interaction history");
-            StringAssert.Contains(approval.Purpose, "Reads through the portal or the read procedure are audited",
-                "Only reads through the portal or the procedure are audited; administrators can read around that.");
+            StringAssert.Contains(approval.Purpose, "conversation reads do not create access-audit records");
+            StringAssert.Contains(approval.Purpose, "any retained period");
             StringAssert.Contains(approval.AdminAction, "db_securityadmin");
 
             const string sentinel = "contoso-sensitive-synthetic-sentinel";
@@ -597,8 +597,9 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(upgrade.Purpose, "dbo or a member of db_owner");
             StringAssert.Contains(upgrade.Purpose, "runs conversation_content.validate_install, and the upgrade is recorded only when that passes");
             StringAssert.Contains(upgrade.AdminAction, ".manual.sql");
-            StringAssert.Contains(upgrade.AdminAction, "in migration-id order: 202612041500001_AddCopilotConversationContent.manual.sql, then 202612141500001_AddConversationThreads.manual.sql",
-                "The threads script refuses until the conversation content one is recorded, so name both, in order.");
+            StringAssert.Contains(upgrade.AdminAction, "in migration-id order: 202612041500001_AddCopilotConversationContent.manual.sql, then 202612141500001_AddConversationThreads.manual.sql, then 202612161230001_SimplifyConversationReads.manual.sql",
+                "Name the complete prerequisite chain, including the procedure-only read upgrade.");
+            StringAssert.Contains(upgrade.Purpose, "without deleting content or historical audit records");
             StringAssert.Contains(upgrade.AdminAction, "run 202612141500001_AddConversationThreads.manual.sql again",
                 "Re-running the first script breaks validate_install on the audit's new columns; the cure is the second script, never dropping the audit.");
             StringAssert.Contains(upgrade.Purpose, "This database has not been upgraded to the version that lists and searches conversations",
@@ -732,6 +733,9 @@ namespace Tests.UnitTests.InstallTests
                     "Nothing is captured, but every schema upgrade still applies the migration.");
                 CollectionAssert.AreEqual(new[] { "Shared solution infrastructure" }, service.Workloads.ToArray());
                 StringAssert.Contains(upgrade.Purpose, "whether or not conversation content is switched on");
+                StringAssert.Contains(upgrade.Purpose, "202612161500001_ExplainConversationAppMatches");
+                StringAssert.Contains(upgrade.AdminAction, "then 202612161500001_ExplainConversationAppMatches.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction, "Pause portal reads");
                 StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
                     "Switching capture off does not delete what was kept: expiry still needs the role.");
                 StringAssert.Contains(service.AdminAction, "Do this even with both capture switches off");
@@ -792,7 +796,7 @@ namespace Tests.UnitTests.InstallTests
                 nameof(ConversationContentInstallConfig.RetentionDays), nameof(ConversationContentInstallConfig.AuditRetentionDays),
                 nameof(ConversationContentInstallConfig.SummaryEndpoint), nameof(ConversationContentInstallConfig.SummaryDeployment) })
                 StringAssert.Contains(settings.Purpose, nameof(BaseSolutionInstallConfig.ConversationContent) + "." + field);
-            StringAssert.Contains(settings.Purpose, "0 keeps it indefinitely");
+            StringAssert.Contains(settings.Purpose, "0 keeps them indefinitely");
             StringAssert.Contains(settings.AdminAction, "a change made only on the App Service is undone at the next deployment");
             foreach (var appServiceOnly in new[] { ConversationContentSettings.ExpiryBudgetSecondsName,
                 ConversationContentSettings.SummariesBudgetSecondsName, ConversationContentSettings.SummaryKeyName })

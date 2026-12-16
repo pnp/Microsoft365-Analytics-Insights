@@ -283,7 +283,8 @@ namespace Tests.UnitTests
                 bool usesExplicitDates,
                 List<int> seatLicenceTypeIds,
                     Common.Entities.CopilotAdoption.CopilotAdoptionEffectiveScoreSettings scoreSettings,
-                    ICopilotAdoptionRunTelemetry telemetry)
+                    ICopilotAdoptionRunTelemetry telemetry,
+                    CopilotAdoptionAnalysis previous = null)
             {
                 Interlocked.Increment(ref _callCount);
                 ObservedContext = SynchronizationContext.Current;

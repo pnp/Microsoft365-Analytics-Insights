@@ -16,16 +16,11 @@ import {
 } from '@fluentui/react-components';
 import { ArrowClockwise16Regular, ArrowDown16Regular, Search16Regular } from '@fluentui/react-icons';
 import {
-  CASE_REFERENCE_MAX_LENGTH,
-  CONVERSATION_READ_REASONS,
-  CONVERSATION_READ_REASON_KEYS,
   COVERAGE_REASON_KEYS,
-  MAX_PERIOD_DAYS,
   SEARCH_MAX_LENGTH,
   fetchConversationStatus,
   normaliseSearch,
   type ConversationPolicy,
-  type ConversationReadReason,
   type ConversationStatus,
   type ConversationThread,
   type ConversationThreadsRequest,
@@ -36,26 +31,25 @@ import SearchSummaryBar from '../components/copilotConversations/SearchSummaryBa
 import ThreadCard from '../components/copilotConversations/ThreadCard';
 import ThreadView from '../components/copilotConversations/ThreadView';
 import { DATE_TIME, errorText } from '../components/copilotConversations/conversationText';
+import { copilotAppName } from '../components/shared/copilotAppName';
 import { useThreadHistoryEntry } from '../components/copilotConversations/useThreadHistoryEntry';
 import { useThreadList, type ThreadList } from '../components/copilotConversations/useThreadList';
 import { useThreadReader } from '../components/copilotConversations/useThreadReader';
 import { roleForPermission, usePortalAccess } from '../access';
-import { formatDateParts, formatList, formatNumber, parseApiDate, plural, useT } from '../i18n';
+import { formatDateParts, formatNumber, parseApiDate, plural, useT } from '../i18n';
 
 /**
  * Copilot conversations: the governed view of full prompts, responses and response summaries, one conversation at a time.
  *
  * Only a reader with the Conversation content role reaches this page, and the server checks the role again on every
  * call. A search lists conversations - each with how it opened and, for a keyword, where the words were found - and
- * opening one reads its transcript. Every page of either writes an access-audit row before any text comes back, so
- * nothing here reads from an effect, and going back to the list never reads it again - nor does the browser's Back
+ * opening one reads its transcript. Going back to the list never reads it again - nor does the browser's Back
  * button, which closes a thread through a history entry holding only its ID (see `useThreadHistoryEntry`). Text is
  * always rendered as text, never as markup: the server has already turned HTML and Adaptive Cards into plain text, and
  * a summary is a model's output, so neither is trusted.
  */
 
 const DEFAULT_PERIOD_DAYS = 7;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const useStyles = makeStyles({
   page: { display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 },
@@ -93,12 +87,12 @@ function utcDay(offsetDays: number): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offsetDays)).toISOString().slice(0, 10);
 }
 
-/** True for a period the server will accept: both days valid, in order, and at most MAX_PERIOD_DAYS long. */
+/** True for a period the server will accept: both days valid and in order. */
 function validPeriod(from: string, to: string): boolean {
   const first = parseApiDate(from).getTime();
   const last = parseApiDate(to).getTime();
   if (Number.isNaN(first) || Number.isNaN(last) || last < first) return false;
-  return Math.round((last - first) / DAY_MS) + 1 <= MAX_PERIOD_DAYS;
+  return true;
 }
 
 function PolicyPanel({ policy }: { policy: ConversationPolicy }) {
@@ -149,6 +143,14 @@ function EmptyListBanner({ list, request }: { list: ThreadList; request: Convers
   const quoted = request.search ? t('conversationContent.summary.keyword', { search: request.search }) : '';
   const forPerson = Boolean(request.userPrincipalName);
   const explained = last.coverage.reasons.some((reasonCode) => COVERAGE_REASON_KEYS.has(reasonCode));
+
+  if (request.app) {
+    return (
+      <MessageBar intent={last.resultState === 'unavailable' && explained ? 'warning' : 'info'}>
+        <MessageBarBody>{t('conversationContent.threads.nothingFoundApp', { app: copilotAppName(t, request.app) })}</MessageBarBody>
+      </MessageBar>
+    );
+  }
 
   if (last.resultState === 'noActivity' || last.resultState === 'noMatches') {
     let text: string;
@@ -205,15 +207,13 @@ export default function CopilotConversationsPage() {
   const [from, setFrom] = useState(() => utcDay(1 - DEFAULT_PERIOD_DAYS));
   const [to, setTo] = useState(() => utcDay(0));
   const [person, setPerson] = useState('');
-  const [reason, setReason] = useState<ConversationReadReason | ''>('');
-  const [caseReference, setCaseReference] = useState('');
-  const [invalid, setInvalid] = useState<'reason' | 'period' | null>(null);
+  const [app, setApp] = useState('');
+  const [invalid, setInvalid] = useState<'period' | null>(null);
   // Set when a reader asks for more, so the button they pressed stays in place (and keeps focus) while it reads.
   const [pagingFromButton, setPagingFromButton] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{ target: () => HTMLElement | null } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const fromRef = useRef<HTMLInputElement>(null);
-  const reasonRef = useRef<HTMLSelectElement>(null);
 
   const threads = useThreadList();
   const reader = useThreadReader();
@@ -263,22 +263,16 @@ export default function CopilotConversationsPage() {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!reason) {
-      setInvalid('reason');
-      focusNext(() => reasonRef.current);
-      return;
-    }
     if (!validPeriod(from, to)) {
       setInvalid('period');
       focusNext(() => fromRef.current);
       return;
     }
     setInvalid(null);
-    const request: ConversationThreadsRequest = { reason, from, to };
+    const request: ConversationThreadsRequest = { from, to };
     const words = normaliseSearch(search);
     if (words) request.search = words;
-    const trimmedCase = caseReference.trim();
-    if (trimmedCase) request.caseReference = trimmedCase;
+    if (app) request.app = app;
     const trimmedPerson = person.trim();
     if (namesVisible && trimmedPerson) request.userPrincipalName = trimmedPerson;
 
@@ -298,8 +292,7 @@ export default function CopilotConversationsPage() {
       setFrom(current.from);
       setTo(current.to);
       setPerson(current.userPrincipalName ?? '');
-      setReason(current.reason);
-      setCaseReference(current.caseReference ?? '');
+      setApp(current.app ?? '');
     }
     setInvalid(null);
     setFormOpen(true);
@@ -337,7 +330,7 @@ export default function CopilotConversationsPage() {
     const request = state.list?.request ?? state.request;
     if (!request) return;
     threads.stop();
-    reader.open({ thread, reason: request.reason, caseReference: request.caseReference, search: request.search });
+    reader.open({ thread, search: request.search, filters: request });
     threadEntry.enter(thread.conversationId);
   };
 
@@ -458,29 +451,13 @@ export default function CopilotConversationsPage() {
               />
             </Field>
           )}
-          <Field
-            label={t('conversationContent.form.reason')}
-            required
-            validationState={invalid === 'reason' ? 'error' : 'none'}
-            validationMessage={invalid === 'reason' ? t('conversationContent.error.conversationReasonRequired') : undefined}
-          >
-            <Select ref={reasonRef} value={reason} onChange={(_, data) => setReason(data.value as ConversationReadReason | '')}>
-              <option value="" disabled>{t('conversationContent.form.reasonPlaceholder')}</option>
-              {CONVERSATION_READ_REASONS.map((code) => (
-                <option key={code} value={code}>{t(CONVERSATION_READ_REASON_KEYS[code])}</option>
+          <Field label={t('conversationContent.form.app')} hint={t('conversationContent.form.appHint')} className={styles.wide}>
+            <Select value={app} onChange={(_, data) => setApp(data.value)}>
+              <option value="">{t('conversationContent.form.allApps')}</option>
+              {(status.apps ?? []).map((value) => (
+                <option key={value} value={value}>{copilotAppName(t, value)}</option>
               ))}
             </Select>
-          </Field>
-          <Field
-            label={t('conversationContent.form.caseReference')}
-            hint={t('conversationContent.form.caseReferenceHint')}
-            className={styles.wide}
-          >
-            <Input
-              value={caseReference}
-              maxLength={CASE_REFERENCE_MAX_LENGTH}
-              onChange={(_, data) => setCaseReference(data.value)}
-            />
           </Field>
         </div>
         <div className={styles.notes}>
@@ -557,7 +534,7 @@ export default function CopilotConversationsPage() {
                 <ul className={styles.list}>
                   {list.threads.map((thread) => (
                     <li key={thread.conversationId}>
-                      <ThreadCard thread={thread} buttonId={cardId(thread.conversationId)} onOpen={openThread} />
+                      <ThreadCard thread={thread} buttonId={cardId(thread.conversationId)} onOpen={openThread} searched={Boolean(request.search)} />
                     </li>
                   ))}
                 </ul>
@@ -586,15 +563,9 @@ export default function CopilotConversationsPage() {
                   >
                     {list.lastAdded ? t('conversationContent.threads.loadMore') : t('conversationContent.threads.keepSearching')}
                   </Button>
-                  <Text size={200} className={styles.muted}>{t('conversationContent.threads.pagingNote')}</Text>
                 </div>
               )}
 
-              {list && list.auditIds.length > 0 && (
-                <Text size={200} className={styles.muted}>
-                  {t('conversationContent.results.auditReference', { auditId: formatList(list.auditIds.map(String)) })}
-                </Text>
-              )}
             </section>
           )}
         </>

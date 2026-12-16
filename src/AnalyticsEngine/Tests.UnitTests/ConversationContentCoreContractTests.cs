@@ -460,6 +460,9 @@ namespace Tests.UnitTests
                 return Task.FromResult(new ConversationThreadReadResult { AuditId = 42, ThreadStartedUtc = Now.AddDays(-2) });
             }
 
+            public Task<IReadOnlyList<string>> AppsAsync(CancellationToken cancellationToken) =>
+                Task.FromResult<IReadOnlyList<string>>(new[] { "Word" });
+
             public Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken)
             {
                 UserLookups++;

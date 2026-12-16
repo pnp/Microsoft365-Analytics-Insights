@@ -38,6 +38,7 @@ const PHASE_KEYS: Record<string, TranslationKey> = {
   starting: 'copilotAdoption.loading.phase.starting',
   queued: 'copilotAdoption.loading.phase.queued',
   analysing: 'copilotAdoption.loading.phase.analysing',
+  retrying: 'copilotAdoption.loading.phase.retrying',
   scoring: 'copilotAdoption.loading.phase.scoring',
   publishing: 'copilotAdoption.loading.phase.publishing',
 };
@@ -120,7 +121,7 @@ export default function AdoptionLoadingCard({
             value={!preparing && percent != null ? percent / 100 : undefined}
             aria-label={t('copilotAdoption.loading.progressLabel')}
           />
-          <Text size={200} className={styles.muted}>
+          <Text size={200} className={styles.muted} aria-live="polite">
             {preparing || (!busy && optionalBusy)
               ? t('copilotAdoption.loading.preparing')
               : t(PHASE_KEYS[progress?.phase ?? 'starting'] ?? 'copilotAdoption.loading.phase.starting')}

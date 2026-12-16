@@ -74,6 +74,8 @@ namespace Common.Entities.CopilotAdoption
     /// </summary>
     public class AgentUsageRow
     {
+        internal AgentUsageRow CopyForRetry() => (AgentUsageRow)MemberwiseClone();
+
         [JsonProperty("agentId")]
         public int AgentId { get; set; }
 
@@ -295,6 +297,8 @@ namespace Common.Entities.CopilotAdoption
     /// <summary>The agent estate at a glance.</summary>
     public class AgentEstateSummary
     {
+        internal AgentEstateSummary CopyForRetry() => (AgentEstateSummary)MemberwiseClone();
+
         /// <summary>
         /// How many days of history the inventory actually read, so the UI and the workbook can state
         /// it rather than recomputing the rule. Shorter than the analysis history window by design -

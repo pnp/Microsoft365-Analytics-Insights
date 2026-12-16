@@ -422,6 +422,8 @@ namespace Common.Entities.CopilotAdoption
     /// </summary>
     public class CoworkCreditPosition
     {
+        internal CoworkCreditPosition CopyForRetry() => (CoworkCreditPosition)MemberwiseClone();
+
         [JsonProperty("available")]
         public bool Available { get; set; }
 

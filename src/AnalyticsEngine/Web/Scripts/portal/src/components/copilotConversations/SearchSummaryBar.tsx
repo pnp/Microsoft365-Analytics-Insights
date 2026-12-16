@@ -1,7 +1,8 @@
 import { Button, makeStyles, tokens } from '@fluentui/react-components';
 import { Edit16Regular, Search16Regular } from '@fluentui/react-icons';
-import { CONVERSATION_READ_REASON_KEYS, type ConversationThreadsRequest } from '../../api/conversationContentApi';
+import type { ConversationThreadsRequest } from '../../api/conversationContentApi';
 import { formatDateRange, parseApiDate, useT } from '../../i18n';
+import { copilotAppName } from '../shared/copilotAppName';
 import DottedList from './DottedList';
 
 const PERIOD: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' };
@@ -48,7 +49,7 @@ const useStyles = makeStyles({
 
 /**
  * The search being shown, folded down to one line once it has run, so the results have the page: the words searched for,
- * the period, the person, the reason and the case reference, and the way back to the form.
+ * the period, the person, the app, and the way back to the form.
  */
 export default function SearchSummaryBar({
   request,
@@ -74,17 +75,18 @@ export default function SearchSummaryBar({
       <DottedList
         className={styles.facts}
         items={[
+          request.app && <span className={styles.keyword}>
+            {t('conversationContent.summary.containingApp', { app: copilotAppName(t, request.app) })}
+          </span>,
           request.search
             ? labelled(t('conversationContent.summary.keywordLabel'), t('conversationContent.summary.keyword', { search: request.search }), styles.keyword)
-            : <span className={styles.keyword}>{t('conversationContent.summary.allConversations')}</span>,
+            : !request.app && <span className={styles.keyword}>{t('conversationContent.summary.allConversations')}</span>,
           labelled(
             t('conversationContent.summary.periodLabel'),
             formatDateRange(parseApiDate(request.from), parseApiDate(request.to), PERIOD),
             styles.fact,
           ),
           request.userPrincipalName && labelled(t('conversationContent.summary.personLabel'), request.userPrincipalName, styles.fact),
-          labelled(t('conversationContent.summary.reasonLabel'), t(CONVERSATION_READ_REASON_KEYS[request.reason]), styles.fact),
-          request.caseReference && labelled(t('conversationContent.summary.caseLabel'), request.caseReference, styles.fact),
         ]}
       />
       <Button id={changeButtonId} className={styles.change} icon={<Edit16Regular />} onClick={onChange}>

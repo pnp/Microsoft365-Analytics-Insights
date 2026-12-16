@@ -436,10 +436,13 @@ assign it only to the people approved to read conversations.
 * **Names need See PII as well.** Without `Portal.SeePII`, people are shown as pseudonymous
   labels (16 hex characters, which change when the web app restarts), and the page browses by date range only, with
   no person search.
-* **Every read asks for a reason:** investigation, legal hold or eDiscovery, compliance review, request from the
-  person, or other. It can also take a case reference of at most 100 characters.
-* The reason travels in the request body, never the URL. Responses are sent with `Cache-Control: no-store`.
-* The global filter bar doesn't narrow conversation content: a search covers the period and the person chosen.
+* **Trusted readers need no justification.** There is no reason or case-reference field and no new conversation-access
+  logging. Historical access-audit rows are preserved under their existing expiry policy.
+* **Search any retained period.** The old 92-day search-window cap is removed; configured content retention still applies.
+  An optional app filter combines with the date range, person and keyword. Opening a result reads the whole retained
+  thread, not just messages from the selected app.
+* Search filters travel in the request body, never the URL. Responses are sent with `Cache-Control: no-store`.
+* The global filter bar doesn't narrow conversation content: a search covers its own filters.
   What is captured at all is decided by the import's user scope.
 
 **In SQL**, a DBA adds the person to the **`conversation_content_reader`** database role:
@@ -448,18 +451,16 @@ assign it only to the people approved to read conversations.
 ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
 ```
 
-They read through the one procedure that audits, from SSMS or sqlcmd:
+They read through the governed procedure, from SSMS or sqlcmd:
 
 ```sql
-DECLARE @audit_id bigint, @more bit, @retained_from datetime2(7), @resume_created datetime, @resume_id int;
+DECLARE @more bit, @retained_from datetime2(7), @resume_created datetime, @resume_id int;
 EXEC conversation_content.read_conversations
-    @reason_code = 1,                  -- 1 investigation, 2 legal or eDiscovery, 3 compliance review, 4 request from the user, 5 other
-    @case_reference = N'CASE-0000',    -- optional, at most 100 characters; never message text
-    @from_utc = '2026-01-01', @to_utc = '2026-01-08',   -- at most 92 days
+    @from_utc = '2024-01-01', @to_utc = '2027-01-01',
     @user_id = 42,                     -- optional: dbo.users.id
     @kinds = 7,                        -- add up: 1 prompts, 2 responses, 4 summaries
     @max_rows = 200,                   -- 1-1000
-    @audit_id = @audit_id OUTPUT, @more_available = @more OUTPUT,
+    @more_available = @more OUTPUT,
     @retained_from_utc = @retained_from OUTPUT,
     @resume_after_created_utc = @resume_created OUTPUT, @resume_after_interaction_id = @resume_id OUTPUT;
 ```
@@ -477,15 +478,16 @@ EXEC conversation_content.read_conversations
   covered, it doesn't prove that everything before it is gone. Expiry can run between any status check and the read,
   so the portal classifies each search against the later of the status's floor and this one, and never calls a
   period with no rows "no activity" when part of it falls before the floor.
-* **By person and date range.** Conversation content can be read by person and date range. Reading by agent isn't
+* **By person, date range and app.** `list_threads` additionally accepts optional `@app`, the raw name from
+  `dbo.copilot_interaction_app_classes`. App filtering consumes the existing bounded scan budget, so a rare app may
+  return an empty page with more still to search. Reading by agent isn't
   in this release: content can only be tied to an agent through its conversation thread, which can mix several
   agents' turns, and that read's cost grew with the agent's activity rather than with the page. See
   [#966](https://github.com/pnp/Microsoft365-Analytics-Insights/issues/966).
 * **Not inside a transaction.** The procedure refuses to run in one (error 51110, and the caller's transaction is
-  left as it was), so its audit row can't be rolled back.
+  left as it was), preserving committed-state retention reads.
 * **Power BI isn't supported for reading content** in this release. Aggregate reporting is unaffected.
-  * Any export or Power BI import of content is a copy outside retention and outside the audit.
-  * SQL audits the identity that refreshes a dataset, not the people who view the report.
+  * Any export or Power BI import of content is a copy outside the solution's retention controls.
 
 **Check a grant works.** Membership is checked with `IS_MEMBER`, which supports Entra groups except one: the group
 that is the server's Microsoft Entra administrator
@@ -496,7 +498,7 @@ grant hasn't reached gets error 229 (`The EXECUTE permission was denied on the o
 51161 if they can run procedures some other way, such as a database-wide `GRANT EXECUTE`. A group change can need a
 new connection.
 
-`conversation_content_auditor` reads the access audit (`read_access_audit`), not content. The analytics service
+`conversation_content_auditor` reads historical access records (`read_access_audit`), not content. The analytics service
 identity is a member of **`conversation_content_service`**, which stores, expires and, for the portal, reads
 content. `db_datawriter` is not enough.
 * **With Microsoft Entra authentication**, the installer adds the App Service's managed identity to that role each
@@ -511,7 +513,7 @@ content. `db_datawriter` is not enough.
     `conversation_content_service`.
   * In SQL, the procedures refuse the identity with error 51131 when the cycle records its policy, and 51161 at the
     status check that comes before each capture and each portal read. Capture and portal reads stop there, so
-    51101 (storing text) and 51112 (a portal read) appear only if those procedures are called directly.
+    51101 (storing text) and 51111 (a content read) appear only if those procedures are called directly.
 
   Fix it before you switch capture on: re-run the installer, or have a database owner run `ALTER ROLE
   conversation_content_service ADD MEMBER [contoso-analytics-web];` with your App Service's name.
@@ -534,7 +536,7 @@ content. `db_datawriter` is not enough.
 * **Proven on LocalDB** with synthetic principals. Tests pin it:
   * `db_datareader`, report readers, `db_ddladmin`, `db_securityadmin`, the auditor role and `db_owner` members
     are all refused a direct `SELECT` on every content table;
-  * readers read only through the procedure, and each of their reads is audited;
+  * readers read through the procedures, without creating access-audit rows after the read upgrade;
   * a `db_datawriter`-only identity can't store, expire or read for the portal;
   * a read inside a transaction is refused;
   * cascading deletes still work for an identity that is denied the tables.
@@ -544,24 +546,28 @@ schema can prevent:
 
 | Who | What they can do |
 |---|---|
-| `dbo`, the Azure SQL server admin, the Microsoft Entra admin and, on SQL Server or Azure SQL Managed Instance, members of the `sysadmin` server role | Read the tables directly: a DENY doesn't apply to the database owner, and permissions can't be denied to `sysadmin` members. Their reads through the procedure are audited. |
+| `dbo`, the Azure SQL server admin, the Microsoft Entra admin and, on SQL Server or Azure SQL Managed Instance, members of the `sysadmin` server role | Read the tables directly: a DENY doesn't apply to the database owner, and permissions can't be denied to `sysadmin` members. |
 | On SQL Server or Azure SQL Managed Instance, `securityadmin` server-role members and logins granted `CONTROL SERVER` | Raise their own rights to the equivalent of `sysadmin`, and then read the tables. Microsoft says to treat both as equivalent to `sysadmin` ([server-level roles](https://learn.microsoft.com/sql/relational-databases/security/authentication-access/server-level-roles)). |
-| `db_owner` and `db_securityadmin` members | Grant themselves access in two steps that are visible in metadata: revoke the DENY, or join the reader role. They are then audited on every procedure read. |
-| `db_ddladmin` members, **including the App Service managed identity this installer creates** | Create a procedure inside the schema and read without an audit row, alter the read procedure, or truncate the audit. Issue #962 proposes narrowing that identity's rights. |
+| `db_owner` and `db_securityadmin` members | Lift the table DENY or change reader-role membership. |
+| `db_ddladmin` members, **including the App Service managed identity this installer creates** | Create or alter a procedure inside the schema, or truncate historical audit records. Issue #962 proposes narrowing that identity's rights. |
 
 Where this matters, enable [Azure SQL auditing](https://learn.microsoft.com/azure/azure-sql/database/auditing-overview).
 It records administrators' activity, including schema and permission changes, outside the database.
 * With SQL authentication, the portal and importers connect with the installer's SQL login, as `dbo`. The portal
-  still reads only through the audited procedure, but the database can't enforce anything against that login. A less
+  still reads only through the governed procedures, but the database can't enforce anything against that login. A less
   privileged login that replaces it needs `conversation_content_service` unless it's a `db_owner` member, and the
   table above says what its other roles would let it do.
 * The installer's "additional database users" are made `db_owner`. For people who report from the database but
   must not see content, grant `db_datareader` instead.
 
-### The access audit
+### Historical access audit
 
-`conversation_content.read_audit` gets one row per call to `read_conversations`. The row is committed **before**
-anything is read, then completed with what the call materialised. It never holds message text. It records:
+After `202612161230001_SimplifyConversationReads`, `read_conversations`, `list_threads` and `read_thread` no longer
+write `conversation_content.read_audit`. Legacy reason, case and asserted-viewer parameters remain accepted but are
+ignored; the legacy `@audit_id` output is always NULL. The upgrade preserves existing records and the existing
+auditor role and expiry policy. Enable Azure SQL auditing separately if your organisation requires access logging.
+
+Older versions recorded the following, without message text:
 * **Who:** `original_login` and `database_user`, as SQL Server knows them. For a portal read, those are the
   service's identity, and the signed-in person's UPN and object ID are recorded as asserted by the service.
   `client_app` and `client_host` are recorded too, but the client sets them.
@@ -578,9 +584,6 @@ anything is read, then completed with what the call materialised. It never holds
   audit rows about that person. They identify the person whose content was read only by a numeric user id, but
   they also keep the reader's asserted UPN and object ID, `original_login`, `database_user`, `client_app`,
   `client_host` and the case reference for the audit retention, including when the reader is the purged person.
-* **Leave `DELAYED_DURABILITY` at `DISABLED`.** `FORCED` makes every commit lazy, including the audit row's, so a
-  server crash just after a read could lose the record of content that was already returned
-  ([transaction durability](https://learn.microsoft.com/sql/relational-databases/logs/control-transaction-durability)).
 
 ### Retention, expiry and switching off
 

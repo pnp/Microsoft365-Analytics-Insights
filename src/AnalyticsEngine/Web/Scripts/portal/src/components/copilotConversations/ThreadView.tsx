@@ -12,13 +12,14 @@ import {
 } from '@fluentui/react-components';
 import { ArrowDown16Regular, ArrowLeft16Regular, BotSparkle16Regular, Person16Regular, Search16Regular } from '@fluentui/react-icons';
 import type { ConversationThreadMessage } from '../../api/conversationContentApi';
-import { formatDateParts, formatList, formatNumber, parseApiDate, plural, useT } from '../../i18n';
+import { formatDateParts, formatNumber, parseApiDate, plural, useT } from '../../i18n';
 import Spinner from '../Spinner';
 import { copilotAppName } from '../shared/copilotAppName';
+import AppBadges from './AppBadges';
 import DottedList from './DottedList';
 import Highlighted from './Highlighted';
 import SummaryBlock from './SummaryBlock';
-import { DATE_TIME, errorText, personLabel } from './conversationText';
+import { DATE_TIME, errorText, findOccurrences, personLabel } from './conversationText';
 import { matchStanding, type ThreadReading } from './useThreadReader';
 
 const useStyles = makeStyles({
@@ -182,6 +183,9 @@ function MessageItem({
           {t(prompt ? 'conversationContent.message.prompt' : 'conversationContent.message.response')}
         </span>
         <time dateTime={parseApiDate(message.createdUtc).toISOString()}>{when(message.createdUtc)}</time>
+        <Badge appearance="tint" color="informative" shape="rounded">
+          {copilotAppName(t, message.app)}
+        </Badge>
         {isMatch && (
           <Badge appearance="filled" color="brand" shape="rounded" icon={<Search16Regular />}>
             {t('conversationContent.view.searchMatch')}
@@ -232,6 +236,23 @@ export default function ThreadView({
   const standing = result ? matchStanding(messages, match, more) : 'none';
   const headingId = `${idPrefix}-heading`;
   const messageId = (interactionId: number) => `${idPrefix}-message-${interactionId}`;
+  const revealMatch = () => {
+    if (!match) return;
+    const element = document.getElementById(messageId(match.interactionId));
+    if (!element) return;
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof element.scrollIntoView === 'function') element.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
+    element.focus({ preventScroll: true });
+  };
+  const isMatchingMessage = (message: ConversationThreadMessage) => {
+    if (message.interactionId === match?.interactionId) return true;
+    const filters = context.filters;
+    if (!filters || (!filters.app && !search)) return false;
+    if (filters.app && message.app?.toLowerCase() !== filters.app.toLowerCase()) return false;
+    const sent = parseApiDate(message.createdUtc).getTime();
+    if (sent < parseApiDate(filters.from).getTime() || sent >= parseApiDate(filters.to).getTime() + 86400000) return false;
+    return !search || [message.text, message.summary?.text].some((text) => text && findOccurrences(text, search).length > 0);
+  };
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -239,16 +260,11 @@ export default function ThreadView({
 
   useEffect(() => {
     if (!reading.reveal || !match) return;
-    const element = document.getElementById(messageId(match.interactionId));
-    if (!element) return;
-    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (typeof element.scrollIntoView === 'function') element.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
-    element.focus({ preventScroll: true });
+    revealMatch();
     // Only a new reveal moves the reader; re-rendering the same transcript must not pull them back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reading.reveal]);
 
-  const app = result ? result.app : thread.app;
   const started = (result ? result.startedUtc : thread.startedUtc) ?? thread.firstKeptUtc;
   const earlierNotKept = result ? result.earlierNotKept : thread.earlierNotKept;
   const person = personLabel(t, result?.userPrincipalName ?? thread.userPrincipalName, result?.personKey ?? thread.personKey);
@@ -260,7 +276,9 @@ export default function ThreadView({
   if (reading.loading) {
     status = (
       <Spinner
-        label={reading.seeking && search ? t('conversationContent.view.findingMatch', { search: quoted }) : t('conversationContent.view.loading')}
+        label={reading.seeking
+          ? search ? t('conversationContent.view.findingMatch', { search: quoted }) : t('conversationContent.view.findingFilteredMatch')
+          : t('conversationContent.view.loading')}
       />
     );
   } else if (result && messages.length === 0) {
@@ -273,7 +291,9 @@ export default function ThreadView({
     status = (
       <MessageBar intent="info">
         <MessageBarBody>
-          {standing === 'later'
+          {!search
+            ? t(standing === 'later' ? 'conversationContent.view.filteredMatchNotLoaded' : 'conversationContent.view.filteredMatchGone')
+            : standing === 'later'
             ? t('conversationContent.view.matchNotLoaded', { search: quoted })
             : t('conversationContent.view.matchGone', { search: quoted })}
         </MessageBarBody>
@@ -291,9 +311,7 @@ export default function ThreadView({
           <h2 id={headingId} ref={headingRef} tabIndex={-1} className={styles.title}>
             {t('conversationContent.view.heading')}
           </h2>
-          <Badge appearance="tint" color="brand" shape="rounded" size="medium">
-            {copilotAppName(t, app)}
-          </Badge>
+          <AppBadges thread={thread} />
         </div>
         <DottedList
           className={styles.meta}
@@ -312,6 +330,15 @@ export default function ThreadView({
             </span>,
           ]}
         />
+        {(context.filters?.app || search) && (
+          <Text size={200} className={styles.muted}>{t('conversationContent.view.wholeConversation')}</Text>
+        )}
+        {match && (standing === 'found' || standing === 'later') && reading.error == null && (
+          <Button className={styles.back} icon={<Search16Regular />} disabledFocusable={reading.loading}
+            onClick={standing === 'found' ? revealMatch : onLoadLater}>
+            {t('conversationContent.view.jumpToMatch')}
+          </Button>
+        )}
       </div>
 
       {messages.length > 0 && (
@@ -334,7 +361,7 @@ export default function ThreadView({
                       key={message.interactionId}
                       message={message}
                       id={messageId(message.interactionId)}
-                      isMatch={message.interactionId === match?.interactionId}
+                      isMatch={isMatchingMessage(message)}
                       search={search}
                     />
                   ))}
@@ -365,11 +392,6 @@ export default function ThreadView({
         </div>
       )}
 
-      {reading.auditIds.length > 0 && (
-        <Text size={200} className={styles.muted}>
-          {t('conversationContent.results.auditReference', { auditId: formatList(reading.auditIds.map(String)) })}
-        </Text>
-      )}
     </section>
   );
 }

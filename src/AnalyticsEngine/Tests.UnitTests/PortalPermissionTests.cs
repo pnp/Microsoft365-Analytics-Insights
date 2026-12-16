@@ -2194,7 +2194,7 @@ namespace Tests.UnitTests
             /// <summary>The seat-licence override of every analysis started, empty for the automatic classification.</summary>
             internal List<List<int>> Overrides { get; } = new List<List<int>>();
 
-            public Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates, List<int> seatLicenceTypeIds, Common.Entities.CopilotAdoption.CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry)
+            public Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates, List<int> seatLicenceTypeIds, Common.Entities.CopilotAdoption.CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry, CopilotAdoptionAnalysis previous = null)
             {
                 lock (Overrides) Overrides.Add(new List<int>(seatLicenceTypeIds ?? new List<int>()));
                 return Task.FromResult(_analysis);

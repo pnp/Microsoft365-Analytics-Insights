@@ -236,7 +236,7 @@ namespace Tests.UnitTests
             internal readonly TaskCompletionSource<bool> SecondStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource<bool> _complete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             private int _calls;
-            public async Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates, List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, RunTelemetry telemetry)
+            public async Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates, List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, RunTelemetry telemetry, CopilotAdoptionAnalysis previous = null)
             {
                 (Interlocked.Increment(ref _calls) == 1 ? FirstStarted : SecondStarted).TrySetResult(true);
                 await _complete.Task;

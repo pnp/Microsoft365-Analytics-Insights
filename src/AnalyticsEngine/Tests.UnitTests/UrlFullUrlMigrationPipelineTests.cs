@@ -124,9 +124,9 @@ namespace Tests.UnitTests
         // procedures). All three are raw-SQL and reuse the predecessor snapshot verbatim: none of their tables
         // or indexes is in the EF model. AddConversationThreads then adds the list_threads and read_thread
         // procedures and three NULLable read_audit columns for the conversation browser; also raw-SQL with the
-        // predecessor snapshot verbatim. As the chain head its snapshot is the one EF compares the live entity
-        // model against.
-        private const string LatestId = "202612141500001_AddConversationThreads";
+        // predecessor snapshot verbatim. SimplifyConversationReads then replaces the read procedures without
+        // changing the model. ExplainConversationAppMatches adds read metadata with the same unchanged snapshot.
+        private const string LatestId = "202612161500001_ExplainConversationAppMatches";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

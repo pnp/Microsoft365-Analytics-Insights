@@ -272,6 +272,13 @@ namespace Tests.UnitTests
             Assert.AreEqual(failure.ErrorId, progress.Snapshot().Steps.Single(step => step.Step == CopilotAdoptionSteps.ResourceTypes).Reference);
             live.Steps[0].State = "changed";
             Assert.AreEqual("loaded", progress.Snapshot().Steps[0].State, "Snapshots must not share mutable rows.");
+            resources = progress.StepStarted(CopilotAdoptionSteps.ResourceTypes);
+            Assert.AreEqual("retrying", progress.Snapshot().Phase);
+            progress.StepCompleted(resources, CopilotAdoptionSteps.ResourceTypes, 20, false);
+            var recovered = progress.Snapshot().Steps.Single(step => step.Step == CopilotAdoptionSteps.ResourceTypes);
+            Assert.AreEqual(90_020L, recovered.DurationMs);
+            Assert.IsNull(recovered.Failure);
+            Assert.IsNull(recovered.Reference);
         }
 
         [TestMethod]
@@ -373,6 +380,76 @@ namespace Tests.UnitTests
             var staleRetry = await coordinator.TryGetWithRunIdAsync(range, new List<int>(), TimeSpan.Zero, CancellationToken.None, expected, rebuild: true);
             Assert.AreSame(recovered, staleRetry.Analysis);
             Assert.AreEqual(2, runner.CallCount, "A stale retry must not rebuild the newer complete report.");
+            Assert.AreSame(previous, runner.Previous, "A retry must receive the successful stage results it is preserving.");
+        }
+
+        [TestMethod]
+        public async Task NonRetryableFailure_DoesNotStartAnotherAnalysis()
+        {
+            var previous = new CopilotAdoptionAnalysis();
+            previous.Summary.Diagnostics.Record(CopilotAdoptionSteps.ResourceTypes, 10, true);
+            previous.Summary.Diagnostics.CanRetryFailedStages = false;
+            var runner = new SequencedRunner(Task.FromResult(previous));
+            var coordinator = NewCoordinator(runner, new InMemoryAnalysisCache(),
+                new RecordingSink(), new ManualHeartbeatFactory());
+            await coordinator.GetAsync(28, new List<int>());
+            var range = CopilotAdoptionDateRange.Create(28, null, null, DateTime.UtcNow);
+
+            var result = await coordinator.TryGetWithRunIdAsync(range, new List<int>(), TimeSpan.Zero,
+                CancellationToken.None, previous.Summary.Diagnostics.GenerationId, rebuild: true);
+
+            Assert.AreSame(previous, result.Analysis);
+            Assert.AreEqual(1, runner.CallCount);
+        }
+
+        [TestMethod]
+        public async Task SelectiveRetries_DoNotExtendTheLifetimeOfRetainedSuccessfulStages()
+        {
+            var reports = Enumerable.Range(0, 3).Select(_ => new CopilotAdoptionAnalysis()).ToArray();
+            foreach (var report in reports)
+                report.Summary.Diagnostics.Record(CopilotAdoptionSteps.ResourceTypes, 10, true);
+            var runner = new SequencedRunner(reports.Select(Task.FromResult).ToArray());
+            var cache = new InMemoryAnalysisCache();
+            var clock = new FakeUtcClock(new DateTime(2026, 9, 1, 12, 0, 0, DateTimeKind.Utc));
+            var coordinator = NewCoordinator(runner, cache, new RecordingSink(), new ManualHeartbeatFactory(),
+                utcNow: () => clock.UtcNow);
+            await coordinator.GetAsync(28, new List<int>());
+
+            for (var attempt = 1; attempt <= 2; attempt++)
+            {
+                clock.Advance(TimeSpan.FromMinutes(2));
+                var range = CopilotAdoptionDateRange.Create(28, null, null, clock.UtcNow);
+                var result = await coordinator.TryGetWithRunIdAsync(range, new List<int>(), TimeSpan.FromSeconds(2),
+                    CancellationToken.None, reports[attempt - 1].Summary.Diagnostics.GenerationId, rebuild: true);
+
+                Assert.AreSame(reports[attempt], result.Analysis);
+                Assert.AreEqual(TimeSpan.FromMinutes(10 - 2 * attempt), cache.LastTtl,
+                    "A selective retry must not turn a bounded snapshot into an indefinitely sliding cache.");
+            }
+        }
+
+        [TestMethod]
+        public async Task SelectiveRetry_ExpiringDuringExecution_DoesNotRepublishStaleSuccessfulStages()
+        {
+            var previous = new CopilotAdoptionAnalysis();
+            previous.Summary.Diagnostics.Record(CopilotAdoptionSteps.ResourceTypes, 10, true);
+            var replacement = new TaskCompletionSource<CopilotAdoptionAnalysis>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var runner = new SequencedRunner(Task.FromResult(previous), replacement.Task);
+            var cache = new InMemoryAnalysisCache();
+            var clock = new FakeUtcClock(new DateTime(2026, 9, 1, 12, 0, 0, DateTimeKind.Utc));
+            var coordinator = NewCoordinator(runner, cache, new RecordingSink(), new ManualHeartbeatFactory(),
+                utcNow: () => clock.UtcNow);
+            await coordinator.GetAsync(28, new List<int>());
+            clock.Advance(TimeSpan.FromMinutes(2));
+            var range = CopilotAdoptionDateRange.Create(28, null, null, clock.UtcNow);
+            var waiting = coordinator.TryGetWithRunIdAsync(range, new List<int>(), TimeSpan.FromSeconds(2),
+                CancellationToken.None, previous.Summary.Diagnostics.GenerationId, rebuild: true);
+            Assert.IsTrue(SpinWait.SpinUntil(() => runner.CallCount == 2, TimeSpan.FromSeconds(2)));
+            clock.Advance(TimeSpan.FromMinutes(9));
+            replacement.SetResult(new CopilotAdoptionAnalysis());
+
+            await Assert.ThrowsExceptionAsync<AdoptionRebuildNotCompleted>(async () => await waiting);
+            Assert.AreEqual(1, cache.SetCount);
         }
 
         /// <summary>
@@ -1939,7 +2016,8 @@ namespace Tests.UnitTests
             AdoptionRunner runner,
             AdoptionCache cache,
             RecordingSink sink,
-            ManualHeartbeatFactory heartbeat)
+            ManualHeartbeatFactory heartbeat,
+            Func<DateTime> utcNow = null)
         {
             return new AdoptionCoordinator(
                 runner,
@@ -1949,7 +2027,8 @@ namespace Tests.UnitTests
                     heartbeat,
                     window,
                     hasOverride),
-                TimeSpan.FromMinutes(10));
+                TimeSpan.FromMinutes(10),
+                utcNow: utcNow);
         }
 
         private static AdoptionRunTelemetry NewTelemetry(
@@ -2335,7 +2414,8 @@ namespace Tests.UnitTests
                 bool usesExplicitDates,
                 List<int> seatLicenceTypeIds,
                     Common.Entities.CopilotAdoption.CopilotAdoptionEffectiveScoreSettings scoreSettings,
-                    ICopilotAdoptionRunTelemetry telemetry)
+                    ICopilotAdoptionRunTelemetry telemetry,
+                    CopilotAdoptionAnalysis previous = null)
             {
                 Telemetry = telemetry;
                 Interlocked.Increment(ref _callCount);
@@ -2359,6 +2439,7 @@ namespace Tests.UnitTests
             }
 
             public int CallCount => Volatile.Read(ref _callCount);
+            public CopilotAdoptionAnalysis Previous { get; private set; }
 
             public Task<CopilotAdoptionAnalysis> RunAsync(
                 int windowDays,
@@ -2368,8 +2449,10 @@ namespace Tests.UnitTests
                 bool usesExplicitDates,
                 List<int> seatLicenceTypeIds,
                     Common.Entities.CopilotAdoption.CopilotAdoptionEffectiveScoreSettings scoreSettings,
-                    ICopilotAdoptionRunTelemetry telemetry)
+                    ICopilotAdoptionRunTelemetry telemetry,
+                    CopilotAdoptionAnalysis previous = null)
             {
+                if (previous != null) Previous = previous;
                 Interlocked.Increment(ref _callCount);
                 if (!_responses.TryDequeue(out var response))
                 {
@@ -2447,7 +2530,8 @@ namespace Tests.UnitTests
                 bool usesExplicitDates,
                 List<int> seatLicenceTypeIds,
                 Common.Entities.CopilotAdoption.CopilotAdoptionEffectiveScoreSettings scoreSettings,
-                ICopilotAdoptionRunTelemetry telemetry)
+                ICopilotAdoptionRunTelemetry telemetry,
+                CopilotAdoptionAnalysis previous = null)
             {
                 var completion = new TaskCompletionSource<CopilotAdoptionAnalysis>(
                     TaskCreationOptions.RunContinuationsAsynchronously);

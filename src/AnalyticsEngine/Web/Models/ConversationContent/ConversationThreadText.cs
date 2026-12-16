@@ -73,7 +73,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         /// reader sees it; a thread with none is left out.
         /// </summary>
         internal static List<ConversationThreadModel> Threads(ConversationThreadListResult result, string search,
-            IReadOnlyDictionary<int, string> names)
+            IReadOnlyDictionary<int, string> names, string app = null)
         {
             // GroupBy keeps each thread's matches in the store's order: newest first, ending at its first certain one.
             var matches = result.Matches
@@ -89,7 +89,17 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                     match = FirstMatch(candidates, search);
                     if (match == null) continue;
                 }
-                threads.Add(Thread(row, match, names));
+                else if (app != null && matches.TryGetValue(row.SessionId, out var appCandidates) && appCandidates.Count > 0)
+                {
+                    var candidate = appCandidates[0];
+                    var body = candidate.BodyText != null && candidate.BodyFormat.HasValue
+                        ? ConversationContentRendering.ToPlainText(candidate.BodyFormat.Value, candidate.BodyText)
+                        : null;
+                    var summaryOnly = string.IsNullOrWhiteSpace(body) && candidate.SummaryText != null;
+                    match = Snippet(Match(candidate, summaryOnly ? FoundInSummary : FoundInMessage),
+                        summaryOnly ? candidate.SummaryText : body ?? string.Empty, -1, 0);
+                }
+                threads.Add(Thread(row, match, names, app));
             }
             return threads;
         }
@@ -98,6 +108,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         internal static ConversationThreadMessageModel Message(ConversationThreadMessageRow row) => new ConversationThreadMessageModel
         {
             InteractionId = row.InteractionId,
+            App = row.AppClass,
             CreatedUtc = DateTime.SpecifyKind(row.CreatedUtc, DateTimeKind.Utc),
             Kind = ConversationWireNames.Kind(row.Kind),
             Turn = row.Turn,
@@ -111,7 +122,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                 : null,
         };
 
-        private static ConversationThreadModel Thread(ConversationThreadRow row, ConversationMatchModel match, IReadOnlyDictionary<int, string> names)
+        private static ConversationThreadModel Thread(ConversationThreadRow row, ConversationMatchModel match,
+            IReadOnlyDictionary<int, string> names, string app)
         {
             string upn = null;
             if (names != null && row.UserId.HasValue && names.TryGetValue(row.UserId.Value, out var name)) upn = name;
@@ -121,6 +133,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                 PersonKey = row.UserId.HasValue ? ConversationPseudonyms.For(row.UserId.Value) : null,
                 UserPrincipalName = upn,
                 App = row.AppClass,
+                Apps = row.AppClasses,
+                MatchedApp = app == null ? null : match?.App,
                 StartedUtc = row.ThreadStartedUtc,
                 FirstKeptUtc = row.FirstKeptUtc,
                 LastKeptUtc = row.LastKeptUtc,
@@ -251,6 +265,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         private static ConversationMatchModel Match(ConversationThreadMatchRow row, string foundIn) => new ConversationMatchModel
         {
             InteractionId = row.InteractionId,
+            App = row.AppClass,
             CreatedUtc = DateTime.SpecifyKind(row.CreatedUtc, DateTimeKind.Utc),
             Kind = ConversationWireNames.Kind(row.Kind),
             Turn = row.Turn,

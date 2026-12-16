@@ -27,6 +27,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         /// <summary>A page of one thread: see <see cref="ConversationContentStore.ReadThreadAsync"/>.</summary>
         Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken);
 
+        Task<IReadOnlyList<string>> AppsAsync(CancellationToken cancellationToken);
+
         /// <summary>The <c>users.id</c> of a user principal name, or null when the database does not know it.</summary>
         Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken);
 
@@ -55,6 +57,24 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         public Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken) =>
             ConversationContentStore.ReadThreadAsync(_connectionString, request, cancellationToken);
+
+        public async Task<IReadOnlyList<string>> AppsAsync(CancellationToken cancellationToken)
+        {
+            var apps = new List<string>();
+            using (var connection = AzureSqlTokenAuth.CreateConnection(_connectionString, cancellationToken))
+            {
+                await connection.OpenAsync(cancellationToken);
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT DISTINCT name FROM dbo.copilot_interaction_app_classes WHERE name IS NOT NULL AND name <> N'' ORDER BY name;";
+                    using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+                    {
+                        while (await reader.ReadAsync(cancellationToken)) apps.Add(reader.GetString(0));
+                    }
+                }
+            }
+            return apps;
+        }
 
         public async Task<int?> FindUserIdAsync(string userPrincipalName, CancellationToken cancellationToken)
         {
@@ -158,7 +178,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <see cref="ConversationContentStatus.CoveredFromUtc"/> to <see cref="ConversationContentStatus.LastCycleUtc"/>.
     /// For one person, it is their own record, from <see cref="ConversationContentStatus.UserReadFromUtc"/> to
     /// <see cref="ConversationContentStatus.UserReadToUtc"/>, which a pass that fell short for someone else does not hold back.
-    /// <para>Content expiry can delete rows between the status read and the audited read, so a read is classified
+    /// <para>Content expiry can delete rows between the status read and the content read, so a read is classified
     /// against the later of the status's floor and the floor the read reports
     /// (<see cref="ConversationReadResult.RetainedFromUtc"/>), never the status's alone.</para>
     /// <para>A purge can revoke a person's read record while their page is read, so a person's read is classified
@@ -167,7 +187,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// </remarks>
     internal static class ConversationContentCoverage
     {
-        /// <param name="personStatusAfterRead">For one person: the status read again after the audited read, whose read
+        /// <param name="personStatusAfterRead">For one person: the status read again after the content read, whose read
         /// record is intersected with <paramref name="status"/>'s. One without a record - a failed read is passed as an
         /// empty status - leaves the person unread. Null when there was no second read.</param>
         internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc,
@@ -398,11 +418,11 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <summary>Body of <c>POST api/ConversationContent/read</c>. In the body, never the URL: request logs record URLs.</summary>
     public sealed class ConversationReadBody
     {
-        /// <summary>investigation, legal, compliance, userRequest or other. Required; recorded in the access audit.</summary>
+        /// <summary>Legacy input, ignored. Access is controlled by the Conversation content role.</summary>
         [JsonProperty("reason")]
         public string Reason { get; set; }
 
-        /// <summary>Optional case or ticket number, at most 100 characters. Recorded in the access audit.</summary>
+        /// <summary>Legacy input, ignored.</summary>
         [JsonProperty("caseReference")]
         public string CaseReference { get; set; }
 
@@ -426,11 +446,11 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <summary>Body of <c>POST api/ConversationContent/threads</c>. In the body, never the URL: request logs record URLs.</summary>
     public sealed class ConversationThreadsBody
     {
-        /// <summary>investigation, legal, compliance, userRequest or other. Required; recorded in the access audit.</summary>
+        /// <summary>Legacy input, ignored.</summary>
         [JsonProperty("reason")]
         public string Reason { get; set; }
 
-        /// <summary>Optional case or ticket number, at most 100 characters. Recorded in the access audit.</summary>
+        /// <summary>Legacy input, ignored.</summary>
         [JsonProperty("caseReference")]
         public string CaseReference { get; set; }
 
@@ -447,9 +467,13 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         public string UserPrincipalName { get; set; }
 
         /// <summary>Only threads with a prompt, a response or a response summary holding this text, at most 100 characters,
-        /// ignoring case and accents. Recorded in the access audit.</summary>
+        /// ignoring case and accents.</summary>
         [JsonProperty("search")]
         public string Search { get; set; }
+
+        /// <summary>Graph's app class, as returned by status; null searches all apps.</summary>
+        [JsonProperty("app")]
+        public string App { get; set; }
 
         /// <summary>The previous page's <c>nextCursor</c>.</summary>
         [JsonProperty("cursor")]
@@ -459,7 +483,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// <summary>Body of <c>POST api/ConversationContent/thread</c>.</summary>
     public sealed class ConversationThreadBody
     {
-        /// <summary>As for a list of threads. Required; recorded in the access audit.</summary>
+        /// <summary>Legacy input, ignored.</summary>
         [JsonProperty("reason")]
         public string Reason { get; set; }
 
@@ -470,7 +494,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("conversationId")]
         public int? ConversationId { get; set; }
 
-        /// <summary>The search that led to the thread, if any. Recorded in the access audit; it changes nothing that is read.</summary>
+        /// <summary>The search that led to the thread, if any; it changes nothing that is read.</summary>
         [JsonProperty("search")]
         public string Search { get; set; }
 
@@ -550,6 +574,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("policy", NullValueHandling = NullValueHandling.Ignore)]
         public ConversationPolicyModel Policy { get; set; }
 
+        [JsonProperty("apps", NullValueHandling = NullValueHandling.Ignore)]
+        public IReadOnlyList<string> Apps { get; set; }
+
         /// <summary>For the period asked about, when one was.</summary>
         [JsonProperty("coverage", NullValueHandling = NullValueHandling.Ignore)]
         public ConversationCoverageModel Coverage { get; set; }
@@ -609,7 +636,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
     internal sealed class ConversationReadModel
     {
-        /// <summary>The access-audit row this read wrote, so a reader can quote it.</summary>
+        /// <summary>Legacy response field; upgraded procedures return null.</summary>
         [JsonProperty("auditId")]
         public long? AuditId { get; set; }
 
@@ -665,6 +692,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// </summary>
     internal sealed class ConversationMatchModel
     {
+        [JsonProperty("app")]
+        public string App { get; set; }
+
         [JsonProperty("interactionId")]
         public int InteractionId { get; set; }
 
@@ -721,6 +751,13 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("app")]
         public string App { get; set; }
 
+        /// <summary>Apps in retained messages with content, not just the first message's app.</summary>
+        [JsonProperty("apps")]
+        public List<string> Apps { get; set; } = new List<string>();
+
+        [JsonProperty("matchedApp", NullValueHandling = NullValueHandling.Ignore)]
+        public string MatchedApp { get; set; }
+
         /// <summary>When its first message was sent, kept or not.</summary>
         [JsonProperty("startedUtc")]
         public DateTime? StartedUtc { get; set; }
@@ -746,7 +783,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("opening")]
         public ConversationOpeningModel Opening { get; set; }
 
-        /// <summary>Only in a search: the newest message that holds the search text.</summary>
+        /// <summary>The newest matching message for a keyword or app filter.</summary>
         [JsonProperty("match", NullValueHandling = NullValueHandling.Ignore)]
         public ConversationMatchModel Match { get; set; }
     }
@@ -790,6 +827,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
     internal sealed class ConversationThreadMessageModel
     {
+        [JsonProperty("app")]
+        public string App { get; set; }
+
         [JsonProperty("interactionId")]
         public int InteractionId { get; set; }
 
