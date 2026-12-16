@@ -1,4 +1,8 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Common.Entities.CopilotAdoption
 {
@@ -13,6 +17,19 @@ namespace Common.Entities.CopilotAdoption
     /// </summary>
     public class CopilotAdoptionAnalysis
     {
+        internal Func<CopilotAdoptionService, CancellationToken, Task<CopilotAdoptionAnalysis>> RetryFailedStages { get; set; }
+
+        // Keep the large, read-only person lists shared, but isolate everything that scoring modifies.
+        internal CopilotAdoptionAnalysis CopyForRetry()
+        {
+            var copy = (CopilotAdoptionAnalysis)MemberwiseClone();
+            copy.Summary = Summary.CopyForRetry();
+            copy.Agents = Agents.Select(agent => agent.CopyForRetry()).ToList();
+            copy.Sql = new Dictionary<string, string>(Sql);
+            copy.RetryFailedStages = null;
+            return copy;
+        }
+
         public CopilotAdoptionSummary Summary { get; set; } = new CopilotAdoptionSummary();
 
         public List<LicensedUserAdoptionRow> LicensedUsers { get; set; } = new List<LicensedUserAdoptionRow>();

@@ -319,6 +319,7 @@ describe('CopilotAdoptionPage loading and recovery', () => {
       topResourceTypes: [],
       diagnostics: {
         generationId, totalMs: 90_000,
+        canRetryFailedStages: true,
         steps: [{ step: 'ResourceTypes', durationMs: 90_000, failed: true }],
         progress: resultProgress(true),
       },
@@ -440,6 +441,39 @@ describe('CopilotAdoptionPage loading and recovery', () => {
     expect(await screen.findByText(/This is a failed section, not evidence/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Retry failed analysis' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Hide report status' })).not.toBeInTheDocument();
+  });
+
+  it('does not offer a retry when the server rules out transient-stage recovery', async () => {
+    const report = partialReport();
+    report.diagnostics!.canRetryFailedStages = false;
+    vi.mocked(fetchAdoptionSummary).mockResolvedValueOnce(report);
+    await renderPage();
+    await screen.findAllByText('Where we stand');
+    expect(screen.queryByRole('button', { name: 'Retry failed analysis' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hide report status' })).not.toBeInTheDocument();
+    expect(rebuildAdoption).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { language: 'en' as const, message: 'Retrying stages with temporary failures, one at a time. Successful stages are kept.' },
+    { language: 'es' as const, message: 'Reintentando, una a una, las etapas con errores temporales. Se conservan las etapas completadas.' },
+  ])('announces automatic stage recovery in $language', async ({ language, message }) => {
+    vi.mocked(fetchAdoptionSummary).mockImplementationOnce((_window, _ids, _signal, _domain, _filter, _range, options) => {
+      options?.onProgress?.({
+        ...resultProgress(), phase: 'retrying', percentComplete: 50,
+        steps: [
+          { step: 'LicenceTypes', state: 'loaded', durationMs: 10 },
+          { step: 'WeeklyTrend', state: 'running', durationMs: 100 },
+          { step: 'Publishing', state: 'pending', durationMs: 0 },
+        ],
+      });
+      return new Promise(() => {});
+    });
+    await renderPage({ language });
+    const announcement = await screen.findByText(message, { exact: false });
+    expect(announcement).toBeVisible();
+    expect(announcement).toHaveAttribute('aria-live', 'polite');
+    expect(rebuildAdoption).not.toHaveBeenCalled();
   });
 
   it('retries a failed filter request without rebuilding SQL or retrying successful requests', async () => {

@@ -39,6 +39,10 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("progress")]
         public CopilotAdoptionProgressSnapshot Progress { get; set; }
 
+        /// <summary>Whether this generation has a safe recovery plan; null for a legacy result.</summary>
+        [JsonProperty("canRetryFailedStages")]
+        public bool? CanRetryFailedStages { get; set; }
+
         /// <summary>Wall-clock time for the whole analysis.</summary>
         [JsonProperty("totalMs")]
         public long TotalMs { get; set; }
