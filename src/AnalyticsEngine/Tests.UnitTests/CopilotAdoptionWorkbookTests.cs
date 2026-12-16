@@ -645,7 +645,7 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void SnapshotFacts_WithheldWorkloadForecastsAreBlankButTheCandidateCapAndObservedUseRemain()
+        public void SnapshotFacts_PartialLicenceEstimatesRemainWhileCoworkForecastsAreBlank()
         {
             var analysis = SyntheticAnalysis();
             analysis.OpportunitiesCapped = true;
@@ -663,11 +663,21 @@ namespace Tests.UnitTests
             service.FinaliseSummary(analysis);
             var book = CopilotAdoptionWorkbook.Build(analysis);
             var withheld = SnapshotFactValues(book);
-            var cell = SnapshotValueCell(book, "licenceOpportunityEstimate.hoursPerMonthHigh");
+            var cell = SnapshotValueCell(book, "coworkValueEstimate.hoursPerMonthHigh");
             Assert.IsTrue(cell == null || !cell.HasElements, "A withheld value must be blank to Excel, not an empty string.");
 
-            foreach (var prefix in new[] { "licenceOpportunityEstimate", "licenceChatUsersEstimate", "licenceAllCandidatesEstimate",
-                "coworkValueEstimate", "coworkFullRolloutEstimate", "coworkWithoutLicenceEstimate",
+            foreach (var prefix in new[] { "licenceOpportunityEstimate", "licenceChatUsersEstimate", "licenceAllCandidatesEstimate" })
+            {
+                Assert.IsTrue(double.Parse(withheld[prefix + ".hoursPerMonthHigh"], CultureInfo.InvariantCulture) > 0, prefix);
+                var people = prefix == "licenceAllCandidatesEstimate"
+                    ? analysis.Opportunities.Count
+                    : analysis.Opportunities.Count(r => r.Recommended
+                        && (prefix != "licenceChatUsersEstimate" || r.UnlicensedCopilotInteractions > 0));
+                Assert.AreEqual(people.ToString(CultureInfo.InvariantCulture), withheld[prefix + ".cohortUsers"], prefix);
+                Assert.AreEqual("Yes", withheld[prefix + ".partialData"], prefix);
+                Assert.AreEqual("Yes", withheld[prefix + ".candidatesCapped"], prefix);
+            }
+            foreach (var prefix in new[] { "coworkValueEstimate", "coworkFullRolloutEstimate", "coworkWithoutLicenceEstimate",
                 "coworkNewAdoptionEstimate", "coworkNonUserCeilingEstimate" })
             {
                 Assert.IsTrue(double.Parse(healthy[prefix + ".hoursPerMonthHigh"], CultureInfo.InvariantCulture) > 0, prefix);
@@ -1968,7 +1978,7 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void Workbook_OnlyChatCohortHasAnEstimate_LeavesOtherColumnsBlank()
+        public void Workbook_PartialActivityKeepsEveryCohort_AndTheCaveatUnderCustomAssumptions()
         {
             var analysis = SyntheticAnalysis();
             analysis.Opportunities.Single(c => c.UnlicensedCopilotInteractions == 0).EmailsRead = null;
@@ -1981,8 +1991,15 @@ namespace Tests.UnitTests
             {
                 var row = cells.Single(c => c.Value == label).Parent;
                 XElement Column(string column) => row.Elements().SingleOrDefault(c => ((string)c.Attribute("r"))?.StartsWith(column) == true);
-                foreach (var missing in new[] { "B", "D" })
-                    Assert.IsFalse(Column(missing)?.HasElements == true, label + " " + missing);
+                foreach (var partial in new[] { "B", "D" })
+                {
+                    var cell = Column(partial);
+                    var partialValue = (string)cell?.Element(cell.Name.Namespace + "v");
+                    Assert.IsNotNull(partialValue, label + " " + partial);
+                    if (label == "People covered") Assert.AreEqual("2", partialValue);
+                    if (label == "Minutes saved per meeting (assumption)" || label == "Hours a month - meetings")
+                        Assert.AreEqual("0", partialValue, label);
+                }
                 var chat = Column("C");
                 var value = (string)chat?.Element(chat.Name.Namespace + "v");
                 Assert.IsNotNull(value, label);
@@ -1991,6 +2008,8 @@ namespace Tests.UnitTests
                     Assert.AreEqual("0", value, label);
             }
             Assert.IsTrue(cells.Any(c => c.Value.StartsWith("Assumes Microsoft 365 Copilot saves 0 minutes per meeting")));
+            Assert.IsTrue(cells.Any(c => c.Value == CopilotAdoptionScoring.PartialLicenceEstimateAssumption),
+                "The partial-data caveat must survive restating under custom assumptions.");
         }
 
         [TestMethod]

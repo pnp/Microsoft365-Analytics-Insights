@@ -1251,6 +1251,8 @@ export interface CoworkObservedUsage {
 export interface LicenceValueEstimate {
   isModelled: boolean;
   cohortUsers: number;
+  /** Available activity only; missing workloads, days and people's activity are not filled in. */
+  partialData?: boolean;
   /** Meetings a month across the cohort. Observed. */
   addressableMeetings: number;
   /** Emails sent and read a month across the cohort. Observed. */

@@ -1698,6 +1698,17 @@ describe('CopilotAdoptionPage modelled time saved', () => {
     resetTimeSavedCohortStore();
   });
 
+  it('labels the overview hours as partial when the licence estimate uses incomplete activity', async () => {
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(withEstimate({
+      licenceOpportunityEstimate: { ...licenceEstimate, partialData: true },
+    }));
+    await renderPage();
+
+    const licence = await tile('Time back from licensing');
+    expect(within(licence).getByText('1,200\u20132,400 h')).toBeVisible();
+    expect(within(licence).getByText('Modelled - partial data')).toBeVisible();
+  });
+
   /**
    * The tabs let the reader model every licence candidate, or every Copilot seat holder, instead of the
    * people recommended. The overview must then quote the same people - or it would put one figure on

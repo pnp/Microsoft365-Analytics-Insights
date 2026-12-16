@@ -2398,9 +2398,8 @@ namespace Common.Entities.CopilotAdoption
 
             // The licence estimate: what Microsoft 365 Copilot could give back to the people recommended
             // for a seat - the figure a licence purchase is justified with, and the only place the Copilot
-            // minutes are applied. Modelled only when the Microsoft 365 usage reports supplied the volumes
-            // it multiplies: without them every candidate has zero meetings, emails and documents, and
-            // "0 hours" would read as a finding about the candidates rather than as a missing import. The
+            // minutes are applied. Partial coverage still supports a labelled model of available activity,
+            // without filling gaps. With no activity to model, "0 hours" would misstate a missing import. The
             // candidate cap is kept either way: it is a fact about the list, not about the figure, and this
             // estimate is where the portal reads it - without it a tenant with no usage reports, and every
             // filtered view of it, said nothing about the cap, and a view whose candidates all ranked below
@@ -2411,9 +2410,8 @@ namespace Common.Entities.CopilotAdoption
                 LicenceEstimateCohort kind = LicenceEstimateCohort.Recommended)
             {
                 if (!cap.HasValue) return null;
-                return volumesObserved
-                    ? CopilotAdoptionScoring.EstimateLicenceValue(cohort, _options, cap.Value, kind)
-                    : new LicenceValueEstimate { CandidatesCapped = cap.Value };
+                return CopilotAdoptionScoring.EstimateLicenceValue(cohort, _options, cap.Value, kind,
+                    workloadCoverageComplete: volumesObserved);
             }
             summary.LicenceOpportunityEstimate = LicenceEstimate(recommended);
 

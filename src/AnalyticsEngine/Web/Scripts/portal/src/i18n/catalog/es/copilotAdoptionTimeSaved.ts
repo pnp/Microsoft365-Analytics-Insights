@@ -129,6 +129,8 @@ const copilotAdoptionTimeSaved: Record<keyof typeof en, string> = {
   'copilotAdoptionTimeSaved.licence.hero.seeAll.one': 'Ver el {users} candidato',
   'copilotAdoptionTimeSaved.licence.hero.seeAll.other': 'Ver los {users} candidatos',
   'copilotAdoptionTimeSaved.licence.hero.capped': 'La lista de candidatos alcanzó su límite de {cap} candidatos, así que no se cuentan las personas que quedan fuera: trate estas cifras como un mínimo.',
+  'copilotAdoptionTimeSaved.licence.assumption.partialData': 'Estimación con datos parciales: solo utiliza la actividad disponible. No se completan las cargas de trabajo ni los días ausentes, y las personas sin actividad observada no aportan horas. Las cifras mensuales utilizan los promedios observados por día activo, por lo que no constituyen una previsión completa.',
+  'copilotAdoptionTimeSaved.licence.partialBadge': 'Modelado - datos parciales',
 
   // La estimación de licencias: el modelo
   'copilotAdoptionTimeSaved.licence.model.title': 'Cómo funciona la estimación de licencias',

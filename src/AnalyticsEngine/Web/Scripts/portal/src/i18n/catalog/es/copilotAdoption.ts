@@ -8,7 +8,7 @@
  */
 const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.workload.title': 'Evidencia de importación por carga de trabajo',
-  'copilotAdoption.workload.warning': 'La cobertura está incompleta o sin verificar. Los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad y las horas previstas; las observaciones positivas siguen siendo evidencia parcial.',
+  'copilotAdoption.workload.warning': 'La cobertura está incompleta o sin verificar. Los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad. Las estimaciones de licencias pueden utilizar la actividad disponible con una advertencia de datos parciales; las previsiones de Cowork siguen omitiéndose.',
   'copilotAdoption.workload.window': 'Período evaluado de informes diarios: del {from} al {through}. Se excluyen los días recientes aún no consolidados.',
   'copilotAdoption.workload.coverage': '{source}: {status} — {verified} de {expected} días verificados',
   'copilotAdoption.workload.complete': 'Completa',
@@ -22,9 +22,9 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.workload.details': 'Por qué puede faltar la verificación de cobertura',
   'copilotAdoption.workload.migration': 'Para verificar la cobertura se necesitan importaciones diarias completas de todo el inquilino. Un día queda sin verificar si sus filas no concuerdan con el registro de importación o si una purga por ámbito de usuarios eliminó actividad. Microsoft Graph solo ofrece datos de los últimos 28 días aproximadamente. Los datos que falten de días anteriores ya no se pueden volver a descargar. Un período móvil de 90 o 180 días puede incluir días sin verificar anteriores a la actualización hasta unos 62 o 152 días después de la actualización. Las importaciones limitadas a un ámbito de usuarios (UserGroupsFilter) y los días con identidades ocultas o ausentes no se verifican. Compruebe el importador de informes de uso y el acceso al almacenamiento de estado; sin estado duradero no hay cobertura verificada.',
   'copilotAdoption.workload.assessmentUnavailable': 'Evaluación de carga de trabajo no disponible',
-  'copilotAdoption.workload.provenDemand': 'Se conserva la demanda demostrada de Copilot. La cobertura no está verificada; se omiten la puntuación de carga de trabajo y las horas previstas.',
+  'copilotAdoption.workload.provenDemand': 'Se conserva la demanda demostrada de Copilot. La cobertura no está verificada; se omite la puntuación de carga de trabajo. Las estimaciones de licencias pueden utilizar la actividad disponible con una advertencia de datos parciales.',
   'copilotAdoption.workload.observedCowork': 'Se conserva el uso observado de Cowork. La cobertura no está verificada; se omiten la carga de coordinación y las horas previstas.',
-  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Los resultados de las importaciones diarias no verifican todas las cargas de trabajo del período evaluado. Las observaciones positivas conservadas son parciales; los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad y las horas previstas. Las marcas antiguas de finalización no permiten establecer esta cobertura.',
+  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Los resultados de las importaciones diarias no verifican todas las cargas de trabajo del período evaluado. Los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad. Las estimaciones de licencias pueden utilizar la actividad disponible con una advertencia de datos parciales; las previsiones de Cowork siguen omitiéndose. Las marcas antiguas de finalización no permiten establecer esta cobertura.',
   'copilotAdoption.loading.ready': 'Informe listo',
   'copilotAdoption.loading.hideStatus': 'Ocultar el estado del informe',
   'copilotAdoption.loading.attention': 'El informe requiere atención',
