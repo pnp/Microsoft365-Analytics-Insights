@@ -248,7 +248,7 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
         [DataTestMethod]
         [DataRow(false)]
         [DataRow(true)]
-        public void ConversationContent_GeneratorsFeedTheAuditedReaderAndAppendPreservesPolicy(bool dedicatedHistoryGenerator)
+        public void ConversationContent_GeneratorsReadWithoutNewAuditRowsAndAppendPreservesPolicy(bool dedicatedHistoryGenerator)
         {
             string name = "ContosoDemo_Content_" + Guid.NewGuid().ToString("N");
             string asOf = DateTime.UtcNow.ToString("yyyy-MM-dd");
@@ -291,11 +291,17 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
                     ReasonCode = ConversationReadReason.ComplianceReview, CaseReference = "CONTOSO-SYNTHETIC",
                     FromUtc = options.Start, ToUtc = options.AsOf, MaxRows = 37
                 };
+                long auditRowsBeforeReads;
+                using (var connection = new SqlConnection(connectionString))
+                {
+                    connection.Open();
+                    auditRowsBeforeReads = Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.read_audit;");
+                }
                 int pages = 0;
                 while (true)
                 {
                     var page = ConversationContentStore.ReadAsync(connectionString, request).GetAwaiter().GetResult();
-                    Assert.IsNotNull(page.AuditId, "Every seeded-content read must be audited.");
+                    Assert.IsNull(page.AuditId, "Current-schema content pages return no access-audit ID.");
                     rows.AddRange(page.Rows);
                     pages++;
                     if (!page.MoreAvailable) break;
@@ -326,7 +332,8 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
                 {
                     connection.Open();
                     Assert.AreEqual((long)rows.Count, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.copilot_interactions;"));
-                    Assert.AreEqual((long)pages, Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.read_audit;"));
+                    Assert.AreEqual(auditRowsBeforeReads, Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.read_audit;"),
+                        "Paging through seeded content must not append access-audit rows or remove historical ones.");
                     Assert.AreEqual(0L, Scalar(connection, @"SELECT COUNT_BIG(*) FROM conversation_content.interaction_bodies b
 JOIN dbo.copilot_interactions i ON i.id=b.interaction_id
 JOIN dbo.copilot_interaction_types t ON t.id=i.interaction_type_id
@@ -346,6 +353,7 @@ JOIN dbo.languages l ON l.id=i.language_id WHERE l.name<>N'English';"));
                 request.AfterInteractionId = null;
                 request.Kinds = ConversationContentKinds.Summaries;
                 var summariesOnly = ConversationContentStore.ReadAsync(connectionString, request).GetAwaiter().GetResult();
+                Assert.IsNull(summariesOnly.AuditId, "Summary-only reads also return no access-audit ID.");
                 Assert.IsTrue(summariesOnly.Rows.Count > 0);
                 Assert.IsTrue(summariesOnly.Rows.All(r => r.Kind == ConversationInteractionKind.Response
                     && r.BodyText == null && r.SummaryOutcome.HasValue));
@@ -376,6 +384,8 @@ JOIN dbo.languages l ON l.id=i.language_id WHERE l.name<>N'English';"));
                 using (var connection = new SqlConnection(connectionString))
                 {
                     connection.Open();
+                    Assert.AreEqual(auditRowsBeforeReads, Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.read_audit;"),
+                        "Summary-only reads and population append must leave existing access-audit history unchanged.");
                     Assert.IsTrue(Scalar(connection, @"SELECT COUNT_BIG(*) FROM conversation_content.interaction_bodies b
 JOIN dbo.copilot_interactions i ON i.id=b.interaction_id WHERE i.user_id>30;") > 0);
                     Assert.IsTrue(Scalar(connection, "SELECT COUNT_BIG(*) FROM conversation_content.user_reads WHERE user_id>30;") > 0);

@@ -81,6 +81,20 @@
       <DependentUpon>202612041500001_AddCopilotConversationContent.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612041500001_AddCopilotConversationContent.manual.sql" />
+    <Compile Update="Migrations\202612161500001_ExplainConversationAppMatches.Designer.cs">
+      <DependentUpon>202612161500001_ExplainConversationAppMatches.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612161500001_ExplainConversationAppMatches.resx">
+      <DependentUpon>202612161500001_ExplainConversationAppMatches.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612161500001_ExplainConversationAppMatches.manual.sql" />
+    <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
+      <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612161230001_SimplifyConversationReads.resx">
+      <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612161230001_SimplifyConversationReads.manual.sql" />
     <Compile Update="Migrations\202612141500001_AddConversationThreads.Designer.cs">
       <DependentUpon>202612141500001_AddConversationThreads.cs</DependentUpon>
     </Compile>

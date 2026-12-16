@@ -58,7 +58,7 @@ namespace Common.Entities.ConversationContent
         All = 7
     }
 
-    /// <summary>Why content is read: <c>read_audit.reason_code</c>. Required on every read.</summary>
+    /// <summary>Historical <c>read_audit.reason_code</c> values. Upgraded read procedures ignore them.</summary>
     public enum ConversationReadReason : byte
     {
         Investigation = 1,
@@ -244,7 +244,7 @@ namespace Common.Entities.ConversationContent
     {
         public ConversationReadReason ReasonCode { get; set; }
 
-        /// <summary>Optional case or ticket number, at most 100 characters. Recorded in the access audit.</summary>
+        /// <summary>Legacy audit input, ignored by upgraded read procedures.</summary>
         public string CaseReference { get; set; }
         public DateTime FromUtc { get; set; }
         public DateTime ToUtc { get; set; }
@@ -316,8 +316,9 @@ namespace Common.Entities.ConversationContent
         public int? UserId { get; set; }
 
         /// <summary>Text to find in a prompt, a response or a response summary, at most 100 characters, ignoring case and
-        /// accents. Null lists every thread. Recorded in the access audit.</summary>
+        /// accents. Null lists every thread.</summary>
         public string Search { get; set; }
+        public string App { get; set; }
         public int MaxThreads { get; set; } = 50;
         public int MaxScanned { get; set; } = 20000;
         public DateTime? AfterCreatedUtc { get; set; }
@@ -344,6 +345,9 @@ namespace Common.Entities.ConversationContent
         /// <summary>Graph's <c>appClass</c> of its first message, such as <c>IPM.SkypeTeams.Message.Copilot.Word</c>.</summary>
         public string AppClass { get; set; }
 
+        /// <summary>Distinct apps of retained messages with content, including an unknown app as null.</summary>
+        public List<string> AppClasses { get; set; } = new List<string>();
+
         /// <summary>It started before the first message it still holds: its opening expired, was purged or wasn't captured.</summary>
         public bool EarlierNotKept { get; set; }
 
@@ -368,6 +372,7 @@ namespace Common.Entities.ConversationContent
     {
         public int SessionId { get; set; }
         public int InteractionId { get; set; }
+        public string AppClass { get; set; }
         public DateTime CreatedUtc { get; set; }
         public ConversationInteractionKind Kind { get; set; }
 
@@ -418,7 +423,7 @@ namespace Common.Entities.ConversationContent
         public string CaseReference { get; set; }
         public int SessionId { get; set; }
 
-        /// <summary>The search that led to the thread, if any. Only recorded in the access audit.</summary>
+        /// <summary>Legacy search context, accepted but not recorded by the thread read.</summary>
         public string Search { get; set; }
         public int MaxRows { get; set; } = 200;
         public DateTime? AfterCreatedUtc { get; set; }
@@ -432,6 +437,7 @@ namespace Common.Entities.ConversationContent
     public sealed class ConversationThreadMessageRow
     {
         public int InteractionId { get; set; }
+        public string AppClass { get; set; }
         public DateTime CreatedUtc { get; set; }
         public string RequestId { get; set; }
         public ConversationInteractionKind Kind { get; set; }
@@ -481,7 +487,7 @@ namespace Common.Entities.ConversationContent
     /// <remarks>
     /// <para>Every call opens a connection of its own through <see cref="AzureSqlTokenAuth"/>, with <c>Enlist=false</c>
     /// and MARS off, so it is never part of a caller's transaction: <c>read_conversations</c> and the expiry procedures
-    /// refuse to run inside one, so that the access audit always commits and each expiry batch commits on its own.</para>
+    /// refuse to run inside one, so retention reads use committed state and each expiry batch commits on its own.</para>
     /// <para>Nothing logged or thrown here carries content. Use <see cref="Classify"/> to describe a failure.</para>
     /// </remarks>
     public static class ConversationContentStore
@@ -933,7 +939,7 @@ END CATCH;";
             }
         }
 
-        /// <summary>Reads through <c>read_conversations</c>, which writes the access-audit row before it reads.</summary>
+        /// <summary>Reads through the role-protected <c>read_conversations</c> procedure.</summary>
         public static async Task<ConversationReadResult> ReadAsync(string connectionString, ConversationReadRequest request,
             CancellationToken cancellationToken = default(CancellationToken))
         {
@@ -990,8 +996,8 @@ END CATCH;";
         }
 
         /// <summary>
-        /// Lists threads through <c>list_threads</c>, which writes the access-audit row, with the search text, before it
-        /// reads. A database without <c>AddConversationThreads</c> fails with <see cref="ProcedureMissing"/>.
+        /// Lists threads through <c>list_threads</c>. A database without <c>AddConversationThreads</c>
+        /// fails with <see cref="ProcedureMissing"/>.
         /// </summary>
         public static async Task<ConversationThreadListResult> ListThreadsAsync(string connectionString, ConversationThreadListRequest request,
             CancellationToken cancellationToken = default(CancellationToken))
@@ -1006,6 +1012,7 @@ END CATCH;";
                 Add(command, "@case_reference", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.CaseReference) ? null : request.CaseReference.Trim(), 200);
                 Add(command, "@user_id", SqlDbType.Int, request.UserId);
                 Add(command, "@search", SqlDbType.NVarChar, string.IsNullOrWhiteSpace(request.Search) ? null : request.Search.Trim(), 200);
+                if (request.App != null) Add(command, "@app", SqlDbType.NVarChar, request.App, 200);
                 Add(command, "@max_threads", SqlDbType.Int, request.MaxThreads);
                 Add(command, "@max_scanned", SqlDbType.Int, request.MaxScanned);
                 Add(command, "@after_created_utc", SqlDbType.DateTime, request.AfterCreatedUtc);
@@ -1047,12 +1054,14 @@ END CATCH;";
 
                     if (await reader.NextResultAsync(cancellationToken))
                     {
+                        var appOrdinal = OptionalColumn(reader, "message_app_class");
                         while (await reader.ReadAsync(cancellationToken))
                         {
                             result.Matches.Add(new ConversationThreadMatchRow
                             {
                                 SessionId = Value<int>(reader, "session_id"),
                                 InteractionId = Value<int>(reader, "interaction_id"),
+                                AppClass = appOrdinal < 0 ? null : reader.GetValue(appOrdinal) as string,
                                 CreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "created_utc"), DateTimeKind.Utc),
                                 Kind = (ConversationInteractionKind)Value<byte>(reader, "interaction_kind"),
                                 Turn = Nullable<int>(reader, "turn"),
@@ -1063,6 +1072,16 @@ END CATCH;";
                                 InSummary = reader["in_summary"] is bool inSummary && inSummary,
                                 Certain = reader["certain"] is bool certain && certain,
                             });
+                        }
+                    }
+                    if (await reader.NextResultAsync(cancellationToken))
+                    {
+                        var threadsById = new System.Collections.Generic.Dictionary<int, ConversationThreadRow>();
+                        foreach (var thread in result.Threads) threadsById[thread.SessionId] = thread;
+                        while (await reader.ReadAsync(cancellationToken))
+                        {
+                            if (threadsById.TryGetValue(Value<int>(reader, "session_id"), out var thread))
+                                thread.AppClasses.Add(reader["app_class"] as string);
                         }
                     }
                 }
@@ -1077,7 +1096,7 @@ END CATCH;";
             }
         }
 
-        /// <summary>Reads one thread through <c>read_thread</c>, which writes the access-audit row before it reads.</summary>
+        /// <summary>Reads one thread through the role-protected <c>read_thread</c> procedure.</summary>
         public static async Task<ConversationThreadReadResult> ReadThreadAsync(string connectionString, ConversationThreadReadRequest request,
             CancellationToken cancellationToken = default(CancellationToken))
         {
@@ -1108,11 +1127,13 @@ END CATCH;";
                 var result = new ConversationThreadReadResult();
                 using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 {
+                    var appOrdinal = OptionalColumn(reader, "message_app_class");
                     while (await reader.ReadAsync(cancellationToken))
                     {
                         result.Rows.Add(new ConversationThreadMessageRow
                         {
                             InteractionId = Value<int>(reader, "interaction_id"),
+                            AppClass = appOrdinal < 0 ? null : reader.GetValue(appOrdinal) as string,
                             CreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "created_utc"), DateTimeKind.Utc),
                             RequestId = reader["request_id"] as string,
                             Kind = (ConversationInteractionKind)Value<byte>(reader, "interaction_kind"),
@@ -1136,6 +1157,13 @@ END CATCH;";
                 result.AppClass = appClass.Value as string;
                 return result;
             }
+        }
+
+        private static int OptionalColumn(SqlDataReader reader, string name)
+        {
+            for (var index = 0; index < reader.FieldCount; index++)
+                if (reader.GetName(index) == name) return index;
+            return -1;
         }
 
         /// <summary>The SQL error number behind <paramref name="ex"/>, if there is one. A transaction refusal raised with

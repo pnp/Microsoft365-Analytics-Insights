@@ -647,6 +647,7 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
     totalMs: number;
     steps: { step: string; durationMs: number; failed: boolean }[];
     progress?: AdoptionProgress;
+    canRetryFailedStages?: boolean | null;
   };
   generatedUtc: string;
   windowDays: number;

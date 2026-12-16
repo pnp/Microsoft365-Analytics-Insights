@@ -149,6 +149,7 @@ namespace Common.Entities.CopilotAdoption
 
             var analysis = new CopilotAdoptionAnalysis();
             var summary = analysis.Summary;
+            summary.Diagnostics.CanRetryFailedStages = false;
             summary.GeneratedUtc = nowUtc;
             summary.WindowDays = _options.WindowDays;
             summary.FromUtc = windowStart;
@@ -204,6 +205,7 @@ namespace Common.Entities.CopilotAdoption
                 // Set here too, or a run that stops at its first query reports a total of zero - and the
                 // completion telemetry would say the database answered instantly.
                 summary.Diagnostics.TotalMs = (long)(DateTime.UtcNow - nowUtc).TotalMilliseconds;
+                AttachPrerequisiteRetry(analysis, seatLicenceTypeIdOverride);
                 return analysis;
             }
 
@@ -397,6 +399,90 @@ namespace Common.Entities.CopilotAdoption
             _telemetry.StepCompleted(
                 probesOperation, CopilotAdoptionSteps.DataSourceProbes,
                 probeWatch.ElapsedMilliseconds, probesFailed, probesFailure);
+            if (probesFailed) AttachPrerequisiteRetry(analysis, seatLicenceTypeIdOverride);
+
+            return await CompleteAnalysisAsync(analysis, new AnalysisContext
+            {
+                NowUtc = nowUtc,
+                WindowStart = windowStart,
+                HistoryStart = historyStart,
+                ToExclusive = toExclusive,
+                ScoringNowUtc = scoringNowUtc,
+                TrendStart = trendStart,
+                TrendEndExclusive = trendEndExclusive,
+                LatestSettled = latestSettled,
+                Settled = settled,
+                SeatIds = seatIds,
+                UseLicenceHistory = useLicenceHistory,
+                LicenceHistoryStartUtc = licenceHistoryStartUtc,
+                AgentAuditAvailable = agentAuditAvailable,
+            }, null, cancellationToken);
+        }
+
+        public Task<CopilotAdoptionAnalysis> RetryFailedStagesAsync(
+            CopilotAdoptionAnalysis previous, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (previous?.RetryFailedStages == null)
+                throw new InvalidOperationException("This analysis has no retryable stages.");
+            return previous.RetryFailedStages(this, cancellationToken);
+        }
+
+        private static void AttachPrerequisiteRetry(CopilotAdoptionAnalysis analysis, IEnumerable<int> seatIds)
+        {
+            var failures = analysis.Summary.WarningDetails
+                .Where(detail => detail.Key == CopilotAdoptionWarningKeys.CouldNotLoad).ToList();
+            if (failures.Count == 0 || failures.Any(detail =>
+                !detail.Values.TryGetValue("failure", out var kind) || !IsTransientFailureKind(kind as string)))
+                return;
+
+            var ids = seatIds?.ToArray();
+            analysis.Summary.Diagnostics.CanRetryFailedStages = true;
+            // Prerequisite failure invalidates dependent stages; unlike an independent chart, it needs a fresh plan.
+            analysis.RetryFailedStages = (service, token) => service.AnalyseAsync(ids, token);
+        }
+
+        private sealed class AnalysisContext
+        {
+            public DateTime NowUtc, WindowStart, HistoryStart, ToExclusive, ScoringNowUtc;
+            public DateTime TrendStart, TrendEndExclusive, LatestSettled, Settled;
+            public List<int> SeatIds;
+            public bool UseLicenceHistory, AgentAuditAvailable;
+            public DateTime? LicenceHistoryStartUtc;
+        }
+
+        private async Task<CopilotAdoptionAnalysis> CompleteAnalysisAsync(
+            CopilotAdoptionAnalysis analysis, AnalysisContext context,
+            Dictionary<string, StepOutput> previousOutputs, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var nowUtc = context.NowUtc;
+            var windowStart = context.WindowStart;
+            var historyStart = context.HistoryStart;
+            var toExclusive = context.ToExclusive;
+            var scoringNowUtc = context.ScoringNowUtc;
+            var trendStart = context.TrendStart;
+            var trendEndExclusive = context.TrendEndExclusive;
+            var latestSettled = context.LatestSettled;
+            var settled = context.Settled;
+            var seatIds = context.SeatIds;
+            var useLicenceHistory = context.UseLicenceHistory;
+            var licenceHistoryStartUtc = context.LicenceHistoryStartUtc;
+            var agentAuditAvailable = context.AgentAuditAvailable;
+            var summary = analysis.Summary;
+            var startedUtc = previousOutputs == null ? nowUtc : DateTime.UtcNow;
+            summary.GeneratedUtc = startedUtc;
+            if (previousOutputs != null)
+            {
+                foreach (var step in summary.Diagnostics.Steps)
+                {
+                    step.DurationMs = 0;
+                    var operation = _telemetry.StepStarted(step.Step);
+                    _telemetry.StepCompleted(operation, step.Step, 0, step.Failed);
+                }
+            }
+            var foundation = summary.CopyForRetry();
+            var foundationSql = new Dictionary<string, string>(analysis.Sql);
 
             // ----- 3-5. The heavy steps ---------------------------------------------------------
             // These run CONCURRENTLY. Every one of them depends only on the seat ids and the data-source
@@ -463,6 +549,23 @@ namespace Common.Entities.CopilotAdoption
             steps.Add(new AnalysisStep(CopilotAdoptionSteps.MicrosoftReportFigures,
                 output => BuildMicrosoftReportFiguresAsync(analysis, output, microsoftReportTo, cancellationToken)));
 
+            if (previousOutputs != null)
+            {
+                foreach (var step in steps)
+                {
+                    if (previousOutputs.TryGetValue(step.Name, out var previous) && !previous.CanRetry)
+                    {
+                        step.Output = previous;
+                        step.Failed = previous.QueryFailed;
+                        step.Reused = true;
+                    }
+                    else
+                    {
+                        ResetStep(analysis, step.Name);
+                    }
+                }
+            }
+
             var auditProbeFailed = summary.WarningDetails.Any(detail =>
                 detail.Key == CopilotAdoptionWarningKeys.CouldNotLoad
                 && detail.Values.TryGetValue("query", out var query)
@@ -479,7 +582,27 @@ namespace Common.Entities.CopilotAdoption
             var coverageRead = await UsageReportCoverageStore.BeginPublicationAsync(UsageReportCoverageStore.Sources,
                 windowStart.Date, settled, () => _usageReportCoverage ?? UsageReportCoverageStore.Open(new Config.AppConfig()),
                 cancellationToken).ConfigureAwait(false);
-            await RunStepsAsync(analysis, steps, _maxConcurrentSteps, cancellationToken);
+            await RunStepsAsync(analysis, steps, _maxConcurrentSteps, previousOutputs == null, cancellationToken);
+
+            var canRetryIndependentStages =
+                !foundation.Diagnostics.Steps.Any(step => step.Failed) && steps.Any(step => step.Output.CanRetry);
+            if (steps.Any(step => step.Output.QueryFailed && !step.Output.CanRetry))
+                analysis.RetryFailedStages = null;
+            summary.Diagnostics.CanRetryFailedStages = analysis.RetryFailedStages != null || canRetryIndependentStages;
+            if (canRetryIndependentStages)
+            {
+                // Snapshot before coverage/scoring: retain stage results, not duplicate raw query payloads
+                // or closures holding a previous service, request, telemetry instance or scored result.
+                var seed = analysis.CopyForRetry();
+                seed.Summary.Warnings = foundation.Warnings;
+                seed.Summary.WarningDetails = foundation.WarningDetails;
+                seed.Summary.IncompleteReasons = foundation.IncompleteReasons;
+                seed.Summary.FiguresIncomplete = foundation.FiguresIncomplete;
+                seed.Summary.Diagnostics = foundation.Diagnostics;
+                seed.Sql = foundationSql;
+                var outputs = steps.ToDictionary(step => step.Name, step => step.Output, StringComparer.Ordinal);
+                AttachIndependentRetry(analysis, seed, context, outputs);
+            }
 
             var scoringOperation = _telemetry.StepStarted(CopilotAdoptionSteps.Scoring);
             _telemetry.Checkpoint(CopilotAdoptionTelemetryStages.ScoringStarted);
@@ -512,8 +635,95 @@ namespace Common.Entities.CopilotAdoption
                     CopilotAdoptionTelemetryStages.ScoringCompleted, scoringWatch.ElapsedMilliseconds);
             }
 
-            summary.Diagnostics.TotalMs = (long)(DateTime.UtcNow - nowUtc).TotalMilliseconds;
+            summary.Diagnostics.TotalMs = (long)(DateTime.UtcNow - startedUtc).TotalMilliseconds;
             return analysis;
+        }
+
+        private static void AttachIndependentRetry(
+            CopilotAdoptionAnalysis analysis, CopilotAdoptionAnalysis seed, AnalysisContext context,
+            Dictionary<string, StepOutput> outputs)
+        {
+            // A separate closure scope keeps the plan's previous service and analysis out of the retained state.
+            analysis.RetryFailedStages = (service, token) =>
+                service.CompleteAnalysisAsync(seed.CopyForRetry(), context, outputs, token);
+        }
+
+        private static bool IsTransientFailure(CopilotAdoptionFailure failure) =>
+            failure != null && IsTransientFailureKind(failure.FailureKind);
+
+        private static bool IsTransientFailureKind(string kind) =>
+            kind == CopilotAdoptionFailureKinds.Timeout || kind == CopilotAdoptionFailureKinds.Deadlock
+            || kind == CopilotAdoptionFailureKinds.Throttled || kind == CopilotAdoptionFailureKinds.Unavailable
+            || kind == CopilotAdoptionFailureKinds.Connection;
+
+        private static void ResetStep(CopilotAdoptionAnalysis analysis, string step)
+        {
+            var summary = analysis.Summary;
+            switch (step)
+            {
+                case CopilotAdoptionSteps.LicensedUsers:
+                    analysis.LicensedUsers = new List<LicensedUserAdoptionRow>();
+                    analysis.LicensedUsersCapped = false;
+                    analysis.LicensedUsersNotAnalysed = null;
+                    summary.LicensedUsers = 0;
+                    break;
+                case CopilotAdoptionSteps.UsageByApp:
+                    summary.UsageByApp = new List<AdoptionCategory>();
+                    break;
+                case CopilotAdoptionSteps.SeatHolderTimeSaved:
+                    analysis.SeatHolderTimeSavedRows = new List<SeatHolderTimeSavedUserRow>();
+                    analysis.SeatHolderTimeSavedAssessed = false;
+                    break;
+                case CopilotAdoptionSteps.WeeklyTrend:
+                    summary.WeeklyTrend = new List<AdoptionSeries>();
+                    summary.WeeklyVolumeTrend = new List<AdoptionSeries>();
+                    break;
+                case CopilotAdoptionSteps.CoworkReadiness:
+                    analysis.CoworkSignals = new List<CoworkReadinessSignalRow>();
+                    analysis.CoworkAuditAssessed = false;
+                    summary.CoworkCreditPosition = new CoworkCreditPosition();
+                    break;
+                case CopilotAdoptionSteps.LicenceOpportunities:
+                    analysis.Opportunities = new List<LicenceOpportunityRow>();
+                    analysis.OpportunitiesCapped = null;
+                    summary.UnlicensedActiveUsers = 0;
+                    break;
+                case CopilotAdoptionSteps.UnlicensedPopulation:
+                    analysis.UnlicensedUsers = new List<UnlicensedUsageQueryRow>();
+                    analysis.UnlicensedUsageAssessed = false;
+                    summary.Unlicensed = new UnlicensedPopulationSummary();
+                    break;
+                case CopilotAdoptionSteps.ResourceTypes:
+                    summary.TopResourceTypes = new List<AdoptionResourceTypeRow>();
+                    break;
+                case CopilotAdoptionSteps.AgentEstate:
+                    analysis.Agents = new List<AgentUsageRow>();
+                    analysis.AgentUsers = new List<AgentUserRow>();
+                    analysis.AgentUsersCapped = false;
+                    analysis.AgentPeriodUsage = null;
+                    summary.Agents.HistoryDays = 0;
+                    summary.Agents.UsageByDepartment = new List<AdoptionCategory>();
+                    break;
+                case CopilotAdoptionSteps.AgentReach:
+                    analysis.AgentReachRows = null;
+                    analysis.AgentInventoryReachRows = null;
+                    analysis.AgentOrigins = null;
+                    analysis.AgentReachDepartments = null;
+                    analysis.AgentBuilders = new List<AgentBuilderRow>();
+                    analysis.AgentBuildersAssessed = false;
+                    break;
+                case CopilotAdoptionSteps.AgentGrowth:
+                    summary.Agents.Growth = new List<AgentGrowthWindow>();
+                    summary.DataSources.AuditHistoryStartUtc = null;
+                    break;
+                case CopilotAdoptionSteps.MicrosoftReportFigures:
+                    summary.MicrosoftReportDate = null;
+                    summary.MicrosoftReportPeriodDays = null;
+                    summary.MicrosoftReportVersion = null;
+                    summary.MicrosoftReportPromptsSubmitted = null;
+                    summary.MicrosoftReportAveragePromptsPerActiveUser = null;
+                    break;
+            }
         }
 
         /// <summary>One independent step of the analysis, and the work that produces it.</summary>
@@ -528,9 +738,10 @@ namespace Common.Entities.CopilotAdoption
 
             public string Name { get; }
             public Func<StepOutput, Task> Work { get; }
-            public StepOutput Output { get; }
+            public StepOutput Output { get; set; }
             public long DurationMs { get; set; }
             public bool Failed { get; set; }
+            public bool Reused { get; set; }
         }
 
         /// <summary>
@@ -592,11 +803,15 @@ namespace Common.Entities.CopilotAdoption
             /// </summary>
             public CopilotAdoptionFailure FirstFailure { get; private set; }
 
+            private bool _hasPermanentFailure;
+            public bool CanRetry => QueryFailed && FirstFailure != null && !_hasPermanentFailure;
+
             /// <summary>Records that a query in this step failed. See <see cref="QueryFailed"/>.</summary>
             public void MarkQueryFailed(CopilotAdoptionFailure failure = null)
             {
                 QueryFailed = true;
                 if (FirstFailure == null && failure != null) FirstFailure = failure;
+                if (failure != null && !IsTransientFailure(failure)) _hasPermanentFailure = true;
             }
 
             /// <summary>Buffered equivalent of <see cref="CopilotAdoptionSummary.MarkFiguresIncomplete"/>.</summary>
@@ -623,7 +838,8 @@ namespace Common.Entities.CopilotAdoption
         /// </para>
         /// </remarks>
         private async Task RunStepsAsync(
-            CopilotAdoptionAnalysis analysis, List<AnalysisStep> steps, int maxConcurrency, CancellationToken cancellationToken)
+            CopilotAdoptionAnalysis analysis, List<AnalysisStep> steps, int maxConcurrency,
+            bool retryFailures, CancellationToken cancellationToken)
         {
             if (steps.Count == 0) return;
 
@@ -634,6 +850,19 @@ namespace Common.Entities.CopilotAdoption
                 try
                 {
                     await Task.WhenAll(running);
+                    var retryable = steps.Where(step => !step.Reused && step.Output.CanRetry).ToList();
+                    if (retryFailures && retryable.Count > 0)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                        foreach (var step in retryable)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            ResetStep(analysis, step.Name);
+                            step.Output = new StepOutput();
+                            step.Failed = false;
+                            await RunOneStepAsync(step, gate, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
                 }
                 finally
                 {
@@ -677,7 +906,7 @@ namespace Common.Entities.CopilotAdoption
             CopilotAdoptionFailure failure = null;
             try
             {
-                await step.Work(step.Output);
+                if (!step.Reused) await step.Work(step.Output);
             }
             catch (Exception ex)
             {
@@ -688,7 +917,7 @@ namespace Common.Entities.CopilotAdoption
             finally
             {
                 watch.Stop();
-                step.DurationMs = watch.ElapsedMilliseconds;
+                step.DurationMs += watch.ElapsedMilliseconds;
 
                 // A query that failed or timed out was degraded to a warning by SafeAsync rather than
                 // thrown, so the catch above never fires for it. Without this the diagnostics would
@@ -698,7 +927,7 @@ namespace Common.Entities.CopilotAdoption
                 _telemetry.StepCompleted(
                     operationId,
                     step.Name,
-                    step.DurationMs,
+                    watch.ElapsedMilliseconds,
                     step.Failed,
                     failure ?? step.Output.FirstFailure);
                 gate.Release();

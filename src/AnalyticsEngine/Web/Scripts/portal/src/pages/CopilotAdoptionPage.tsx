@@ -710,6 +710,7 @@ function CopilotAdoptionView({
 
   const cooldownSeconds = Math.max(0, Math.ceil((cooldownUntil - now) / 1000));
   const hasFailedAnalysis = summary?.diagnostics?.steps.some(step => step.failed) ?? false;
+  const canRetryFailedAnalysis = hasFailedAnalysis && summary?.diagnostics?.canRetryFailedStages !== false;
   const statusKey = JSON.stringify([scopeKey, loadRequest.attempt, progress?.generationId ?? generationId ?? null]);
   const canDismissStatus = !!summary && lastSummaryScope.current === scopeKey
     && !summaryLoading && !summaryError && !hasFailedAnalysis && !generationMismatch
@@ -917,7 +918,7 @@ function CopilotAdoptionView({
                   // for that replacement again only ever repeated its failure.
                   setLoadRequest(request => ({ attempt: request.attempt + 1 }));
                 } : undefined}
-              onRebuild={hasFailedAnalysis && generationId ? retryAnalysis : undefined}
+              onRebuild={canRetryFailedAnalysis && generationId ? retryAnalysis : undefined}
               onRetryFilters={() => setFiltersAttempt(attempt => attempt + 1)}
               onRetrySql={() => setSqlAttempt(attempt => attempt + 1)}
               cooldownSeconds={cooldownSeconds}

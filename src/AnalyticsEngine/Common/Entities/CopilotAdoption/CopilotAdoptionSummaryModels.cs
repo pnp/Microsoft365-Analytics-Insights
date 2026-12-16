@@ -613,11 +613,30 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("copilotUsageReportObfuscated")]
         public bool CopilotUsageReportObfuscated { get; set; }
+
+        internal AdoptionDataSources CopyForRetry() => (AdoptionDataSources)MemberwiseClone();
     }
 
     /// <summary>The executive view: headline numbers, the adoption funnel and the breakdown charts.</summary>
     public class CopilotAdoptionSummary
     {
+        internal CopilotAdoptionSummary CopyForRetry()
+        {
+            var copy = (CopilotAdoptionSummary)MemberwiseClone();
+            copy.DataSources = DataSources.CopyForRetry();
+            copy.SeatLicenceTypes = SeatLicenceTypes.Select(seat => seat.Clone()).ToList();
+            copy.Agents = Agents.CopyForRetry();
+            copy.Unlicensed = Unlicensed.ShallowCopy();
+            copy.CoworkCreditPosition = CoworkCreditPosition.CopyForRetry();
+            copy.Warnings = new List<string>(Warnings);
+            copy.WarningDetails = WarningDetails.Select(detail => detail.Clone()).ToList();
+            copy.IncompleteReasons = new List<string>(IncompleteReasons);
+            copy.Diagnostics = new CopilotAdoptionDiagnostics();
+            foreach (var step in Diagnostics.Steps)
+                copy.Diagnostics.Record(step.Step, step.DurationMs, step.Failed);
+            return copy;
+        }
+
         /// <summary>
         /// This summary without the parts that name a person, for a reader who does not hold the portal's
         /// See PII permission (#661), and without a figure about fewer people than such a reader may be given (#844).

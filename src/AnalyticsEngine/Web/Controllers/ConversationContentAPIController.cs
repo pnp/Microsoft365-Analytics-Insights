@@ -20,14 +20,14 @@ namespace Web.AnalyticsWeb.Controllers
     /// <summary>
     /// The text of Copilot conversations - full prompts, responses and response summaries - for holders of the
     /// <c>Portal.ConversationContent</c> app role, read only through the governed <c>conversation_content</c> procedures,
-    /// which write the access audit before they read. Milestone 27.
+    /// with the deployment's content retention policy.
     /// </summary>
     /// <remarks>
     /// <para><b>Who sees what.</b> The text needs the Conversation content permission and names - user principal names,
     /// and choosing a person by one - also need See PII: without it, people are labelled pseudonymously
     /// (<see cref="ConversationPseudonyms"/>). Both come from <see cref="PortalAccess.Evaluate"/>, so switching role
     /// checks off (<c>EnforcePortalRoles=false</c>) gives every signed-in user the text and the names.</para>
-    /// <para><b>Nothing leaks into logs.</b> The read is a POST, so the reason, the case reference and the person chosen
+    /// <para><b>Nothing leaks into logs.</b> The read is a POST, so the search text and the person chosen
     /// travel in the body and never in a URL a request log records. Every answer is <c>no-store</c>, and a failure is
     /// logged as a fixed classification (<see cref="ConversationContentStore.Classify"/>), never an exception message,
     /// which for a SQL error can echo a parameter.</para>
@@ -42,11 +42,6 @@ namespace Web.AnalyticsWeb.Controllers
     {
         /// <summary>Rows per page. A page can end between a prompt and its response.</summary>
         internal const int PageSize = 100;
-
-        /// <summary>Longest period one read covers, in days, counting both the first and the last day.</summary>
-        internal const int MaximumDays = 92;
-
-        internal const int MaximumCaseReference = 100;
 
         private readonly Func<IConversationContentSource> _source;
         private readonly Func<DateTime> _utcNow;
@@ -88,7 +83,8 @@ namespace Web.AnalyticsWeb.Controllers
                     toUtc = end;
                 }
 
-                var status = await ReadStatusAsync(fromUtc, toUtc, cancellationToken);
+                var source = _source();
+                var status = await ReadStatusAsync(fromUtc, toUtc, cancellationToken, source);
                 var model = new ConversationStatusModel
                 {
                     Entitled = true,
@@ -96,14 +92,17 @@ namespace Web.AnalyticsWeb.Controllers
                     Installed = status.Installed,
                     Ready = status.Installed && status.CallerIsService,
                 };
-                if (status.Installed && status.CallerIsService) model.Policy = ConversationPolicyModel.From(status);
+                if (status.Installed && status.CallerIsService)
+                {
+                    model.Policy = ConversationPolicyModel.From(status);
+                    model.Apps = await source.AppsAsync(cancellationToken);
+                }
                 if (fromUtc.HasValue) model.Coverage = ConversationContentCoverage.Evaluate(status, fromUtc.Value, toUtc.Value, _utcNow());
                 return Reply(HttpStatusCode.OK, model);
             });
 
         /// <summary>
-        /// One page of conversation content for a period, optionally for one person. Every call - every page - writes an
-        /// access-audit row first, recording the signed-in user, the reason, the case reference and the scope.
+        /// One page of conversation content for a period, optionally for one person.
         /// </summary>
         // POST: api/ConversationContent/read
         [HttpPost, Route("read")]
@@ -114,17 +113,6 @@ namespace Web.AnalyticsWeb.Controllers
                 if (body == null)
                 {
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
-                }
-
-                if (string.IsNullOrWhiteSpace(body.Reason) || !ConversationReadReasons.ByName.TryGetValue(body.Reason.Trim(), out var reason))
-                {
-                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.ReasonRequiredCode, ConversationContentErrors.ReasonRequiredMessage);
-                }
-
-                var caseReference = string.IsNullOrWhiteSpace(body.CaseReference) ? null : body.CaseReference.Trim();
-                if (caseReference != null && caseReference.Length > MaximumCaseReference)
-                {
-                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CaseReferenceTooLongCode, ConversationContentErrors.CaseReferenceTooLongMessage);
                 }
 
                 if (!TryParseRange(body.From, body.To, out var fromUtc, out var toUtc))
@@ -142,14 +130,6 @@ namespace Web.AnalyticsWeb.Controllers
                 if (person != null && !namesVisible)
                 {
                     return ResponseMessage(PortalPermissionDenied.Response(Request, PortalPermission.SeePii));
-                }
-
-                // The access audit records who asked, as the service asserts it beside the SQL identity.
-                var viewerUpn = PortalViewer.UserPrincipalNameOf(User);
-                var viewerObjectId = PortalViewer.ObjectIdOf(User);
-                if (viewerUpn == null || viewerObjectId == null)
-                {
-                    return Refuse(HttpStatusCode.Forbidden, ConversationContentErrors.IdentityUnavailableCode, ConversationContentErrors.IdentityUnavailableMessage);
                 }
 
                 // The person first, so that one status read carries their read record. A person the database does not know
@@ -174,8 +154,6 @@ namespace Web.AnalyticsWeb.Controllers
 
                 var result = await source.ReadAsync(new ConversationReadRequest
                 {
-                    ReasonCode = reason,
-                    CaseReference = caseReference,
                     FromUtc = fromUtc,
                     ToUtc = toUtc,
                     UserId = userId,
@@ -183,8 +161,6 @@ namespace Web.AnalyticsWeb.Controllers
                     MaxRows = PageSize,
                     AfterCreatedUtc = afterCreatedUtc,
                     AfterInteractionId = afterInteractionId,
-                    PortalUserUpn = viewerUpn,
-                    PortalUserObjectId = viewerObjectId,
                 }, cancellationToken);
 
                 // A purge can revoke the person's read record, then delete their content, while the page is read: their
@@ -197,7 +173,7 @@ namespace Web.AnalyticsWeb.Controllers
                 var names = namesVisible && result.Rows.Count > 0
                     ? await source.UserPrincipalNamesAsync(result.Rows.Select(r => r.UserId).Distinct().ToList(), cancellationToken)
                     : null;
-                // Coverage records come from the status read before the audited read, which a later status could overstate;
+                // Coverage records come from the status read before the content read, which a later status could overstate;
                 // the content floor is the later of the two, because expiry can delete content between them.
                 var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
                     readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
@@ -230,8 +206,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// <summary>
         /// One page of threads - conversations - for a period, newest activity first, optionally for one person and optionally
         /// only those with a prompt, a response or a response summary that holds some text. Each thread comes with its
-        /// opening line and, in a search, the words around its newest match, however late in the thread that is. Every call
-        /// - every page - writes an access-audit row first, recording the search text with the reason and the scope.
+        /// opening line and, in a search, the words around its newest match, however late in the thread that is.
         /// </summary>
         // POST: api/ConversationContent/threads
         [HttpPost, Route("threads")]
@@ -244,17 +219,6 @@ namespace Web.AnalyticsWeb.Controllers
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
                 }
 
-                if (string.IsNullOrWhiteSpace(body.Reason) || !ConversationReadReasons.ByName.TryGetValue(body.Reason.Trim(), out var reason))
-                {
-                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.ReasonRequiredCode, ConversationContentErrors.ReasonRequiredMessage);
-                }
-
-                var caseReference = string.IsNullOrWhiteSpace(body.CaseReference) ? null : body.CaseReference.Trim();
-                if (caseReference != null && caseReference.Length > MaximumCaseReference)
-                {
-                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CaseReferenceTooLongCode, ConversationContentErrors.CaseReferenceTooLongMessage);
-                }
-
                 if (!TryParseRange(body.From, body.To, out var fromUtc, out var toUtc))
                 {
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RangeInvalidCode, ConversationContentErrors.RangeInvalidMessage);
@@ -263,6 +227,12 @@ namespace Web.AnalyticsWeb.Controllers
                 if (!ConversationThreadText.TryNormaliseSearch(body.Search, out var search))
                 {
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.SearchInvalidCode, ConversationContentErrors.SearchInvalidMessage);
+                }
+
+                var app = string.IsNullOrWhiteSpace(body.App) ? null : body.App.Trim();
+                if (app != null && app.Length > 100)
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
                 }
 
                 if (!ConversationCursor.TryParse(body.Cursor, out var afterCreatedUtc, out var afterInteractionId))
@@ -275,13 +245,6 @@ namespace Web.AnalyticsWeb.Controllers
                 if (person != null && !namesVisible)
                 {
                     return ResponseMessage(PortalPermissionDenied.Response(Request, PortalPermission.SeePii));
-                }
-
-                var viewerUpn = PortalViewer.UserPrincipalNameOf(User);
-                var viewerObjectId = PortalViewer.ObjectIdOf(User);
-                if (viewerUpn == null || viewerObjectId == null)
-                {
-                    return Refuse(HttpStatusCode.Forbidden, ConversationContentErrors.IdentityUnavailableCode, ConversationContentErrors.IdentityUnavailableMessage);
                 }
 
                 var source = _source();
@@ -307,17 +270,14 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     result = await source.ListThreadsAsync(new ConversationThreadListRequest
                     {
-                        ReasonCode = reason,
-                        CaseReference = caseReference,
                         FromUtc = fromUtc,
                         ToUtc = toUtc,
                         UserId = userId,
                         Search = search,
+                        App = app,
                         MaxThreads = ThreadsPageSize,
                         AfterCreatedUtc = afterCreatedUtc,
                         AfterInteractionId = afterInteractionId,
-                        PortalUserUpn = viewerUpn,
-                        PortalUserObjectId = viewerObjectId,
                     }, cancellationToken);
                 }
                 catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.ProcedureMissing)
@@ -334,7 +294,7 @@ namespace Web.AnalyticsWeb.Controllers
                 var names = namesVisible && userIds.Count > 0
                     ? await source.UserPrincipalNamesAsync(userIds, cancellationToken)
                     : null;
-                var threads = ConversationThreadText.Threads(result, search, names);
+                var threads = ConversationThreadText.Threads(result, search, names, app);
                 var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
                     readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
                 var state = ConversationContentCoverage.ResultState(threads.Count, coverage,
@@ -357,8 +317,7 @@ namespace Web.AnalyticsWeb.Controllers
             });
 
         /// <summary>
-        /// One page of a thread, oldest message first: every message it still holds, whatever its date. Every call writes an
-        /// access-audit row first, recording the thread, and the search that led to it if any.
+        /// One page of a thread, oldest message first: every message it still holds, whatever its date.
         /// </summary>
         // POST: api/ConversationContent/thread
         [HttpPost, Route("thread")]
@@ -371,17 +330,6 @@ namespace Web.AnalyticsWeb.Controllers
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
                 }
 
-                if (string.IsNullOrWhiteSpace(body.Reason) || !ConversationReadReasons.ByName.TryGetValue(body.Reason.Trim(), out var reason))
-                {
-                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.ReasonRequiredCode, ConversationContentErrors.ReasonRequiredMessage);
-                }
-
-                var caseReference = string.IsNullOrWhiteSpace(body.CaseReference) ? null : body.CaseReference.Trim();
-                if (caseReference != null && caseReference.Length > MaximumCaseReference)
-                {
-                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CaseReferenceTooLongCode, ConversationContentErrors.CaseReferenceTooLongMessage);
-                }
-
                 if (!ConversationThreadText.TryNormaliseSearch(body.Search, out var search))
                 {
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.SearchInvalidCode, ConversationContentErrors.SearchInvalidMessage);
@@ -390,13 +338,6 @@ namespace Web.AnalyticsWeb.Controllers
                 if (!ConversationCursor.TryParse(body.Cursor, out var afterCreatedUtc, out var afterInteractionId))
                 {
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode, ConversationContentErrors.CursorInvalidMessage);
-                }
-
-                var viewerUpn = PortalViewer.UserPrincipalNameOf(User);
-                var viewerObjectId = PortalViewer.ObjectIdOf(User);
-                if (viewerUpn == null || viewerObjectId == null)
-                {
-                    return Refuse(HttpStatusCode.Forbidden, ConversationContentErrors.IdentityUnavailableCode, ConversationContentErrors.IdentityUnavailableMessage);
                 }
 
                 var source = _source();
@@ -415,15 +356,11 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     result = await source.ReadThreadAsync(new ConversationThreadReadRequest
                     {
-                        ReasonCode = reason,
-                        CaseReference = caseReference,
                         SessionId = body.ConversationId.Value,
                         Search = search,
                         MaxRows = ThreadPageSize,
                         AfterCreatedUtc = afterCreatedUtc,
                         AfterInteractionId = afterInteractionId,
-                        PortalUserUpn = viewerUpn,
-                        PortalUserObjectId = viewerObjectId,
                     }, cancellationToken);
                 }
                 catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.ProcedureMissing)
@@ -486,7 +423,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// The person's status again, once their page has been read. Only their read record is used from it, so it passes
         /// no dates: the procedure then skips the two gap sums the first status read already gave, and still checks the
         /// caller's roles and returns the person's read record. A read that fails vouches for nothing: it is logged,
-        /// and the person's read record is taken as absent rather than failing a page that was already read and audited.
+        /// and the person's read record is taken as absent rather than failing a page that was already read.
         /// A role refusal is logged too: unlike the first status read, nothing here turns it into an answer the caller sees.
         /// </summary>
         private async Task<ConversationContentStatus> ReadPersonStatusAfterReadAsync(int userId,
@@ -526,13 +463,12 @@ namespace Web.AnalyticsWeb.Controllers
             };
         }
 
-        /// <summary>Whole UTC days, <paramref name="to"/> included: [from 00:00, to + 1 day 00:00), at most <see cref="MaximumDays"/>.</summary>
+        /// <summary>Whole UTC days, <paramref name="to"/> included: [from 00:00, to + 1 day 00:00).</summary>
         internal static bool TryParseRange(string from, string to, out DateTime fromUtc, out DateTime toUtc)
         {
             fromUtc = default(DateTime);
             toUtc = default(DateTime);
             if (!TryParseDay(from, out var first) || !TryParseDay(to, out var last) || last < first) return false;
-            if ((last - first).TotalDays + 1 > MaximumDays) return false;
 
             fromUtc = first;
             toUtc = last.AddDays(1);
@@ -633,7 +569,7 @@ namespace Web.AnalyticsWeb.Controllers
     internal static class ConversationContentErrors
     {
         internal const string RequestInvalidCode = "conversationRequestInvalid";
-        internal const string RequestInvalidMessage = "That request wasn't valid. Check the dates, the reason and the other fields.";
+        internal const string RequestInvalidMessage = "That request wasn't valid. Check the dates and the other fields.";
 
         internal const string ReasonRequiredCode = "conversationReasonRequired";
         internal const string ReasonRequiredMessage = "Choose why you are reading this content. The reason is recorded in the access audit.";
@@ -642,7 +578,7 @@ namespace Web.AnalyticsWeb.Controllers
         internal const string CaseReferenceTooLongMessage = "The case reference can be at most 100 characters. Give a case or ticket number, never message text.";
 
         internal const string RangeInvalidCode = "conversationRangeInvalid";
-        internal const string RangeInvalidMessage = "Choose a period of at most 92 days, with the first day on or before the last.";
+        internal const string RangeInvalidMessage = "Choose valid dates, with the first day on or before the last.";
 
         internal const string CursorInvalidCode = "conversationCursorInvalid";
         internal const string CursorInvalidMessage = "That page of results is no longer valid. Search again.";

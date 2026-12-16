@@ -47,7 +47,8 @@ namespace Web.AnalyticsWeb.Models.CopilotAdoption
             bool usesExplicitDates,
             List<int> seatLicenceTypeIds,
             CopilotAdoptionEffectiveScoreSettings scoreSettings,
-            ICopilotAdoptionRunTelemetry telemetry);
+            ICopilotAdoptionRunTelemetry telemetry,
+            CopilotAdoptionAnalysis previous = null);
     }
 
     internal sealed class CopilotAdoptionAnalysisRunner : ICopilotAdoptionAnalysisRunner
@@ -60,7 +61,8 @@ namespace Web.AnalyticsWeb.Models.CopilotAdoption
             bool usesExplicitDates,
             List<int> seatLicenceTypeIds,
             CopilotAdoptionEffectiveScoreSettings scoreSettings,
-            ICopilotAdoptionRunTelemetry telemetry)
+            ICopilotAdoptionRunTelemetry telemetry,
+            CopilotAdoptionAnalysis previous = null)
         {
             var options = CopilotAdoptionOptions.Default;
             (scoreSettings ?? CopilotAdoptionEffectiveScoreSettings.Defaults).ApplyTo(options);
@@ -81,6 +83,8 @@ namespace Web.AnalyticsWeb.Models.CopilotAdoption
                 // exactly that. Background work needs its own scope via IServiceScopeFactory.
                 DefaultAnalyticsDbContextFactory.Instance,
                 telemetry: telemetry);
+            if (previous != null)
+                return service.RetryFailedStagesAsync(previous, CancellationToken.None);
             return service.AnalyseAsync(
                 seatLicenceTypeIds.Count == 0 ? null : seatLicenceTypeIds,
                 // CancellationToken.None is load-bearing: this run is SHARED between every caller
@@ -541,7 +545,8 @@ namespace Web.AnalyticsWeb.Models.CopilotAdoption
         }
 
         internal static bool HasFailedSteps(CopilotAdoptionAnalysis analysis) =>
-            analysis?.Summary?.Diagnostics?.Steps?.Any(step => step.Failed) == true;
+            analysis?.Summary?.Diagnostics?.CanRetryFailedStages != false
+            && analysis?.Summary?.Diagnostics?.Steps?.Any(step => step.Failed) == true;
 
         private static bool IsRunning(Generation generation) =>
             generation.Work.IsValueCreated && !generation.Work.Value.IsCompleted;
@@ -702,7 +707,8 @@ namespace Web.AnalyticsWeb.Models.CopilotAdoption
                     range.UsesExplicitDates,
                     seatLicenceTypeIds,
                     settings,
-                    generation.Progress).ConfigureAwait(false);
+                    generation.Progress,
+                    generation.Previous).ConfigureAwait(false);
                 var serviceDurationMs = serviceWatch.ElapsedMilliseconds;
 
                 if (generation.Previous?.Summary.FiguresIncomplete == false && analysis.Summary.FiguresIncomplete)
@@ -723,9 +729,20 @@ namespace Web.AnalyticsWeb.Models.CopilotAdoption
                 var cacheWatch = System.Diagnostics.Stopwatch.StartNew();
                 lock (_publicationSync)
                 {
-                    _cache.Set(cacheKey, analysis, CacheTtlFor(analysis));
-                    if (generation.Previous != null)
-                        _rebuilds.GetValue(analysis, _ => new RebuildState()).StartedUtc = generation.RebuildStartedUtc;
+                    var publishedUtc = _utcNow();
+                    var reuseUntilUtc = generation.Previous == null ? null
+                        : _rebuilds.GetValue(generation.Previous, _ => new RebuildState()).ReuseUntilUtc;
+                    if (reuseUntilUtc.HasValue && reuseUntilUtc.Value <= publishedUtc)
+                        throw new CopilotAdoptionRebuildNotCompletedException();
+
+                    var ttl = CacheTtlFor(analysis);
+                    if (reuseUntilUtc.HasValue && reuseUntilUtc.Value - publishedUtc < ttl)
+                        ttl = reuseUntilUtc.Value - publishedUtc;
+                    _cache.Set(cacheKey, analysis, ttl);
+                    var state = _rebuilds.GetValue(analysis, _ => new RebuildState());
+                    // Retrying a chart must not keep the other stages' old data alive indefinitely.
+                    state.ReuseUntilUtc = reuseUntilUtc ?? publishedUtc.Add(_cacheTtl);
+                    if (generation.Previous != null) state.StartedUtc = generation.RebuildStartedUtc;
                 }
                 generation.Progress.SetPhase("completed");
                 cacheWatch.Stop();
@@ -894,6 +911,7 @@ namespace Web.AnalyticsWeb.Models.CopilotAdoption
         private sealed class RebuildState
         {
             public DateTime StartedUtc;
+            public DateTime? ReuseUntilUtc;
             public Generation Attempt;
         }
 
