@@ -78,7 +78,8 @@ namespace Tests.UnitTests
             internal FixedRunner(CopilotAdoptionAnalysis analysis) { _analysis = analysis; }
 
             public Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates,
-                List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry) =>
+                List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry,
+                CopilotAdoptionAnalysis previous = null) =>
                 Task.FromResult(_analysis);
         }
 

@@ -684,7 +684,7 @@ namespace Tests.UnitTests
             internal TaskCompletionSource<bool> Complete { get; set; }
 
             public async Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc,
-                bool usesExplicitDates, List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry)
+                bool usesExplicitDates, List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry, CopilotAdoptionAnalysis previous = null)
             {
                 Interlocked.Increment(ref Calls);
                 Started.TrySetResult(true);

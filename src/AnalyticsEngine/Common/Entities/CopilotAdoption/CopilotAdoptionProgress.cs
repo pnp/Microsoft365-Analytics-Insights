@@ -104,7 +104,7 @@ namespace Common.Entities.CopilotAdoption
                     {
                         Step = name,
                         State = name == Publishing && published ? "loaded" : step.State,
-                        DurationMs = step.State == "running" ? elapsed - step.StartedMs : step.DurationMs,
+                        DurationMs = step.DurationMs + (step.State == "running" ? elapsed - step.StartedMs : 0),
                         QueryElapsedMs = step.QueryStartedMs.HasValue ? elapsed - step.QueryStartedMs.Value : (long?)null,
                         Failure = step.Failure,
                         Reference = step.Reference,
@@ -129,9 +129,13 @@ namespace Common.Entities.CopilotAdoption
             {
                 if (_steps.TryGetValue(step, out var state))
                 {
+                    var retrying = state.State == "failed";
                     state.State = "running";
                     state.StartedMs = _watch.ElapsedMilliseconds;
-                    _phase = step == CopilotAdoptionSteps.Scoring ? "scoring" : "analysing";
+                    state.Failure = null;
+                    state.Reference = null;
+                    state.QueryStartedMs = null;
+                    _phase = step == CopilotAdoptionSteps.Scoring ? "scoring" : retrying ? "retrying" : "analysing";
                 }
             }
             return _telemetry.StepStarted(step);
@@ -144,13 +148,10 @@ namespace Common.Entities.CopilotAdoption
                 if (_steps.TryGetValue(step, out var state))
                 {
                     state.State = failed ? "failed" : "loaded";
-                    state.DurationMs = durationMs;
+                    state.DurationMs += durationMs;
                     state.QueryStartedMs = null;
-                    if (failure != null)
-                    {
-                        state.Failure = failure.FailureKind;
-                        state.Reference = failure.ErrorId;
-                    }
+                    state.Failure = failed ? failure?.FailureKind : null;
+                    state.Reference = failed ? failure?.ErrorId : null;
                 }
             }
             _telemetry.StepCompleted(operationId, step, durationMs, failed, failure);

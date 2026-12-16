@@ -547,7 +547,7 @@ namespace Tests.UnitTests
         private sealed class NoAdoption : AdoptionRunner, AdoptionCache
         {
             public Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates,
-                List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry) =>
+                List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry, CopilotAdoptionAnalysis previous = null) =>
                 throw new AssertFailedException("No adoption analysis is run on a deployment without adoption evidence.");
 
             public bool TryGet(string key, out CopilotAdoptionAnalysis analysis) =>
