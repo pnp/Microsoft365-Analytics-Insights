@@ -1239,10 +1239,10 @@ namespace Tests.UnitTests
         /// <summary>
         /// The importer with full capture and summaries on, against the real procedures: a message created before the
         /// switch was recorded is not kept, a chat response is kept with its card and read back as the card's text, the
-        /// summary model is given text (never markup) and its summary is stored, and the read is audited without text.
+        /// summary model is given text (never markup) and its summary is stored, and the read creates no new audit row.
         /// </summary>
         [TestMethod]
-        public async Task Import_WithCaptureOn_StoresForwardOnly_AndReadsBackThroughTheAuditedProcedure()
+        public async Task Import_WithCaptureOn_StoresForwardOnly_AndReadsBackWithoutNewAuditRows()
         {
             var connection = LocalDbConnectionStringOrInconclusive();
             var upn = "content-fixture-" + Guid.NewGuid().ToString("N") + "@contoso.com";
@@ -1310,6 +1310,13 @@ namespace Tests.UnitTests
                 Assert.IsTrue(person.UserReadToUtc >= run.RunStartedUtc.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
                     $"Read to the window's end less the overlap: {person.UserReadToUtc:o}.");
 
+                long auditRowsBeforeRead;
+                using (var sql = new SqlConnection(connection))
+                using (var command = new SqlCommand("SELECT COUNT_BIG(*) FROM conversation_content.read_audit;", sql))
+                {
+                    await sql.OpenAsync();
+                    auditRowsBeforeRead = (long)await command.ExecuteScalarAsync();
+                }
                 var read = await ConversationContentStore.ReadAsync(connection, new ConversationReadRequest
                 {
                     ReasonCode = ConversationReadReason.Investigation,
@@ -1320,7 +1327,7 @@ namespace Tests.UnitTests
                     MaxRows = 50
                 });
                 auditId = read.AuditId;
-                Assert.IsNotNull(auditId);
+                Assert.IsNull(auditId, "Current-schema reads return no access-audit ID.");
                 Assert.AreEqual(2, read.Rows.Count, "The prompt from before the switch was recorded is not kept.");
                 var prompt = read.Rows.Single(r => r.Kind == ConversationInteractionKind.Prompt);
                 Assert.AreEqual("Contoso synthetic prompt Καλημέρα", ConversationContentRendering.ToPlainText(prompt.BodyFormat.Value, prompt.BodyText));
@@ -1331,16 +1338,11 @@ namespace Tests.UnitTests
                 Assert.AreEqual("Contoso synthetic summary.", response.SummaryText);
 
                 using (var sql = new SqlConnection(connection))
-                using (var command = new SqlCommand("SELECT * FROM conversation_content.read_audit WHERE id = @id", sql))
+                using (var command = new SqlCommand("SELECT COUNT_BIG(*) FROM conversation_content.read_audit;", sql))
                 {
-                    command.Parameters.AddWithValue("@id", auditId.Value);
                     await sql.OpenAsync();
-                    using (var reader = await command.ExecuteReaderAsync())
-                    {
-                        Assert.IsTrue(await reader.ReadAsync());
-                        for (var i = 0; i < reader.FieldCount; i++)
-                            Assert.IsFalse((reader[i]?.ToString() ?? "").Contains("Contoso synthetic"), $"The access audit never holds text ({reader.GetName(i)}).");
-                    }
+                    Assert.AreEqual(auditRowsBeforeRead, (long)await command.ExecuteScalarAsync(),
+                        "Reading captured content must not append access-audit rows or remove historical ones.");
                 }
             }
             finally
