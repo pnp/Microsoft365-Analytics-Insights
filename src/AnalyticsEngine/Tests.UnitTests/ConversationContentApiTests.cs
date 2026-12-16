@@ -50,6 +50,7 @@ namespace Tests.UnitTests
                 CollectionAssert.AreEqual(new[] { "entitled" }, json.Properties().Select(p => p.Name).ToArray(), body);
                 Assert.IsFalse((bool)json["entitled"]);
                 Assert.AreEqual(0, harness.Source.StatusCalls, "A caller without the role must learn nothing about the store, not even whether it is installed.");
+                Assert.AreEqual(0, harness.Source.AppCalls);
                 Assert.IsTrue(response.Headers.CacheControl.NoStore);
             }
         }
@@ -66,6 +67,8 @@ namespace Tests.UnitTests
                 Assert.IsTrue((bool)json["installed"] && (bool)json["ready"]);
                 Assert.IsTrue((bool)json["policy"]["fullCapture"]);
                 Assert.AreEqual(30, (int)json["policy"]["retentionDays"]);
+                CollectionAssert.AreEqual(new[] { "Word", "Teams" }, json["apps"].Select(a => (string)a).ToArray());
+                Assert.AreEqual(1, harness.Source.AppCalls);
                 Assert.AreEqual(ConversationCoverageStates.Covered, (string)json["coverage"]["text"]);
                 Assert.AreEqual(new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc), harness.Source.StatusFrom);
                 Assert.AreEqual(new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc), harness.Source.StatusTo, "The last day is included.");
@@ -83,6 +86,8 @@ namespace Tests.UnitTests
                 Assert.IsTrue((bool)json["installed"]);
                 Assert.IsFalse((bool)json["ready"]);
                 Assert.IsNull(json["policy"], "Without the service role the portal cannot know the policy; it must not guess.");
+                Assert.IsNull(json["apps"]);
+                Assert.AreEqual(0, harness.Source.AppCalls);
             }
         }
 
@@ -170,27 +175,33 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task Read_WithoutTheViewersObjectId_IsRefused_BecauseTheAuditCouldNotSayWhoRead()
+        public async Task Read_WithTheRole_DoesNotRequireAuditIdentityClaimsOrJustification()
         {
             var identity = new ClaimsIdentity("synthetic-test");
-            identity.AddClaim(new Claim(ClaimTypes.Upn, ViewerUpn));
             identity.AddClaim(new Claim("roles", PortalRoles.ConversationContent));
             using (var harness = new Harness(new ClaimsPrincipal(identity)))
             {
-                var response = await harness.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" });
-
-                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
-                Assert.AreEqual(ConversationContentErrors.IdentityUnavailableCode, (string)JObject.Parse(await response.Content.ReadAsStringAsync())["code"]);
-                Assert.AreEqual(0, harness.Source.Reads);
+                harness.Source.ThreadRead = ThreadMessages(7, ThreadMessage(11, ConversationInteractionKind.Prompt, 1));
+                foreach (var request in new[]
+                {
+                    Tuple.Create(Read, (object)new { from = "2024-01-01", to = "2026-02-08" }),
+                    Tuple.Create(ThreadsRoute, (object)new { from = "2024-01-01", to = "2026-02-08", app = "Word" }),
+                    Tuple.Create(ThreadRoute, (object)new { conversationId = 1 }),
+                })
+                {
+                    var response = await harness.Post(request.Item1, request.Item2);
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+                }
+                Assert.AreEqual(3, harness.Source.Reads);
             }
         }
 
         #endregion
 
-        #region What reaches the audited read
+        #region What reaches the content read
 
         [TestMethod]
-        public async Task Read_PassesTheViewerTheReasonAndThePeriod_ToTheAuditedRead_AndPagesByCursor()
+        public async Task Read_PassesThePeriod_NotLegacyAuditInputs_AndPagesByCursor()
         {
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
@@ -201,10 +212,10 @@ namespace Tests.UnitTests
                 var first = await harness.Json(await harness.Post(new { reason = "legal", caseReference = "  CASE-0001  ", from = "2026-02-02", to = "2026-02-08" }));
 
                 var request = harness.Source.LastRequest;
-                Assert.AreEqual(ConversationReadReason.LegalOrEDiscovery, request.ReasonCode);
-                Assert.AreEqual("CASE-0001", request.CaseReference);
-                Assert.AreEqual(ViewerUpn, request.PortalUserUpn);
-                Assert.AreEqual(ViewerObjectId, request.PortalUserObjectId);
+                Assert.AreEqual(default(ConversationReadReason), request.ReasonCode);
+                Assert.IsNull(request.CaseReference);
+                Assert.IsNull(request.PortalUserUpn);
+                Assert.IsNull(request.PortalUserObjectId);
                 Assert.AreEqual(new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc), request.FromUtc);
                 Assert.AreEqual(new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc), request.ToUtc, "The last day is included.");
                 Assert.AreEqual(ConversationContentKinds.All, request.Kinds);
@@ -277,11 +288,7 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(null, null, "2026-02-02", "2026-02-08", null, ConversationContentErrors.ReasonRequiredCode)]
-        [DataRow("curiosity", null, "2026-02-02", "2026-02-08", null, ConversationContentErrors.ReasonRequiredCode)]
-        [DataRow("investigation", "x101", "2026-02-02", "2026-02-08", null, ConversationContentErrors.CaseReferenceTooLongCode)]
         [DataRow("investigation", null, "2026-02-08", "2026-02-02", null, ConversationContentErrors.RangeInvalidCode)]
-        [DataRow("investigation", null, "2026-01-01", "2026-04-03", null, ConversationContentErrors.RangeInvalidCode)]
         [DataRow("investigation", null, "02/02/2026", "2026-02-08", null, ConversationContentErrors.RangeInvalidCode)]
         [DataRow("investigation", null, null, "2026-02-08", null, ConversationContentErrors.RangeInvalidCode)]
         [DataRow("investigation", null, "2026-02-02", "2026-02-08", "not-a-cursor", ConversationContentErrors.CursorInvalidCode)]
@@ -303,12 +310,12 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task Read_AcceptsNinetyTwoDays_AndAHundredCharacterCaseReference()
+        public async Task Read_AcceptsMultipleYears_WithoutAReason()
         {
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
-                await harness.Json(await harness.Post(new { reason = "other", caseReference = new string('x', 100), from = "2026-01-01", to = "2026-04-02" }));
-                Assert.AreEqual(TimeSpan.FromDays(ConversationContentAPIController.MaximumDays), harness.Source.LastRequest.ToUtc - harness.Source.LastRequest.FromUtc);
+                await harness.Json(await harness.Post(new { from = "2024-01-01", to = "2026-12-31" }));
+                Assert.AreEqual(TimeSpan.FromDays(1096), harness.Source.LastRequest.ToUtc - harness.Source.LastRequest.FromUtc);
             }
         }
 
@@ -627,7 +634,7 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task ListThreads_PassesTheSearchTheReasonAndThePeriod_ToTheAuditedList_AndPagesByCursor()
+        public async Task ListThreads_PassesSearchAppAndPeriod_NotLegacyAuditInputs_AndPagesByCursor()
         {
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
@@ -636,14 +643,15 @@ namespace Tests.UnitTests
                 harness.Source.ThreadList.MoreAvailable = true;
                 harness.Source.ThreadList.ResumeAfterCreatedUtc = Created(11);
                 harness.Source.ThreadList.ResumeAfterInteractionId = 11;
-                var first = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "legal", caseReference = "  CASE-0001  ", from = "2026-02-02", to = "2026-02-08", search = "  quarterly \t plan " }));
+                var first = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "legal", caseReference = "  CASE-0001  ", from = "2026-02-02", to = "2026-02-08", search = "  quarterly \t plan ", app = " Word " }));
 
                 var request = harness.Source.LastThreadsRequest;
-                Assert.AreEqual("quarterly plan", request.Search, "Whitespace is collapsed and trimmed before the search, and before its audit.");
-                Assert.AreEqual(ConversationReadReason.LegalOrEDiscovery, request.ReasonCode);
-                Assert.AreEqual("CASE-0001", request.CaseReference);
-                Assert.AreEqual(ViewerUpn, request.PortalUserUpn);
-                Assert.AreEqual(ViewerObjectId, request.PortalUserObjectId);
+                Assert.AreEqual("quarterly plan", request.Search);
+                Assert.AreEqual("Word", request.App);
+                Assert.AreEqual(default(ConversationReadReason), request.ReasonCode);
+                Assert.IsNull(request.CaseReference);
+                Assert.IsNull(request.PortalUserUpn);
+                Assert.IsNull(request.PortalUserObjectId);
                 Assert.AreEqual(new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc), request.FromUtc);
                 Assert.AreEqual(new DateTime(2026, 2, 9, 0, 0, 0, DateTimeKind.Utc), request.ToUtc, "The last day is included.");
                 Assert.IsNull(request.UserId);
@@ -855,10 +863,10 @@ namespace Tests.UnitTests
                 var request = harness.Source.LastThreadRequest;
                 Assert.AreEqual(5, request.SessionId);
                 Assert.AreEqual("budget", request.Search, "The search that led here is recorded as it was searched for.");
-                Assert.AreEqual(ConversationReadReason.ComplianceReview, request.ReasonCode);
-                Assert.AreEqual("CASE-0002", request.CaseReference);
-                Assert.AreEqual(ViewerUpn, request.PortalUserUpn);
-                Assert.AreEqual(ViewerObjectId, request.PortalUserObjectId);
+                Assert.AreEqual(default(ConversationReadReason), request.ReasonCode);
+                Assert.IsNull(request.CaseReference);
+                Assert.IsNull(request.PortalUserUpn);
+                Assert.IsNull(request.PortalUserObjectId);
                 Assert.AreEqual(ConversationContentAPIController.ThreadPageSize, request.MaxRows);
                 Assert.IsNull(request.AfterCreatedUtc);
 
@@ -1432,6 +1440,13 @@ WHERE a.attribute = N'dbid' AND CONVERT(int, a.value) = DB_ID()
 
         private sealed class FakeSource : IConversationContentSource
         {
+            public Task<IReadOnlyList<string>> AppsAsync(CancellationToken cancellationToken)
+            {
+                AppCalls++;
+                return Task.FromResult<IReadOnlyList<string>>(new[] { "Word", "Teams" });
+            }
+
+            internal int AppCalls { get; private set; }
             internal ConversationContentStatus Status { get; set; } = Ready();
             /// <summary>When set, the status read once the page has been read: what a purge during the read leaves.</summary>
             internal ConversationContentStatus StatusAfterRead { get; set; }

@@ -9,7 +9,7 @@ import {
 /**
  * How many further pages one run reads by itself while pages come back with no new thread. A search can return an empty
  * page that still has more to read - the server stops on time or on its scan budget before it finds anything - and every
- * page is an audited read, so after this many the reader decides whether to keep searching.
+ * page consumes database work, so after this many the reader decides whether to keep searching.
  */
 export const MAX_AUTOMATIC_CONTINUATIONS = 5;
 
@@ -21,7 +21,6 @@ export interface ThreadList {
   last: ConversationThreadsResult;
   /** Messages looked through by every page so far. */
   scanned: number;
-  auditIds: number[];
   /** The latest page added a thread not already shown. */
   lastAdded: boolean;
 }
@@ -46,7 +45,7 @@ const IDLE: ThreadListState = { request: null, list: null, loading: false, error
 
 /**
  * The list of threads for one search, read a page at a time. Reads start only from a reader's action - never from an
- * effect - because each one writes an access-audit row; a run that is stopped, replaced or outlives the page is aborted.
+ * effect; a run that is stopped, replaced or outlives the page is aborted.
  */
 export function useThreadList() {
   const [state, setState] = useState<ThreadListState>(IDLE);
@@ -88,7 +87,6 @@ export function useThreadList() {
           threads: list ? [...list.threads, ...added] : added,
           last: page,
           scanned: (list?.scanned ?? 0) + (page.scanned ?? 0),
-          auditIds: page.auditId != null ? [...(list?.auditIds ?? []), page.auditId] : (list?.auditIds ?? []),
           lastAdded: added.length > 0,
         };
         const again = page.moreAvailable && page.nextCursor != null && added.length === 0 && automatic < MAX_AUTOMATIC_CONTINUATIONS;

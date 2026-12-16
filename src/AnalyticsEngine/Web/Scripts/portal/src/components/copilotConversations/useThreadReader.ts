@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   readConversationThread,
   type ConversationMatch,
-  type ConversationReadReason,
   type ConversationThread,
   type ConversationThreadMessage,
   type ConversationThreadRequest,
@@ -16,9 +15,7 @@ export const MAX_PAGES_TO_MATCH = 10;
 export interface ThreadReadContext {
   /** The card the thread was opened from: its counts, its opening and, in a search, its match. */
   thread: ConversationThread;
-  reason: ConversationReadReason;
-  caseReference?: string;
-  /** The search that led here, sent with every page for the access audit. */
+  /** The search that led here. */
   search?: string;
 }
 
@@ -28,7 +25,6 @@ export interface ThreadReading {
   result: ConversationThreadResult | null;
   /** Every message read so far, oldest first. */
   messages: ConversationThreadMessage[];
-  auditIds: number[];
   loading: boolean;
   /** Reading on by itself to reach the message that matched. */
   seeking: boolean;
@@ -54,8 +50,7 @@ export function matchStanding(
 }
 
 /**
- * One thread, read a page at a time from a reader's action. Each page writes an access-audit row, so nothing here reads
- * from an effect, and leaving the thread aborts a read in progress.
+ * One thread, read a page at a time from a reader's action. Leaving the thread aborts a read in progress.
  */
 export function useThreadReader() {
   const [reading, setReading] = useState<ThreadReading | null>(null);
@@ -81,8 +76,7 @@ export function useThreadReader() {
       publish(current);
       try {
         for (let pages = 1; ; pages++) {
-          const request: ConversationThreadRequest = { reason: context.reason, conversationId: context.thread.conversationId };
-          if (context.caseReference) request.caseReference = context.caseReference;
+          const request: ConversationThreadRequest = { conversationId: context.thread.conversationId };
           if (context.search) request.search = context.search;
           const cursor = current.result?.nextCursor;
           if (cursor) request.cursor = cursor;
@@ -99,7 +93,6 @@ export function useThreadReader() {
             ...current,
             result: page,
             messages,
-            auditIds: page.auditId != null ? [...current.auditIds, page.auditId] : current.auditIds,
             loading: again,
             seeking: again,
             reveal: seek && standing === 'found' ? current.reveal + 1 : current.reveal,
@@ -120,7 +113,7 @@ export function useThreadReader() {
   /** Opens a thread at its first page and, when it was found by a search, reads on to the message that matched. */
   const open = useCallback(
     (context: ThreadReadContext) => {
-      void load({ context, result: null, messages: [], auditIds: [], loading: true, seeking: false, error: null, reveal: 0 });
+      void load({ context, result: null, messages: [], loading: true, seeking: false, error: null, reveal: 0 });
     },
     [load],
   );

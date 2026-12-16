@@ -1,6 +1,6 @@
 export const conversationContent = {
   'conversationContent.title': 'Copilot conversations',
-  'conversationContent.description': 'The prompts people sent to Copilot, its responses and the summaries of those responses, as kept in the reporting database and grouped into conversations. Every search, every further page and every conversation you open is recorded in an access audit: who read, when, the period, the person, the reason, the words searched for and how many messages were prepared for the reply. The text of the messages is never recorded in the audit.',
+  'conversationContent.description': 'The prompts people sent to Copilot, its responses and the summaries of those responses, as kept in the reporting database and grouped into conversations. Access is controlled by the Conversation content permission. Search any period covered by your deployment’s retention policy.',
   'conversationContent.loadingStatus': 'Checking what conversation content this deployment keeps...',
   'conversationContent.requestFailed': "Couldn't read conversation content ({status}).",
   'conversationContent.unreachable': "Couldn't reach the portal's server. Check your connection and try again.",
@@ -19,7 +19,9 @@ export const conversationContent = {
 
   'conversationContent.form.title': 'Find conversations',
   'conversationContent.form.search': 'Keyword or phrase (optional)',
-  'conversationContent.form.searchHint': 'Finds conversations with these words in a prompt, a response or a response summary, ignoring case and accents. At most 100 characters. The words are recorded in the access audit.',
+  'conversationContent.form.searchHint': 'Finds conversations with these words in a prompt, a response or a response summary, ignoring case and accents. At most 100 characters.',
+  'conversationContent.form.app': 'App',
+  'conversationContent.form.allApps': 'All apps',
   'conversationContent.form.from': 'From',
   'conversationContent.form.to': 'To',
   'conversationContent.form.person': 'Person (user principal name)',
@@ -29,9 +31,9 @@ export const conversationContent = {
   'conversationContent.form.reasonPlaceholder': 'Choose why you are reading this',
   'conversationContent.form.caseReference': 'Case reference (optional)',
   'conversationContent.form.caseReferenceHint': 'A case or ticket number, at most 100 characters. It is recorded in the audit, so never type message text here.',
-  'conversationContent.form.periodHint': 'Days are UTC calendar days. A search covers at most 92 days.',
+  'conversationContent.form.periodHint': 'Days are UTC calendar days. Search any date range; only content still kept by your deployment is returned.',
   'conversationContent.globalFilterNote':
-    'It applies to the reports in Insights, not to conversation content: a search covers the period and the person you choose.',
+    'It applies to the reports in Insights, not to conversation content: a search uses the dates, person and app you choose here.',
   'conversationContent.form.submit': 'Show conversations',
 
   'conversationContent.summary.heading': 'Current search',
@@ -40,6 +42,7 @@ export const conversationContent = {
   'conversationContent.summary.keywordLabel': 'Words searched for:',
   'conversationContent.summary.periodLabel': 'Period:',
   'conversationContent.summary.personLabel': 'Person:',
+  'conversationContent.summary.appLabel': 'App:',
   'conversationContent.summary.reasonLabel': 'Reason:',
   'conversationContent.summary.caseLabel': 'Case reference:',
   'conversationContent.summary.change': 'Change search',
@@ -74,6 +77,7 @@ export const conversationContent = {
   'conversationContent.threads.noMatchesPerson': 'None of this person’s conversations in this period holds {search}, and the stored content covers the whole period for them.',
   'conversationContent.threads.unavailableSearch': 'Nothing was found for {search}. That does not prove that no conversation held it: part of this period’s content is not available, as the notes above explain.',
   'conversationContent.threads.nothingFound': 'No conversations were found in this period.',
+  'conversationContent.threads.nothingFoundApp': 'No conversations were found for {app} with these search filters. Only retained content can be searched.',
   'conversationContent.threads.nothingFoundSearch': 'No conversation was found in this period that holds {search}.',
 
   'conversationContent.thread.startedWith': 'Started with',
@@ -132,10 +136,10 @@ export const conversationContent = {
   'conversationContent.coverage.personNotRead': "The importer has not read this person's conversations while capture was on: they are outside its scope, have no Copilot licence, or have not been reached yet.",
   'conversationContent.coverage.beforeRead': 'Part of this period is earlier than the importer has read, so conversations from then may be missing.',
 
-  'conversationContent.error.conversationRequestInvalid': "That request wasn't valid. Check the dates, the reason and the other fields.",
+  'conversationContent.error.conversationRequestInvalid': "That request wasn't valid. Check the dates and the other fields.",
   'conversationContent.error.conversationReasonRequired': 'Choose why you are reading this content. The reason is recorded in the access audit.',
   'conversationContent.error.conversationCaseReferenceTooLong': 'The case reference can be at most 100 characters. Give a case or ticket number, never message text.',
-  'conversationContent.error.conversationRangeInvalid': 'Choose a period of at most 92 days, with the first day on or before the last.',
+  'conversationContent.error.conversationRangeInvalid': 'Choose valid dates, with the first day on or before the last.',
   'conversationContent.error.conversationCursorInvalid': 'That page of results is no longer valid. Search again.',
   'conversationContent.error.conversationSearchInvalid': 'Search for at most 100 characters of text.',
   'conversationContent.error.conversationThreadNotFound': 'This database has no conversation with that ID.',

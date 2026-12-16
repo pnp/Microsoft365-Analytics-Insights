@@ -2,7 +2,7 @@ import type { conversationContent as en } from '../en/conversationContent';
 
 const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.title': 'Conversaciones de Copilot',
-  'conversationContent.description': 'Las indicaciones que las personas enviaron a Copilot, sus respuestas y los resúmenes de esas respuestas, tal como se conservan en la base de datos de informes, agrupadas por conversación. Cada búsqueda, cada página adicional y cada conversación que abra quedan registradas en una auditoría de acceso: quién leyó, cuándo, el período, la persona, el motivo, las palabras buscadas y cuántos mensajes se prepararon para la respuesta. El texto de los mensajes nunca se registra en la auditoría.',
+  'conversationContent.description': 'Las indicaciones que las personas enviaron a Copilot, sus respuestas y los resúmenes de esas respuestas, tal como se conservan en la base de datos de informes, agrupadas por conversación. El permiso Contenido de conversaciones controla el acceso. Puede buscar en cualquier período cubierto por la política de retención de su implementación.',
   'conversationContent.loadingStatus': 'Comprobando qué contenido de conversaciones conserva esta implementación...',
   'conversationContent.requestFailed': 'No se pudo leer el contenido de las conversaciones ({status}).',
   'conversationContent.unreachable': 'No se pudo contactar con el servidor del portal. Compruebe la conexión y vuelva a intentarlo.',
@@ -21,7 +21,9 @@ const conversationContent: Record<keyof typeof en, string> = {
 
   'conversationContent.form.title': 'Buscar conversaciones',
   'conversationContent.form.search': 'Palabra clave o frase (opcional)',
-  'conversationContent.form.searchHint': 'Encuentra las conversaciones que tienen estas palabras en una indicación, una respuesta o el resumen de una respuesta, sin distinguir mayúsculas ni acentos. Como máximo 100 caracteres. Las palabras se registran en la auditoría de acceso.',
+  'conversationContent.form.searchHint': 'Encuentra las conversaciones que tienen estas palabras en una indicación, una respuesta o el resumen de una respuesta, sin distinguir mayúsculas ni acentos. Como máximo 100 caracteres.',
+  'conversationContent.form.app': 'Aplicación',
+  'conversationContent.form.allApps': 'Todas las aplicaciones',
   'conversationContent.form.from': 'Desde',
   'conversationContent.form.to': 'Hasta',
   'conversationContent.form.person': 'Persona (nombre principal de usuario)',
@@ -31,9 +33,9 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.form.reasonPlaceholder': 'Elija por qué lee este contenido',
   'conversationContent.form.caseReference': 'Referencia del caso (opcional)',
   'conversationContent.form.caseReferenceHint': 'Un número de caso o de incidencia, de 100 caracteres como máximo. Se registra en la auditoría, así que nunca escriba aquí texto de mensajes.',
-  'conversationContent.form.periodHint': 'Los días son días naturales UTC. Una búsqueda abarca como máximo 92 días.',
+  'conversationContent.form.periodHint': 'Los días son días naturales UTC. Puede buscar en cualquier intervalo de fechas; solo se devuelve el contenido que su implementación sigue conservando.',
   'conversationContent.globalFilterNote':
-    'Se aplica a los informes de Análisis, no al contenido de las conversaciones: una búsqueda abarca el período y la persona que usted elija.',
+    'Se aplica a los informes de Análisis, no al contenido de las conversaciones: la búsqueda usa las fechas, la persona y la aplicación que elija aquí.',
   'conversationContent.form.submit': 'Mostrar conversaciones',
 
   'conversationContent.summary.heading': 'Búsqueda actual',
@@ -42,6 +44,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.summary.keywordLabel': 'Palabras buscadas:',
   'conversationContent.summary.periodLabel': 'Período:',
   'conversationContent.summary.personLabel': 'Persona:',
+  'conversationContent.summary.appLabel': 'Aplicación:',
   'conversationContent.summary.reasonLabel': 'Motivo:',
   'conversationContent.summary.caseLabel': 'Referencia del caso:',
   'conversationContent.summary.change': 'Cambiar la búsqueda',
@@ -76,6 +79,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.threads.noMatchesPerson': 'Ninguna conversación de esta persona en este período contiene {search}, y el contenido conservado cubre el período completo para ella.',
   'conversationContent.threads.unavailableSearch': 'No se encontró nada para {search}. Eso no demuestra que ninguna conversación lo contuviera: parte del contenido de este período no está disponible, como explican las notas anteriores.',
   'conversationContent.threads.nothingFound': 'No se encontraron conversaciones en este período.',
+  'conversationContent.threads.nothingFoundApp': 'No se encontraron conversaciones de {app} con estos filtros de búsqueda. Solo se puede buscar en el contenido que se conserva.',
   'conversationContent.threads.nothingFoundSearch': 'No se encontró ninguna conversación de este período que contenga {search}.',
 
   'conversationContent.thread.startedWith': 'Empezó con',
@@ -134,10 +138,10 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.coverage.personNotRead': 'El importador no ha leído las conversaciones de esta persona con la captura activada: está fuera de su ámbito, no tiene licencia de Copilot o todavía no ha llegado a ella.',
   'conversationContent.coverage.beforeRead': 'Parte de este período es anterior a lo que el importador ha leído, así que pueden faltar conversaciones de entonces.',
 
-  'conversationContent.error.conversationRequestInvalid': 'La solicitud no era válida. Compruebe las fechas, el motivo y los demás campos.',
+  'conversationContent.error.conversationRequestInvalid': 'La solicitud no era válida. Compruebe las fechas y los demás campos.',
   'conversationContent.error.conversationReasonRequired': 'Elija por qué lee este contenido. El motivo se registra en la auditoría de acceso.',
   'conversationContent.error.conversationCaseReferenceTooLong': 'La referencia del caso puede tener como máximo 100 caracteres. Indique un número de caso o de incidencia, nunca texto de mensajes.',
-  'conversationContent.error.conversationRangeInvalid': 'Elija un período de 92 días como máximo, con el primer día igual o anterior al último.',
+  'conversationContent.error.conversationRangeInvalid': 'Elija fechas válidas, con el primer día igual o anterior al último.',
   'conversationContent.error.conversationCursorInvalid': 'Esa página de resultados ya no es válida. Vuelva a buscar.',
   'conversationContent.error.conversationSearchInvalid': 'Busque como máximo 100 caracteres de texto.',
   'conversationContent.error.conversationThreadNotFound': 'Esta base de datos no tiene ninguna conversación con ese id.',
