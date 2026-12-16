@@ -294,7 +294,7 @@ namespace Web.AnalyticsWeb.Controllers
                 var names = namesVisible && userIds.Count > 0
                     ? await source.UserPrincipalNamesAsync(userIds, cancellationToken)
                     : null;
-                var threads = ConversationThreadText.Threads(result, search, names);
+                var threads = ConversationThreadText.Threads(result, search, names, app);
                 var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
                     readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
                 var state = ConversationContentCoverage.ResultState(threads.Count, coverage,

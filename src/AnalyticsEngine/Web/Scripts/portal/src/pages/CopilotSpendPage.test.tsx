@@ -928,7 +928,7 @@ describe('CopilotSpendPage', () => {
     const promptApps = part(dialog, 'Prompts by app');
     expect(barValue(promptApps, 'Teams')).toBe('30 prompts');
     expect(barValue(promptApps, 'Word')).toBe('22 prompts');
-    expect(barValue(promptApps, 'BizChat')).toBe('12 prompts');
+    expect(barValue(promptApps, 'Microsoft 365 Copilot Chat')).toBe('12 prompts');
     expect(within(dialog).getByTitle('quarterly forecast: 12 prompts')).toBeInTheDocument();
     expect(within(dialog).getByTitle(`${GREEK}: 5 prompts`)).toBeInTheDocument();
 

@@ -681,6 +681,46 @@ namespace Tests.UnitTests
             }
         }
 
+        [TestMethod]
+        public async Task ListThreads_AppOnlyPreview_UsesTheQualifyingMessage_AndPreservesAppMetadataWithoutNames()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                var row = ThreadRow(1, 7);
+                row.AppClass = "bizchat";
+                row.AppClasses.AddRange(new[] { "bizchat", "Outlook" });
+                var match = BodyMatch(1, 11, ConversationContentFormat.Html, "<p>Prepare the <b>Contoso</b> reply</p>");
+                match.AppClass = "Outlook";
+                harness.Source.ThreadList = ThreadPage(row);
+                harness.Source.ThreadList.Matches.Add(match);
+                var json = await harness.Json(await harness.Post(ThreadsRoute, new { from = "2026-02-02", to = "2026-02-08", app = "Outlook" }));
+                var thread = json["threads"][0];
+                Assert.AreEqual("bizchat", (string)thread["app"]);
+                CollectionAssert.AreEqual(new[] { "bizchat", "Outlook" }, thread["apps"].Select(a => (string)a).ToArray());
+                Assert.AreEqual("Outlook", (string)thread["matchedApp"]);
+                Assert.AreEqual("Outlook", (string)thread["match"]["app"]);
+                Assert.AreEqual("Prepare the Contoso reply", (string)thread["match"]["after"]);
+                Assert.AreEqual("", (string)thread["match"]["text"]);
+                Assert.AreEqual("Draft a Contoso launch plan", (string)thread["opening"]["text"]);
+                Assert.IsNull(thread["userPrincipalName"]);
+                Assert.AreEqual(0, harness.Source.NameLookups);
+
+                var message = ThreadMessage(11, ConversationInteractionKind.Response, 1);
+                message.AppClass = "Outlook";
+                harness.Source.ThreadRead = ThreadMessages(7, message);
+                var opened = await harness.Json(await harness.Post(ThreadRoute, new { conversationId = 1 }));
+                Assert.AreEqual("Outlook", (string)opened["messages"][0]["app"]);
+
+                harness.Source.ThreadList.Matches.Clear();
+                var summary = SummaryMatch(1, 11, "A synthetic summary of the reply");
+                summary.AppClass = "Outlook";
+                harness.Source.ThreadList.Matches.Add(summary);
+                var summaryResult = await harness.Json(await harness.Post(ThreadsRoute, new { from = "2026-02-02", to = "2026-02-08", app = "Outlook" }));
+                Assert.AreEqual("summary", (string)summaryResult["threads"][0]["match"]["foundIn"]);
+                Assert.AreEqual("A synthetic summary of the reply", (string)summaryResult["threads"][0]["match"]["after"]);
+            }
+        }
+
         /// <summary>
         /// A match in HTML or an envelope may be in markup no reader sees, so the server checks it against the text a reader
         /// is shown, ignoring case and accents as the database does, and shows the newest that holds the search there. A

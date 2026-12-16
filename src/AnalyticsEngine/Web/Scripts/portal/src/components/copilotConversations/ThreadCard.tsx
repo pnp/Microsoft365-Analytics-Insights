@@ -1,8 +1,9 @@
-import { Badge, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { History16Regular, Search16Regular } from '@fluentui/react-icons';
 import type { ConversationMatch, ConversationThread } from '../../api/conversationContentApi';
 import { formatDateParts, formatNumber, parseApiDate, plural, useT, type TFunction } from '../../i18n';
 import { copilotAppName } from '../shared/copilotAppName';
+import AppBadges from './AppBadges';
 import DottedList from './DottedList';
 import { useMarkClassName } from './Highlighted';
 import { DATE_TIME, personLabel } from './conversationText';
@@ -121,7 +122,7 @@ function openingLabel(t: TFunction, thread: ConversationThread): string {
     : t('conversationContent.thread.earliestKept');
 }
 
-function MatchSnippet({ id, match }: { id: string; match: ConversationMatch }) {
+function MatchSnippet({ id, match, searched }: { id: string; match: ConversationMatch; searched: boolean }) {
   const t = useT();
   const styles = useStyles();
   const mark = useMarkClassName();
@@ -136,6 +137,7 @@ function MatchSnippet({ id, match }: { id: string; match: ConversationMatch }) {
       <DottedList
         className={styles.matchHeader}
         items={[
+          match.app && <span>{copilotAppName(t, match.app)}</span>,
           <span className={styles.icon}>
             <Search16Regular aria-hidden />
             <span className={styles.matchTurn}>
@@ -149,38 +151,40 @@ function MatchSnippet({ id, match }: { id: string; match: ConversationMatch }) {
         ]}
       />
       {match.text ? (
-        <p className={styles.snippet}>
+        <p id={`${id}-text`} className={styles.snippet}>
           {match.clippedStart && '…'}
           {before}
           <mark className={mark}>{match.text}</mark>
           {after}
           {match.clippedEnd && '…'}
         </p>
-      ) : (
+      ) : searched ? (
         <>
           <Text size={200} className={styles.muted}>{t('conversationContent.match.notPlaced')}</Text>
-          <p className={styles.snippet}>
+          <p id={`${id}-text`} className={styles.snippet}>
             {after}
             {match.clippedEnd && '…'}
           </p>
         </>
-      )}
+      ) : <p id={`${id}-text`} className={styles.snippet}>{after || t('conversationContent.message.textNotKept')}{match.clippedEnd && '…'}</p>}
     </div>
   );
 }
 
 /**
- * One conversation in the list: the app, the person, how it opened and, in a search, where the search text was found.
- * The whole card is one button whose name is the opening line; everything else describes it.
+ * One conversation, led by its qualifying message when filtered, otherwise its opening.
+ * The whole card is one button named by that preview; the apps and metadata describe it.
  */
 export default function ThreadCard({
   thread,
   buttonId,
   onOpen,
+  searched = false,
 }: {
   thread: ConversationThread;
   buttonId: string;
   onOpen: (thread: ConversationThread) => void;
+  searched?: boolean;
 }) {
   const t = useT();
   const styles = useStyles();
@@ -194,9 +198,7 @@ export default function ThreadCard({
   return (
     <article className={styles.card}>
       <div id={topId} className={styles.top}>
-        <Badge appearance="tint" color="brand" shape="rounded" size="medium">
-          {copilotAppName(t, thread.app)}
-        </Badge>
+        <AppBadges thread={thread} />
         <Text size={200} className={styles.person}>
           {personLabel(t, thread.userPrincipalName, thread.personKey)}
         </Text>
@@ -207,9 +209,12 @@ export default function ThreadCard({
           type="button"
           className={styles.open}
           onClick={() => onOpen(thread)}
-          aria-describedby={thread.match ? `${topId} ${metaId} ${matchId}` : `${topId} ${metaId}`}
+          aria-describedby={`${topId} ${metaId}`}
+          aria-labelledby={thread.match ? `${matchId}-text` : undefined}
         >
-          {openingText != null ? (
+          {thread.match ? (
+            <span className={styles.label}>{t('conversationContent.thread.matchingMessage')}</span>
+          ) : openingText != null ? (
             <>
               <span className={styles.label}>{openingLabel(t, thread)}</span>
               <span className={styles.opening}>
@@ -222,6 +227,7 @@ export default function ThreadCard({
           )}
         </button>
       </h3>
+      {thread.match && <MatchSnippet id={matchId} match={thread.match} searched={searched} />}
       <DottedList
         id={metaId}
         className={styles.meta}
@@ -248,7 +254,6 @@ export default function ThreadCard({
           ),
         ]}
       />
-      {thread.match && <MatchSnippet id={matchId} match={thread.match} />}
     </article>
   );
 }

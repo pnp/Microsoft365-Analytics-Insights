@@ -25,6 +25,7 @@ namespace Tests.UnitTests
     {
         private const string ThreadsMigrationId = "202612141500001_AddConversationThreads";
         private const string SearchMigrationId = "202612161230001_SimplifyConversationReads";
+        private const string AppContextMigrationId = "202612161500001_ExplainConversationAppMatches";
         private const string ThreadsPortalUpn = "reader@contoso.com";
         private const string BigBodySql = "CONCAT(N'<p>', REPLICATE(CAST(N'lorem ' AS nvarchar(max)), 750000), N'bigword</p>')";
         private const string SmallBodySql = "N'<p>lorem bigword</p>'";
@@ -173,6 +174,73 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
 
         private static string SearchScript() => File.ReadAllText(Path.Combine(
             Path.GetDirectoryName(FindThreadsScriptPath()), SearchMigrationId + ".manual.sql"));
+
+        private static string AppContextScript() => File.ReadAllText(Path.Combine(
+            Path.GetDirectoryName(FindThreadsScriptPath()), AppContextMigrationId + ".manual.sql"));
+
+        [TestMethod]
+        public void AppContext_Upgrade_StampsReruns_AndExplainsMixedAppMatchesWithoutFilteringTheThread()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.Execute(@"INSERT dbo.copilot_interaction_app_classes (name) VALUES (N'Outlook');
+                    UPDATE dbo.copilot_interactions SET app_class_id = 3 WHERE graph_interaction_id IN (N'a1', N'a2');
+                    UPDATE dbo.copilot_interactions SET app_class_id = 4 WHERE graph_interaction_id IN (N'a3', N'a4');");
+                Assert.AreEqual(0, ListThreads(db, r => r.App = "Outlook").Matches.Count,
+                    "The predecessor exposes no app-only preview: this is the regression being fixed.");
+                var audits = Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit");
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: true);
+                Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
+                    JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{SearchMigrationId}'
+                    WHERE n.MigrationId = N'{AppContextMigrationId}' AND n.Model = p.Model"));
+                var result = ListThreads(db, r => { r.App = "Outlook"; r.FromUtc = ThreadCreatedUtc(db, "a3"); });
+                Assert.AreEqual("A", Letters(result.Threads));
+                var thread = result.Threads.Single();
+                Assert.AreEqual("BizChat", thread.AppClass, "The historical first app is not the matching app.");
+                CollectionAssert.AreEquivalent(new[] { "BizChat", "Outlook" }, thread.AppClasses.ToArray(),
+                    "Apps outside the search dates still describe the complete retained conversation.");
+                var match = result.Matches.Single();
+                Assert.AreEqual("Outlook", match.AppClass);
+                Assert.AreEqual(thread.ListedInteractionId, match.InteractionId);
+                Assert.IsTrue(match.BodyText.Contains("attachments"), "The matching envelope is returned for safe plain-text rendering.");
+                Assert.AreEqual("Outlook", ListThreads(db, r => { r.App = "Outlook"; r.Search = "plan"; }).Matches.Single().AppClass);
+                var messages = ReadThread(db, 1).Rows;
+                Assert.AreEqual(4, messages.Count);
+                CollectionAssert.AreEqual(new[] { "BizChat", "BizChat", "Outlook", "Outlook" }, messages.Select(m => m.AppClass).ToArray());
+                CollectionAssert.AreEqual(new string[] { null }, ListThreads(db).Threads.Single(t => t.SessionId == 5).AppClasses.ToArray(),
+                    "Summary-only messages with an unknown app are not lost.");
+                Assert.AreEqual(0, ListThreads(db, r => r.App = "Unknown synthetic app").Threads.Count);
+                Assert.AreEqual(audits, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+
+                foreach (var user in new[] { "u_reader", "u_service" })
+                {
+                    var call = ListThreadsRaw(db, Args("app", "Outlook"), user);
+                    Assert.AreEqual(0, call.Number, call.Message);
+                    Assert.AreEqual(3, call.Tables.Count);
+                    Assert.AreEqual(2, call.Tables[2].Rows.Count);
+                }
+                Assert.AreEqual(51111, ListThreadsRaw(db, Args("app", "Outlook"), "u_writer").Number);
+            }
+        }
+
+        [TestMethod]
+        public void AppContext_Upgrade_RefusesBeforeItsPredecessor_AndExcludesExpiredAppLabels()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                var previous = db.Scalar("SELECT OBJECT_DEFINITION(OBJECT_ID(N'conversation_content.list_threads'))");
+                Assert.ThrowsException<SqlException>(() => db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false));
+                Assert.AreEqual(previous, db.Scalar("SELECT OBJECT_DEFINITION(OBJECT_ID(N'conversation_content.list_threads'))"));
+                Assert.AreEqual(0, Count(db, $"SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'{AppContextMigrationId}'"));
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                db.Execute("UPDATE dbo.copilot_interactions SET app_class_id = 1 WHERE graph_interaction_id IN (N'b1', N'b2');");
+                CollectionAssert.AreEqual(new[] { "Teams" }, ListThreads(db).Threads.Single(t => t.SessionId == 2).AppClasses.ToArray());
+                Assert.AreEqual("Teams", ReadThread(db, 2).Rows[0].AppClass);
+            }
+        }
 
         private static string FindThreadsScriptPath()
         {

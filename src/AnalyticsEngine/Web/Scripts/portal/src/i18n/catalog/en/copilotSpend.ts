@@ -339,6 +339,7 @@ export const copilotSpend = {
   'copilotSpend.person.usage.recentTitle': 'Most recent prompts',
   'copilotSpend.person.usage.noRecent': 'No prompts in this period.',
   'copilotSpend.person.usage.unknownApp': 'App not recorded',
+  'copilotSpend.person.usage.chatApp': 'Microsoft 365 Copilot Chat',
   'copilotSpend.person.usage.col.when': 'When',
   'copilotSpend.person.usage.col.app': 'App',
   'copilotSpend.person.usage.col.goal': 'Goal',

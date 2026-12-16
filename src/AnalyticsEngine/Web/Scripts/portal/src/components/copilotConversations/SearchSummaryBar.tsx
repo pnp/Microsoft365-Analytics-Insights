@@ -75,16 +75,18 @@ export default function SearchSummaryBar({
       <DottedList
         className={styles.facts}
         items={[
+          request.app && <span className={styles.keyword}>
+            {t('conversationContent.summary.containingApp', { app: copilotAppName(t, request.app) })}
+          </span>,
           request.search
             ? labelled(t('conversationContent.summary.keywordLabel'), t('conversationContent.summary.keyword', { search: request.search }), styles.keyword)
-            : <span className={styles.keyword}>{t('conversationContent.summary.allConversations')}</span>,
+            : !request.app && <span className={styles.keyword}>{t('conversationContent.summary.allConversations')}</span>,
           labelled(
             t('conversationContent.summary.periodLabel'),
             formatDateRange(parseApiDate(request.from), parseApiDate(request.to), PERIOD),
             styles.fact,
           ),
           request.userPrincipalName && labelled(t('conversationContent.summary.personLabel'), request.userPrincipalName, styles.fact),
-          request.app && labelled(t('conversationContent.summary.appLabel'), copilotAppName(t, request.app), styles.fact),
         ]}
       />
       <Button id={changeButtonId} className={styles.change} icon={<Edit16Regular />} onClick={onChange}>

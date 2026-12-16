@@ -345,6 +345,9 @@ namespace Common.Entities.ConversationContent
         /// <summary>Graph's <c>appClass</c> of its first message, such as <c>IPM.SkypeTeams.Message.Copilot.Word</c>.</summary>
         public string AppClass { get; set; }
 
+        /// <summary>Distinct apps of retained messages with content, including an unknown app as null.</summary>
+        public List<string> AppClasses { get; set; } = new List<string>();
+
         /// <summary>It started before the first message it still holds: its opening expired, was purged or wasn't captured.</summary>
         public bool EarlierNotKept { get; set; }
 
@@ -369,6 +372,7 @@ namespace Common.Entities.ConversationContent
     {
         public int SessionId { get; set; }
         public int InteractionId { get; set; }
+        public string AppClass { get; set; }
         public DateTime CreatedUtc { get; set; }
         public ConversationInteractionKind Kind { get; set; }
 
@@ -433,6 +437,7 @@ namespace Common.Entities.ConversationContent
     public sealed class ConversationThreadMessageRow
     {
         public int InteractionId { get; set; }
+        public string AppClass { get; set; }
         public DateTime CreatedUtc { get; set; }
         public string RequestId { get; set; }
         public ConversationInteractionKind Kind { get; set; }
@@ -1049,12 +1054,14 @@ END CATCH;";
 
                     if (await reader.NextResultAsync(cancellationToken))
                     {
+                        var appOrdinal = OptionalColumn(reader, "message_app_class");
                         while (await reader.ReadAsync(cancellationToken))
                         {
                             result.Matches.Add(new ConversationThreadMatchRow
                             {
                                 SessionId = Value<int>(reader, "session_id"),
                                 InteractionId = Value<int>(reader, "interaction_id"),
+                                AppClass = appOrdinal < 0 ? null : reader.GetValue(appOrdinal) as string,
                                 CreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "created_utc"), DateTimeKind.Utc),
                                 Kind = (ConversationInteractionKind)Value<byte>(reader, "interaction_kind"),
                                 Turn = Nullable<int>(reader, "turn"),
@@ -1065,6 +1072,16 @@ END CATCH;";
                                 InSummary = reader["in_summary"] is bool inSummary && inSummary,
                                 Certain = reader["certain"] is bool certain && certain,
                             });
+                        }
+                    }
+                    if (await reader.NextResultAsync(cancellationToken))
+                    {
+                        var threadsById = new System.Collections.Generic.Dictionary<int, ConversationThreadRow>();
+                        foreach (var thread in result.Threads) threadsById[thread.SessionId] = thread;
+                        while (await reader.ReadAsync(cancellationToken))
+                        {
+                            if (threadsById.TryGetValue(Value<int>(reader, "session_id"), out var thread))
+                                thread.AppClasses.Add(reader["app_class"] as string);
                         }
                     }
                 }
@@ -1110,11 +1127,13 @@ END CATCH;";
                 var result = new ConversationThreadReadResult();
                 using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 {
+                    var appOrdinal = OptionalColumn(reader, "message_app_class");
                     while (await reader.ReadAsync(cancellationToken))
                     {
                         result.Rows.Add(new ConversationThreadMessageRow
                         {
                             InteractionId = Value<int>(reader, "interaction_id"),
+                            AppClass = appOrdinal < 0 ? null : reader.GetValue(appOrdinal) as string,
                             CreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "created_utc"), DateTimeKind.Utc),
                             RequestId = reader["request_id"] as string,
                             Kind = (ConversationInteractionKind)Value<byte>(reader, "interaction_kind"),
@@ -1138,6 +1157,13 @@ END CATCH;";
                 result.AppClass = appClass.Value as string;
                 return result;
             }
+        }
+
+        private static int OptionalColumn(SqlDataReader reader, string name)
+        {
+            for (var index = 0; index < reader.FieldCount; index++)
+                if (reader.GetName(index) == name) return index;
+            return -1;
         }
 
         /// <summary>The SQL error number behind <paramref name="ex"/>, if there is one. A transaction refusal raised with

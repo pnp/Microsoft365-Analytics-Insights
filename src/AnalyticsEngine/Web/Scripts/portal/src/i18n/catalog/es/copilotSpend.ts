@@ -351,6 +351,7 @@ const copilotSpend: Record<keyof typeof en, string> = {
   'copilotSpend.person.usage.recentTitle': 'Indicaciones más recientes',
   'copilotSpend.person.usage.noRecent': 'Sin indicaciones en este periodo.',
   'copilotSpend.person.usage.unknownApp': 'Aplicación no registrada',
+  'copilotSpend.person.usage.chatApp': 'Chat de Microsoft 365 Copilot',
   'copilotSpend.person.usage.col.when': 'Cuándo',
   'copilotSpend.person.usage.col.app': 'Aplicación',
   'copilotSpend.person.usage.col.goal': 'Objetivo',

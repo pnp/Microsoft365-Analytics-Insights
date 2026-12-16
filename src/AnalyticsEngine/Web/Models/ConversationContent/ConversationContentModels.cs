@@ -692,6 +692,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// </summary>
     internal sealed class ConversationMatchModel
     {
+        [JsonProperty("app")]
+        public string App { get; set; }
+
         [JsonProperty("interactionId")]
         public int InteractionId { get; set; }
 
@@ -748,6 +751,13 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("app")]
         public string App { get; set; }
 
+        /// <summary>Apps in retained messages with content, not just the first message's app.</summary>
+        [JsonProperty("apps")]
+        public List<string> Apps { get; set; } = new List<string>();
+
+        [JsonProperty("matchedApp", NullValueHandling = NullValueHandling.Ignore)]
+        public string MatchedApp { get; set; }
+
         /// <summary>When its first message was sent, kept or not.</summary>
         [JsonProperty("startedUtc")]
         public DateTime? StartedUtc { get; set; }
@@ -773,7 +783,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         [JsonProperty("opening")]
         public ConversationOpeningModel Opening { get; set; }
 
-        /// <summary>Only in a search: the newest message that holds the search text.</summary>
+        /// <summary>The newest matching message for a keyword or app filter.</summary>
         [JsonProperty("match", NullValueHandling = NullValueHandling.Ignore)]
         public ConversationMatchModel Match { get; set; }
     }
@@ -817,6 +827,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
     internal sealed class ConversationThreadMessageModel
     {
+        [JsonProperty("app")]
+        public string App { get; set; }
+
         [JsonProperty("interactionId")]
         public int InteractionId { get; set; }
 

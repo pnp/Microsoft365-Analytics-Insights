@@ -137,6 +137,7 @@ export interface ConversationOpening {
 /** Where a thread holds the search text: the newest message that holds it, and the words around it. */
 export interface ConversationMatch {
   interactionId: number;
+  app?: string | null;
   createdUtc: string;
   kind: ConversationMessageKind;
   /** Prompts in the thread up to and including this message; null before the first prompt. */
@@ -162,6 +163,10 @@ export interface ConversationThread {
   userPrincipalName?: string;
   /** The app the thread was held in, as Graph names it (`IPM.SkypeTeams.Message.Copilot.Word`); null when unknown. */
   app: string | null;
+  /** Apps of retained messages with content; null entries mean an unrecorded app. */
+  apps?: (string | null)[];
+  /** The actual app of the qualifying message when an app filter was used. */
+  matchedApp?: string;
   /** When its first message was sent, kept or not. */
   startedUtc: string | null;
   firstKeptUtc: string | null;
@@ -173,7 +178,7 @@ export interface ConversationThread {
   /** The thread started before the first message it still holds. */
   earlierNotKept: boolean;
   opening: ConversationOpening;
-  /** Only in a search. */
+  /** The qualifying message for a keyword or app filter. */
   match?: ConversationMatch;
 }
 
@@ -207,6 +212,7 @@ export interface ConversationThreadsResult {
 
 export interface ConversationThreadMessage {
   interactionId: number;
+  app?: string | null;
   createdUtc: string;
   kind: ConversationMessageKind;
   /**

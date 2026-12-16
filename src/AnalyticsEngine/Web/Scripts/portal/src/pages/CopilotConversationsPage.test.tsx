@@ -178,6 +178,83 @@ describe('Copilot conversations page', () => {
     Element.prototype.scrollIntoView = vi.fn();
   });
 
+  it('explains a mixed-app result, previews the Outlook match and keeps other apps and dates as unmarked context', async () => {
+    const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
+    vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: ['bizchat', outlook] });
+    const match: ConversationMatch = {
+      interactionId: 350, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
+      foundIn: 'message', before: '', text: '', after: 'The Contoso Outlook reply is ready', clippedStart: false, clippedEnd: false,
+    };
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
+      threads: [thread(3, { app: 'bizchat', apps: ['bizchat', outlook], matchedApp: outlook, match })],
+    }));
+    vi.mocked(readConversationThread).mockResolvedValue(threadPage({
+      messages: [
+        message(300, 1, 'prompt', 'Earlier Outlook context', { app: outlook, createdUtc: '2026-11-30T09:00:00Z' }),
+        message(301, 1, 'response', 'Copilot Chat context', { app: 'bizchat' }),
+        message(349, 2, 'prompt', 'Draft the Outlook reply', { app: outlook }),
+        message(350, 2, 'response', match.after, { app: outlook, createdUtc: match.createdUtc }),
+      ],
+    }));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+    await screen.findByRole('button', { name: 'Show conversations' });
+    expect(screen.getByRole('option', { name: 'Microsoft 365 Copilot Chat' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-12-01' } });
+    await runSearch(user, { app: outlook });
+
+    expect(await screen.findByText('Conversations containing Outlook messages')).toBeTruthy();
+    expect(screen.getByText('Outlook — matched')).toBeTruthy();
+    expect(screen.getByText('Also contains Microsoft 365 Copilot Chat')).toBeTruthy();
+    expect(screen.queryByText('Opening prompt 3')).toBeNull();
+    expect(screen.queryByText(/could not be highlighted/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: match.after }));
+
+    const matched = await screen.findByText(match.after);
+    await waitFor(() => expect(document.activeElement).toBe(matched.closest('article')));
+    expect(screen.getAllByText('Search match')).toHaveLength(2);
+    expect(within(screen.getByText('Earlier Outlook context').closest('article')!).queryByText('Search match')).toBeNull();
+    expect(within(screen.getByText('Copilot Chat context').closest('article')!).queryByText('Search match')).toBeNull();
+    expect(within(matched.closest('article')!).getByText('Outlook')).toBeTruthy();
+    expect(screen.getByText(/Showing the whole retained conversation/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Jump to matching message' }));
+    expect(document.activeElement).toBe(matched.closest('article'));
+    expect(readConversationThread).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('button', { name: 'Back to results' }));
+    expect(await screen.findByText('Outlook — matched')).toBeTruthy();
+    expect(listConversationThreads).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires both the selected app and keyword before marking additional loaded messages', async () => {
+    const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
+    vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: [outlook] });
+    const match: ConversationMatch = {
+      interactionId: 350, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
+      foundIn: 'message', before: 'The ', text: 'budget', after: ' reply', clippedStart: false, clippedEnd: false,
+    };
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
+      searched: true, threads: [thread(3, { apps: ['bizchat', outlook], matchedApp: outlook, match })],
+    }));
+    vi.mocked(readConversationThread).mockResolvedValue(threadPage({
+      messages: [
+        message(301, 1, 'prompt', 'Budget in Copilot Chat', { app: 'bizchat' }),
+        message(302, 1, 'response', 'An unrelated Outlook reply', { app: outlook }),
+        message(350, 2, 'response', 'The budget reply', { app: outlook, createdUtc: match.createdUtc }),
+      ],
+    }));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+    await screen.findByRole('button', { name: 'Show conversations' });
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-12-01' } });
+    await runSearch(user, { app: outlook, keyword: 'budget' });
+    await user.click(await screen.findByRole('button', { name: 'The budget reply' }));
+    await screen.findByText('An unrelated Outlook reply');
+    expect(screen.getAllByText('Search match')).toHaveLength(1);
+    expect(vi.mocked(listConversationThreads).mock.calls[0][0]).toMatchObject({ app: outlook, search: 'budget' });
+  });
+
   it('tells a reader without the role which app role they need, and offers no search', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue({ entitled: false });
     renderPage();
@@ -229,8 +306,7 @@ describe('Copilot conversations page', () => {
 
     // The search is summed up in one line; the form is gone until the reader asks for it.
     const summary = screen.getByRole('region', { name: 'Current search' });
-    expect(within(summary).getByText('All conversations')).toBeTruthy();
-    expect(within(summary).getByText('Word')).toBeTruthy();
+    expect(within(summary).getByText('Conversations containing Word messages')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show conversations' })).toBeNull();
 
     await user.click(within(summary).getByRole('button', { name: 'Change search' }));
@@ -415,7 +491,7 @@ describe('Copilot conversations page', () => {
     renderPage({ access: CONTENT_READER });
 
     await runSearch(user, { keyword: 'budget' });
-    await user.click(await screen.findByRole('button', { name: /Opening prompt 3/ }));
+    await user.click(await screen.findByRole('button', { name: /Here is the budget for Contoso/ }));
 
     const badge = await screen.findByText('Search match');
     const matched = badge.closest('article')!;
@@ -434,7 +510,7 @@ describe('Copilot conversations page', () => {
     expect(screen.queryByText(/Access audit reference/)).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Back to results' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Opening prompt 3/ })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Here is the budget for Contoso/ })));
     expect(listConversationThreads).toHaveBeenCalledTimes(1);
   });
 

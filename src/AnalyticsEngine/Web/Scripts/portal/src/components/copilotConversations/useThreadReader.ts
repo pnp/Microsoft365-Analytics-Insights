@@ -6,6 +6,7 @@ import {
   type ConversationThreadMessage,
   type ConversationThreadRequest,
   type ConversationThreadResult,
+  type ConversationThreadsRequest,
 } from '../../api/conversationContentApi';
 import { parseApiDate } from '../../i18n';
 
@@ -17,6 +18,7 @@ export interface ThreadReadContext {
   thread: ConversationThread;
   /** The search that led here. */
   search?: string;
+  filters?: Pick<ConversationThreadsRequest, 'from' | 'to' | 'app'>;
 }
 
 export interface ThreadReading {

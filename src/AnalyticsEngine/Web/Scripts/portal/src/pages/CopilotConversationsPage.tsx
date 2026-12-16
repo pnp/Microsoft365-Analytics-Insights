@@ -330,7 +330,7 @@ export default function CopilotConversationsPage() {
     const request = state.list?.request ?? state.request;
     if (!request) return;
     threads.stop();
-    reader.open({ thread, search: request.search });
+    reader.open({ thread, search: request.search, filters: request });
     threadEntry.enter(thread.conversationId);
   };
 
@@ -451,7 +451,7 @@ export default function CopilotConversationsPage() {
               />
             </Field>
           )}
-          <Field label={t('conversationContent.form.app')} className={styles.wide}>
+          <Field label={t('conversationContent.form.app')} hint={t('conversationContent.form.appHint')} className={styles.wide}>
             <Select value={app} onChange={(_, data) => setApp(data.value)}>
               <option value="">{t('conversationContent.form.allApps')}</option>
               {(status.apps ?? []).map((value) => (
@@ -534,7 +534,7 @@ export default function CopilotConversationsPage() {
                 <ul className={styles.list}>
                   {list.threads.map((thread) => (
                     <li key={thread.conversationId}>
-                      <ThreadCard thread={thread} buttonId={cardId(thread.conversationId)} onOpen={openThread} />
+                      <ThreadCard thread={thread} buttonId={cardId(thread.conversationId)} onOpen={openThread} searched={Boolean(request.search)} />
                     </li>
                   ))}
                 </ul>
