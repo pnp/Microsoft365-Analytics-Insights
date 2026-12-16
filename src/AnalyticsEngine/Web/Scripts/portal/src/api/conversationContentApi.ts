@@ -5,8 +5,8 @@ import type { TranslationKey } from '../i18n/catalog';
 /**
  * Client for `api/ConversationContent`: the governed read of Copilot prompts, responses and response summaries.
  *
- * Every read is a POST - the reason and case reference travel in the body, never in a URL that a request log
- * records - and the server writes an access-audit row before it returns any text. Nothing here caches: every call
+ * Every read is a POST - search terms and person filters travel in the body, never in a URL that a request log
+ * records. Nothing here caches: every call
  * asks the browser not to store the answer, and the server says `no-store` too.
  */
 
@@ -63,9 +63,6 @@ export const CONVERSATION_ERROR_KEYS: ReadonlyMap<string, TranslationKey> = new 
 /** The most characters a case reference may have; the server refuses more. */
 export const CASE_REFERENCE_MAX_LENGTH = 100;
 
-/** The longest period one search may cover, in days, counting both ends. */
-export const MAX_PERIOD_DAYS = 92;
-
 export type ConversationCoverageState = 'covered' | 'partial' | 'notCovered';
 
 export interface ConversationCoverage {
@@ -94,6 +91,7 @@ export interface ConversationStatus {
   installed?: boolean;
   ready?: boolean;
   policy?: ConversationPolicy;
+  apps?: string[];
   coverage?: ConversationCoverage;
 }
 
@@ -180,15 +178,15 @@ export interface ConversationThread {
 }
 
 export interface ConversationThreadsRequest {
-  reason: ConversationReadReason;
-  caseReference?: string;
   /** First UTC day, `yyyy-MM-dd`. */
   from: string;
   /** Last UTC day, `yyyy-MM-dd`, included. */
   to: string;
   userPrincipalName?: string;
-  /** Text to find in a prompt, a response or a response summary; recorded in the access audit. */
+  /** Text to find in a prompt, a response or a response summary. */
   search?: string;
+  /** Graph app class, as returned by status; omitted searches all apps. */
+  app?: string;
   cursor?: string;
 }
 
@@ -224,10 +222,8 @@ export interface ConversationThreadMessage {
 }
 
 export interface ConversationThreadRequest {
-  reason: ConversationReadReason;
-  caseReference?: string;
   conversationId: number;
-  /** The search that led here: recorded in the access audit, changes nothing that is read. */
+  /** The search that led here; changes nothing that is read. */
   search?: string;
   cursor?: string;
 }

@@ -1,6 +1,6 @@
 import { useEffect, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HashRouter, useLocation, type Location } from 'react-router-dom';
 import { renderWithProvider, type PortalRenderOptions } from '../test/renderWithProvider';
@@ -38,6 +38,7 @@ const READY: ConversationStatus = {
   namesVisible: false,
   installed: true,
   ready: true,
+  apps: ['IPM.SkypeTeams.Message.Copilot.Word', 'IPM.SkypeTeams.Message.Copilot.Teams'],
   policy: {
     fullCapture: true,
     fullCaptureSinceUtc: '2026-11-02T08:00:00',
@@ -120,9 +121,10 @@ function threadPage(overrides: Partial<ConversationThreadResult> = {}): Conversa
 }
 
 /** Fills in the form - the keyword when given - and runs the search. */
-async function runSearch(user: ReturnType<typeof userEvent.setup>, options: { keyword?: string; reason?: string } = {}) {
+async function runSearch(user: ReturnType<typeof userEvent.setup>, options: { keyword?: string; app?: string } = {}) {
+  await screen.findByRole('button', { name: 'Show conversations' });
   if (options.keyword) await user.type(await screen.findByLabelText('Keyword or phrase (optional)'), options.keyword);
-  await user.selectOptions(await screen.findByRole('combobox'), options.reason ?? 'investigation');
+  if (options.app) await user.selectOptions(screen.getByLabelText('App'), options.app);
   await user.click(screen.getByRole('button', { name: 'Show conversations' }));
 }
 
@@ -199,44 +201,43 @@ describe('Copilot conversations page', () => {
     const user = userEvent.setup();
     const { container } = renderPage({ access: CONTENT_READER });
 
-    await user.click(await screen.findByRole('button', { name: 'Show conversations' }));
-    expect(await screen.findByText(/Choose why you are reading this content/)).toBeTruthy();
-    expect(listConversationThreads).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(screen.getByRole('combobox'));
-
-    await user.type(screen.getByLabelText(/Case reference/), 'CASE-0001');
-    await runSearch(user);
+    await screen.findByRole('button', { name: 'Show conversations' });
+    expect(screen.queryByLabelText(/Reason/)).toBeNull();
+    expect(screen.queryByLabelText(/Case reference/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2024-01-01' } });
+    await runSearch(user, { app: 'IPM.SkypeTeams.Message.Copilot.Word' });
 
     await waitFor(() => expect(listConversationThreads).toHaveBeenCalledTimes(1));
     const request = vi.mocked(listConversationThreads).mock.calls[0][0];
-    expect(request).toMatchObject({ reason: 'investigation', caseReference: 'CASE-0001' });
+    expect(request).toMatchObject({ from: '2024-01-01', app: 'IPM.SkypeTeams.Message.Copilot.Word' });
+    expect(request).not.toHaveProperty('reason');
+    expect(request).not.toHaveProperty('caseReference');
     expect(request).not.toHaveProperty('search');
     expect(request).not.toHaveProperty('userPrincipalName');
 
     const opened = await screen.findByRole('button', { name: /Summarise the <b>Contoso<\/b> launch plan/ });
     expect(opened.textContent).toBe('Started withSummarise the <b>Contoso</b> launch plan…');
     expect(container.querySelector('b')).toBeNull();
-    expect(screen.getByText('Word')).toBeTruthy();
+    expect(screen.getAllByText('Word').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Person k9')).toHaveLength(2);
     expect(screen.getByText('App not recorded')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Summary of the earliest response still kept, written by a model/ })).toBeTruthy();
     expect(screen.getByText('Earlier messages are no longer kept.')).toBeTruthy();
     expect(screen.getByText('2 conversations shown, newest activity first.')).toBeTruthy();
     expect(screen.getByText(/before full prompts and responses were last switched on/)).toBeTruthy();
-    expect(screen.getByText('Access audit reference: 41')).toBeTruthy();
+    expect(screen.queryByText(/Access audit reference/)).toBeNull();
 
     // The search is summed up in one line; the form is gone until the reader asks for it.
     const summary = screen.getByRole('region', { name: 'Current search' });
     expect(within(summary).getByText('All conversations')).toBeTruthy();
-    expect(within(summary).getByText('Investigation')).toBeTruthy();
-    expect(within(summary).getByText('CASE-0001')).toBeTruthy();
+    expect(within(summary).getByText('Word')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show conversations' })).toBeNull();
 
     await user.click(within(summary).getByRole('button', { name: 'Change search' }));
     const keyword = await screen.findByLabelText('Keyword or phrase (optional)');
     await waitFor(() => expect(document.activeElement).toBe(keyword));
-    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('investigation');
-    expect((screen.getByLabelText(/Case reference/) as HTMLInputElement).value).toBe('CASE-0001');
+    expect((screen.getByLabelText('App') as HTMLSelectElement).value).toBe('IPM.SkypeTeams.Message.Copilot.Word');
+    expect((screen.getByLabelText('From') as HTMLInputElement).value).toBe('2024-01-01');
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Change search' })));
@@ -342,7 +343,7 @@ describe('Copilot conversations page', () => {
     expect(listConversationThreads).toHaveBeenCalledTimes(7);
     expect(vi.mocked(listConversationThreads).mock.calls[6][0]).toMatchObject({ search: 'budget', cursor: 'cursor-6' });
     expect(screen.queryByRole('button', { name: 'Keep searching' })).toBeNull();
-    expect(screen.getByText('Access audit reference: 41, 42, 43, 44, 45, 46 and 47')).toBeTruthy();
+    expect(screen.queryByText(/Access audit reference/)).toBeNull();
   });
 
   it('loads more conversations on request and shows a thread that comes back on a later page only once', async () => {
@@ -359,12 +360,13 @@ describe('Copilot conversations page', () => {
     renderPage({ access: CONTENT_READER });
 
     await user.type(await screen.findByLabelText('Person (user principal name)'), 'megan@contoso.com');
-    await runSearch(user, { reason: 'userRequest' });
+    await runSearch(user, { app: 'IPM.SkypeTeams.Message.Copilot.Teams' });
     await user.click(await screen.findByRole('button', { name: 'Load more conversations' }));
 
     await waitFor(() => expect(listConversationThreads).toHaveBeenCalledTimes(2));
     const [first, second] = vi.mocked(listConversationThreads).mock.calls.map((call) => call[0]);
     expect(first.userPrincipalName).toBe('megan@contoso.com');
+    expect(first.app).toBe('IPM.SkypeTeams.Message.Copilot.Teams');
     expect(second).toEqual({ ...first, cursor: 'cursor-1' });
     expect(await screen.findByText('3 conversations shown, newest activity first.')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /Opening prompt 2/ })).toHaveLength(1);
@@ -412,7 +414,7 @@ describe('Copilot conversations page', () => {
     const user = userEvent.setup();
     renderPage({ access: CONTENT_READER });
 
-    await runSearch(user, { keyword: 'budget', reason: 'legal' });
+    await runSearch(user, { keyword: 'budget' });
     await user.click(await screen.findByRole('button', { name: /Opening prompt 3/ }));
 
     const badge = await screen.findByText('Search match');
@@ -421,7 +423,7 @@ describe('Copilot conversations page', () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
     expect(readConversationThread).toHaveBeenCalledTimes(2);
     const [first, second] = vi.mocked(readConversationThread).mock.calls.map((call) => call[0]);
-    expect(first).toEqual({ reason: 'legal', conversationId: 3, search: 'budget' });
+    expect(first).toEqual({ conversationId: 3, search: 'budget' });
     expect(second).toEqual({ ...first, cursor: 'page-2' });
 
     expect(within(matched).getAllByText('budget').every((element) => element.tagName === 'MARK')).toBe(true);
@@ -429,14 +431,14 @@ describe('Copilot conversations page', () => {
     // Turns 3 and 4 are no longer kept, so the transcript says so where they were.
     expect(screen.getAllByText('Messages in between are no longer kept')).toHaveLength(1);
     expect(screen.getByRole('heading', { name: 'Turn 5' })).toBeTruthy();
-    expect(screen.getByText('Access audit reference: 51 and 52')).toBeTruthy();
+    expect(screen.queryByText(/Access audit reference/)).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Back to results' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Opening prompt 3/ })));
     expect(listConversationThreads).toHaveBeenCalledTimes(1);
   });
 
-  // Every read writes an access-audit row, so neither of the browser's buttons may read: Back closes, Forward opens nothing.
+  // Back closes the thread without reloading; Forward does not reopen sensitive content.
   it('closes a thread with the browser Back button as "Back to results" does, and opens nothing on Forward', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
     vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ threads: [thread(3), thread(4)] }));
@@ -447,7 +449,7 @@ describe('Copilot conversations page', () => {
     renderPage({ access: CONTENT_READER });
     const url = window.location.href;
 
-    await runSearch(user, { keyword: 'offsite', reason: 'legal' });
+    await runSearch(user, { keyword: 'offsite' });
     await user.click(await screen.findByRole('button', { name: /Opening prompt 4/ }));
     expect(await screen.findByText('Draft a plan for the Contoso team day')).toBeTruthy();
     // One entry at the same URL, holding the conversation's ID and nothing of the search.
@@ -556,13 +558,25 @@ describe('Copilot conversations page', () => {
     const user = userEvent.setup();
     renderPage({ access: CONTENT_READER });
 
-    await runSearch(user, { reason: 'compliance' });
+    await runSearch(user);
 
     expect(await screen.findByText(/That does not mean nobody used Copilot/)).toBeTruthy();
     expect(screen.queryByText(/No Copilot conversations were found/)).toBeNull();
     expect(
       screen.getByText('Content from part of this period is no longer available, because of the retention period or an earlier deletion.'),
     ).toBeTruthy();
+  });
+
+  it('scopes an empty app search to its filters instead of claiming there were no conversations', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ resultState: 'noActivity', threads: [] }));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { app: 'IPM.SkypeTeams.Message.Copilot.Word' });
+
+    expect(await screen.findByText('No conversations were found for Word with these search filters. Only retained content can be searched.')).toBeTruthy();
+    expect(screen.queryByText(/No Copilot conversations were found for this period/)).toBeNull();
   });
 
   // The reason has more than one cause (the retention period, or an earlier deletion), so neither language names one.
@@ -573,8 +587,7 @@ describe('Copilot conversations page', () => {
     const user = userEvent.setup();
     renderPage({ language: 'es', access: CONTENT_READER });
 
-    await user.selectOptions(await screen.findByRole('combobox'), 'compliance');
-    await user.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
+    await user.click(await screen.findByRole('button', { name: 'Mostrar conversaciones' }));
 
     expect(
       await screen.findByText(
@@ -602,7 +615,7 @@ describe('Copilot conversations page', () => {
     expect(screen.queryByText(/The latest import that read everyone in scope/)).toBeNull();
 
     await user.type(screen.getByLabelText('Person (user principal name)'), 'megan@contoso.com');
-    await runSearch(user, { reason: 'userRequest' });
+    await runSearch(user);
 
     expect(
       await screen.findByText(

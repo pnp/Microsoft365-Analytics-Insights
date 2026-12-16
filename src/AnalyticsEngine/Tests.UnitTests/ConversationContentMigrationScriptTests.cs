@@ -2797,6 +2797,7 @@ IF @captured <> 1 THROW 50000, N'expected the ten-day-old prompt to be captured'
         /// <summary>One search through the portal's API, as a viewer who may choose a person, over the real store.</summary>
         private static async Task<JObject> Search(ScratchDatabase db, object body, Action beforeRead)
         {
+            db.Execute(SimplifyConversationReads.ReadConversations_Sql);
             var source = new RacingSource(new SqlConversationContentSource(db.ConnectionString), beforeRead);
             using (var host = new PortalTestHost(new[] { typeof(ConversationContentAPIController) },
                 ConversationContentApiTests.Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii), PortalAccessPolicy.Enforcing,
@@ -2806,14 +2807,17 @@ IF @captured <> 1 THROW 50000, N'expected the ten-day-old prompt to be captured'
                     new StringContent(JObject.FromObject(body).ToString(), Encoding.UTF8, "application/json"));
                 var text = await response.Content.ReadAsStringAsync();
                 Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, text);
-                Assert.AreEqual(1, source.Reads, "One audited read per search.");
+                Assert.AreEqual(1, source.Reads, "One content read per search.");
                 return JObject.Parse(text);
             }
         }
 
-        /// <summary>The real store, with something run just before the audited read: after the controller read the status.</summary>
+        /// <summary>The real store, with something run just before the content read: after the controller read the status.</summary>
         private sealed class RacingSource : IConversationContentSource
         {
+            public Task<IReadOnlyList<string>> AppsAsync(CancellationToken cancellationToken) =>
+                _store.AppsAsync(cancellationToken);
+
             private readonly IConversationContentSource _store;
             private readonly Action _beforeRead;
 

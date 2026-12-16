@@ -12,7 +12,7 @@ import {
 } from '@fluentui/react-components';
 import { ArrowDown16Regular, ArrowLeft16Regular, BotSparkle16Regular, Person16Regular, Search16Regular } from '@fluentui/react-icons';
 import type { ConversationThreadMessage } from '../../api/conversationContentApi';
-import { formatDateParts, formatList, formatNumber, parseApiDate, plural, useT } from '../../i18n';
+import { formatDateParts, formatNumber, parseApiDate, plural, useT } from '../../i18n';
 import Spinner from '../Spinner';
 import { copilotAppName } from '../shared/copilotAppName';
 import DottedList from './DottedList';
@@ -365,11 +365,6 @@ export default function ThreadView({
         </div>
       )}
 
-      {reading.auditIds.length > 0 && (
-        <Text size={200} className={styles.muted}>
-          {t('conversationContent.results.auditReference', { auditId: formatList(reading.auditIds.map(String)) })}
-        </Text>
-      )}
     </section>
   );
 }
