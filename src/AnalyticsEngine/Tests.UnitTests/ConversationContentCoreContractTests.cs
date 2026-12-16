@@ -59,6 +59,8 @@ namespace Tests.UnitTests
                 harness.Host.Principal = ConversationContentApiTests.Viewer(PortalRoles.ConversationContent);
                 var entitled = await AssertReply(await harness.Get(Status), HttpStatusCode.OK, code: null);
                 Assert.IsTrue((bool)entitled["entitled"]);
+                CollectionAssert.AreEqual(new[] { "Word" }, entitled["apps"].ToObject<string[]>(),
+                    "The app-filter choices must survive the Core JSON response.");
 
                 await AssertReply(await harness.Get("api/ConversationContent/status?from=2026-02-08&to=2026-02-02"),
                     HttpStatusCode.BadRequest, ConversationContentErrors.RangeInvalidCode);
@@ -72,12 +74,12 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task Read_APage_IsUncachedJson()
+        public async Task Read_APage_IsUncachedJson_WithoutAnAuditId()
         {
             using (var harness = new Harness(ConversationContentApiTests.Viewer(PortalRoles.ConversationContent)))
             {
                 var json = await AssertReply(await harness.Post(Investigation), HttpStatusCode.OK, code: null);
-                Assert.AreEqual(42, (long)json["auditId"]);
+                Assert.IsNull((long?)json["auditId"], "Current readers return no new product audit ID.");
                 Assert.AreEqual(1, harness.Source.Reads);
             }
         }
@@ -97,7 +99,7 @@ namespace Tests.UnitTests
             {
                 var accepted = await AssertReply(await harness.Host.Client.SendAsync(harness.ReadRequest(body, url: url)),
                     HttpStatusCode.OK, null, route);
-                Assert.AreEqual(42, (long)accepted["auditId"]);
+                Assert.IsNull((long?)accepted["auditId"], "Current thread readers return no new product audit ID.");
                 Assert.AreEqual(1, harness.Source.Reads);
 
                 await AssertReply(await harness.Host.Client.SendAsync(harness.ReadRequest("{\"reason\":", url: url)),
@@ -131,20 +133,14 @@ namespace Tests.UnitTests
             var viewer = ConversationContentApiTests.Viewer(PortalRoles.ConversationContent);
             var cases = new List<(string Name, IPrincipal Principal, Action<FakeSource> Arrange, Func<Harness, Task<HttpResponseMessage>> Send, HttpStatusCode Status, string Code)>
             {
-                ("no reason", viewer, null, h => h.Post(new { from = "2026-02-02", to = "2026-02-08" }),
-                    HttpStatusCode.BadRequest, ConversationContentErrors.ReasonRequiredCode),
                 ("empty body", viewer, null, h => h.PostRaw(string.Empty),
                     HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode),
                 ("malformed body", viewer, null, h => h.PostRaw("{\"reason\":"),
                     HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode),
-                ("case reference too long", viewer, null, h => h.Post(new { reason = "investigation", caseReference = new string('C', 101), from = "2026-02-02", to = "2026-02-08" }),
-                    HttpStatusCode.BadRequest, ConversationContentErrors.CaseReferenceTooLongCode),
                 ("range", viewer, null, h => h.Post(new { reason = "investigation", from = "2026-02-08", to = "2026-02-02" }),
                     HttpStatusCode.BadRequest, ConversationContentErrors.RangeInvalidCode),
                 ("cursor", viewer, null, h => h.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", cursor = "not-a-cursor" }),
                     HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode),
-                ("identity unreadable", PortalTestHost.SignedIn(PortalRoles.ConversationContent), null, h => h.Post(Investigation),
-                    HttpStatusCode.Forbidden, ConversationContentErrors.IdentityUnavailableCode),
                 ("unknown person", ConversationContentApiTests.Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii), null,
                     h => h.Post(new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", userPrincipalName = "nobody@contoso.com" }),
                     HttpStatusCode.NotFound, ConversationContentErrors.UserNotFoundCode),
@@ -167,6 +163,30 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow("no audit context")]
+        [DataRow("legacy oversized context")]
+        [DataRow("authenticated unnamed viewer")]
+        public async Task Read_LegacyAuditContextIsNotRequired_AndNoAuditIdIsReturned(string scenario)
+        {
+            var principal = scenario == "authenticated unnamed viewer"
+                ? PortalTestHost.SignedIn(PortalRoles.ConversationContent)
+                : ConversationContentApiTests.Viewer(PortalRoles.ConversationContent);
+            var body = JObject.FromObject(new { from = "2026-02-02", to = "2026-02-08" });
+            if (scenario == "legacy oversized context")
+            {
+                body["reason"] = new string('R', 1001);
+                body["caseReference"] = new string('C', 101);
+            }
+
+            using (var harness = new Harness(principal))
+            {
+                var json = await AssertReply(await harness.PostRaw(body.ToString()), HttpStatusCode.OK, null, scenario);
+                Assert.IsNull((long?)json["auditId"], scenario);
+                Assert.AreEqual(1, harness.Source.Reads, scenario);
+            }
+        }
+
         [TestMethod]
         public async Task EveryAnswer_IsJson_WhateverTheCallerAccepts()
         {
@@ -178,10 +198,10 @@ namespace Tests.UnitTests
                     get.Headers.TryAddWithoutValidation("Accept", accept);
                     await AssertReply(await harness.Host.Client.SendAsync(get), HttpStatusCode.OK, null, "status, " + accept);
 
-                    var refused = harness.ReadRequest(JObject.FromObject(new { from = "2026-02-02", to = "2026-02-08" }).ToString());
+                    var refused = harness.ReadRequest(JObject.FromObject(new { from = "2026-02-08", to = "2026-02-02" }).ToString());
                     refused.Headers.TryAddWithoutValidation("Accept", accept);
                     await AssertReply(await harness.Host.Client.SendAsync(refused), HttpStatusCode.BadRequest,
-                        ConversationContentErrors.ReasonRequiredCode, "refused read, " + accept);
+                        ConversationContentErrors.RangeInvalidCode, "refused read, " + accept);
                 }
             }
         }
@@ -443,21 +463,21 @@ namespace Tests.UnitTests
             {
                 Reads++;
                 if (ReadFailure != null) throw ReadFailure;
-                return Task.FromResult(new ConversationReadResult { AuditId = 42, Rows = new List<ConversationContentRow>() });
+                return Task.FromResult(new ConversationReadResult { AuditId = null, Rows = new List<ConversationContentRow>() });
             }
 
             public Task<ConversationThreadListResult> ListThreadsAsync(ConversationThreadListRequest request, CancellationToken cancellationToken)
             {
                 Reads++;
                 if (ReadFailure != null) throw ReadFailure;
-                return Task.FromResult(new ConversationThreadListResult { AuditId = 42 });
+                return Task.FromResult(new ConversationThreadListResult { AuditId = null });
             }
 
             public Task<ConversationThreadReadResult> ReadThreadAsync(ConversationThreadReadRequest request, CancellationToken cancellationToken)
             {
                 Reads++;
                 if (ReadFailure != null) throw ReadFailure;
-                return Task.FromResult(new ConversationThreadReadResult { AuditId = 42, ThreadStartedUtc = Now.AddDays(-2) });
+                return Task.FromResult(new ConversationThreadReadResult { AuditId = null, ThreadStartedUtc = Now.AddDays(-2) });
             }
 
             public Task<IReadOnlyList<string>> AppsAsync(CancellationToken cancellationToken) =>
