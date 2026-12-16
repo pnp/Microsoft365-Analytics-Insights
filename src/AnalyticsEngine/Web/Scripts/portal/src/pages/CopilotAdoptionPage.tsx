@@ -2944,7 +2944,9 @@ function buildTimeSavedKpis(
             { users: formatCount(licence.cohortUsers) },
           ),
       tone: 'opportunity',
-      modelledBadge: t('copilotAdoption.page.kpi.modelledBadge'),
+      modelledBadge: t(licence.partialData
+        ? 'copilotAdoptionTimeSaved.licence.partialBadge'
+        : 'copilotAdoption.page.kpi.modelledBadge'),
       action: onOpenTab
         ? { label: t('copilotAdoption.page.kpi.licenceTimeSaved.open'), onClick: () => onOpenTab('opportunities') }
         : undefined,
@@ -2954,7 +2956,8 @@ function buildTimeSavedKpis(
             ? t('copilotAdoption.page.kpi.licenceTimeSaved.whatAllCapped', { users: formatCount(licence.cohortUsers) })
             : t('copilotAdoption.page.kpi.licenceTimeSaved.whatAll')
           : t('copilotAdoption.page.kpi.licenceTimeSaved.what'),
-        how: t('copilotAdoption.page.kpi.licenceTimeSaved.how'),
+        how: t('copilotAdoption.page.kpi.licenceTimeSaved.how')
+          + (licence.partialData ? ' ' + t('copilotAdoptionTimeSaved.licence.assumption.partialData') : ''),
         formula: t('copilotAdoption.page.kpi.licenceTimeSaved.formula', {
           meeting: minutes(assumptions.meetingMinutes),
           email: minutes(assumptions.emailMinutes),

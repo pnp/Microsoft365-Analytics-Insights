@@ -392,6 +392,7 @@ export interface ActivityProjection {
 /** Everything the page says about the time a licence could give back to one cohort. */
 export interface LicenceProjection extends TimeSavedRestatement {
   cohortUsers: number;
+  partialData: boolean;
   /** At the full assumptions - identical to the server's high figure. */
   hoursHigh: number;
   /** At the conservative end - identical to the server's low figure. */
@@ -483,6 +484,7 @@ export function projectLicenceTimeSaved(
 
   return {
     cohortUsers: estimate.cohortUsers,
+    partialData: estimate.partialData === true,
     hoursHigh,
     hoursLow,
     activities: raw.map((r, i) => ({

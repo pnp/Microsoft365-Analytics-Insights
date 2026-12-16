@@ -160,6 +160,34 @@ describe('OpportunitiesPanel licence headline', () => {
     expect(within(hero).getByText('Backed by published studies')).toBeTruthy();
     // That is the Cowork estimate's badge, and only Cowork's: no study has measured Cowork.
     expect(screen.queryByText('Assumption - not yet studied')).toBeNull();
+    expect(screen.queryByText(/^Partial-data estimate:/)).toBeNull();
+  });
+
+  it('keeps the total and editable calculator for a clearly labelled partial-data estimate', async () => {
+    const user = userEvent.setup();
+    await renderPanel(summary({
+      licenceOpportunityEstimate: { ...RECOMMENDED, partialData: true },
+    }));
+
+    expect(within(headline()).getByText(/^Partial-data estimate:/)).toBeTruthy();
+    const model = await openTimeSaved(user);
+    expect(within(model).getByText(/^Partial-data estimate:/)).toBeTruthy();
+    const meetings = within(model).getByRole('spinbutton', { name: 'Minutes saved per meeting' });
+    await user.clear(meetings);
+    await user.type(meetings, '10');
+    await user.tab();
+    expect(screen.getByRole('region', { name: '134\u2013268 hours a month' })).toBeTruthy();
+    expect(within(model).getByText(/^Partial-data estimate:/)).toBeTruthy();
+  });
+
+  it('explains partial licence estimates in Spanish too', async () => {
+    await loadCatalog('es');
+    await renderPanel(summary({
+      licenceOpportunityEstimate: { ...RECOMMENDED, partialData: true },
+    }), 'es');
+    const hero = screen.getByRole('region', { name: '83\u2013165 horas al mes' });
+    expect(within(hero).getByText(/^Estimación con datos parciales:/)).toBeTruthy();
+    expect(within(hero).queryByText(/^Partial-data estimate:/)).toBeNull();
   });
 
   it('shows the recommended candidates already using Copilot Chat beside it', async () => {

@@ -174,6 +174,12 @@ export default function LicenceTimeSavedModel({
             {t(everyoneShown ? 'copilotAdoptionTimeSaved.licence.model.introAll' : 'copilotAdoptionTimeSaved.licence.model.intro')}
           </Text>
 
+          {projection.partialData && (
+            <div>
+              <Badge appearance="tint" color="warning">{t('copilotAdoptionTimeSaved.licence.partialBadge')}</Badge>
+            </div>
+          )}
+
           {scenarios.length > 1 && <ScenarioPicker<Scenario> value={current} onChange={setScenario} options={scenarios} />}
 
           <div className={styles.tableWrap}>
@@ -469,6 +475,11 @@ export default function LicenceTimeSavedModel({
             {t('copilotAdoptionTimeSaved.caveats.title')}
           </Text>
           <ul className={styles.assumptionList}>
+            {projection.partialData && (
+              <li key="licence-assumption-partialData">
+                <Text size={200}>{t('copilotAdoptionTimeSaved.licence.assumption.partialData')}</Text>
+              </li>
+            )}
             <li key="licence-assumption-saves">
               <Text size={200}>
                 {t('copilotAdoptionTimeSaved.licence.assumption.saves', {

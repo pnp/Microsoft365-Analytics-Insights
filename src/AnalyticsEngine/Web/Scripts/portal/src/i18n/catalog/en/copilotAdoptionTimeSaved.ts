@@ -128,6 +128,8 @@ export const copilotAdoptionTimeSaved = {
   'copilotAdoptionTimeSaved.licence.hero.seeAll.one': 'See the {users} candidate',
   'copilotAdoptionTimeSaved.licence.hero.seeAll.other': 'See all {users} candidates',
   'copilotAdoptionTimeSaved.licence.hero.capped': 'The candidate list reached its {cap}-candidate limit, so people beyond it are not counted: treat these figures as a floor.',
+  'copilotAdoptionTimeSaved.licence.assumption.partialData': 'Partial-data estimate: uses only available activity. Missing workloads and days are not filled in, and people without observed activity contribute no hours. Monthly figures use the observed per-active-day averages, so this is not a complete forecast.',
+  'copilotAdoptionTimeSaved.licence.partialBadge': 'Modelled - partial data',
 
   // The licence estimate: the model
   'copilotAdoptionTimeSaved.licence.model.title': 'How the licensing estimate works',

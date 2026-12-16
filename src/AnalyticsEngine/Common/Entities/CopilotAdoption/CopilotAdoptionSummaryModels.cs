@@ -1204,8 +1204,8 @@ namespace Common.Entities.CopilotAdoption
         /// The modelled licence estimate: the time Microsoft 365 Copilot could give back to every person
         /// recommended for a licence, and the Licence opportunities tab's headline. Every figure inside is
         /// an assumption applied to observed volume - see <see cref="LicenceValueEstimate"/>. Empty when
-        /// nobody is recommended or the Microsoft 365 usage reports are unavailable, rather than a
-        /// modelled zero.
+        /// nobody is recommended or there is no activity to model. Incomplete coverage is explicitly
+        /// labelled on the estimate rather than withholding available activity.
         /// </summary>
         [JsonProperty("licenceOpportunityEstimate")]
         public LicenceValueEstimate LicenceOpportunityEstimate { get; set; }
@@ -1232,7 +1232,7 @@ namespace Common.Entities.CopilotAdoption
         /// than the population it is drawn from, and capped by the same
         /// <see cref="CopilotAdoptionOptions.MaxOpportunityCandidates"/> - which it is far likelier to
         /// reach, and says so through <see cref="LicenceValueEstimate.CandidatesCapped"/>. Empty when the
-        /// candidate list is, or the Microsoft 365 usage reports are unavailable.
+        /// candidate list is, or there is no activity to model under incomplete coverage.
         /// </remarks>
         [JsonProperty("licenceAllCandidatesEstimate")]
         public LicenceValueEstimate LicenceAllCandidatesEstimate { get; set; }
@@ -1969,7 +1969,7 @@ namespace Common.Entities.CopilotAdoption
             { CopilotAdoptionWarningKeys.LicenceCandidatesAuditOnly, "The Microsoft 365 usage reports are not available, so licence candidates are ranked only on unlicensed Copilot Chat use. Heavy Microsoft 365 users who have never tried Copilot will not appear." },
             { CopilotAdoptionWarningKeys.CoworkReadinessNoSources, "Cowork readiness needs the Copilot audit import or the Microsoft 365 usage reports. Neither has data for this period, so no readiness assessment is possible." },
             { CopilotAdoptionWarningKeys.CoworkM365UsageMissing, "The Microsoft 365 workload reports are unverified. Coordination load and workload-fit classifications are unavailable, not zero. Check daily usage-report imports and durable runtime state." },
-            { CopilotAdoptionWarningKeys.WorkloadCoverageUnverified, "Daily import outcomes do not verify every workload for the assessed period. Positive retained observations are partial; missing values are unknown, not zero. Workload-fit classifications and prospective hours are withheld. Legacy completion stamps cannot establish this coverage." },
+            { CopilotAdoptionWarningKeys.WorkloadCoverageUnverified, "Daily import outcomes do not verify every workload for the assessed period. Missing values are unknown, not zero. Workload-fit classifications are withheld. Licence estimates can use available activity with a partial-data caveat; Cowork forecasts remain withheld. Legacy completion stamps cannot establish this coverage." },
             { CopilotAdoptionWarningKeys.CoworkAuditMissing, "The Copilot audit import has no data for this period. Cowork interactions come only from the Copilot audit log, so nobody can be shown as already using Cowork, and everyone is assessed on coordination load and Copilot fluency alone." },
             { CopilotAdoptionWarningKeys.UsageReportSourcedUsers, "{count} licensed user{userPlural} ({percentage}%) were scored from Microsoft's Copilot usage report because the audit import had no per-user signal for them. Their Microsoft prompt counts are not added to audit interaction totals, concentration, intensity or licensed/unlicensed interaction comparisons." },
             { CopilotAdoptionWarningKeys.UsageReportWindowMismatch, "Microsoft's pinned Copilot usage-report period is D{reportDays}, but this analysis window is D{analysisDays}. A report whose last activity predates this window supplies historical evidence only, not current activity or habit. Other report-sourced rows retain report-native counters: an in-window or missing last-activity date does not establish how many prompts or active days belong to this window. These rows remain in the population rather than becoming never used. A report-sourced PROBABLE reclaim is held back for window mismatch, outside reclaimable-seat totals; certain (disabled-account) seats are not, because disabling is not an inference from absent use." },

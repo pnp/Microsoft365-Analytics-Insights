@@ -297,7 +297,7 @@ namespace Common.Entities.CopilotAdoption
                     + $"{coverage.VerifiedDays} of {coverage.ExpectedDays} days verified; "
                     + $"{coverage.EmptyDays} successfully empty days. "
                     + (coverage.IsComplete ? "Tenant-wide settled imports verified."
-                        : "Missing values are unknown, not zero. Positive observations are partial; workload-fit scores and prospective hours are withheld. "
+                        : "Missing values are unknown, not zero. Workload-fit scores and Cowork forecasts are withheld; licence estimates can use available activity with a partial-data caveat. "
                           + $"Reason: {coverage.Reason}. Legacy cadence stamps cannot establish this coverage."));
             }
             AddMeta(sheet, "User metadata", YesNo(summary.DataSources.UserMetadataAvailable),
@@ -2559,7 +2559,8 @@ namespace Common.Entities.CopilotAdoption
                 estimate.AddressableDocuments,
                 model,
                 estimate.CandidatesCapped,
-                cohort);
+                cohort,
+                estimate.PartialData);
         }
 
         private static void AddEstimateRow(XlsxSheet sheet, string measure, double first, double second, string notes)

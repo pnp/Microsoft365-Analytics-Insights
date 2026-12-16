@@ -6,7 +6,7 @@
  */
 export const copilotAdoption = {
   'copilotAdoption.workload.title': 'Workload import evidence',
-  'copilotAdoption.workload.warning': 'Workload coverage is incomplete or unverified. Missing values are unknown, not zero. Workload-fit classifications and prospective hours are withheld; positive observations remain partial evidence.',
+  'copilotAdoption.workload.warning': 'Workload coverage is incomplete or unverified. Missing values are unknown, not zero. Workload-fit classifications are withheld. Licence estimates can use available activity with a partial-data caveat; Cowork forecasts remain withheld.',
   'copilotAdoption.workload.window': 'Assessed daily-report window: {from} to {through}. Recent unsettled days are excluded.',
   'copilotAdoption.workload.coverage': '{source}: {status} — {verified} of {expected} days verified',
   'copilotAdoption.workload.complete': 'Complete',
@@ -20,9 +20,9 @@ export const copilotAdoption = {
   'copilotAdoption.workload.details': 'Why coverage may be unverified',
   'copilotAdoption.workload.migration': 'Coverage requires complete daily imports for the whole tenant. A day stays unverified if its stored rows disagree with the import record or a user-scope purge removed activity. Microsoft Graph only serves about the last 28 days. An older gap cannot be downloaded again; a rolling 90- or 180-day window can include unverified pre-upgrade days for up to about 62 or 152 days after the upgrade. Imports limited to a user scope (UserGroupsFilter), and days with concealed or missing identities, are not verified. Check the usage-report importer and runtime Storage access; no durable state means no verified coverage.',
   'copilotAdoption.workload.assessmentUnavailable': 'Workload assessment unavailable',
-  'copilotAdoption.workload.provenDemand': 'Proven Copilot demand is retained. Workload coverage is unverified; workload score and prospective hours are withheld.',
+  'copilotAdoption.workload.provenDemand': 'Proven Copilot demand is retained. Workload coverage is unverified; the workload score is withheld. Licence estimates can use available activity with a partial-data caveat.',
   'copilotAdoption.workload.observedCowork': 'Observed Cowork use is retained. Workload coverage is unverified; coordination load and prospective hours are withheld.',
-  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Daily import outcomes do not verify every workload for the assessed period. Positive retained observations are partial; missing values are unknown, not zero. Workload-fit classifications and prospective hours are withheld. Legacy completion stamps cannot establish this coverage.',
+  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Daily import outcomes do not verify every workload for the assessed period. Missing values are unknown, not zero. Workload-fit classifications are withheld. Licence estimates can use available activity with a partial-data caveat; Cowork forecasts remain withheld. Legacy completion stamps cannot establish this coverage.',
   'copilotAdoption.loading.ready': 'Report ready',
   'copilotAdoption.loading.hideStatus': 'Hide report status',
   'copilotAdoption.loading.attention': 'Report needs attention',
