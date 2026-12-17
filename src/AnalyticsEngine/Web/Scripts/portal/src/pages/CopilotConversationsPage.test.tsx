@@ -226,6 +226,32 @@ describe('Copilot conversations page', () => {
     expect(listConversationThreads).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])('lets the reader open a conversation whose retained message is too long to preview (app filter: %s)', async (appFiltered) => {
+    const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
+    const omitted = { interactionId: 300, kind: 'prompt' as const, text: null, clipped: true, summary: null };
+    const match: ConversationMatch = {
+      interactionId: 400, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 1,
+      foundIn: 'message', before: '', text: '', after: '', clippedStart: false, clippedEnd: true,
+    };
+    vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: [outlook] });
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
+      threads: [thread(3, appFiltered ? { matchedApp: outlook, match } : { opening: omitted })],
+    }));
+    vi.mocked(readConversationThread).mockResolvedValue(threadPage({
+      messages: [message(appFiltered ? 400 : 300, 1, appFiltered ? 'response' : 'prompt', 'The retained Contoso message', { app: outlook })],
+    }));
+
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+    await runSearch(user, { app: appFiltered ? outlook : undefined });
+
+    const card = await screen.findByRole('button', { name: /too long to preview.*open the conversation/i });
+    expect(screen.queryByText(/text.*not kept/i)).toBeNull();
+    await user.click(card);
+    expect(await screen.findByText('The retained Contoso message')).toBeTruthy();
+    expect(readConversationThread).toHaveBeenCalledWith({ conversationId: 3 }, expect.any(AbortSignal));
+  });
+
   it('requires both the selected app and keyword before marking additional loaded messages', async () => {
     const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: [outlook] });
