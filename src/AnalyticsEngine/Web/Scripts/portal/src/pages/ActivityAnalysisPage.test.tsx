@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../test/renderWithProvider';
+import { loadCatalog } from '../i18n';
 import ActivityAnalysisPage from './ActivityAnalysisPage';
 import {
   downloadActivityAnalysisExport,
@@ -567,6 +568,7 @@ describe('ActivityAnalysisPage Excel export', () => {
 
   it('offers the export in Spanish and passes that language to the workbook', async () => {
     const user = userEvent.setup();
+    await loadCatalog('es');
     renderWithProvider(<ActivityAnalysisPage />, { language: 'es', access: NO_PII });
     const button = await screen.findByRole('button', { name: 'Exportar a Excel' });
     await waitFor(() => expect(button).toBeEnabled());
