@@ -183,11 +183,13 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   in any workflow, because branch protection accepts a check run of that name from any of them. A
   job counts if its check run could have that name, taking an expression in the job's name to render
   as anything (as GitHub reads it, an expression ends at the first `}}` outside a quoted string) and
-  allowing for the matrix values GitHub adds to a matrix job's name. A job that calls a reusable
-  workflow doesn't report under its own name, so the job that owns a required check must have no
-  `uses` and no matrix, and report exactly that name. A required workflow's `pull_request` trigger
-  has no path or branch filter and runs at least on `opened`, `synchronize` and `reopened` (GitHub's
-  default), or its checks would never report on some pull requests and would block them for ever.
+  allowing for the matrix values GitHub adds to a matrix job's name. A block `strategy` without a
+  `matrix` does not rename a job; an opaque inline strategy is treated as possibly having a matrix.
+  A job that calls a reusable workflow doesn't report under its own name, so the job that owns a
+  required check must have no `uses` and no matrix, and report exactly that name. A required
+  workflow's `pull_request` trigger has no path or branch filter and runs at least on `opened`,
+  `synchronize` and `reopened` (GitHub's default), or its checks would never report on some pull
+  requests and would block them for ever.
   The job that reports `gitleaks` must be the one that runs the scan. No release-job step can be
   skipped or carried past on failure, and in every workflow only two steps can create or change a
   release: the release job's draft candidate, and its publication, which runs after the assets are
@@ -234,7 +236,13 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
     Each value is read whole, as YAML decodes it, so a quoted word may run over several lines. A
     redirection and its target (`2>&1`, `&>/dev/null`, `>out.json`) are not words, wherever they
     are written; a substitution (`$(...)`, `` `...` ``) or expansion is part of the word it is in,
-    so a `|` inside one ends no command; and `$'...'` is decoded.
+    so a `|` inside one ends no command. A Bash command substitution's comments and nested `$'...'`
+    quotes do not end it. The reader keeps `${...}` and arithmetic expansions (`$((...))`,
+    `$[...]`) together and decodes Bash ANSI-C quotes (`$'...'`) in UTF-8, including octal, hex,
+    Unicode, control escapes and NUL truncation. If it encounters brace expansion or extglob in
+    the command's words, or a `case` or here-document in a parenthesized substitution there, it
+    reports the step for review rather than guessing. Non-scalar ANSI-C Unicode escapes also require
+    review. Rewrite these as explicit shell words so the contract can check them.
     Each step is read as written, and as bash, PowerShell and cmd read a line continued with `\`, a
     backtick or `^`, so a command continued over several lines is read whole. It errs on the side
     of reporting: a command named in a comment counts, since cmd has no comments, and so does a
@@ -245,7 +253,8 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
     read from a file (`-K`, `.curlrc`, `--url @file`), an endpoint spelled other than as
     `releases` (percent-encoded, say), gh aliases and extensions, other HTTP clients
     (`Invoke-RestMethod`, `Invoke-WebRequest` and Windows PowerShell's `curl` alias for it,
-    `wget`, script libraries), PowerShell's and cmd's escapes inside a word, a release's tag
+    `wget`, script libraries), a command name with quoting or escaping inside the word (`c''url`),
+    arbitrary `${...}` inside `$((...))`, PowerShell's and cmd's escapes inside a word, a release's tag
     pushed, moved or deleted with git, a commit status or check run with a required check's name
     that the API or an app posts, an Octokit request whose method is set in an options object, or
     what a called script, an action or a composite action does. It guards against accidental
