@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { loadCatalog } from '../../i18n';
 import { renderWithProvider } from '../../test/renderWithProvider';
 import CsvImportPanel from './CsvImportPanel';
 import { buildUnusableRowsCsv, csvDocument, csvRows } from './csvUnusableRows';
@@ -121,6 +122,16 @@ async function chooseFile(file = csvFile()) {
   await userEvent.upload(screen.getByLabelText('Choose a CSV file'), file);
 }
 
+function captureCsvDownload() {
+  const createObjectURL = vi.fn<(blob: Blob) => string>().mockReturnValue('blob:csv');
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = createObjectURL;
+    static revokeObjectURL = vi.fn();
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  return createObjectURL;
+}
+
 describe('CsvImportPanel', () => {
   beforeEach(() => {
     previewCsv.mockReset();
@@ -134,6 +145,7 @@ describe('CsvImportPanel', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('previews the chosen file and shows text while every user is checked', async () => {
@@ -473,21 +485,7 @@ describe('CsvImportPanel', () => {
   });
 
   it('translates row problem reasons and downloads unusable rows as UTF-8 CSV with formula neutralisation', async () => {
-    let capturedBlob: Blob | undefined;
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      value: vi.fn(),
-    });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      value: vi.fn(),
-    });
-    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
-      capturedBlob = blob as Blob;
-      return 'blob:csv';
-    });
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const capture = captureCsvDownload();
     previewCsv.mockResolvedValue(
       preview({
         problems: [{ lineNumber: 9, code: 'notAValidUpn', reason: 'server fallback' }],
@@ -505,21 +503,55 @@ describe('CsvImportPanel', () => {
     expect(await screen.findByText(/not a valid user principal name/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /Download the 2 rows/i }));
 
-    expect(capturedBlob).toBeDefined();
-    const csv = await capturedBlob!.text();
+    expect(capture).toHaveBeenCalledOnce();
+    const csv = await capture.mock.calls[0][0].text();
     expect(csv).toContain('Line,User,Cost Centre,Reason');
     expect(csv).toContain('\'=cmd|calc@contoso.com,"Ops, West",the user value is not a valid user principal name');
     expect(csv).toContain('missing@contoso.com,,the user principal name does not match a user in this database');
   });
 
-  it('builds RFC 4180 unusable-row CSV in a pure helper', () => {
+  it('downloads a semicolon-separated repair CSV in Spanish even when the uploaded file used commas', async () => {
+    await loadCatalog('es');
+    const capture = captureCsvDownload();
+    previewCsv.mockResolvedValue(
+      preview({
+        unusableRowCount: 2,
+        unusableRows: [
+          { lineNumber: 9, upn: 'contoso@contoso.com', orgValue: 'Contoso; Área', code: 'unknownUser' },
+          { lineNumber: 10, upn: '=1+1', orgValue: 'Contoso "Ελλάδα", Norte', code: 'notAValidUpn' },
+        ],
+      }),
+    );
+    renderWithProvider(<CsvImportPanel orgType={orgType({ name: 'Contoso' })} onImportFinished={vi.fn()} />, {
+      language: 'es',
+    });
+
+    await userEvent.upload(screen.getByLabelText('Elegir un archivo CSV'), csvFile());
+    await userEvent.click(await screen.findByRole('button', { name: /Descargar las 2 filas/i }));
+
+    expect(capture).toHaveBeenCalledOnce();
+    const blob = capture.mock.calls[0][0];
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(await blob.text()).toBe(
+      'Línea;Usuario;Contoso;Motivo\r\n'
+      + '9;contoso@contoso.com;"Contoso; Área";el nombre principal de usuario no coincide con ningún usuario de esta base de datos\r\n'
+      + '10;\'=1+1;"Contoso ""Ελλάδα"", Norte";el valor de usuario no es un nombre principal de usuario válido\r\n',
+    );
+  });
+
+  it.each([
+    [',', '\uFEFFLine,User,Value,Reason\r\n2,\'+person@contoso.com,"Contoso ""Área""\r\nΕλλάδα",Unknown user\r\n'],
+    [';', '\uFEFFLine;User;Value;Reason\r\n2;\'+person@contoso.com;"Contoso ""Área""\r\nΕλλάδα";Unknown user\r\n'],
+  ] as const)('escapes quotes and newlines in unusable rows with the %s separator', (separator, expected) => {
     const csv = buildUnusableRowsCsv(
-      [{ lineNumber: 2, upn: '+person@contoso.com', orgValue: 'A "quoted"\r\nvalue', code: 'unknownUser' }],
+      [{ lineNumber: 2, upn: '+person@contoso.com', orgValue: 'Contoso "Área"\r\nΕλλάδα', code: 'unknownUser' }],
       { lineHeader: 'Line', userHeader: 'User', valueHeader: 'Value', reasonHeader: 'Reason' },
       () => 'Unknown user',
+      separator,
     );
 
-    expect(csv).toBe('\uFEFFLine,User,Value,Reason\r\n2,\'+person@contoso.com,"A ""quoted""\r\nvalue",Unknown user\r\n');
+    expect(csv).toBe(expected);
   });
 
   it('builds the same document a page at a time as all at once', () => {

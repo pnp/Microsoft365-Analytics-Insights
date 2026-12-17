@@ -473,6 +473,7 @@ namespace Common.Entities.UserOrgs
             }
 
             var keys = header.Select(Normalise).ToList();
+            var repairHeader = IsPortalRepairHeader(keys);
 
             // A header names its columns; it does not hold an email address. Without the second test a
             // file with no header whose first row was "alice@contoso.com,User" read the value "User" as
@@ -482,7 +483,7 @@ namespace Common.Entities.UserOrgs
                 var upn = UserOrgRules.NormaliseUpn(field);
                 return upn != null && IsPlausibleUpn(upn);
             });
-            var headerDetected = keys.Any(k => UpnHeaderNames.Contains(k)) && !firstRowHoldsAUpn;
+            var headerDetected = repairHeader || (!firstRowHoldsAUpn && keys.Any(k => UpnHeaderNames.Contains(k)));
             result.HeaderDetected = headerDetected;
             if (headerDetected)
             {
@@ -517,6 +518,15 @@ namespace Common.Entities.UserOrgs
             {
                 result.Blocking = new UserOrgCsvBlocking(UserOrgCsvBlockingCodes.OneColumn);
                 return;
+            }
+            else if (repairHeader)
+            {
+                userColumn = 1;
+                var typeKey = Normalise(options.OrgTypeName);
+                if (typeKey.Length > 0 && keys[2] == typeKey)
+                {
+                    valueColumn = 2;
+                }
             }
             else if (headerDetected)
             {
@@ -1049,6 +1059,19 @@ namespace Common.Entities.UserOrgs
 
             fields.Add(field.ToString());
             return fields;
+        }
+
+        /// <summary>
+        /// The fixed column order from the portal's unusable-row download, in either language.
+        /// Match the whole layout so "Usuario" doesn't change how any other upload is read,
+        /// and an organisation type named "Line" or "UPN" doesn't confuse column selection.
+        /// </summary>
+        private static bool IsPortalRepairHeader(IReadOnlyList<string> keys)
+        {
+            return keys.Count >= 4
+                && ((keys[0] == "line" && keys[1] == "user" && keys[3] == "reason")
+                    || (keys[0] == "línea" && keys[1] == "usuario" && keys[3] == "motivo"))
+                && keys.Skip(4).All(string.IsNullOrEmpty);
         }
 
         /// <summary>The user column: a UPN-specific header if there is one, otherwise the first looser one.</summary>
