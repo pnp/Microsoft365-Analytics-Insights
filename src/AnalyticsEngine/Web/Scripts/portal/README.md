@@ -68,6 +68,14 @@ available in the conversation while retained; this does not change keyword searc
 Routing uses `HashRouter`, so the whole SPA is served by a single MVC action and no IIS /
 MVC route changes are needed to add pages.
 
+The User organisations CSV preview can export rejected rows for repair. This download uses
+semicolons in the Spanish portal and commas in the English portal, regardless of the uploaded file's
+delimiter. If the spreadsheet expects a different separator, select the download's delimiter when
+importing it. Keep the headers and save as UTF-8 CSV when uploading the corrected rows to the same
+organisation type. The upload reads the user and value columns, not the original line or reason.
+Use **Merge** for a repair file containing just the corrected rows. Report API CSVs and other
+downloads retain their existing formats.
+
 Insights uses one workload sidebar: **Copilot**, **Agents**, **Apps & licences**,
 **SharePoint & OneDrive**, and **Teams** expand to the existing report and specialist destinations.
 Overview, Reports, Emails, Activity analysis and DLP impact remain standalone. Opening a route expands
