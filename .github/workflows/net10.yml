@@ -251,7 +251,9 @@ jobs:
           $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -property installationPath } else { $null }
           $azurite = if ($vs) { Join-Path $vs 'Common7\IDE\Extensions\Microsoft\Azure Storage Emulator\azurite.exe' } else { $null }
           if ($azurite -and (Test-Path $azurite)) {
-            "Using the Azurite bundled with Visual Studio: $azurite (version $(& $azurite --version))"
+            # The bundled launcher's optional --version probe can fail even when the service starts.
+            # Check startup/readiness below instead of leaving that diagnostic's native exit code behind.
+            "Using the Azurite bundled with Visual Studio: $azurite"
           } else {
             "Visual Studio's Azurite was not found on this image; installing azurite@3.37.0 from npm instead."
             npm install --global azurite@3.37.0 --no-audit --no-fund
