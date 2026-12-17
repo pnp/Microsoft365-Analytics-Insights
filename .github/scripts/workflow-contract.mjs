@@ -353,10 +353,13 @@ export function jobs(text) {
     const field = key => section(lines, job, key);
     const needs = field('needs');
     const fields = values(lines, job);
+    const strategy = field('strategy');
     return [job.key, {
       check: fields.name || job.key,
       condition: fields.if ?? '',
       needs: needs ? list(lines, needs) : [],
+      // An opaque inline strategy may contain a matrix; fail closed for required check names.
+      matrix: Boolean(strategy && (!['', '{}'].includes(inline(strategy.value)) || section(lines, strategy, 'matrix'))),
       runner: fields['runs-on'] ?? '',
       uses: fields.uses ?? '',
       inputs: values(lines, field('with')),
@@ -384,29 +387,107 @@ const ansiEscapes = {
   a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"',
   '?': '?',
 };
+const expansions = /^(?:`|\$[({\[]|[<>]\()/;
+const quotedExpansions = /^(?:`|\$[({\[])/;
+const extglob = /^[?*+@!]\(/;
 
-/**
- * The index just after the quoted string, substitution or expansion that starts at text[i]: '...', "...", `...`,
- * $(...), $((...)), ${...}, <(...) or >(...). Inside the last five, quotes and substitutions nest as bash reads them.
- * One that never ends runs to the end of the text.
- */
+class UncertainShellSyntax extends Error {}
+
+function ansiClose(text, i) {
+  for (let j = i + 2; j < text.length; j++) {
+    if (text[j] === '\\') j++;
+    else if (text[j] === "'") return j;
+  }
+  return text.length;
+}
+
+// Find the closing quote before decoding: a control or hex escape cannot consume the delimiter. Octal, hex and
+// control escapes write bytes, Unicode escapes write UTF-8, and a NUL ends this quoted fragment (not the whole word).
+function ansiValue(literal) {
+  const text = Buffer.from(literal).toString('latin1');
+  let value = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '\\') {
+      value += text[i];
+      continue;
+    }
+    const code = /^(?:x\{([0-9a-fA-F]*)\}?|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))/.exec(text.slice(i + 1));
+    const next = text[i + 1];
+    if (code) {
+      const [, braced, hex, shortUnicode, longUnicode, octal] = code;
+      const point = parseInt(braced?.slice(-2) ?? hex ?? shortUnicode ?? longUnicode ?? octal, octal ? 8 : 16) || 0;
+      i += code[0].length;
+      if (shortUnicode || longUnicode) {
+        if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) {
+          throw new UncertainShellSyntax('non-scalar ANSI-C Unicode escape');
+        }
+        if (point === 0) break;
+        value += Buffer.from(String.fromCodePoint(point)).toString('latin1');
+      } else {
+        if ((point & 0xff) === 0) break;
+        value += String.fromCharCode(point & 0xff);
+      }
+    } else if (next === 'c' && i + 2 < text.length) {
+      const char = text.charCodeAt(i + 2);
+      const control = char === 63 ? 127 : char & 31;
+      if (control === 0) break;
+      value += String.fromCharCode(control);
+      i += text[i + 2] === '\\' && text[i + 3] === '\\' ? 3 : 2;
+    } else if (Object.hasOwn(ansiEscapes, next)) {
+      value += ansiEscapes[text[++i]];
+    } else {
+      value += '\\';
+    }
+  }
+  return Buffer.from(value, 'latin1').toString('utf8');
+}
+
+// The end of a quote or expansion. A parameter expansion closes at the first unquoted }, outside a nested span;
+// command and arithmetic substitutions balance their own delimiters, and only command substitutions have comments.
 function spanEnd(text, i) {
-  if (text[i] === "'") return text.indexOf("'", i + 1) < 0 ? text.length : text.indexOf("'", i + 1) + 1;
+  if (text.startsWith("$'", i)) return Math.min(ansiClose(text, i) + 1, text.length);
+  if (text[i] === "'") {
+    const end = text.indexOf("'", i + 1);
+    return end < 0 ? text.length : end + 1;
+  }
   if (text[i] === '"' || text[i] === '`') {
     for (let j = i + 1; j < text.length; j++) {
       if (text[j] === '\\') j++;
       else if (text[j] === text[i]) return j + 1;
-      else if (text[i] === '"' && /^(?:`|\$[({])/.test(text.slice(j, j + 2))) j = spanEnd(text, j) - 1;
+      else if (text[i] === '"' && quotedExpansions.test(text.slice(j, j + 2))) j = spanEnd(text, j) - 1;
     }
     return text.length;
   }
-  const [open, close] = text[i + 1] === '{' ? ['{', '}'] : ['(', ')'];
-  let depth = 0;
-  for (let j = i + 1; j < text.length; j++) {
-    if (text[j] === '\\') j++;
-    else if (/^(?:['"`]|\$[({]|[<>]\()/.test(text.slice(j, j + 2)) && j > i + 1) j = spanEnd(text, j) - 1;
-    else if (text[j] === open) depth++;
-    else if (text[j] === close && --depth === 0) return j + 1;
+  const open = text[i + 1];
+  const close = { '(': ')', '{': '}', '[': ']' }[open];
+  const command = open === '(' && !text.startsWith('$((', i);
+  let wordStart = true;
+  let depth = 1;
+  for (let j = i + 2; j < text.length; j++) {
+    const ch = text[j];
+    const two = text.slice(j, j + 2);
+    if (ch === '\\') {
+      if (text[++j] !== '\n') wordStart = false;
+    } else if (command && wordStart && ch === '#') {
+      const end = text.indexOf('\n', j + 1);
+      if (end < 0) return text.length;
+      j = end;
+    } else if (command && two === '<<') {
+      if (text[j + 2] !== '<') throw new UncertainShellSyntax('here-document in a shell substitution');
+      j += 2; // <<< is a here-string; it has no separate body that could contain a closing parenthesis.
+      wordStart = true;
+    } else if (command && wordStart && /^case[ \t\n]/.test(text.slice(j, j + 5))) {
+      throw new UncertainShellSyntax('case in a shell substitution');
+    } else if (command && extglob.test(two)) {
+      throw new UncertainShellSyntax('extglob in a shell substitution');
+    } else if (ch === "'" || ch === '"' || two === "$'" || expansions.test(two)) {
+      j = spanEnd(text, j) - 1;
+      wordStart = false;
+    } else {
+      if (ch === close && --depth === 0) return j + 1;
+      if (ch === open && open !== '{') depth++;
+      wordStart = /[ \t\n;|&()<>]/.test(ch);
+    }
   }
   return text.length;
 }
@@ -420,6 +501,7 @@ function spanEnd(text, i) {
 function commandWords(text) {
   const words = [];
   let word = null;
+  const braces = [];
   // Whether the word so far is written without quotes, escapes or substitutions, as a file descriptor must be.
   let plain = true;
   // Whether the next word is a redirection's target.
@@ -433,37 +515,18 @@ function commandWords(text) {
     else if (word !== null) target = false;
     word = null;
     plain = true;
+    braces.length = 0;
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     const two = text.slice(i, i + 2);
     const operator = redirections.find(op => text.startsWith(op, i));
-    if (two === '\\\n') {
-      i++;
-    } else if (ch === '\\') {
-      add(text[++i] ?? '');
+    if (ch === '\\') {
+      if (text[++i] !== '\n') add(text[i] ?? '');
     } else if (two === "$'") {
-      let value = '';
-      for (i += 2; i < text.length && text[i] !== "'"; i++) {
-        if (text[i] !== '\\') {
-          value += text[i];
-          continue;
-        }
-        const code = /^(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3}))/.exec(text.slice(i + 1));
-        if (code) {
-          const point = parseInt(code[1] ?? code[2] ?? code[3] ?? code[4], code[4] ? 8 : 16);
-          value += point <= 0x10ffff ? String.fromCodePoint(point) : '\ufffd';
-          i += code[0].length;
-        } else if (text[i + 1] === 'c' && i + 2 < text.length) {
-          value += String.fromCharCode(text.charCodeAt(i + 2) & 31);
-          i += 2;
-        } else if (i + 1 < text.length && Object.hasOwn(ansiEscapes, text[i + 1])) {
-          value += ansiEscapes[text[++i]];
-        } else {
-          value += '\\';
-        }
-      }
-      add(value);
+      const end = ansiClose(text, i);
+      add(ansiValue(text.slice(i + 2, end)));
+      i = end;
     } else if (two === '$"') {
       // A $"..." string is a double-quoted one, translated for the locale.
       plain = false;
@@ -476,7 +539,7 @@ function commandWords(text) {
       for (i++; i < text.length && text[i] !== '"'; i++) {
         if (/^\\[$`"\\\n]/.test(text.slice(i, i + 2))) {
           if (text[++i] !== '\n') value += text[i];
-        } else if (/^(?:`|\$[({])/.test(text.slice(i, i + 2))) {
+        } else if (quotedExpansions.test(text.slice(i, i + 2))) {
           const end = spanEnd(text, i);
           value += text.slice(i, end);
           i = end - 1;
@@ -485,10 +548,12 @@ function commandWords(text) {
         }
       }
       add(value);
-    } else if (/^(?:`|\$[({]|[<>]\()/.test(two)) {
+    } else if (expansions.test(two)) {
       const end = spanEnd(text, i);
       add(text.slice(i, end));
       i = end - 1;
+    } else if (extglob.test(two)) {
+      throw new UncertainShellSyntax('extglob in a shell word');
     } else if (operator) {
       // A word of digits, or {name}, written against the operator names the file descriptor it redirects.
       if (plain && /^(?:\d+|\{[A-Za-z_]\w*\})$/.test(word ?? '')) word = null;
@@ -500,6 +565,9 @@ function commandWords(text) {
     } else if (/[\n;|&()]/.test(ch) || (ch === '#' && word === null && !target)) {
       break;
     } else {
+      if (ch === '{') braces.push(false);
+      else if (ch === '}' && braces.pop()) throw new UncertainShellSyntax('brace expansion in a shell word');
+      else if (braces.length && (ch === ',' || two === '..')) braces[braces.length - 1] = true;
       add(ch, true);
     }
   }
@@ -718,7 +786,8 @@ function writesRelease(script) {
  * change in any reading counts. A comment is read too, since cmd has none: a command it names counts.
  *
  * A static check can't see what is assembled at run time or read from a file, nor an Octokit request whose method is
- * set in an options object; the README lists what else it doesn't read.
+ * set in an options object; the README lists what else it doesn't read. If the shell words use syntax that needs a
+ * human to read them, throw UncertainShellSyntax so the contract can report the step rather than silently omit it.
  */
 export function changesRelease(step) {
   if (/release/i.test(step.uses?.split('@')[0] ?? '')) return true;
@@ -780,7 +849,7 @@ function mayReport(job, check) {
   if (job.uses) return false;
   const name = nameParts(job.check)
     .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*')).join('[\\s\\S]*');
-  return new RegExp(`^\\s*${name}${'strategy' in job.fields ? '(?:\\s*\\(.*\\))?' : ''}\\s*$`, 'i').test(check);
+  return new RegExp(`^\\s*${name}${job.matrix ? '(?:\\s*\\(.*\\))?' : ''}\\s*$`, 'i').test(check);
 }
 
 /** Every way the lightweight-PR / stable-only workload policy has drifted. */
@@ -820,7 +889,7 @@ export function contractProblems({ workflows }) {
   for (const [file, check] of requiredChecks) {
     // GitHub adds the matrix values to a matrix job's name, and names a reusable workflow's check runs after the
     // caller and the called job, so only a single job of exactly this name reports it.
-    if (!Object.values(jobs(workflows[file])).some(job => job.check === check && !job.uses && !('strategy' in job.fields))) {
+    if (!Object.values(jobs(workflows[file])).some(job => job.check === check && !job.uses && !job.matrix)) {
       problems.push(`${file} no longer reports the required status check "${check}". Branch protection waits for that exact name, from a single job with no matrix that doesn't call a reusable workflow.`);
     }
     const reporters = Object.entries(workflows).flatMap(([where, text]) => Object.entries(jobs(text))
@@ -887,7 +956,16 @@ export function contractProblems({ workflows }) {
   const gateCommand = 'node .github/scripts/ci.mjs release >> "$GITHUB_OUTPUT"';
   const gateIndex = publish?.steps.findIndex(step => step.run === gateCommand) ?? -1;
   const gate = publish?.steps[gateIndex];
-  const mutations = publish?.steps.flatMap((step, index) => changesRelease(step) ? [index] : []) ?? [];
+  const releaseWrite = (step, index, file, id) => {
+    try {
+      return changesRelease(step);
+    } catch (error) {
+      if (!(error instanceof UncertainShellSyntax)) throw error;
+      problems.push(`Review shell syntax in ${file} job "${id}" step "${step.name ?? step.id ?? `#${index + 1}`}": ${error.message}. Use explicit shell words so the contract can check whether this step writes a release.`);
+      return false;
+    }
+  };
+  const mutations = publish?.steps.flatMap((step, index) => releaseWrite(step, index, 'ci.yml', 'release') ? [index] : []) ?? [];
   if (gateIndex < 0 || mutations.some(index => index < gateIndex)
     || gate?.env.CI_REF !== '${{ github.ref }}' || gate?.env.TEST_RESULT !== '${{ needs.tests.result }}') {
     problems.push('Release creation/publication must first require ci.mjs validation of the actual branch and hosted test result.');
@@ -966,8 +1044,9 @@ export function contractProblems({ workflows }) {
   }
   const elsewhere = Object.entries(workflows).flatMap(([file, text]) => Object.entries(jobs(text))
     .filter(([id]) => file !== 'ci.yml' || id !== 'release')
-    .flatMap(([id, job]) => job.steps.filter(changesRelease).map(step => `${file} job "${id}" step "${step.name ?? step.uses ?? step.run}"`)));
-  const releaseChanges = publish?.steps.filter(changesRelease) ?? [];
+    .flatMap(([id, job]) => job.steps.filter((step, index) => releaseWrite(step, index, file, id))
+      .map(step => `${file} job "${id}" step "${step.name ?? step.uses ?? step.run}"`)));
+  const releaseChanges = mutations.map(index => releaseSteps[index]);
   if (elsewhere.length || releaseChanges.length !== 2 || !releaseChanges.includes(candidate) || !releaseChanges.includes(published)) {
     problems.push(`Only the release job's draft candidate and its publication step may create or change a GitHub release${elsewhere.length ? `, but so does ${elsewhere.join(', ')}` : ''}.`);
   }
