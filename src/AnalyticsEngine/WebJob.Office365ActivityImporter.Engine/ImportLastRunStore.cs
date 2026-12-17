@@ -104,8 +104,8 @@ namespace WebJob.Office365ActivityImporter.Engine
     /// legacy behaviour where these imports had no store dependency at all - a storage blip must never skip an import.
     /// </summary>
     /// <remarks>
-    /// Each key is one row, holding the round-trip ("o") UTC timestamp in its <c>Value</c> column. Deleting a row makes
-    /// that import run on the next cycle.
+    /// Each completion key is one row, holding the round-trip ("o") UTC timestamp in its <c>Value</c> column. Deleting
+    /// that row and any failed-attempt row makes the section due on the next cycle.
     /// </remarks>
     public class PersistedImportLastRunStore : IImportLastRunStore, IImportFailureStore
     {
@@ -118,14 +118,11 @@ namespace WebJob.Office365ActivityImporter.Engine
             _logger = logger;
         }
 
-        /// <summary>The row holding a section's failed attempts: a new kind of row beside the section's own last-run stamp.</summary>
-        internal static string FailureKey(string key) => key + ":FailedAttempts";
-
         public async Task<ImportFailureState> GetFailureState(string key)
         {
             try
             {
-                var raw = await _store.GetStringAsync(FailureKey(key));
+                var raw = await _store.GetStringAsync(ImportScheduleKeys.FailedAttempts(key));
                 return string.IsNullOrEmpty(raw) ? null : Newtonsoft.Json.JsonConvert.DeserializeObject<ImportFailureState>(raw);
             }
             catch (Exception ex)
@@ -140,7 +137,7 @@ namespace WebJob.Office365ActivityImporter.Engine
         {
             try
             {
-                await _store.SetStringAsync(FailureKey(key), Newtonsoft.Json.JsonConvert.SerializeObject(state));
+                await _store.SetStringAsync(ImportScheduleKeys.FailedAttempts(key), Newtonsoft.Json.JsonConvert.SerializeObject(state));
             }
             catch (Exception ex)
             {
@@ -152,7 +149,7 @@ namespace WebJob.Office365ActivityImporter.Engine
         {
             try
             {
-                await _store.DeleteAsync(FailureKey(key));
+                await _store.DeleteAsync(ImportScheduleKeys.FailedAttempts(key));
             }
             catch (Exception ex)
             {
@@ -196,7 +193,7 @@ namespace WebJob.Office365ActivityImporter.Engine
             try
             {
                 await _store.DeleteAsync(key);
-                await _store.DeleteAsync(FailureKey(key));
+                await _store.DeleteAsync(ImportScheduleKeys.FailedAttempts(key));
             }
             catch (Exception ex)
             {

@@ -2,14 +2,20 @@ using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.UserScope;
 using DataUtils;
+using Microsoft.Data.SqlClient;
+using Microsoft.Kiota.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
+using System.Data.Entity.Core;
 using System.Linq;
+using System.Net;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Tests.UnitTests.FakeLoaderClasses;
 using UnitTests.FakeLoaderClasses;
+using WebJob.Office365ActivityImporter.Engine;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Sections;
 using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
@@ -23,8 +29,8 @@ namespace Tests.UnitTests
     ///
     /// This is the evidence that lifting the section bodies out of <c>GraphImporter</c> (issue #376) changed
     /// nothing an operator can observe. It runs offline: the factory builds a Graph client and user-group
-    /// cache but neither touches the network until a call is actually made, and the section bodies are
-    /// lambdas that are never invoked here.
+    /// cache but neither touches the network until a call is actually made. The failure tests run production
+    /// section descriptors and replace only the import bodies that would require external services.
     /// </summary>
     [TestClass]
     public class GraphImportSectionCompositionTests
@@ -63,6 +69,137 @@ namespace Tests.UnitTests
         private static ActivityReportsImport NeverCalled()
         {
             return (days, client, scope) => throw new AssertFailedException("The activity-report phase must not run while sections are merely being composed.");
+        }
+
+        internal static ProductionGraphImportSectionFactory MetadataFactory(AppConfig settings, IImportLastRunStore store,
+            IClock clock, Func<Task<bool>> importMetadata, ActivityReportsImport reports = null, CancellationToken stop = default)
+        {
+            return new ProductionGraphImportSectionFactory(AnalyticsLogger.ConsoleOnlyTracer(), settings,
+                graphAppIndentityOAuthContext: null, graphClient: null, sentEmailMailboxSkipList: null,
+                activityReportsImport: reports ?? NeverCalled(), dbContextFactory: null, clock: clock, lastRunStore: store,
+                userScopeProvider: TestUserScopes.Provider(TestUserScopes.Of("pilot@contoso.com")), shutdownToken: stop,
+                importUserMetadata: _ => importMetadata());
+        }
+
+        [DataTestMethod]
+        [DataRow(429, true)]
+        [DataRow(503, true)]
+        [DataRow(400, false)]
+        [DataRow(403, false)]
+        [DataRow(501, false)]
+        public async Task ProductionMetadata_IsolatesOnlyRetryableGraphResponses(int status, bool recoverable)
+        {
+            await AssertMetadataFailure(new ApiException { ResponseStatusCode = status }, recoverable);
+        }
+
+        [TestMethod]
+        public async Task ProductionMetadata_IsolatesManualGraphRequestFailure()
+        {
+            await AssertMetadataFailure(new GraphHttpException(HttpStatusCode.ServiceUnavailable,
+                "https://graph.microsoft.com/v1.0/subscribedSkus", null, null), true);
+        }
+
+        [TestMethod]
+        public async Task ProductionMetadata_OrdinaryIncompleteResultRetriesWithoutBackoff()
+        {
+            var settings = MetadataSettings();
+            settings.ImportJobSettings.GraphUsageReports = false;
+            var store = new InMemoryImportLastRunStore();
+            var clock = new FixedClock(DateTime.UtcNow);
+            var runs = 0;
+            var factory = MetadataFactory(settings, store, clock, () => Task.FromResult(++runs > 1));
+            var importer = new GraphImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, factory, store, clock);
+
+            await importer.GetAndSaveAllGraphData(settings);
+            await AssertMetadataUnstamped(store, false);
+            await importer.GetAndSaveAllGraphData(settings);
+
+            Assert.AreEqual(2, runs, "An ordinary incomplete result leaves metadata due immediately.");
+            Assert.AreEqual(clock.UtcNow, await store.GetLastRunUtc(ProductionGraphImportSectionFactory.GraphUsersMetadataLastImportedKey));
+        }
+
+        [TestMethod]
+        public async Task ProductionMetadata_DoesNotInferAnOutageFromExceptionText()
+        {
+            await AssertMetadataFailure(new InvalidOperationException("The connection is broken; the writer lock was lost."), false);
+        }
+
+        [DataTestMethod]
+        [DataRow("WAITFOR DELAY '00:00:05';", -2, true)]
+        [DataRow("SELECT id FROM dbo.missing_test_table;", 208, false)]
+        public async Task ProductionMetadata_IsolatesOnlyRetryableSqlErrors(string commandText, int number, bool recoverable)
+        {
+            using (var database = ScratchDatabase.Create("MetadataFailure"))
+            using (var connection = new SqlConnection(database.ConnectionString))
+            using (var command = new SqlCommand(commandText, connection) { CommandTimeout = 1 })
+            {
+                await connection.OpenAsync();
+                var sql = await Assert.ThrowsExactlyAsync<SqlException>(() => command.ExecuteNonQueryAsync());
+                Assert.AreEqual(number, sql.Number);
+                await AssertMetadataFailure(new EntityCommandExecutionException("synthetic EF6 wrapper", sql), recoverable);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ProductionMetadata_CancellationNeverSchedulesRetryOrContinues(bool hostStopsWithRetryableError)
+        {
+            using (var stop = new CancellationTokenSource())
+            {
+                var settings = MetadataSettings();
+                var store = new InMemoryImportLastRunStore();
+                var factory = MetadataFactory(settings, store, new FixedClock(DateTime.UtcNow), () =>
+                {
+                    if (!hostStopsWithRetryableError) throw new OperationCanceledException();
+                    stop.Cancel();
+                    throw new ApiException { ResponseStatusCode = 503 };
+                }, stop: stop.Token);
+                var importer = new GraphImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, factory, store,
+                    new FixedClock(DateTime.UtcNow), stop.Token);
+
+                await Assert.ThrowsAsync<OperationCanceledException>(() => importer.GetAndSaveAllGraphData(settings));
+                await AssertMetadataUnstamped(store, false);
+            }
+        }
+
+        private static AppConfig MetadataSettings()
+        {
+            var settings = SettingsWithDistinctIntervals();
+            settings.ForceGraphMetadataImport = false;
+            settings.ImportJobSettings = new ImportTaskSettings { GraphUsersMetadata = true, GraphUsageReports = true };
+            return settings;
+        }
+
+        private static async Task AssertMetadataFailure(Exception failure, bool recoverable)
+        {
+            var settings = MetadataSettings();
+            var store = new InMemoryImportLastRunStore();
+            var clock = new FixedClock(DateTime.UtcNow);
+            var reportRuns = 0;
+            var factory = MetadataFactory(settings, store, clock, () => Task.FromException<bool>(failure),
+                (days, client, scope) => { reportRuns++; return Task.FromResult(true); });
+            var importer = new GraphImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, factory, store, clock);
+
+            if (recoverable)
+            {
+                await importer.GetAndSaveAllGraphData(settings);
+            }
+            else
+            {
+                var thrown = await Assert.ThrowsAsync<Exception>(() => importer.GetAndSaveAllGraphData(settings));
+                Assert.AreSame(failure, thrown);
+            }
+
+            Assert.AreEqual(recoverable ? 1 : 0, reportRuns);
+            await AssertMetadataUnstamped(store, recoverable);
+        }
+
+        private static async Task AssertMetadataUnstamped(InMemoryImportLastRunStore store, bool backedOff)
+        {
+            var key = ProductionGraphImportSectionFactory.GraphUsersMetadataLastImportedKey;
+            Assert.IsNull(await store.GetLastRunUtc(key));
+            Assert.AreEqual(backedOff ? 1 : 0, (await store.GetFailureState(key))?.ConsecutiveFailures ?? 0);
         }
 
         [TestMethod]
@@ -209,14 +346,14 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void TeamsImport_IsTheOnlySectionThatBacksOffAfterAFailedCrawl()
+        public void TeamsImport_IsTheOnlySectionThatBacksOffAfterReturningFalse()
         {
             var settings = SettingsWithDistinctIntervals();
             var sections = BuildFactory(settings, NeverCalled()).CreateSections(settings);
 
             var backingOff = sections.Where(s => s is IFailureBackoffSection b && b.BacksOffAfterFailure).Select(s => s.Name).ToList();
 
-            CollectionAssert.AreEqual(new[] { "Teams import" }, backingOff, "Back-off is opt-in; no other section's retry changes.");
+            CollectionAssert.AreEqual(new[] { "Teams import" }, backingOff, "User metadata must still retry ordinary incomplete results next cycle.");
         }
 
         [TestMethod]

@@ -380,8 +380,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         {
             if (!await _writeFence())
             {
-                throw new InvalidOperationException(
-                    $"User import - lost the users-and-licences writer lock before the {phase}; not writing an answer that may now be out of date. The run is retried on the next cycle.");
+                throw new UserDirectoryWriterLockLostException($"before the {phase}");
             }
         }
 
