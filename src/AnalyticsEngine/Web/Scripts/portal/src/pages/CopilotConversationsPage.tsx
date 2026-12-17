@@ -142,7 +142,9 @@ function EmptyListBanner({ list, request }: { list: ThreadList; request: Convers
   const { last } = list;
   const quoted = request.search ? t('conversationContent.summary.keyword', { search: request.search }) : '';
   const forPerson = Boolean(request.userPrincipalName);
-  const explained = last.coverage.reasons.some((reasonCode) => COVERAGE_REASON_KEYS.has(reasonCode));
+  const explained = last.coverage.reasons.some(
+    (reasonCode) => reasonCode !== 'captureGapsNotRechecked' && COVERAGE_REASON_KEYS.has(reasonCode),
+  );
 
   if (request.app) {
     return (
@@ -519,7 +521,7 @@ export default function CopilotConversationsPage() {
                 <div className={styles.coverage}>
                   <Text weight="semibold">{t('conversationContent.results.coverageTitle')}</Text>
                   {coverageReasons.map((reasonCode) => (
-                    <MessageBar key={reasonCode} intent="warning">
+                    <MessageBar key={reasonCode} intent={reasonCode === 'captureGapsNotRechecked' ? 'info' : 'warning'}>
                       <MessageBarBody>{t(COVERAGE_REASON_KEYS.get(reasonCode)!)}</MessageBarBody>
                     </MessageBar>
                   ))}

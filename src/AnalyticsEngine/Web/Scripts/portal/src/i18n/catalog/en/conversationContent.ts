@@ -141,6 +141,7 @@ export const conversationContent = {
   'conversationContent.coverage.beforeSummaries': 'Part of this period is before response summaries were last switched on, so summaries from then may be missing.',
   'conversationContent.coverage.expired': 'Content from part of this period is no longer available, because of the retention period or an earlier deletion.',
   'conversationContent.coverage.captureFailures': 'Some messages in this period could not be stored, so the text is incomplete. The importer log has the details.',
+  'conversationContent.coverage.captureGapsNotRechecked': 'Capture gaps are checked on the first page of a search, not on later pages. Search again to check for new gaps.',
   'conversationContent.coverage.summaryGaps': 'Some responses in this period have no summary, because summarising failed or reached its limit for the run.',
   'conversationContent.coverage.pendingImport': 'Part of this period has not been imported for everyone in scope yet.',
   'conversationContent.coverage.personNotRead': "The importer has not read this person's conversations while capture was on: they are outside its scope, have no Copilot licence, or have not been reached yet.",

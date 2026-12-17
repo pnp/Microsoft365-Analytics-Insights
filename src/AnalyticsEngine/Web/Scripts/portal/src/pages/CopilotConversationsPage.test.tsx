@@ -451,6 +451,30 @@ describe('Copilot conversations page', () => {
     expect(screen.queryByRole('button', { name: 'Load more conversations' })).toBeNull();
   });
 
+  it('keeps the first page’s known capture gap when later pages do not check for new gaps', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads)
+      .mockResolvedValueOnce(threadsPage({
+        threads: [thread(1)],
+        coverage: { text: 'partial', summaries: 'covered', reasons: ['captureFailures'] },
+        moreAvailable: true,
+        nextCursor: 'cursor-1',
+      }))
+      .mockResolvedValueOnce(threadsPage({
+        threads: [thread(2)],
+        coverage: { text: 'partial', summaries: 'partial', reasons: ['captureGapsNotRechecked'] },
+      }));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user);
+    expect(await screen.findByText(/Some messages in this period could not be stored/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Load more conversations' }));
+
+    expect(await screen.findByText(/Capture gaps are checked on the first page/)).toBeTruthy();
+    expect(screen.getByText(/Some messages in this period could not be stored/)).toBeTruthy();
+  });
+
   it('opens a thread found by a search, reads on to the message that matched and marks it, and goes back without reading the list again', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
     const match: ConversationMatch = {

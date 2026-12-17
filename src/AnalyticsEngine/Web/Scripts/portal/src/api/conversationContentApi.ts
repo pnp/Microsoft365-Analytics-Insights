@@ -37,6 +37,7 @@ export const COVERAGE_REASON_KEYS: ReadonlyMap<string, TranslationKey> = new Map
   ['expired', 'conversationContent.coverage.expired'],
   ['captureFailures', 'conversationContent.coverage.captureFailures'],
   ['summaryGaps', 'conversationContent.coverage.summaryGaps'],
+  ['captureGapsNotRechecked', 'conversationContent.coverage.captureGapsNotRechecked'],
   ['pendingImport', 'conversationContent.coverage.pendingImport'],
   ['personNotRead', 'conversationContent.coverage.personNotRead'],
   ['beforeRead', 'conversationContent.coverage.beforeRead'],
