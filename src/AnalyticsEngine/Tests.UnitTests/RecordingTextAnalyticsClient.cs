@@ -40,6 +40,8 @@ namespace Tests.UnitTests
         /// <summary>What every key phrase call throws, when set. A failing call's documents are recorded first.</summary>
         public Func<Exception> KeyPhraseFailure { get; set; }
 
+        public Func<string, IEnumerable<string>> PhrasesForText { get; set; } = _ => new[] { "contoso forecast" };
+
         /// <summary>What every sentiment call throws, when set. A failing call's documents are recorded first.</summary>
         public Func<Exception> SentimentFailure { get; set; }
 
@@ -103,7 +105,7 @@ namespace Tests.UnitTests
             var results = inputs.Select(d => IsUnsupported(d)
                 ? TextAnalyticsModelFactory.ExtractKeyPhrasesResult(d.Id, Error("UnsupportedLanguageCode"))
                 : TextAnalyticsModelFactory.ExtractKeyPhrasesResult(d.Id, Statistics(d.Text),
-                    TextAnalyticsModelFactory.KeyPhraseCollection(new List<string> { "contoso forecast" }, new List<TextAnalyticsWarning>()))).ToList();
+                    TextAnalyticsModelFactory.KeyPhraseCollection(PhrasesForText(d.Text).ToList(), new List<TextAnalyticsWarning>()))).ToList();
             return Ok(TextAnalyticsModelFactory.ExtractKeyPhrasesResultCollection(results, Batch(results.Count), "test"));
         }
 

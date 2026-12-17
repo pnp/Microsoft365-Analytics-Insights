@@ -53,6 +53,28 @@ namespace Tests.UnitTests
             CollectionAssert.AreEqual(new[] { "contoso forecast" }, prompt.KeyPhrases);
         }
 
+        [DataTestMethod]
+        [DataRow("Contoso\nrenewal\tplan", " CONTOSO  RENEWAL PLAN ", 1000)]
+        [DataRow("FY26 Contoso renewal plan", "Contoso renewal plan", 1000)]
+        [DataRow("Contoso renewal plan and next year's forecast", "Contoso renewal plan", 20)]
+        [DataRow("R\u00E9sum\u00E9 de Contoso", "Re\u0301sume\u0301 DE CONTOSO", 1000)]
+        public async Task Enricher_WithholdsNearVerbatimPhrasesBeforeReusingTheScore(string body, string echo, int maxChars)
+        {
+            const string topic = "Contoso";
+            var service = new RecordingTextAnalyticsClient { PhrasesForText = _ => new[] { echo, topic } };
+            var enricher = NewCognitiveEnricher(service, new InteractionCognitiveOptions { MaxChars = maxChars });
+            var first = CognitivePrompt();
+            var repeated = CognitivePrompt();
+
+            await enricher.EnrichAsync(new[] { first }, new[] { body });
+            await enricher.EnrichAsync(new[] { repeated }, new[] { body });
+
+            CollectionAssert.AreEqual(new[] { topic }, first.KeyPhrases);
+            CollectionAssert.AreEqual(new[] { topic }, repeated.KeyPhrases);
+            Assert.AreEqual(1, service.Calls(KeyPhrases));
+            Assert.AreEqual((double?)0.7, first.SentimentScore);
+        }
+
         [TestMethod]
         public async Task Enricher_WithDetectionOff_AnalysesInTheDefaultLanguage_WithoutCallingDetection()
         {

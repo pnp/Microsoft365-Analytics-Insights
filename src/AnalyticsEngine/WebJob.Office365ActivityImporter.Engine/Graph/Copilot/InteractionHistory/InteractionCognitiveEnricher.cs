@@ -336,24 +336,24 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             await AnalyseAsync<AnalyzeSentimentResult>(forSentiment, "sentiment analysis", sent,
                 async inputs => (await _client.ExecuteAsync(c =>
                     c.AnalyzeSentimentBatchAsync(inputs, CognitiveRequestOptions.SentimentWithoutServiceLogs()))).Value,
-                (score, result) =>
+                (document, result) =>
                 {
-                    score.SentimentDone = true;
+                    document.Score.SentimentDone = true;
 
                     // Store the positive-confidence score rather than the categorical label, matching what
                     // the sent-email import records so the two are directly comparable in reports.
                     if (result != null)
-                        score.Sentiment = result.DocumentSentiment.ConfidenceScores.Positive;
+                        document.Score.Sentiment = result.DocumentSentiment.ConfidenceScores.Positive;
                 });
 
             await AnalyseAsync<ExtractKeyPhrasesResult>(forKeyPhrases, "key phrase extraction", sent,
                 async inputs => (await _client.ExecuteAsync(c =>
                     c.ExtractKeyPhrasesBatchAsync(inputs, CognitiveRequestOptions.WithoutServiceLogs()))).Value,
-                (score, result) =>
+                (document, result) =>
                 {
-                    score.KeyPhrasesDone = true;
+                    document.Score.KeyPhrasesDone = true;
                     if (result != null)
-                        score.KeyPhrases = NormaliseKeyPhrases(result.KeyPhrases);
+                        document.Score.KeyPhrases = NormaliseKeyPhrases(result.KeyPhrases, document.Text);
                 });
 
             foreach (var pair in scores)
@@ -368,7 +368,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// answer. A call that fails leaves its documents to be tried again if the same text comes up later.
         /// </summary>
         private async Task AnalyseAsync<TResult>(List<ScoringDocument> documents, string operation, HashSet<string> sent,
-            Func<List<TextDocumentInput>, Task<IEnumerable<TResult>>> call, Action<ScoreResult, TResult> record)
+            Func<List<TextDocumentInput>, Task<IEnumerable<TResult>>> call, Action<ScoringDocument, TResult> record)
             where TResult : TextAnalyticsResult
         {
             for (int i = 0; i < documents.Count; i += BatchSize)
@@ -394,7 +394,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
                         if (!result.HasError)
                         {
-                            record(document.Score, result);
+                            record(document, result);
                             continue;
                         }
 
@@ -405,7 +405,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             document.Score.Unsupported = true;
                             _cycle.UnsupportedLanguage++;
                         }
-                        record(document.Score, null);
+                        record(document, null);
                     }
                 }
                 catch (Exception ex)
@@ -439,15 +439,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         }
 
         /// <summary>
-        /// Trims, de-duplicates case-insensitively, drops phrases too long for the <c>keywords</c> lookup and
-        /// caps the count. Azure returns phrases in rank order, so taking the head keeps the most salient.
+        /// Trims and de-duplicates phrases, omits near-verbatim copies of the submitted prompt, and keeps only
+        /// the highest-ranked results that fit the <c>keywords</c> lookup.
         /// </summary>
-        internal static List<string> NormaliseKeyPhrases(IEnumerable<string> phrases)
+        internal static List<string> NormaliseKeyPhrases(IEnumerable<string> phrases, string analysedText)
         {
             var result = new List<string>();
             if (phrases == null)
                 return result;
 
+            var prompt = CognitiveTextPreparer.NormaliseForDedupe(analysedText);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var raw in phrases)
             {
@@ -458,9 +459,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 if (phrase.Length > MaxKeyPhraseLength)
                     continue;
 
-                // The set already compares case-insensitively, so no ToLower() here - that would allocate a
-                // string per phrase for no benefit.
                 if (!seen.Add(phrase))
+                    continue;
+
+                var match = CognitiveTextPreparer.NormaliseForDedupe(phrase);
+                // Compare with the text actually sent: a short crop of a long prompt can also be echoed in full.
+                if (5 * match.Length >= 4 * prompt.Length && prompt.Contains(match))
                     continue;
 
                 result.Add(phrase);
