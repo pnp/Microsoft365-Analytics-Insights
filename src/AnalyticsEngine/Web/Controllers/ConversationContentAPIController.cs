@@ -299,7 +299,12 @@ namespace Web.AnalyticsWeb.Controllers
                     readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
                 var state = ConversationContentCoverage.ResultState(threads.Count, coverage,
                     readComplete: afterCreatedUtc == null && !result.MoreAvailable);
-                if (search != null && state == ConversationResultStates.NoActivity) state = ConversationResultStates.NoMatches;
+                if (search != null && state == ConversationResultStates.NoActivity)
+                {
+                    // SQL stops returning a thread's candidates at its first "certain" one. Rejecting that candidate
+                    // can leave an earlier real match unchecked, so an empty result cannot certify that none exists.
+                    state = result.Matches.Any(m => m.Certain) ? ConversationResultStates.Unavailable : ConversationResultStates.NoMatches;
+                }
                 return Reply(HttpStatusCode.OK, new ConversationThreadsModel
                 {
                     AuditId = result.AuditId,

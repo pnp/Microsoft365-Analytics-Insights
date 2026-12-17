@@ -1,3 +1,6 @@
+extern alias AnalyticsWeb;
+
+using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
 using Common.Entities.ConversationContent;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -1039,6 +1042,31 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
                 Assert.AreEqual("a4,a3", MatchIds(ids, cafe.Matches));
                 Assert.AreEqual("a3", MatchIds(ids, ListThreads(db, r => r.Search = "CAFE").Matches));
                 Assert.AreEqual(4, ReadThread(db, 1).Rows.Count);
+            }
+        }
+
+        [TestMethod]
+        public void CurrentSchema_SearchDoesNotShowBodyOrSummaryMatchesThatDropAUnicodeLetter()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                db.Execute(@"
+                        DECLARE @false nvarchar(max) = N'q' + NCHAR(2160) + N'z';
+                        DECLARE @true nvarchar(max) = @false + N' Qź';
+                        UPDATE b SET body = COMPRESS(CASE i.graph_interaction_id WHEN N'a3' THEN @false ELSE @true END),
+                            char_count = CASE i.graph_interaction_id WHEN N'a3' THEN LEN(@false) ELSE LEN(@true) END
+                        FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
+                        WHERE i.graph_interaction_id IN (N'a3', N'b3');
+                        UPDATE conversation_content.response_summaries SET summary = @false
+                        WHERE interaction_id = (SELECT id FROM dbo.copilot_interactions WHERE graph_interaction_id = N'e2');");
+                var result = ListThreads(db, r => r.Search = "qz");
+                CollectionAssert.AreEquivalent(new[] { 1, 2, 5 }, result.Matches.Where(m => m.Certain).Select(m => m.SessionId).ToArray(),
+                    "The released SQL collation can return these as certain candidates.");
+                var verified = ConversationThreadText.Threads(result, "qz", null).Single();
+                Assert.AreEqual(2, verified.ConversationId);
+                Assert.AreEqual("Qź", verified.Match.Text, "The later visible match, not the intervening letter, is highlighted.");
             }
         }
     }

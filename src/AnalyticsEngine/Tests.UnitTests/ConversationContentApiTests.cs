@@ -724,7 +724,7 @@ namespace Tests.UnitTests
         /// <summary>
         /// A match in HTML or an envelope may be in markup no reader sees, so the server checks it against the text a reader
         /// is shown, ignoring case and accents as the database does, and shows the newest that holds the search there. A
-        /// thread with none is left out. A match in plain text or a summary is never left out, placed or not.
+        /// thread with none is left out, even when SQL described the candidate as certain.
         /// </summary>
         [TestMethod]
         public async Task ListThreads_InASearch_ShowsTheMatchAsAReaderSeesIt_AndLeavesOutAThreadThatHoldsItOnlyInMarkup()
@@ -741,8 +741,9 @@ namespace Tests.UnitTests
                 summary.PreviewText = null;
                 summary.PreviewSummary = "A summary of the Contoso budget";
                 var unplaced = ThreadRow(5, 8);
-                unplaced.PreviewText = "Draft" + new string(' ', ConversationThreadText.StoredPreviewLength - 5);
-                harness.Source.ThreadList = ThreadPage(ThreadRow(1, 7), ThreadRow(2, 7), plain, summary, unplaced);
+                var previousMatch = ThreadRow(2, 7);
+                previousMatch.PreviewText = "Draft" + new string(' ', ConversationThreadText.StoredPreviewLength - 5);
+                harness.Source.ThreadList = ThreadPage(ThreadRow(1, 7), previousMatch, plain, summary, unplaced);
                 harness.Source.ThreadList.Matches.AddRange(new[]
                 {
                     BodyMatch(1, 12, ConversationContentFormat.Html, link),
@@ -758,8 +759,8 @@ namespace Tests.UnitTests
                 var json = await harness.Json(response);
                 var threads = (JArray)json["threads"];
 
-                CollectionAssert.AreEqual(new[] { 2, 3, 4, 5 }, threads.Select(t => (int)t["conversationId"]).ToArray(),
-                    "Thread 1 holds the word only in a link's address, which no reader sees.");
+                CollectionAssert.AreEqual(new[] { 2, 3, 4 }, threads.Select(t => (int)t["conversationId"]).ToArray(),
+                    "Neither markup-only nor unverified 'certain' matches are shown.");
 
                 var match = threads[0]["match"];
                 Assert.AreEqual(23, (int)match["interactionId"], "Its newer match is only in markup, so the older one in the text is shown.");
@@ -771,6 +772,8 @@ namespace Tests.UnitTests
                 Assert.AreEqual(" for Contoso is final.", (string)match["after"]);
                 Assert.IsFalse((bool)match["clippedStart"] || (bool)match["clippedEnd"]);
 
+                Assert.AreEqual("Draft", (string)threads[0]["opening"]["text"]);
+                Assert.IsTrue((bool)threads[0]["opening"]["clipped"], "The database cut the opening short, so it goes on.");
                 Assert.AreEqual("Draft the budget & the plan", (string)threads[1]["opening"]["text"], "An opening is plain text, never markup.");
                 Assert.AreEqual("Draft the ", (string)threads[1]["match"]["before"]);
                 Assert.AreEqual("budget", (string)threads[1]["match"]["text"]);
@@ -782,12 +785,6 @@ namespace Tests.UnitTests
                 Assert.AreEqual(JTokenType.Null, threads[2]["opening"]["text"].Type);
                 Assert.AreEqual("A summary of the Contoso budget", (string)threads[2]["opening"]["summary"]);
                 Assert.AreEqual("response", (string)threads[2]["opening"]["kind"]);
-
-                match = threads[3]["match"];
-                Assert.AreEqual(string.Empty, (string)match["text"], "The database found it in plain text but this server can't place it, so nothing is marked.");
-                Assert.AreEqual("Plan the next quarter", (string)match["after"]);
-                Assert.AreEqual("Draft", (string)threads[3]["opening"]["text"]);
-                Assert.IsTrue((bool)threads[3]["opening"]["clipped"], "The database cut the opening short, so it goes on.");
 
                 Assert.IsTrue(threads.All(t => (string)t["app"] == "IPM.SkypeTeams.Message.Copilot.Word"), body);
                 Assert.IsFalse(body.Contains("href") || body.Contains("<"), "No markup reaches the page: " + body);
@@ -805,6 +802,13 @@ namespace Tests.UnitTests
                 Assert.AreEqual(0, ((JArray)json["threads"]).Count);
                 Assert.IsTrue((bool)json["searched"]);
                 Assert.AreEqual(ConversationResultStates.NoMatches, (string)json["resultState"], "Its only match was markup, and the covered period was read to the end.");
+
+                harness.Source.ThreadList = ThreadPage(ThreadRow(1, 7));
+                harness.Source.ThreadList.Matches.Add(BodyMatch(1, 11, ConversationContentFormat.Text, "q\u0870z"));
+                json = await harness.Json(await harness.Post(ThreadsRoute, new { from = "2026-02-02", to = "2026-02-08", search = "qz" }));
+                Assert.AreEqual(0, ((JArray)json["threads"]).Count);
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"],
+                    "SQL stopped at a candidate the portal did not verify; there may still be an older match.");
 
                 harness.Source.ThreadList = ThreadPage();
                 json = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }));
@@ -983,6 +987,17 @@ namespace Tests.UnitTests
             Assert.AreEqual(4, ConversationThreadText.Find("The Re\u0301sume\u0301 is ready", "r\u00e9sum\u00e9", out length));
             Assert.AreEqual(8, length, "Combining accents belong to the match.");
             Assert.AreEqual(-1, ConversationThreadText.Find("The plan is ready", "resume", out _));
+        }
+
+        [TestMethod]
+        public void ThreadText_Find_RejectsRepeatedFalseCandidatesButStillFindsLiteralText()
+        {
+            var falseCandidates = string.Concat(Enumerable.Repeat("q\u0870z ", 200));
+            Assert.AreEqual(-1, ConversationThreadText.Find(falseCandidates, "qz", out _));
+            Assert.AreEqual(falseCandidates.Length, ConversationThreadText.Find(falseCandidates + "QZ", "qz", out var length));
+            Assert.AreEqual(2, length);
+            Assert.AreEqual(0, ConversationThreadText.Find("q\u0870z", "q\u0870z", out length));
+            Assert.AreEqual(3, length);
         }
 
         [TestMethod]
