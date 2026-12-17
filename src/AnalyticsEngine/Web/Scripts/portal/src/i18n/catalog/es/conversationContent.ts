@@ -91,6 +91,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.thread.earliestKept': 'Mensaje más antiguo que se conserva',
   'conversationContent.thread.openingSummary': 'Resumen de la respuesta más antigua que se conserva, escrito por un modelo',
   'conversationContent.thread.noOpening': 'No se conserva el texto de su mensaje más antiguo.',
+  'conversationContent.thread.previewTooLong': 'Este mensaje es demasiado largo para mostrar una vista previa. Abra la conversación para leerlo.',
   'conversationContent.thread.started': 'Iniciada el {date}',
   'conversationContent.thread.latest': 'Último mensaje el {date}',
   'conversationContent.thread.prompts.one': '{count} indicación',

@@ -245,6 +245,43 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
             }
         }
 
+        [TestMethod]
+        public void CurrentSchema_ListOnlyOmitsOversizedDisplayPreviews_NotTheThreadOrKeywordCandidates()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                // Make one HTML opening and one app-filtered envelope too large, with a keyword near the end.
+                db.Execute(@"
+                    DECLARE @html nvarchar(max) = N'<p>' + REPLICATE(CAST(N'α' AS nvarchar(max)), 12000) + N'</p>';
+                    DECLARE @envelope nvarchar(max) = N'{""v"":1,""body"":{""contentType"":""text"",""content"":""'
+                        + REPLICATE(CAST(N'β' AS nvarchar(max)), 12000) + N' zebraend""},""attachments"":[]}';
+                    UPDATE b SET body = COMPRESS(CASE i.graph_interaction_id WHEN N'a1' THEN @html ELSE @envelope END),
+                        char_count = CASE i.graph_interaction_id WHEN N'a1' THEN LEN(@html) ELSE LEN(@envelope) END,
+                        content_format = CASE i.graph_interaction_id WHEN N'a1' THEN 2 ELSE 3 END
+                    FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
+                    WHERE i.graph_interaction_id IN (N'a1', N'a4');");
+
+                var audits = Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit");
+                var browse = ListThreads(db, r => { r.App = "Word"; r.MaxThreads = 1; });
+                var opening = browse.Threads.Single();
+                Assert.AreEqual(1, opening.SessionId);
+                Assert.IsTrue(opening.PreviewOmitted);
+                Assert.IsNull(opening.PreviewText);
+                CollectionAssert.AreEqual(new[] { "Word" }, opening.AppClasses);
+                Assert.IsTrue(browse.Matches.Single().PreviewOmitted);
+                Assert.IsNull(browse.Matches.Single().BodyText);
+                var keyword = ListThreads(db, r => { r.App = "Word"; r.Search = "zebraend"; });
+                Assert.AreEqual("A", Letters(keyword.Threads));
+                Assert.IsFalse(keyword.Matches.Single().PreviewOmitted);
+                StringAssert.Contains(keyword.Matches.Single().BodyText, "zebraend");
+                var thread = ReadThread(db, 1);
+                StringAssert.Contains(thread.Rows.Last().BodyText, "zebraend");
+                Assert.AreEqual(audits, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+            }
+        }
+
         private static string FindThreadsScriptPath()
         {
             var directory = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);

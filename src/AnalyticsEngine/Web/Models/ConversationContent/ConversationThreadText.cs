@@ -93,9 +93,10 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                     var body = candidate.BodyText != null && candidate.BodyFormat.HasValue
                         ? ConversationContentRendering.ToPlainText(candidate.BodyFormat.Value, candidate.BodyText)
                         : null;
-                    var summaryOnly = string.IsNullOrWhiteSpace(body) && candidate.SummaryText != null;
+                    var summaryOnly = string.IsNullOrWhiteSpace(body) && !string.IsNullOrWhiteSpace(candidate.SummaryText);
                     match = Snippet(Match(candidate, summaryOnly ? FoundInSummary : FoundInMessage),
                         summaryOnly ? candidate.SummaryText : body ?? string.Empty, -1, 0);
+                    if (candidate.PreviewOmitted && !summaryOnly) match.ClippedEnd = true;
                 }
                 threads.Add(Thread(row, match, names, app));
             }
@@ -164,6 +165,10 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             {
                 opening.Summary = Line(row.PreviewSummary, OpeningLength, out var clipped);
                 opening.Clipped = clipped;
+            }
+            else
+            {
+                opening.Clipped = row.PreviewOmitted;
             }
             return opening;
         }

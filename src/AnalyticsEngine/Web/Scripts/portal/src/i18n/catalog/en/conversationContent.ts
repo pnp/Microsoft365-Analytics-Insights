@@ -89,6 +89,7 @@ export const conversationContent = {
   'conversationContent.thread.earliestKept': 'Earliest message still kept',
   'conversationContent.thread.openingSummary': 'Summary of the earliest response still kept, written by a model',
   'conversationContent.thread.noOpening': 'No text is kept for its earliest message.',
+  'conversationContent.thread.previewTooLong': 'This message is too long to preview. Open the conversation to read it.',
   'conversationContent.thread.started': 'Started {date}',
   'conversationContent.thread.latest': 'Latest message {date}',
   'conversationContent.thread.prompts.one': '{count} prompt',

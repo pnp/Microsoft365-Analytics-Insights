@@ -60,6 +60,11 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/admin/copilot-audit-backfill` | **Copilot audit backfill** | Copilot & reporting | Starts, follows and cancels an on-demand Audit Search backfill of retained Copilot interaction history, for when the normal audit import can't reach older interactions (a new install, a stopped importer, Copilot import enabled later). Overlap with the live import is de-duplicated. |
 | `#/admin/agent365-catalog` | **Agent 365 catalogue** | Copilot & reporting | The latest package catalogue imported from Microsoft Agent 365. It has no owner column, because the catalogue API provides no verified owner field. |
 
+Copilot conversation cards offer a short plain-text preview, not the full original. If the opening
+or app-matched original is too large to render as a preview, the card shows the saved response
+summary if one is available, or invites the reader to open the conversation. The original remains
+available in the conversation while retained; this does not change keyword searching or retention.
+
 Routing uses `HashRouter`, so the whole SPA is served by a single MVC action and no IIS /
 MVC route changes are needed to add pages.
 
