@@ -592,6 +592,14 @@ survives; the SPA reads that, and `DEV_BUILD`, as an unstamped build and prints
 `(development build)`. It prints neither a fake version nor - as it once did - nothing at all, which
 made a report run off a developer's machine indistinguishable on paper from one off a release.
 
+### Conversation search coverage across pages
+
+The first thread-list page checks capture gaps for the selected period. Continuation pages still
+check the current access, capture policy, retention and any person's read record. They don't
+recount gaps; they report partial coverage rather than certifying an unchecked period as covered.
+The portal keeps the first page's known gaps visible and notes that a fresh search is needed to
+check for new ones. The dated status and flat message endpoints continue to check gaps.
+
 ### Recover a user-scope purge blocked by an orphaned coverage fence
 
 A restart normally hands off a usage-report coverage fence to a later run of the **same** purge.

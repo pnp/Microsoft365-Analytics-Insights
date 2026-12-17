@@ -664,6 +664,9 @@ namespace Tests.UnitTests
                 Assert.AreEqual("quarterly plan", (string)first["threads"][0]["match"]["text"]);
                 Assert.IsTrue((bool)first["moreAvailable"]);
                 Assert.AreEqual(ConversationCursor.Format(Created(11), 11), (string)first["nextCursor"]);
+                Assert.AreEqual(request.FromUtc, harness.Source.StatusFrom);
+                Assert.AreEqual(request.ToUtc, harness.Source.StatusTo);
+                Assert.AreEqual(ConversationCoverageStates.Covered, (string)first["coverage"]["text"]);
 
                 // A search stops on time or on what it may read in one call, found or not: an empty page with more to read
                 // moves on, and says nothing about the period.
@@ -677,7 +680,38 @@ namespace Tests.UnitTests
                 Assert.AreEqual(0, ((JArray)empty["threads"]).Count);
                 Assert.AreEqual(ConversationResultStates.Unavailable, (string)empty["resultState"]);
                 Assert.AreEqual(ConversationCursor.Format(Created(5), 5), (string)empty["nextCursor"], "An empty page must still give the next page.");
-                Assert.AreEqual(2, harness.Source.Reads, "Every page is its own audited read.");
+                Assert.AreEqual(2, harness.Source.Reads, "Every page still calls the governed read.");
+                Assert.AreEqual(2, harness.Source.StatusCalls, "The resume still checks SQL installation, role and policy.");
+                Assert.IsNull(harness.Source.StatusFrom, "Only the first status call aggregates gaps.");
+                Assert.IsNull(harness.Source.StatusTo);
+                Assert.AreEqual(ConversationCoverageStates.Partial, (string)empty["coverage"]["text"]);
+                Assert.AreEqual(ConversationCoverageStates.Partial, (string)empty["coverage"]["summaries"]);
+                CollectionAssert.Contains(empty["coverage"]["reasons"].Select(r => (string)r).ToList(),
+                    ConversationCoverageReasons.CaptureGapsNotRechecked);
+            }
+        }
+
+        [TestMethod]
+        public async Task ListThreads_ContinuationDoesNotVouchForAPersonWhoseReadRecordWasRevoked()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                harness.Source.Status.UserReadFromUtc = Day(1);
+                harness.Source.Status.UserReadToUtc = Day(9);
+                harness.Source.StatusAfterRead = Ready();
+                var json = await harness.Json(await harness.Post(ThreadsRoute, new
+                {
+                    from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com",
+                    cursor = ConversationCursor.Format(Created(11), 11),
+                }));
+
+                Assert.AreEqual(2, harness.Source.StatusCalls);
+                Assert.AreEqual(7, harness.Source.StatusUserId);
+                Assert.IsNull(harness.Source.StatusFrom);
+                Assert.IsNull(harness.Source.StatusTo);
+                Assert.AreEqual(ConversationCoverageStates.NotCovered, (string)json["coverage"]["text"]);
+                CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead },
+                    json["coverage"]["reasons"].Select(r => (string)r).ToArray());
             }
         }
 

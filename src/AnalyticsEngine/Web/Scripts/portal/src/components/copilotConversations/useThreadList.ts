@@ -82,10 +82,13 @@ export function useThreadList() {
           seen.add(thread.conversationId);
           return true;
         });
+        const earlierGaps = list?.last.coverage.reasons.filter((reason) => reason === 'captureFailures' || reason === 'summaryGaps') ?? [];
         list = {
           request,
           threads: list ? [...list.threads, ...added] : added,
-          last: page,
+          last: earlierGaps.length > 0 && page.coverage.reasons.includes('captureGapsNotRechecked')
+            ? { ...page, coverage: { ...page.coverage, reasons: [...new Set([...earlierGaps, ...page.coverage.reasons])] } }
+            : page,
           scanned: (list?.scanned ?? 0) + (page.scanned ?? 0),
           lastAdded: added.length > 0,
         };

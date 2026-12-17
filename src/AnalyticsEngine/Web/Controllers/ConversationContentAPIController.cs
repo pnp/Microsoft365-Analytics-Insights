@@ -251,7 +251,10 @@ namespace Web.AnalyticsWeb.Controllers
                 int? userId = null;
                 if (person != null) userId = await source.FindUserIdAsync(person, cancellationToken);
 
-                var status = await ReadStatusAsync(fromUtc, toUtc, cancellationToken, source, userId);
+                // A dateless status read still checks the current SQL role, policy and person's read record.
+                var checkCaptureGaps = !afterCreatedUtc.HasValue;
+                var status = await ReadStatusAsync(checkCaptureGaps ? (DateTime?)fromUtc : null,
+                    checkCaptureGaps ? (DateTime?)toUtc : null, cancellationToken, source, userId);
                 if (!status.Installed)
                 {
                     return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.NotInstalledCode, ConversationContentErrors.NotInstalledMessage);
@@ -296,7 +299,7 @@ namespace Web.AnalyticsWeb.Controllers
                     : null;
                 var threads = ConversationThreadText.Threads(result, search, names, app);
                 var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
-                    readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
+                    readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead, captureGapsChecked: checkCaptureGaps);
                 var state = ConversationContentCoverage.ResultState(threads.Count, coverage,
                     readComplete: afterCreatedUtc == null && !result.MoreAvailable);
                 if (search != null && state == ConversationResultStates.NoActivity)
@@ -426,8 +429,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>
         /// The person's status again, once their page has been read. Only their read record is used from it, so it passes
-        /// no dates: the procedure then skips the two gap sums the first status read already gave, and still checks the
-        /// caller's roles and returns the person's read record. A read that fails vouches for nothing: it is logged,
+        /// no dates: the procedure then skips the two gap sums but still checks the caller's roles and returns the
+        /// person's read record. A read that fails vouches for nothing: it is logged,
         /// and the person's read record is taken as absent rather than failing a page that was already read.
         /// A role refusal is logged too: unlike the first status read, nothing here turns it into an answer the caller sees.
         /// </summary>
