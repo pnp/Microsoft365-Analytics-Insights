@@ -221,6 +221,21 @@ namespace App.ControlPanel.Engine.InstallerTasks.Tasks
                 facts.InstallerHost = await DetectInstallerHostAsync(vmResourceId, vmResource.Data.VmId?.ToString());
                 decision = HybridWorkerExtensionPolicy.Decide(facts);
             }
+
+            if (decision.Action == HybridWorkerExtensionAction.LeaveAlone && decision.LogLevel == LogLevel.Information)
+            {
+                // A successfully provisioned extension can still belong to a stopped VM. This check is read-only.
+                var existingPowerState = await ReadVmPowerStateAsync(vmResource, vmShortName, requiredForInstall: false);
+                if (string.Equals(existingPowerState, "stopped", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(existingPowerState, "deallocated", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogError($"Hybrid Worker VM '{vmShortName}' is in '{existingPowerState}' state. " +
+                        "This worker cannot run Automation runbooks while its VM is off. Start the VM in the Azure portal (or 'az vm start'). " +
+                        "The installer left the VM and its extension unchanged.");
+                    return false;
+                }
+            }
+
             _logger.Log(decision.LogLevel, decision.Reason);
 
             if (decision.Action == HybridWorkerExtensionAction.LeaveAlone || decision.Action == HybridWorkerExtensionAction.ManualRepair)
@@ -505,10 +520,10 @@ namespace App.ControlPanel.Engine.InstallerTasks.Tasks
         }
 
         /// <summary>
-        /// Reads VM power state via InstanceView. Returns null and logs an error if the call fails;
-        /// otherwise returns the lowercase state string (e.g. "running", "starting", "deallocated").
+        /// Reads VM power state via InstanceView, or returns null when unavailable.
+        /// A failed read blocks extension changes but is only a warning for a read-only check.
         /// </summary>
-        private async Task<string> ReadVmPowerStateAsync(VirtualMachineResource vmResource, string vmShortName)
+        private async Task<string> ReadVmPowerStateAsync(VirtualMachineResource vmResource, string vmShortName, bool requiredForInstall = true)
         {
             try
             {
@@ -518,9 +533,17 @@ namespace App.ControlPanel.Engine.InstallerTasks.Tasks
                     .Select(s => s.Code.Substring("PowerState/".Length))
                     .FirstOrDefault();
             }
-            catch (RequestFailedException ex)
+            catch (RequestFailedException ex) when (!CancellationToken.IsCancellationRequested)
             {
-                _logger.LogError($"Could not read Hybrid Worker VM '{vmShortName}' power state: {FirstLine(ex.Message)} (HTTP {ex.Status} {ex.ErrorCode}). Cannot install extension.");
+                var message = $"Could not read Hybrid Worker VM '{vmShortName}' power state: {FirstLine(ex.Message)} (HTTP {ex.Status} {ex.ErrorCode}).";
+                if (requiredForInstall)
+                {
+                    _logger.LogError($"{message} Cannot install extension.");
+                }
+                else
+                {
+                    _logger.LogWarning($"{message} The VM and its extension were left unchanged.");
+                }
                 return null;
             }
         }
