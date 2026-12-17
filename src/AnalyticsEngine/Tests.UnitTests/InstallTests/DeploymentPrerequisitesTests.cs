@@ -142,7 +142,9 @@ namespace Tests.UnitTests.InstallTests
             config.SolutionConfig.ImportTaskSettings.GraphUsageReports = true;
             var report = DeploymentPrerequisites.Build(config);
             var filter = report.Requirements.Single(r => r.Id == "check-user-scope-filter");
-            StringAssert.Contains(filter.AdminAction, "GroupMember.Read.All");
+            StringAssert.Contains(filter.AdminAction, "Group.ReadBasic.All");
+            StringAssert.Contains(filter.AdminAction, "GroupMember.ReadBasic.All");
+            StringAssert.Contains(filter.AdminAction, "User.Read.All");
             Assert.IsFalse(report.Requirements.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions
                 && r.Name.StartsWith("Group")), "The optional filter must not turn its group read into a required grant.");
             Assert.IsFalse(report.WorkloadPermissions.Any(p => p.Requirement == filter),
@@ -166,6 +168,21 @@ namespace Tests.UnitTests.InstallTests
             report = DeploymentPrerequisites.Build(config);
             Assert.IsFalse(report.Requirements.Any(r => r.Name == "GroupMember.Read.All"));
             Assert.AreEqual(1, report.Requirements.Single(r => r.Name == "Group.Read.All").Workloads.Count);
+        }
+
+        [TestMethod]
+        public void InteractionHistoryPilot_ExplainsBothFiltersAndTheLicenceInventoryDependency()
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var pilot = report.Requirements.Single(r => r.Id == "check-interaction-pilot");
+            StringAssert.Contains(pilot.AdminAction, "CopilotInteractionHistoryGroupsFilter");
+            StringAssert.Contains(pilot.AdminAction, "CopilotInteractionHistoryCopilotLicensedOnly");
+            StringAssert.Contains(pilot.AdminAction, "imports nobody");
+            StringAssert.Contains(pilot.AdminAction, "Member.Read.Hidden");
+            Assert.IsFalse(report.Requirements.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions
+                && r.Name.StartsWith("Group")), "Group consent is conditional on using a group filter.");
         }
 
         [TestMethod]
@@ -301,7 +318,12 @@ namespace Tests.UnitTests.InstallTests
             var report = DeploymentPrerequisites.Build(config);
             var delegated = report.Requirements.Where(r => r.Category == PrerequisiteCategory.DelegatedConnections).ToArray();
             Assert.AreEqual(5, delegated.Length);
-            StringAssert.Contains(delegated.Single(r => r.Id == "studio-connection").AdminAction, "/signin-agent-costs");
+            var studio = delegated.Single(r => r.Id == "studio-connection");
+            StringAssert.Contains(studio.AdminAction, "/signin-agent-costs");
+            Assert.AreEqual("CopilotStudio.Licenses.Read", studio.Name);
+            var environmentNames = report.WorkloadPermissions.Single(r => r.Permission == "EnvironmentManagement.Environments.Read");
+            Assert.AreEqual("Optional extra", environmentNames.Need);
+            StringAssert.Contains(environmentNames.Requirement.AdminAction, "environment IDs");
             StringAssert.Contains(delegated.Single(r => r.Name == "CopilotCostManagement.Read.All").AdminAction, "Global Reader");
             Assert.IsFalse(report.Requirements.Any(r => r.Name == "Licensing.Read"));
             StringAssert.Contains(report.ToMarkdown(), "beta and not supported for production");
