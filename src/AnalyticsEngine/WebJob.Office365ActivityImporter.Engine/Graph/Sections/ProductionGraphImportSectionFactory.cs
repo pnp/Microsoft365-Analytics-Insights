@@ -259,11 +259,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                 // one costs a Graph call per in-scope user, so running it every cycle would be expensive
                 // even for a modest pilot group. Defaults to daily.
                 //
-                // Reports success itself rather than throwing. ImportAsync returns null when it declined to
-                // run (no UserGroupsFilter, or the app registration has no AiEnterpriseInteraction.Read.All
-                // consent) and sets Error on the run log when it caught one. Reporting those as success
-                // would stamp the daily gate on a cycle that imported nothing, so enabling the feature
-                // before admin consent is granted would silently do nothing for another 24 hours.
+                // ImportAsync returns null if the runtime app lacks consent, and reports run failures (including
+                // every attempted user failing) on the run log. Neither advances the cadence stamp.
                 DelegateGraphImportSection.Gated(
                     "Copilot interaction history import",
                     "Skipping Copilot interaction history import",
