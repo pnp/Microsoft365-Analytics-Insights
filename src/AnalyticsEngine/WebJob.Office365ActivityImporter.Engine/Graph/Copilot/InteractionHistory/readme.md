@@ -732,8 +732,10 @@ may be running, the import only extends records that exist (see *How each person
 
 The role governs the **full text**. The derived analytics described above stay in the ordinary reporting tables,
 readable by anyone with `db_datareader`: sentiment, language, key phrases, prompt categories, and the character and
-word counts. A key phrase can be a whole short prompt, word for word. Issue #965 tracks suppressing or moving
-phrases like that.
+word counts. The importer drops a phrase when it matches a contiguous span covering at least 80% of the text sent
+to Azure AI Language, after normalising case, whitespace and Unicode. Shorter phrases can still contain sensitive
+text, and this does not rewrite phrases already stored. To stop extracting new phrases, set
+`CopilotInteractionKeyPhrasesEnabled=false`; sentiment and language detection are separate switches.
 
 ### Telling "not captured" from "no activity"
 

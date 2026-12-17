@@ -912,8 +912,9 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
         [TestMethod]
         public void KeyPhrases_AreDedupedCappedAndLengthLimited()
         {
+            const string text = "Summarise the Contoso sales forecast and compare it with the budget.";
             var phrases = new List<string> { "sales forecast", "Sales Forecast", "  budget  ", "", null };
-            var result = AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(phrases);
+            var result = AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(phrases, text);
 
             CollectionAssert.AreEqual(new[] { "sales forecast", "budget" }, result,
                 "Phrases are trimmed and de-duplicated case-insensitively, matching SQL Server's collation.");
@@ -922,13 +923,13 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
             // chopped phrase is meaningless as a topic and would merge distinct phrases sharing a prefix.
             var tooLong = new string('x', AzureLanguageInteractionCognitiveEnricher.MaxKeyPhraseLength + 1);
             CollectionAssert.DoesNotContain(
-                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(new[] { tooLong }), tooLong);
+                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(new[] { tooLong }, text), tooLong);
 
             // Azure returns phrases ranked, so capping keeps the most salient and bounds the link table.
             var many = Enumerable.Range(0, 50).Select(i => "phrase " + i).ToList();
             Assert.AreEqual(
                 AzureLanguageInteractionCognitiveEnricher.MaxKeyPhrasesPerPrompt,
-                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(many).Count);
+                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(many, text).Count);
         }
 
         [TestMethod]
