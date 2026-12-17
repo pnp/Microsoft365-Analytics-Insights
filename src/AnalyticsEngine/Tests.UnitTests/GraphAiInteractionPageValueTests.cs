@@ -71,31 +71,43 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, result.Interactions.Count);
         }
 
-        [TestMethod]
-        public async Task Import_APageWithoutItsValueCollection_SavesNothing_AndLeavesTheWatermarkAlone()
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task Import_APageWithoutItsValueCollection_PreservesTheWatermark_AndFailsTheRunOnlyIfAllReadsFailed(bool withSuccessfulUser)
         {
             var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
             if (connection == null || new SqlConnectionStringBuilder(connection).DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
                 Assert.Inconclusive("An isolated synthetic LocalDB test database is required.");
 
             var upn = "interaction-page-value-" + Guid.NewGuid().ToString("N") + "@contoso.com";
+            var successfulUpn = "interaction-page-success-" + Guid.NewGuid().ToString("N") + "@contoso.com";
             var userId = 0;
+            var successfulUserId = 0;
             var runId = 0;
             try
             {
+                var pilot = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { upn };
                 using (var db = new AnalyticsEntitiesContext())
                 {
                     var user = new Common.Entities.User { UserPrincipalName = upn, AccountEnabled = true };
                     db.users.Add(user);
+                    var successfulUser = new Common.Entities.User { UserPrincipalName = successfulUpn, AccountEnabled = true };
+                    if (withSuccessfulUser)
+                    {
+                        db.users.Add(successfulUser);
+                        pilot.Add(successfulUpn);
+                    }
                     await db.SaveChangesAsync();
                     userId = user.ID;
+                    successfulUserId = successfulUser.ID;
                 }
 
                 var handler = new ScriptedHandler(PageOne(), "{\"@odata.nextLink\":null}");
                 var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(),
-                    new AppConfig { CopilotInteractionHistoryMaxUsersPerCycle = 1 },
-                    new ReadAccessGranted(NewLoader(handler)), NullInteractionCognitiveEnricher.Instance,
-                    new SinglePilot(upn), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                    new AppConfig { CopilotInteractionHistoryMaxUsersPerCycle = pilot.Count },
+                    new ReadAccessGranted(NewLoader(handler), successfulUpn), NullInteractionCognitiveEnricher.Instance,
+                    new Pilot(pilot), new UserGroupsFilterModel("Contoso synthetic pilot"),
                     promptClassifier: new PromptCategoryClassifier(PromptCategoryConfiguration.Defaults(), null),
                     promptRunStore: new PromptCategoryRunStore(new InMemoryKeyValueStore()));
 
@@ -110,9 +122,21 @@ namespace Tests.UnitTests
                     Assert.AreEqual("Graph returned page 2 without its 'value' collection.", watermark.LastError);
                     Assert.AreEqual(0, await db.Database.SqlQuery<int>("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE user_id=@id",
                         new SqlParameter("@id", userId)).SingleAsync(), "Page 1's interaction must not be saved either.");
+                    if (withSuccessfulUser)
+                    {
+                        var successfulWatermark = await db.CopilotInteractionUserWatermarks.SingleAsync(w => w.UserId == successfulUserId);
+                        Assert.IsNotNull(successfulWatermark.LastInteractionUtc, "A complete, empty read still advances its user watermark.");
+                    }
+                    var savedRun = await db.CopilotInteractionImportLogs.SingleAsync(r => r.ID == runId);
+                    Assert.AreEqual(run.Error, savedRun.Error, "The run outcome must be persisted as well as returned to the cadence gate.");
                 }
+                Assert.AreEqual(pilot.Count, run.UsersScanned);
                 Assert.AreEqual(1, run.UsersFailed);
                 Assert.AreEqual(0, run.InteractionsSaved);
+                if (withSuccessfulUser)
+                    Assert.IsNull(run.Error, "A partial success keeps the usual cadence.");
+                else
+                    StringAssert.Contains(run.Error ?? "", "failed for every user attempted");
             }
             finally
             {
@@ -120,10 +144,11 @@ namespace Tests.UnitTests
                     using (var db = new AnalyticsEntitiesContext())
                     {
                         await db.Database.ExecuteSqlCommandAsync(
-                            @"DELETE dbo.copilot_interactions WHERE user_id=@id;
-                              DELETE dbo.copilot_interaction_sessions WHERE user_id=@id;
-                              DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@id;
-                              DELETE dbo.users WHERE id=@id;", new SqlParameter("@id", userId));
+                            @"DELETE dbo.copilot_interactions WHERE user_id IN (@id, @successfulId);
+                              DELETE dbo.copilot_interaction_sessions WHERE user_id IN (@id, @successfulId);
+                              DELETE dbo.copilot_interaction_user_watermarks WHERE user_id IN (@id, @successfulId);
+                              DELETE dbo.users WHERE id IN (@id, @successfulId);",
+                            new SqlParameter("@id", userId), new SqlParameter("@successfulId", successfulUserId));
                         if (runId > 0)
                             await db.Database.ExecuteSqlCommandAsync("DELETE dbo.copilot_interaction_import_log WHERE id=@id", new SqlParameter("@id", runId));
                     }
@@ -149,29 +174,33 @@ namespace Tests.UnitTests
         private sealed class ReadAccessGranted : IAiInteractionSourceLoader
         {
             private readonly IAiInteractionSourceLoader _inner;
+            private readonly string _successfulUpn;
 
-            public ReadAccessGranted(IAiInteractionSourceLoader inner)
+            public ReadAccessGranted(IAiInteractionSourceLoader inner, string successfulUpn)
             {
                 _inner = inner;
+                _successfulUpn = successfulUpn;
             }
 
             public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
 
             public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(Common.Entities.User user, DateTime fromUtc, DateTime toUtc)
-                => _inner.LoadInteractionsForUserAsync(user, fromUtc, toUtc);
+                => user.UserPrincipalName == _successfulUpn
+                    ? Task.FromResult(new AiInteractionLoadResult())
+                    : _inner.LoadInteractionsForUserAsync(user, fromUtc, toUtc);
         }
 
-        private sealed class SinglePilot : IPilotGroupMemberResolver
+        private sealed class Pilot : IPilotGroupMemberResolver
         {
-            private readonly string _upn;
+            private readonly HashSet<string> _upns;
 
-            public SinglePilot(string upn)
+            public Pilot(HashSet<string> upns)
             {
-                _upn = upn;
+                _upns = upns;
             }
 
             public Task<PilotGroupResolution> GetMemberUpnsAsync(UserGroupsFilterModel filter)
-                => Task.FromResult(new PilotGroupResolution(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _upn }));
+                => Task.FromResult(new PilotGroupResolution(_upns));
         }
 
         /// <summary>Answers each request with the next scripted 200 body, and counts the requests.</summary>
