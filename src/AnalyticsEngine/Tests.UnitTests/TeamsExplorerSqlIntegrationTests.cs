@@ -538,6 +538,47 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task CallSessionBucketsCountCallsWithoutSessionsAndRepeatAttendeeSessions()
+        {
+            // Use an earlier window so these calls don't affect the normal report fixture.
+            var start = CallDay.AddDays(-56).AddHours(10);
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var existing = db.CallRecords.First();
+                var calls = Enumerable.Range(0, 3).Select(i => new CallRecord
+                {
+                    GraphID = Guid.NewGuid().ToString(),
+                    OrganizerID = existing.OrganizerID,
+                    CallTypeID = existing.CallTypeID,
+                    StartDateTime = start.AddHours(i),
+                    EndDateTime = start.AddHours(i + 1),
+                }).ToArray();
+                db.CallRecords.AddRange(calls);
+                db.SaveChanges();
+
+                var attendeeId = db.CallSessions.First().AttendeeUserID;
+                db.CallSessions.AddRange(new[] { calls[1], calls[2], calls[2], calls[2] }.Select((call, i) => new CallSession
+                {
+                    CallRecordID = call.ID,
+                    AttendeeUserID = attendeeId,
+                    Start = call.StartDateTime.AddMinutes(i * 5),
+                    End = call.EndDateTime,
+                }));
+                db.SaveChanges();
+            }
+
+            var meetings = await NewStore().GetMeetingsAsync(TeamsExplorerQuery.Create(28, start.AddDays(7)));
+
+            Assert.AreEqual(3, meetings.Kpis.Calls);
+            Assert.AreEqual(1, meetings.Kpis.Attendees);
+            Assert.AreEqual(4.0 / 3.0, meetings.Kpis.MeanAttendees, 0.001);
+            var smallest = meetings.SizeDistribution.Single(b => b.Key == "1");
+            Assert.AreEqual(2, smallest.Count);
+            Assert.AreEqual("0 or 1", smallest.Label);
+            Assert.AreEqual(1, meetings.SizeDistribution.Single(b => b.Key == "3-5").Count);
+        }
+
+        [TestMethod]
         public async Task AttendeePresenceDetectsLateJoining()
         {
             var meetings = await NewStore().GetMeetingsAsync(NewQuery());
