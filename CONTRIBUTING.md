@@ -51,9 +51,10 @@ This is a Windows-based .NET Framework solution. To build it you will need:
   their runtime state (import checkpoints, delta tokens, Teams authorisation
   tokens) in that account's `AnalyticsState` table. Visual Studio ships it
   (`Common7\IDE\Extensions\Microsoft\Azure Storage Emulator\azurite.exe`), or
-  run `npm install -g azurite`. Without Azurite running, every state read fails,
-  so the Graph user import - and the Graph imports after it - are deferred on
-  every cycle, and the `StateStoreAzuriteTests` report Inconclusive. To run
+  run `npm install -g azurite`. Without Azurite running, every state read fails.
+  The Graph user refresh defers when it cannot read its checkpoint rather than
+  starting a full crawl or stopping later Graph sections. The `StateStoreAzuriteTests`
+  report Inconclusive. To run
   without it, leave `Storage` empty instead: state is then kept in memory and
   resets whenever the process restarts.
 

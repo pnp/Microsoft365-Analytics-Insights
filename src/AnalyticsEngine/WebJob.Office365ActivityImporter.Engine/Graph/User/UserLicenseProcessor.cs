@@ -253,7 +253,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
             {
                 if (!await WriteFence())
                 {
-                    throw new InvalidOperationException("User import - lost the users-and-licences writer lock while writing licences; not writing more of an answer that may now be out of date. The refresh is retried on the next cycle.");
+                    throw new UserDirectoryWriterLockLostException("while writing licences");
                 }
 
                 var count = Math.Min(FencedWriteChunk, rows.Count - i);

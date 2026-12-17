@@ -148,10 +148,12 @@ Prefix **`User import - `** (activity job, stage `GraphMainPass`).
 - A released obsolete name requires three direct answers: a fresh enabled-current-owner read, a previous-object-ID 404 with `Request_ResourceNotFound` or `ResourceNotFound`, and a successful bounded directory query corroborating exclusive current ownership and previous-object absence. A bare 404, an unreadable error or a redirect leaves the name quarantined. A prior deletion event or complete-directory omission never bypasses the previous-object read: the object may have been restored and directory lists can lag. The previous row keeps its PK, Entra ID and history under a reserved `retired:entra:...:row:...@history.invalid` name and is disabled; the current account has a separate row. Only conflicting pairs are verified (at most 50 per cycle, rotating); no full tenant crawl is required. Incomplete reads and `UserGroupsFilter` do not release names. `reused UPN verification unavailable (...)`, `reused UPN verification declined: {reason}`, or `reused UPN verification budget` explains why identities remain quarantined, not that they were merged.
 - `metadata batch identity changed or a row disappeared: expected ... updates, matched ...` means a competing writer invalidated a bulk metadata batch. The entire batch is rolled back, the user import throws before licence/organisation attribution, and its delta checkpoint is withheld so the next run re-reads those users.
 - Writer lock (Warning): `another writer of users and licences (a one-person refresh from the portal, or this import ...)`: the import skipped this cycle because the lock was held.
+- Isolated failures: `ImportStage finish: Stage=User metadata refresh; Outcome=Failed` with `Reason=DeltaCheckpointUnavailable`, `WriterLockLost`, `TransientGraph` or `TransientSql`. This attempt did not finish, so it did not stamp the last completion. The main Graph pass can still run its later sections; its success is not proof the user refresh succeeded. Check the stage's HTTP status or SQL error number when present.
+- Retry: `ImportBackoff: section=User metadata refresh; consecutiveFailures={n}; nextAttemptAfterUtc={u}` and `Skipping User metadata refresh: backing off after ...`. Exceptions with the reasons above wait one hour, then double up to the normal cadence (a one-hour wait if cadence is disabled). A success resets backoff. An ordinary incomplete result still retries next cycle. `ForceGraphMetadataImport=true` bypasses the wait; clearing a checkpoint with the portal's **Run on next cycle** option also clears the backoff. The backoff uses `GraphUsersMetadataLastImported:FailedAttempts` in `ImportSchedule`; if state storage is unreachable the gate fails open.
 - Licences: Warning `Graph reported ZERO tenant SKUs`; Error `Graph reports {n} consumed seat(s) for SKU '{x}' but returned NO users holding it. Refusing to delete ...`; Warning `held back {n} licence removal(s)`. These protect existing data.
 - Disable: `marked {n} users row(s) disabled ...`; Warning `NOT marking {n} account(s) disabled although this complete read of the directory did not list them`.
 
-Healthy: `read` -> `loaded` -> `complete` once per cycle, no `NOT moving/committing` warnings, quarantine absent or zero, `GraphMainPass` Succeeded.
+Healthy when due: `read` -> `loaded` -> `complete`, no `NOT moving/committing` warnings, quarantine absent or zero, `User metadata refresh` Succeeded.
 
 | Last evidence | What it proves |
 |---|---|
@@ -160,14 +162,19 @@ Healthy: `read` -> `loaded` -> `complete` once per cycle, no `NOT moving/committ
 | `Graph rejected the stored /users/delta token` | Normal after a long gap or tenant reset; the next run is a full read (big, slow). A defect only if every cycle |
 | `identity reconciliation ... N quarantined` with the same `oldest since` repeating | Ambiguous identities are parked and the import continues; the checkpoint will not move until each quarantined profile is stored safely. A growing count points at the directory, not the importer |
 | `another writer of users and licences` every cycle | The lock is permanently held (stuck refresh or old process); users are not updating at all |
+| `Reason=WriterLockLost` | The writer's SQL session no longer owned the lock; the refresh stopped before making the next fenced write. Earlier committed batches may remain; the delta checkpoint is not advanced by the failed run |
+| `Reason=DeltaCheckpointUnavailable` | No checkpoint could be confirmed. This is not a cache miss, so the refresh did not start a full directory crawl |
 | `NOT committing the Graph delta token` | A phase failed earlier in the same run; find the Error just above |
 | `ZERO tenant SKUs` or `NO users holding it` | Graph or permission glitch handled safely; licence data is stale, not deleted |
 | `tenant subscribedSkus request returned HTTP 403` and `licence refresh unavailable: the scheduled app cannot read licence details per user` | The scheduled app did not refresh assignments or licence history. A direct HTTP 403 is sufficient for this fallback even when the error body is missing or malformed; it does not establish why access was refused. Purchased-seat capacity is unknown, not zero. Metadata can still advance its delta checkpoint, but the combined import is not stamped complete. When the inventory can be read again, the next run reconciles all in-scope users, even with an empty metadata delta. [Graph does not support application permissions for per-user licence details](https://learn.microsoft.com/en-us/graph/api/user-list-licensedetails?view=graph-rest-1.0#permissions). |
 
 ```kusto
 traces
-| where timestamp between (startUtc .. endUtc) and message startswith "User import - "
-| where severityLevel >= 2 or message has_any ("complete.", "identity reconciliation", "identity quarantine")
+| where timestamp between (startUtc .. endUtc)
+| where (message startswith "User import - " and (severityLevel >= 2 or message has_any ("complete.", "identity reconciliation", "identity quarantine")))
+    or message startswith "ImportStage finish: Stage=User metadata refresh;"
+    or message startswith "ImportBackoff: section=User metadata refresh;"
+    or message startswith "Skipping User metadata refresh: backing off after"
 | project timestamp, severityLevel, message, Run=tostring(customDimensions.RunId)
 | order by timestamp asc
 ```

@@ -14,13 +14,15 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
     /// cannot accidentally build a gated section with no cadence key (or an ungated one with a key that would
     /// then never be read).
     /// </summary>
-    public sealed class DelegateGraphImportSection : IGraphImportSection, IFailureBackoffSection
+    public sealed class DelegateGraphImportSection : IGraphImportSection, IFailureBackoffSection, IRetryableFailureSection
     {
         private readonly Func<ImportTaskSettings, bool> _isEnabled;
         private readonly Func<Task<bool>> _run;
+        private readonly Func<Exception, string> _retryReason;
 
         private DelegateGraphImportSection(string name, string disabledMessage, string cadenceKey, int intervalHours,
-            Func<ImportTaskSettings, bool> isEnabled, Func<Task<bool>> run, bool isDeferred = false, bool backsOffAfterFailure = false)
+            Func<ImportTaskSettings, bool> isEnabled, Func<Task<bool>> run, bool isDeferred = false, bool backsOffAfterFailure = false,
+            Func<Exception, string> retryReason = null)
         {
             if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A section needs a name.", nameof(name));
             if (string.IsNullOrWhiteSpace(disabledMessage)) throw new ArgumentException("A section needs a disabled message.", nameof(disabledMessage));
@@ -31,6 +33,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
             IntervalHours = intervalHours;
             IsDeferred = isDeferred;
             BacksOffAfterFailure = backsOffAfterFailure;
+            _retryReason = retryReason;
             _isEnabled = isEnabled ?? throw new ArgumentNullException(nameof(isEnabled));
             _run = run ?? throw new ArgumentNullException(nameof(run));
         }
@@ -66,7 +69,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         /// </summary>
         public DelegateGraphImportSection Deferred()
         {
-            return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run, isDeferred: true, backsOffAfterFailure: BacksOffAfterFailure);
+            return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run,
+                isDeferred: true, backsOffAfterFailure: BacksOffAfterFailure, retryReason: _retryReason);
         }
 
         /// <summary>
@@ -76,8 +80,19 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         public DelegateGraphImportSection WithFailureBackoff()
         {
             if (CadenceKey == null) throw new InvalidOperationException("Only a cadence-gated section can back off.");
-            return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run, isDeferred: IsDeferred, backsOffAfterFailure: true);
+            return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run,
+                isDeferred: IsDeferred, backsOffAfterFailure: true, retryReason: _retryReason);
         }
+
+        internal DelegateGraphImportSection WithRetryableFailures(Func<Exception, string> retryReason)
+        {
+            if (CadenceKey == null) throw new InvalidOperationException("Only a cadence-gated section can defer a throwing retry.");
+            return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run,
+                isDeferred: IsDeferred, backsOffAfterFailure: BacksOffAfterFailure,
+                retryReason: retryReason ?? throw new ArgumentNullException(nameof(retryReason)));
+        }
+
+        Func<Exception, string> IRetryableFailureSection.RetryReason => _retryReason;
 
         public string Name { get; }
         public string DisabledMessage { get; }
@@ -98,5 +113,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
     public interface IFailureBackoffSection
     {
         bool BacksOffAfterFailure { get; }
+    }
+
+    internal interface IRetryableFailureSection
+    {
+        // A non-null reason turns only this exception into a failed attempt with backoff; null leaves it fatal.
+        Func<Exception, string> RetryReason { get; }
     }
 }
