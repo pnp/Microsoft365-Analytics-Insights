@@ -67,6 +67,7 @@ namespace Tests.UnitTests
         {
             ["ActivityAnalysisAPIController.Availability"] = Any,
             ["ActivityAnalysisAPIController.Report"] = Any,            // everyone in the period, small groups folded; any user filter, licence or range needs See PII
+            ["ActivityAnalysisAPIController.Export"] = Any,            // same filtered aggregates and privacy floor as Report; no named people
             ["ActivityAnalysisAPIController.People"] = Pii,
 
             ["ConversationContentAPIController.Status"] = Any,         // { entitled: false } and nothing else without the Conversation content role
@@ -830,6 +831,9 @@ namespace Tests.UnitTests
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&userFilter=%5B%7B%22d%22%3A%22userName%22%2C%22v%22%3A%5B%22person1%40contoso.com%22%5D%7D%5D", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&licences=1", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&ranges=teams.calls%3A5%3A", "seePii"),
+            (HttpMethod.Get, "api/ActivityAnalysis/export?metrics=teams.calls&userFilter=%5B%7B%22d%22%3A%22department%22%2C%22v%22%3A%5B%22Sales%22%5D%7D%5D", "seePii"),
+            (HttpMethod.Get, "api/ActivityAnalysis/export?metrics=teams.calls&licences=1", "seePii"),
+            (HttpMethod.Get, "api/ActivityAnalysis/export?metrics=teams.calls&ranges=teams.calls%3A5%3A", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/people", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/dormant", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/PEOPLE", "seePii"),
