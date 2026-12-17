@@ -2,6 +2,7 @@
 using Common.Entities.Installer;
 using System;
 using System.ComponentModel;
+using System.Drawing;
 using System.Windows.Forms;
 
 namespace App.ControlPanel.Controls
@@ -10,8 +11,102 @@ namespace App.ControlPanel.Controls
     {
         public TargetSolutionConfigControl()
         {
+            // Apply the runtime font and layout before the first autoscale pass.
+            SuspendLayout();
             InitializeComponent();
+            if (LicenseManager.UsageMode != LicenseUsageMode.Designtime)
+                ConfigureDecisionLayout();
+            ResumeLayout(false);
+            PerformLayout();
             BindHelpLinks();
+        }
+
+        private void ConfigureDecisionLayout()
+        {
+            Font = new Font("Segoe UI", 9F);
+            Padding = new Padding(12);
+            lblGUITargetsHeader.Dock = DockStyle.Top;
+            lblGUITargetsHeader.Text = "Choose your workloads";
+            lblGUITargetsHeader.Font = new Font("Segoe UI", 14F, FontStyle.Bold);
+            pnlSolutionSelectionContainer.Dock = DockStyle.Fill;
+            pnlSolutionSelectionContainer.BringToFront();
+            pnlSolutionSelectionContainer.AutoScroll = true;
+            grpProductCfgInsights.Dock = DockStyle.Top;
+            grpProductCfgInsights.AutoSize = true;
+            grpProductCfgInsights.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            grpProductCfgInsights.Padding = new Padding(15);
+            var left = DecisionSection(new Control[] {
+                label1, chkTeams, chkCalls, label2, chkUsageReports, chkUserMetadata, chkSentEmails, chkPowerPlatform,
+                label3, chkWeb, chkAuditLog });
+            var right = DecisionSection(new Control[] {
+                lblCopilotHeader, chkCopilot, chkCopilotUsageReports, chkCopilotInteractionHistory,
+                lnkInteractionHistoryHelp, lblCopilotDesc, chkDlp, lnkDlpHelp,
+                chkCopilotStudioCredits, lnkStudioCreditsHelp, chkAzureCostManagement, lnkAzureCostsHelp,
+                chkAgent365Catalog, lnkAgent365CatalogHelp, chkCopilotCostManagement, lnkCopilotCostHelp });
+            grpProductCfgInsights.ColumnCount = 2;
+            grpProductCfgInsights.ColumnStyles.Clear();
+            grpProductCfgInsights.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42F));
+            grpProductCfgInsights.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58F));
+            grpProductCfgInsights.RowCount = 1;
+            grpProductCfgInsights.RowStyles.Clear();
+            grpProductCfgInsights.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            grpProductCfgInsights.Controls.Add(left, 0, 0);
+            grpProductCfgInsights.Controls.Add(right, 1, 0);
+        }
+
+        private TableLayoutPanel DecisionSection(Control[] fields)
+        {
+            var section = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1,
+                Padding = new Padding(0, 0, 16, 0), RowCount = fields.Length
+            };
+            section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            for (int row = 0; row < fields.Length; row++)
+            {
+                var field = fields[row];
+                field.Dock = DockStyle.Fill;
+                field.Margin = new Padding(0, field is Label && !(field is LinkLabel) ? 12 : 3, 0, 6);
+                if (field is Label label) label.AutoSize = true;
+                if (field is CheckBox checkbox) checkbox.AutoSize = false;
+                section.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                var icon = field == label1 ? pictureBox1 : field == label2 ? pictureBox2
+                    : field == label3 ? pictureBox3 : field == lblCopilotHeader ? pictureBoxCopilot : null;
+                if (icon == null)
+                {
+                    section.Controls.Add(field, 0, row);
+                }
+                else
+                {
+                    var header = new TableLayoutPanel { AutoSize = true,
+                        Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+                        Margin = new Padding(0, 12, 0, 8) };
+                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40F));
+                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                    icon.Size = new Size(32, 32);
+                    icon.SizeMode = PictureBoxSizeMode.Zoom;
+                    icon.Margin = new Padding(0);
+                    field.Font = new Font("Segoe UI", 11F, FontStyle.Bold);
+                    field.Margin = new Padding(0, 4, 0, 0);
+                    header.Controls.Add(icon, 0, 0);
+                    header.Controls.Add(field, 1, 0);
+                    section.Controls.Add(header, 0, row);
+                }
+            }
+            EventHandler sizeChoices = (sender, args) =>
+            {
+                var width = Math.Max(100, section.ClientSize.Width - section.Padding.Horizontal - 24);
+                foreach (Control field in section.Controls)
+                {
+                    if (!(field is CheckBox checkbox)) continue;
+                    var text = TextRenderer.MeasureText(checkbox.Text, checkbox.Font,
+                        new Size(width, int.MaxValue), TextFormatFlags.WordBreak);
+                    checkbox.Height = Math.Max(24, text.Height + 8);
+                }
+            };
+            section.SizeChanged += sizeChoices;
+            section.FontChanged += sizeChoices;
+            return section;
         }
 
         [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
