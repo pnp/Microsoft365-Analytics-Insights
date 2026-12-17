@@ -116,6 +116,51 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        [DataRow("verified", "available")]
+        [DataRow("changed", "teamsUnverified")]
+        [DataRow("contradiction", "teamsUnverified")]
+        [DataRow("missing", "teamsUnverified")]
+        public async Task MeetingEvidence_RequiresTheSameTeamsCertificateBeforeAndAfterReadingFacts(string scenario, string status)
+        {
+            var start = DateTime.UtcNow.Date.AddDays(-40);
+            var through = start.AddDays(6);
+            var options = new CopilotAdoptionOptions
+            {
+                UsesExplicitDates = true, FromUtc = start, ToUtc = through, ToExclusiveUtc = through.AddDays(1),
+            };
+            var coverage = new UsageReportCoverageStore(new InMemoryKeyValueStore(), true);
+            var days = Enumerable.Range(0, 7).Select(offset => start.AddDays(offset)).ToList();
+            foreach (var day in days.Where(day => scenario != "missing" || day != through))
+                await coverage.CompleteDayAsync("teams", day, true, true, false, day.AddDays(4), 3);
+
+            var service = new ScriptedService(options, coverage: coverage)
+            {
+                WithCopilotSeats = true,
+                TeamsDaysWithRows = scenario == "contradiction" ? days.Take(6).ToList() : days,
+                OnMeetingQuery = async () =>
+                {
+                    if (scenario != "changed") return;
+                    await coverage.CompleteDayAsync("teams", through, true, true, true, through.AddDays(4), 3);
+                    await coverage.CompleteDayAsync("teams", through, true, true, false, through.AddDays(4), 3);
+                },
+            };
+            var analysis = await service.AnalyseAsync();
+            Assert.AreEqual(status, analysis.Summary.MeetingWorkload.Status);
+            if (scenario == "missing")
+            {
+                Assert.IsFalse(service.Calls.Any(call => call.Sql == CopilotMeetingWorkloadSql.Select));
+                return;
+            }
+            var query = service.Calls.Single(call => call.Sql == CopilotMeetingWorkloadSql.Select);
+            Assert.AreEqual(start, query.Parameters["@from"]);
+            Assert.AreEqual(through.AddDays(1), query.Parameters["@toExclusive"]);
+            if (status == "available")
+                Assert.AreEqual(1, analysis.Summary.MeetingWorkload.Cohorts[0].ObservedPeople);
+            else
+                Assert.IsNull(analysis.Summary.MeetingWorkload.Cohorts);
+        }
+
+        [TestMethod]
         public async Task GrowthAvailabilityFailure_IsIncomplete_NotMeasuredZero_AndDoesNotHideBuilders()
         {
             var service = new ScriptedService { AuthoringImported = true, FailGrowthProbe = true };
@@ -492,9 +537,10 @@ namespace Tests.UnitTests
         {
             private int _auditProbes;
             private int _transientAttempts;
-            public ScriptedService(CopilotAdoptionOptions options = null, ICopilotAdoptionRunTelemetry telemetry = null)
+            public ScriptedService(CopilotAdoptionOptions options = null, ICopilotAdoptionRunTelemetry telemetry = null,
+                UsageReportCoverageStore coverage = null)
                 : base(options, telemetry: telemetry,
-                    usageReportCoverage: new UsageReportCoverageStore(new InMemoryKeyValueStore(), true)) { }
+                    usageReportCoverage: coverage ?? new UsageReportCoverageStore(new InMemoryKeyValueStore(), true)) { }
             public List<DateTime> AuditDates { get; } = new List<DateTime>();
             public List<QueryCall> Calls { get; } = new List<QueryCall>();
             public bool AuthoringImported { get; set; }
@@ -505,6 +551,8 @@ namespace Tests.UnitTests
             public int TransientFailures { get; set; }
             public Action<int> OnTransientAttempt { get; set; }
             public Func<Exception> TransientException { get; set; }
+            public List<DateTime> TeamsDaysWithRows { get; set; }
+            public Func<Task> OnMeetingQuery { get; set; }
 
             protected override Task<List<T>> QueryAsync<T>(string sql, CancellationToken cancellationToken, params SqlParameter[] parameters)
             {
@@ -519,6 +567,9 @@ namespace Tests.UnitTests
                         throw TransientException?.Invoke() ?? new TimeoutException("Synthetic query timeout");
                 }
                 if (sql == FailSql) throw new InvalidOperationException("Synthetic query failure");
+                if (sql == CopilotMeetingWorkloadSql.Select) return MeetingRows<T>();
+                if (TeamsDaysWithRows != null && sql == CopilotAdoptionSql.UsageDaysWithStoredRowsSql("teams"))
+                    return Rows<T>(TeamsDaysWithRows);
                 if (sql == CopilotAdoptionSql.LicenceTypesSql)
                     return Rows<T>(WithCopilotSeats
                         ? new[] { new LicenceTypeRow { Id = 2, Name = "Microsoft 365 Copilot", SkuPartNumber = "Microsoft_365_Copilot" } }
@@ -530,6 +581,7 @@ namespace Tests.UnitTests
                     var to = (DateTime)values["@toExclusive"];
                     return Rows<T>(new int?[] { AuditDates.Any(d => d >= from && d < to) ? 1 : 0 });
                 }
+
                 if (sql == CopilotAdoptionSql.CopilotStudioAuthoringImportedSql)
                     return Rows<T>(new int?[] { AuthoringImported ? 1 : 0 });
                 if (typeof(T) == typeof(int?)) return Rows<T>(new int?[] { 0 });
@@ -588,6 +640,12 @@ namespace Tests.UnitTests
                     return Rows<T>(Enumerable.Range(1, 10).Select(i => new AgentBuilderRow
                     { UserId = i, UserPrincipalName = $"builder{i}@contoso.com", Department = "Contoso department" }));
                 return Task.FromResult(new List<T>());
+            }
+
+            private async Task<List<T>> MeetingRows<T>()
+            {
+                if (OnMeetingQuery != null) await OnMeetingQuery();
+                return await Rows<T>(new[] { new MeetingWorkloadRow { UserId = 1, Organiser = true, HasMeetingContext = true } });
             }
 
             private static Task<List<T>> Rows<T>(IEnumerable rows) => Task.FromResult(rows.Cast<T>().ToList());

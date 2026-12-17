@@ -937,6 +937,26 @@ describe('CopilotAdoptionPage view split', () => {
     expect(filters?.actions).toEqual(['coach']);
   });
 
+  it.each([true, false])('only offers the meeting coaching drill-through with See PII=%s', async (seePii) => {
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({
+      meetingWorkload: {
+        status: 'available', fromUtc: '2026-01-01T00:00:00Z', throughUtc: '2026-01-07T00:00:00Z',
+        organisedMinimum: 2, attendedMinimum: 5,
+        cohorts: [{ kind: 'organisers', people: 12, observedPeople: 5, observationWithheld: false, profile: {} }],
+      },
+    }));
+    await renderPage({ access: { administration: false, seePii } });
+    expect(await screen.findByRole('heading', { name: 'Meeting workflow' })).toBeVisible();
+    if (!seePii) {
+      expect(screen.queryByRole('button', { name: /existing coaching list/ })).not.toBeInTheDocument();
+      return;
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: /existing coaching list/ }));
+    expect(await screen.findByRole('tab', { name: 'Licensed users', selected: true })).toBeVisible();
+    await waitFor(() => expect(vi.mocked(fetchLicensedUsers).mock.calls.at(-1)?.[1]?.actions).toEqual(['coach']));
+  });
+
   it('keeps readiness for Cowork on the analyst gauges when the adoption percentage is unavailable', async () => {
     vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({
       // Cowork eligibility is a spending-policy scope nothing in the import can see, so the adoption

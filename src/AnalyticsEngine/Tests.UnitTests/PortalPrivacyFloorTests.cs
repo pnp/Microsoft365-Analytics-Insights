@@ -281,9 +281,11 @@ namespace Tests.UnitTests
                     + "table and chart, the departments' manager figures) are withheld, smallest first, until the total less "
                     + "the rows shown can no longer give back 1-4 people. Cowork audit and readiness figures, including "
                     + "tiers, department subgroups and legacy activity-volume estimates, are withheld together when a "
-                    + "cohort or complement would be smaller than five.")
+                    + "cohort or complement would be smaller than five. The meeting comparison also protects both cohort "
+                    + "sizes and their assessed-seat complement, plus the contributing and complementary people for each metric.")
                 .By(typeof(CopilotAdoptionService), nameof(CopilotAdoptionService.FinaliseSummary))
                 .By(typeof(CopilotAdoptionSummary), nameof(CopilotAdoptionSummary.WithoutIndividualData))
+                .By(typeof(CopilotMeetingWorkload), nameof(CopilotMeetingWorkload.WithoutSmallGroups))
                 .By(typeof(LicenceTypeClassification), nameof(LicenceTypeClassification.WithoutSmallSeatIdleCounts))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdSmallestListedGroups))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdCoworkOpportunity))
@@ -291,6 +293,7 @@ namespace Tests.UnitTests
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.CandidateCountsWithoutComplements))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.ManagerDepartmentsWithoutComplements))
                 .ProvenBy(
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionMeetingWorkload_UsesSeePiiOnACopyOfTheCachedSummary)),
                     Test<CopilotAdoptionCoworkTests>(nameof(CopilotAdoptionCoworkTests.NewAdoption_WithoutSeePii_WithholdsSmallCohortsAndComplements_OnACopy)),
                     Test<CopilotAdoptionCoworkTests>(nameof(CopilotAdoptionCoworkTests.CoworkAuditFigures_WithholdSmallCohortsAndComplementsTogether)),
                     Test<CopilotAdoptionCoworkTests>(nameof(CopilotAdoptionCoworkTests.CoworkReadiness_WithholdsDepartmentSubgroupsEvenWhenEveryTenantTierIsSafe)),
@@ -353,9 +356,10 @@ namespace Tests.UnitTests
                     + "department, country and accountability tables, the side-by-side table, the email domains, the habit "
                     + "table's candidate counts, the candidate chart and the department manager table among them: a withheld "
                     + "group is left out of every sheet the screen leaves it out of, a withheld cell is blank, never 0, and each "
-                    + "sheet says why.")
+                    + "sheet says why. The meeting workflow uses the same cohort, observation and metric floors as the summary.")
                 .By(typeof(CopilotAdoptionService), nameof(CopilotAdoptionService.FinaliseSummary))
                 .By(typeof(CopilotAdoptionWorkbook), nameof(CopilotAdoptionWorkbook.Build))
+                .By(typeof(CopilotMeetingWorkload), nameof(CopilotMeetingWorkload.WithoutSmallGroups))
                 .By(typeof(LicenceTypeClassification), nameof(LicenceTypeClassification.WithoutSmallSeatIdleCounts))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdSmallestListedGroups))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdCoworkOpportunity))
@@ -363,6 +367,7 @@ namespace Tests.UnitTests
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.CandidateCountsWithoutComplements))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.ManagerDepartmentsWithoutComplements))
                 .ProvenBy(
+                    Test<CopilotAdoptionWorkbookTests>(nameof(CopilotAdoptionWorkbookTests.MeetingWorkflowSheet_UsesTheSameRedactionAsTheSummary)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionWorkbook_WithoutSeePii_NamesNobody_AndWithItStillDoes)),
                     Test<CopilotAdoptionWorkbookTests>(nameof(CopilotAdoptionWorkbookTests.SnapshotFacts_WriteTheSectionsTheGlobalFilterWithholdsBlank_NeverZero)),
                     Test<CopilotAdoptionWorkbookTests>(nameof(CopilotAdoptionWorkbookTests.LicenceClassification_WithoutSeePii_SaysWhyASmallSeatsIdleCountIsNotShown_NeverZero)),
