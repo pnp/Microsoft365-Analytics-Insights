@@ -90,6 +90,15 @@ namespace Tests.UnitTests
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.ThePeopleFilter_NeedsSeePii)),
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.LicenceAndActivityFilters_NeedSeePii))),
 
+            ["ActivityAnalysisAPIController.Export"] = Floored(
+                    "Exports the same floored aggregate report as the screen, with no named-person rows, licence populations or range maxima; "
+                    + "a suppressed report has only its scope and counts, never activity figures.")
+                .By(typeof(ActivityAnalysisEvaluation), nameof(ActivityAnalysisEvaluation.BuildReport))
+                .By(typeof(ActivityAnalysisWorkbook), nameof(ActivityAnalysisWorkbook.Build))
+                .ProvenBy(Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_WithoutSeePii_FoldsGroupsAndSuppressesSmallPopulations)))
+                .Refusing("userFilter, licences, ranges",
+                    Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_RefusesEveryNarrowingWithoutSeePii))),
+
             ["AgentCostsAPIController.Availability"] = NoGroupedFigures(
                 "Whether the agent-cost imports are switched on, when they last ran, their last errors and which dimensions hold data."),
             ["AgentCostsAPIController.Summary"] = Floored(

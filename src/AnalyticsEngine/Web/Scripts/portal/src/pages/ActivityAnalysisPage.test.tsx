@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../test/renderWithProvider';
+import { loadCatalog } from '../i18n';
+// Load the Spanish fixture during collection, outside the UI assertion timeout.
+import '../i18n/catalog/es';
 import ActivityAnalysisPage from './ActivityAnalysisPage';
 import {
+  downloadActivityAnalysisExport,
   fetchActivityAnalysisAvailability,
   fetchActivityAnalysisPeople,
   fetchActivityAnalysisReport,
@@ -20,6 +24,7 @@ import type {
 } from '../types/activityAnalysis';
 
 vi.mock('../api/activityAnalysisApi', () => ({
+  downloadActivityAnalysisExport: vi.fn(),
   fetchActivityAnalysisAvailability: vi.fn(),
   fetchActivityAnalysisReport: vi.fn(),
   fetchActivityAnalysisPeople: vi.fn(),
@@ -150,6 +155,7 @@ function people(query: ActivityAnalysisPeopleQuery): ActivityAnalysisPeople {
 
 const reportMock = vi.mocked(fetchActivityAnalysisReport);
 const peopleMock = vi.mocked(fetchActivityAnalysisPeople);
+const exportMock = vi.mocked(downloadActivityAnalysisExport);
 
 function lastQuery(): ActivityAnalysisQuery {
   const calls = reportMock.mock.calls;
@@ -164,6 +170,7 @@ beforeEach(() => {
   vi.mocked(fetchActivityAnalysisAvailability).mockResolvedValue(AVAILABILITY);
   reportMock.mockImplementation(async (query) => report(query));
   peopleMock.mockImplementation(async (query) => people(query));
+  exportMock.mockReset().mockResolvedValue(undefined);
   vi.mocked(fetchUserFilterDimensions).mockResolvedValue({
     people: 120,
     loadedUtc: '2026-10-06T00:00:00Z',
@@ -368,6 +375,7 @@ describe('ActivityAnalysisPage figures', () => {
     expect(screen.queryByText('Metrics by week')).not.toBeInTheDocument();
     expect(screen.queryByText('Results by department')).not.toBeInTheDocument();
     expect(screen.queryByText('Individual details are hidden')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeDisabled();
   });
 
   it('shows the server’s error with a way to try again', async () => {
@@ -419,6 +427,8 @@ describe('ActivityAnalysisPage filters', () => {
     expect(screen.getByText('Licence: Microsoft 365 E3')).toBeVisible();
     expect(screen.getByText('Teams calls: at least 5')).toBeVisible();
     expect(screen.getByText('Teams audio time: at most 1.5 h')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Export to Excel' }));
+    expect(exportMock).toHaveBeenCalledWith(lastQuery(), 'en', expect.any(AbortSignal));
   });
 
   it('refuses a range that cannot be applied, and says why', async () => {
@@ -456,6 +466,8 @@ describe('ActivityAnalysisPage filters', () => {
     await waitFor(() => expect(reportMock).toHaveBeenCalledTimes(2));
     expect(lastQuery().userFilter).toBe('[{"d":"department","v":["Sales"]}]');
     expect(screen.getByRole('button', { name: 'Filters (1)' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Export to Excel' }));
+    expect(exportMock).toHaveBeenCalledWith(lastQuery(), 'en', expect.any(AbortSignal));
   });
 
   it('resets the draft without asking for anything until applied', async () => {
@@ -482,6 +494,89 @@ describe('ActivityAnalysisPage filters', () => {
     await user.click(within(panel).getByRole('button', { name: 'Apply filters' }));
     await waitFor(() => expect(reportMock).toHaveBeenCalledTimes(3));
     expect(lastQuery().licences).toEqual([]);
+  });
+});
+
+describe('ActivityAnalysisPage Excel export', () => {
+  it('waits for the initial report, metric debounce and updated figures before exporting', async () => {
+    let finish!: () => void;
+    reportMock.mockImplementation((query) => new Promise((resolve) => {
+      finish = () => resolve(report(query));
+    }));
+    renderWithProvider(<ActivityAnalysisPage />);
+    const button = await screen.findByRole('button', { name: 'Export to Excel' });
+    expect(button).toBeDisabled();
+    await waitFor(() => expect(reportMock).toHaveBeenCalledOnce());
+    await act(async () => finish());
+    expect(button).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Teams calls' }));
+    expect(button).toBeDisabled();
+    await waitFor(() => expect(reportMock).toHaveBeenCalledTimes(2));
+    expect(button).toBeDisabled();
+    await act(async () => finish());
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(exportMock).toHaveBeenCalledWith(lastQuery(), 'en', expect.any(AbortSignal));
+    expect(lastQuery().metrics).not.toContain('teams.calls');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(button).toBeDisabled();
+  });
+
+  it('exports the current period rather than the previous report', async () => {
+    const user = userEvent.setup();
+    renderWithProvider(<ActivityAnalysisPage />);
+    await screen.findByText('95 matching people');
+
+    await user.click(screen.getByRole('button', { name: 'Last 3 months' }));
+    const button = screen.getByRole('button', { name: 'Export to Excel' });
+    await waitFor(() => expect(lastQuery().from).toBe('2026-07-06'));
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    expect(exportMock).toHaveBeenCalledWith(lastQuery(), 'en', expect.any(AbortSignal));
+  });
+
+  it('shows a download failure and lets the reader retry it', async () => {
+    const user = userEvent.setup();
+    exportMock.mockRejectedValueOnce(new Error('Synthetic download failure.'));
+    renderWithProvider(<ActivityAnalysisPage />);
+    await screen.findByText('95 matching people');
+
+    await user.click(screen.getByRole('button', { name: 'Export to Excel' }));
+    expect(await screen.findByText('Synthetic download failure.')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(exportMock).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('Synthetic download failure.')).not.toBeInTheDocument();
+  });
+
+  it('cancels a pending download when the reporting period changes', async () => {
+    const user = userEvent.setup();
+    exportMock.mockImplementationOnce((_query, _language, signal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }));
+    const rendered = renderWithProvider(<ActivityAnalysisPage />);
+    await screen.findByText('95 matching people');
+    await user.click(screen.getByRole('button', { name: 'Export to Excel' }));
+    expect(screen.getByRole('button', { name: 'Exporting…' })).toBeDisabled();
+    const signal = exportMock.mock.calls[0][2]!;
+
+    await user.click(screen.getByRole('button', { name: 'Last 3 months' }));
+    expect(signal.aborted).toBe(true);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled());
+    expect(exportMock).toHaveBeenCalledOnce();
+    rendered.unmount();
+  });
+
+  it('offers the export in Spanish and passes that language to the workbook', async () => {
+    const user = userEvent.setup();
+    await loadCatalog('es');
+    renderWithProvider(<ActivityAnalysisPage />, { language: 'es', access: NO_PII });
+    const button = await screen.findByRole('button', { name: 'Exportar a Excel' });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    expect(exportMock).toHaveBeenCalledWith(lastQuery(), 'es', expect.any(AbortSignal));
+    expect(lastQuery()).toMatchObject({ userFilter: null, licences: [], ranges: [] });
   });
 });
 
