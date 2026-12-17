@@ -582,12 +582,12 @@ namespace Common.Entities.TeamsExplorer
             return model;
         }
 
-        /// <summary>Meeting-size buckets. The boundaries live here rather than in SQL so they are testable.</summary>
+        /// <summary>Recorded session counts per call, bucketed in C#.</summary>
         private static List<TeamsBucketRow> BuildSizeBuckets(List<CallSizeRow> rows)
         {
             var buckets = new[]
             {
-                new { Key = "1", Label = "1 (no one joined)", Max = 1L },
+                new { Key = "1", Label = "0 or 1", Max = 1L },
                 new { Key = "2", Label = "2", Max = 2L },
                 new { Key = "3-5", Label = "3-5", Max = 5L },
                 new { Key = "6-10", Label = "6-10", Max = 10L },
