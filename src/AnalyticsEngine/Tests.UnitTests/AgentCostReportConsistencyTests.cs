@@ -581,6 +581,36 @@ namespace Tests.UnitTests
             }
         }
 
+        [TestMethod]
+        public async Task AcrossNewYear_TheWholeMonthDecidesWithholding_WithoutDuplicatingShownLines()
+        {
+            var december = new DateTime(2033, 12, 31);
+            var january = december.AddDays(1);
+            const string selected = "agent-contoso-year-end";
+            Seed(
+                Row(december.AddDays(-30), "agent-small-a", "Contoso small A", 3m, users: 2),
+                Row(december.AddDays(-1), "agent-small-b", "Contoso small B", 4m, users: 4),
+                Row(december, selected, "Contoso year-end", 20m),
+                Row(december, selected, "Contoso year-end", 8m, feature: "Action", users: 5),
+                Row(january, selected, "Contoso year-end", 7m));
+
+            using (var host = AgentCostsHost())
+            {
+                var summary = await GetAsync(host, "summary?agentId=" + selected, december, january);
+                Assert.AreEqual(15m, (decimal)summary["billedCredits"], "Show the five-person line and January's uncounted line.");
+                Assert.IsTrue((bool)summary["smallSlicesWithheld"], "December's uncounted line is withheld by two small lines outside both filters.");
+
+                var detail = await GetAsync(host, "detail?agentId=" + selected, december, january);
+                Assert.AreEqual(2, (int)detail["totalRows"]);
+                Assert.IsTrue((bool)detail["smallSlicesWithheld"]);
+                CollectionAssert.AreEquivalent(new[] { 8m, 7m }, detail["rows"].Select(r => (decimal)r["billedCredits"]).ToList());
+
+                var januaryOnly = await GetAsync(host, "summary?agentId=" + selected, january, january);
+                Assert.AreEqual(7m, (decimal)januaryOnly["billedCredits"]);
+                Assert.IsFalse((bool)januaryOnly["smallSlicesWithheld"], "December's small lines cannot change January's floor.");
+            }
+        }
+
         /// <summary>
         /// Copilot spend and Copilot investment read the same ledger in SQL of their own (<see cref="CopilotStudioLedgerFloor"/>):
         /// the part of each figure a reader without See PII may be given is what the Agent costs page shows that reader.
