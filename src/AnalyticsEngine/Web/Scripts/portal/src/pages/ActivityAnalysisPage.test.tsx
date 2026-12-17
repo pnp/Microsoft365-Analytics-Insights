@@ -3,6 +3,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../test/renderWithProvider';
 import { loadCatalog } from '../i18n';
+// Load the Spanish fixture during collection, outside the UI assertion timeout.
+import '../i18n/catalog/es';
 import ActivityAnalysisPage from './ActivityAnalysisPage';
 import {
   downloadActivityAnalysisExport,
