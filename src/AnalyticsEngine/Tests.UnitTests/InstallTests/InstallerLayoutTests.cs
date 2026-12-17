@@ -6,13 +6,16 @@ using App.ControlPanel.Frames.InstallWizard;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Tests.UnitTests.InstallTests
@@ -20,6 +23,34 @@ namespace Tests.UnitTests.InstallTests
     [TestClass]
     public class InstallerLayoutTests
     {
+        [TestMethod]
+        public void StaWatchdog_FailsABlockedActionWithoutRetryingIt()
+        {
+            var release = new TaskCompletionSource<bool>();
+            var finished = new TaskCompletionSource<bool>();
+            var attempts = 0;
+            try
+            {
+                var failure = Assert.ThrowsException<AssertFailedException>(() => RunOnSta(() =>
+                {
+                    Interlocked.Increment(ref attempts);
+                    // Bound the fixture itself so a broken watchdog cannot hang this regression test.
+                    release.Task.Wait(TimeSpan.FromSeconds(10));
+                    finished.TrySetResult(true);
+                }, TimeSpan.FromMilliseconds(250)));
+
+                StringAssert.Contains(failure.Message, nameof(StaWatchdog_FailsABlockedActionWithoutRetryingIt));
+                StringAssert.Contains(failure.Message, "STA phase:");
+                StringAssert.Contains(failure.Message, "visible top-level windows:");
+            }
+            finally
+            {
+                release.TrySetResult(true);
+                Assert.IsTrue(finished.Task.Wait(TimeSpan.FromSeconds(120)), "The synthetic blocked action must be released.");
+            }
+            Assert.AreEqual(1, attempts);
+        }
+
         [DataTestMethod]
         [DataRow(560, 480, 1.0f)]
         [DataRow(480, 360, 1.0f)]
@@ -1829,23 +1860,82 @@ namespace Tests.UnitTests.InstallTests
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetClientRect(IntPtr window, out NativeRect rect);
 
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumThreadWindows(uint threadId, EnumWindowCallback callback, IntPtr param);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr window, StringBuilder className, int maxCount);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindowEnabled(IntPtr window);
+
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private delegate bool EnumWindowCallback(IntPtr window, IntPtr param);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeRect
         {
             public int Left, Top, Right, Bottom;
         }
 
-        private static void RunOnSta(Action action)
+        private static string DescribeStaWindows(uint nativeThreadId)
         {
+            if (nativeThreadId == 0) return "unavailable (STA has not started)";
+
+            var windows = new List<string>();
+            EnumThreadWindows(nativeThreadId, (window, _) =>
+            {
+                if (!IsWindowVisible(window)) return true;
+
+                // Inspect native metadata only. Reading a same-process title can send WM_GETTEXT
+                // to the very thread that timed out; its contents could also contain test data.
+                var className = new StringBuilder(256);
+                var name = GetClassName(window, className, className.Capacity) == 0 ? "(unknown)" : className.ToString();
+                windows.Add($"{name} ({(IsWindowEnabled(window) ? "enabled" : "disabled")})");
+                return windows.Count < 10;
+            }, IntPtr.Zero);
+            return windows.Count == 0 ? "none" : string.Join(", ", windows);
+        }
+
+        private static void RunOnSta(Action action, TimeSpan? watchdogTimeout = null, [CallerMemberName] string testName = null)
+        {
+            // This is a hang guard, not a performance assertion. Busy machines can take over 30 s
+            // to render a healthy test. Never retry a timed-out action or dismiss its dialogs.
+            var timeout = watchdogTimeout ?? TimeSpan.FromSeconds(120);
+            var phase = "starting the STA";
+            uint nativeThreadId = 0;
             Exception failure = null;
             var thread = new Thread(() =>
             {
-                try { Application.EnableVisualStyles(); action(); }
+                try
+                {
+                    Volatile.Write(ref nativeThreadId, GetCurrentThreadId());
+                    Volatile.Write(ref phase, "enabling visual styles");
+                    Application.EnableVisualStyles();
+                    Volatile.Write(ref phase, "running the test action");
+                    action();
+                }
                 catch (Exception ex) { failure = ex; }
             }) { IsBackground = true };
             thread.SetApartmentState(ApartmentState.STA);
+            var elapsed = Stopwatch.StartNew();
             thread.Start();
-            Assert.IsTrue(thread.Join(TimeSpan.FromSeconds(30)), "Installer UI test did not finish.");
+            if (!thread.Join(timeout))
+            {
+                var threadId = Volatile.Read(ref nativeThreadId);
+                Assert.Fail($"Installer UI test {testName} did not finish after {elapsed.Elapsed:g} (limit {timeout:g}). "
+                    + $"STA phase: {Volatile.Read(ref phase)}; managed thread state: {thread.ThreadState}; native thread ID: {threadId}; "
+                    + $"visible top-level windows: {DescribeStaWindows(threadId)}. The background STA was not aborted.");
+            }
             if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
     }
