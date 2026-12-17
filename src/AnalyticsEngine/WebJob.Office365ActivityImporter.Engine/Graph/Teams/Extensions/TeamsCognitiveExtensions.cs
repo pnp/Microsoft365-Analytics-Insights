@@ -49,15 +49,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             // Analyse unless a usable result came back: an unreadable cached entry is a miss, not a result.
             if (results == null)
             {
-                var sentimentAndLang = await languageBatchInput.GetCognitiveDataStats(client, logger);
-
-                var listProcessor = new ParallelCallsForSingleReturnListHander<string, ExtractKeyPhrasesResult>();
-
-                // Break down API calls into chunks of 10 max and compile results
-                var keyPhrasesResponses = await listProcessor.CallAndCompileToSingleList(languageBatchInput.Select(i => i.Text),
-                    chunk => ExtractKeyPhrasesAsync(client, chunk), 10);
-
-
+                var (sentimentAndLang, analysisInputs) = await languageBatchInput.GetCognitiveDataStatsWithAnalysisInputs(client, logger);
                 if (sentimentAndLang == null)
                 {
                     // Message is an adaptive card or something not user generated
@@ -65,6 +57,19 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
                     return (stats, false);
                 }
+
+                var analysisInputsById = analysisInputs.ToDictionary(d => d.Id, StringComparer.Ordinal);
+                // As before, try phrases with the default language if detection didn't supply one. Sentiment itself
+                // still skips documents rejected by detection.
+                var phraseInputs = languageBatchInput.Where(i => !string.IsNullOrEmpty(i.Text)).Select(i =>
+                    analysisInputsById.TryGetValue(i.Id, out var input) ? input : new TextDocumentInput(i.Id, i.Text));
+                var listProcessor = new ParallelCallsForSingleReturnListHander<TextDocumentInput, ExtractKeyPhrasesResult>();
+                var keyPhrasesResponses = await listProcessor.CallAndCompileToSingleList(phraseInputs,
+                    chunk => ExtractKeyPhrasesAsync(client, chunk), 10);
+
+                var unsupportedLanguage = keyPhrasesResponses.Count(r => r.HasError && r.Error.ErrorCode == TextAnalyticsErrorCode.UnsupportedLanguageCode);
+                if (unsupportedLanguage > 0)
+                    logger.LogInformation($"Teams key phrase extraction: {unsupportedLanguage} message(s) left without phrases because key phrase extraction does not support their language.");
 
                 results = new TeamsMessagesCognitiveStats
                 {
@@ -103,7 +108,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         /// The wrap is outside <c>CognitiveServicesClient.ExecuteAsync</c>, so its RBAC fallback and the SDK's retries
         /// run as before. A cancellation passes through as the same instance, so the Teams crawl still recognises it.
         /// </remarks>
-        internal static async Task<List<ExtractKeyPhrasesResult>> ExtractKeyPhrasesAsync(CognitiveServicesClient client, List<string> chunk)
+        internal static async Task<List<ExtractKeyPhrasesResult>> ExtractKeyPhrasesAsync(CognitiveServicesClient client, List<TextDocumentInput> chunk)
         {
             try
             {

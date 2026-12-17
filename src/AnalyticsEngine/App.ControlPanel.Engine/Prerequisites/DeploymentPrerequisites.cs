@@ -476,7 +476,15 @@ namespace App.ControlPanel.Engine.Prerequisites
             new WorkloadDefinition(nameof(ImportTaskSettings.SentEmails), "Sent email metadata", b =>
             {
                 if (b.Config?.CognitiveServicesEnabled == true)
+                {
                     b.Permission("Mail.Read", "Read the Sent Items message delta of the selected mailboxes, including message bodies for Azure AI Language sentiment scoring. Without sentiment scoring, Mail.ReadBasic.All is enough.");
+                    b.Add("sent-email-sentiment-language", PrerequisiteCategory.OptionalEnrichment, "Sent-email sentiment language",
+                        "App Service application setting", "Office 365 Activity Importer",
+                        "SentEmailSentimentLanguage selects one language for all sent-email sentiment. If unset, Azure AI Language uses English.",
+                        "For predominantly non-English email, optionally set SentEmailSentimentLanguage to a supported language code (for example es). This does not detect each email's language or add a billed request or permission. Changing it does not rescore existing email.",
+                        "https://learn.microsoft.com/azure/ai-services/language-service/sentiment-opinion-mining/language-support",
+                        owners: new[] { PrerequisiteOwner.SolutionOperator });
+                }
                 else
                     b.Permission("Mail.ReadBasic.All", "Read the Sent Items message delta of the selected mailboxes: subject, sent time, sender and recipients. Message bodies are not read while sentiment scoring is off.");
                 b.Check("mail-inventory", new[] { PrerequisiteOwner.SolutionOperator }, "Mailbox inventory in the analytics database", "Solution administrator", "Approved Exchange Online mailboxes",
