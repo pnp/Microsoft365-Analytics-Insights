@@ -13,12 +13,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// around the match.
     /// </summary>
     /// <remarks>
-    /// <c>list_threads</c> searches the stored originals. A match in plain text or in a response summary is certain. One in
-    /// HTML or an envelope can be in markup, a JSON key or a reference no reader sees, so it is checked here against the text
-    /// a reader is shown (<see cref="ConversationContentRendering.ToPlainText"/>), ignoring case, accents, kana type and
-    /// width as the database's <c>Latin1_General_100_CI_AI</c> comparison does. A thread none of whose matches survives
-    /// that check is left out of the page. A certain match is never dropped: when this server cannot place it, its snippet
-    /// is the start of the message, with nothing marked.
+    /// <c>list_threads</c> searches the stored originals. Its candidates, including those SQL calls certain, are checked
+    /// against the text a reader sees (<see cref="ConversationContentRendering.ToPlainText"/>). Markup and legacy collation
+    /// weights can otherwise create matches where the words don't appear. This cannot recover candidates SQL did not return.
     /// </remarks>
     internal static class ConversationThreadText
     {
@@ -37,6 +34,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         internal const string FoundInMessage = "message";
         internal const string FoundInSummary = "summary";
 
+        private const int MaxRejectedLinguisticMatches = 16;
         private const CompareOptions Comparison =
             CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreKanaType | CompareOptions.IgnoreWidth;
 
@@ -206,9 +204,43 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         {
             length = 0;
             if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(search)) return -1;
-            var index = Compare.IndexOf(text, search, Comparison);
-            if (index < 0) return -1;
-            length = MatchLength(text, index, search);
+            // A term made entirely of weightless characters must be located literally, not at every possible index.
+            if (Compare.Compare(search, string.Empty, Comparison) == 0)
+                return FindLiteral(text, search, 0, out length);
+
+            var searchHasWeightlessText = ContainsIgnoredNonMark(search, 0, search.Length);
+            string foldedSearch = null;
+            var from = 0;
+            // A large candidate may contain many repeated false matches. Bound the work to place them linguistically.
+            for (var rejected = 0; rejected < MaxRejectedLinguisticMatches && from < text.Length; rejected++)
+            {
+                var index = Compare.IndexOf(text, search, from, Comparison);
+                if (index < 0 || index >= text.Length)
+                    return searchHasWeightlessText ? FindLiteral(text, search, 0, out length) : -1;
+                var matchLength = text.Length - index >= search.Length &&
+                    string.Compare(text, index, search, 0, search.Length, StringComparison.OrdinalIgnoreCase) == 0
+                    ? search.Length : MatchLength(text, index, search);
+                if (matchLength > 0 && (!searchHasWeightlessText && !ContainsIgnoredNonMark(text, index, matchLength) ||
+                    string.Equals(foldedSearch ?? (foldedSearch = WithoutMarks(search)),
+                        WithoutMarks(text.Substring(index, matchLength)), StringComparison.OrdinalIgnoreCase)))
+                {
+                    // Combining marks that follow belong to the match's last letter; keep the highlighted span bounded.
+                    var end = Math.Min(text.Length, index + MaximumSearch * 4 + 16);
+                    while (index + matchLength < end && IsMark(text, index + matchLength))
+                        matchLength += char.IsSurrogatePair(text, index + matchLength) ? 2 : 1;
+                    length = matchLength;
+                    return index;
+                }
+
+                from = index + (char.IsSurrogatePair(text, index) ? 2 : 1);
+            }
+            return FindLiteral(text, search, searchHasWeightlessText ? 0 : from, out length);
+        }
+
+        private static int FindLiteral(string text, string search, int from, out int length)
+        {
+            var index = text.IndexOf(search, from, StringComparison.OrdinalIgnoreCase);
+            length = index >= 0 ? search.Length : 0;
             return index;
         }
 
@@ -217,17 +249,45 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             var longest = Math.Min(text.Length - index, search.Length * 4 + 16);
             for (var length = 1; length <= longest; length++)
             {
-                if (Compare.Compare(text, index, length, search, 0, search.Length, Comparison) != 0) continue;
-
-                // Combining marks that follow belong to the match's last letter.
-                while (index + length < text.Length
-                       && CharUnicodeInfo.GetUnicodeCategory(text[index + length]) == UnicodeCategory.NonSpacingMark)
-                {
-                    length++;
-                }
-                return length;
+                if (index + length < text.Length && char.IsSurrogatePair(text, index + length - 1)) continue;
+                if (Compare.Compare(text, index, length, search, 0, search.Length, Comparison) == 0) return length;
             }
-            return Math.Min(search.Length, text.Length - index);
+            return 0;
+        }
+
+        private static bool ContainsIgnoredNonMark(string text, int start, int length)
+        {
+            for (var i = start; i < start + length;)
+            {
+                var units = char.IsSurrogatePair(text, i) ? 2 : 1;
+                if ((text[i] < ' ' || text[i] > '~') && !IsMark(text, i) &&
+                    Compare.Compare(text, i, units, string.Empty, 0, 0, Comparison) == 0)
+                    return true;
+                i += units;
+            }
+            return false;
+        }
+
+        private static string WithoutMarks(string value)
+        {
+            string decomposed;
+            try { decomposed = value.Normalize(NormalizationForm.FormD); }
+            catch (ArgumentException) { return value; }
+            var result = new StringBuilder(decomposed.Length);
+            for (var i = 0; i < decomposed.Length;)
+            {
+                var units = char.IsSurrogatePair(decomposed, i) ? 2 : 1;
+                if (!IsMark(decomposed, i)) result.Append(decomposed, i, units);
+                i += units;
+            }
+            return result.ToString();
+        }
+
+        private static bool IsMark(string text, int index)
+        {
+            var category = CharUnicodeInfo.GetUnicodeCategory(text, index);
+            return category == UnicodeCategory.NonSpacingMark || category == UnicodeCategory.SpacingCombiningMark
+                || category == UnicodeCategory.EnclosingMark;
         }
 
         private static ConversationMatchModel FirstMatch(List<ConversationThreadMatchRow> candidates, string search)
@@ -243,10 +303,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         private static ConversationMatchModel Verify(ConversationThreadMatchRow row, string search)
         {
-            string body = null;
             if (row.InBody && row.BodyText != null && row.BodyFormat.HasValue)
             {
-                body = ConversationContentRendering.ToPlainText(row.BodyFormat.Value, row.BodyText);
+                var body = ConversationContentRendering.ToPlainText(row.BodyFormat.Value, row.BodyText);
                 var index = Find(body, search, out var length);
                 if (index >= 0) return Snippet(Match(row, FoundInMessage), body, index, length);
             }
@@ -254,11 +313,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             if (row.InSummary && row.SummaryText != null)
             {
                 var index = Find(row.SummaryText, search, out var length);
-                return Snippet(Match(row, FoundInSummary), row.SummaryText, index, length);
+                if (index >= 0) return Snippet(Match(row, FoundInSummary), row.SummaryText, index, length);
             }
 
-            // The database matched plain text, which a reader sees as it is stored.
-            if (row.Certain && !string.IsNullOrWhiteSpace(body)) return Snippet(Match(row, FoundInMessage), body, -1, 0);
             return null;
         }
 
