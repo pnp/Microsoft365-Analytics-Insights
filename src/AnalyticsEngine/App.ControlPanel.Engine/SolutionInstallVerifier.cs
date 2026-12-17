@@ -1276,15 +1276,12 @@ namespace App.ControlPanel.Engine
 
             if (access != InteractionReadAccess.Granted) return;
 
-            // Scope warning, only worth making once the permission is actually in place. UserGroupsFilter is
-            // an App Service application setting, not part of the installer config, so it cannot be checked
-            // here - but an unscoped run is a per-user Graph call for every enabled user in the tenant, and
-            // where Cognitive Services is configured it also sends their prompt text to Azure AI Language.
-            // Worth saying plainly at install time rather than after the first cycle.
+            // These App Service settings are not part of the installer config, so this is advice, not a scope check.
             _logger.LogWarning(
-                "Copilot AI interaction history is tenant-wide unless scoped. This import makes one Graph call PER USER per cycle, " +
-                "so on a large tenant it should be narrowed to a pilot group with the 'UserGroupsFilter' App Service application " +
-                "setting (it is not exposed in this wizard and must be set by hand on the web app).");
+                "Copilot AI interaction history is tenant-wide unless scoped and makes a Graph read per selected user. " +
+                "Use the 'CopilotInteractionHistoryGroupsFilter' or shared 'UserGroupsFilter' App Service settings to pilot it. " +
+                "If 'CopilotInteractionHistoryCopilotLicensedOnly' is enabled, run the User & licence inventory import first. " +
+                "This check verifies the app role, not the scope settings or imported licence holdings.");
         }
 
         /// <summary>

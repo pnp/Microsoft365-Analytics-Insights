@@ -547,16 +547,22 @@ namespace App.ControlPanel.Engine.Prerequisites
                 b.Permission("User.Read.All", "Resolve users for per-user interaction-history reads.");
                 b.Check("interaction-pilot", new[] { PrerequisiteOwner.Microsoft365Admin, PrerequisiteOwner.SolutionOperator }, "Interaction-history scope and licensing (recommended pilot)", "Microsoft 365 administrator", "Approved licensed users",
                     "The import makes one Graph call per user, for at most CopilotInteractionHistoryMaxUsersPerCycle users per cycle (default 500), oldest watermark first. Only users with the M365_COPILOT_BUSINESS_CHAT service plan return data; others are backed off, and a user whose read returns nothing is retried after 72 hours.",
-                    "Start with a pilot: limit the import with CopilotInteractionHistoryGroupsFilter (intersected with UserGroupsFilter) or with UserGroupsFilter alone. Reading a group filter needs GroupMember.Read.All, Group.Read.All or Directory.Read.All. A group filter that cannot be resolved makes this import read nobody. The filter limits processing; it is not a Graph security boundary.", GraphReference);
+                    "Start with a pilot: set CopilotInteractionHistoryGroupsFilter for this import only, or use the shared UserGroupsFilter. When both narrow the scope, only users in both are eligible. An unresolved filter without a last good scope imports nobody rather than widening the scope. Optionally set CopilotInteractionHistoryCopilotLicensedOnly to restrict the result further to imported Microsoft 365 Copilot seat holders. Enable the User & licence inventory import and let it load licence holdings first; without eligible holdings this option imports nobody. " +
+                    GroupScopePermissionGuidance + " These filters limit processing; they are not a Graph security boundary.", GraphReference);
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.CopilotStudioCredits), "Copilot Studio billed credits", b =>
             {
-                b.Add("studio-connection", PrerequisiteCategory.DelegatedConnections, "CopilotStudio.Licenses.Read + EnvironmentManagement.Environments.Read",
-                    "Power Platform API - delegated, admin consent", "Runtime app + connected Power Platform administrator",
-                    "The consumption importer reads Copilot Studio credit usage reports as a connected Power Platform administrator. The application-only path reads capacity, not consumption.",
-                    "Add these delegated permissions of the Power Platform API (application ID 8578e004-a5c6-46e7-913e-12f58912df43) to the runtime app and grant admin consent. CopilotStudio.Licenses.Read is not yet listed in Microsoft's Power Platform API permission reference; if the API does not offer it in your tenant, ask Microsoft rather than substituting another permission. If the app registration lists no Power Platform API permission, the connection sign-in fails with AADSTS650057. Register the portal Web redirect URI https://{portal-host}/signin-agent-costs and allow offline_access. A Portal.Administration operator then connects a Global, Power Platform or Dynamics 365 Administrator, the only roles the usage reports accept, under Administration > Copilot Studio billing connection. The token is requested for https://api.powerplatform.com/.default: .default is a token audience, not a permission to consent.",
+                b.Add("studio-connection", PrerequisiteCategory.DelegatedConnections, "CopilotStudio.Licenses.Read",
+                    "Power Platform API - delegated, admin consent", "Runtime app + connected Global, Power Platform or Dynamics 365 Administrator",
+                    "The consumption importer reads the preview Copilot Studio credit usage reports as a connected administrator. The application-only path reads capacity, not consumption.",
+                    "Add this delegated permission of the Power Platform API (application ID 8578e004-a5c6-46e7-913e-12f58912df43) to the runtime app and grant admin consent. CopilotStudio.Licenses.Read is not yet listed in Microsoft's Power Platform API permission reference; if the API does not offer it in your tenant, ask Microsoft rather than substituting another permission. If the app registration lists no Power Platform API permission, the connection sign-in fails with AADSTS650057. Register the portal Web redirect URI https://{portal-host}/signin-agent-costs and allow offline_access. A Portal.Administration operator then connects a Global, Power Platform or Dynamics 365 Administrator, the only roles the usage reports accept, under Administration > Copilot Studio billing connection. The token is requested for https://api.powerplatform.com/.default: .default is a token audience, not a permission to consent.",
                     "https://learn.microsoft.com/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports",
                     owners: new[] { PrerequisiteOwner.EntraAdmin, PrerequisiteOwner.SolutionOperator, PrerequisiteOwner.PowerPlatformAdmin });
+                b.Add("studio-environment-names", PrerequisiteCategory.OptionalEnrichment, "EnvironmentManagement.Environments.Read",
+                    "Power Platform API - delegated, admin consent", "Runtime app + connected administrator",
+                    "Resolve friendly environment names for the billing report. This does not control access to consumption data.",
+                    "Grant this delegated permission only if friendly names are needed. Without it, the importer still reads usage reports and displays environment IDs.",
+                    "https://learn.microsoft.com/power-platform/admin/programmability-permission-reference");
                 b.Check("studio-capacity", new[] { PrerequisiteOwner.PowerPlatformAdmin }, "Application-only capacity access (Power Platform reader role)", "Power Platform administrator or Power Platform role-based access control administrator",
                     "Runtime enterprise application, tenant scope",
                     "Without a delegated connection the source only attempts the capacity route. This role assignment does not give access to the consumption reports.",
@@ -647,13 +653,18 @@ namespace App.ControlPanel.Engine.Prerequisites
             nameof(ImportTaskSettings.WebTraffic), nameof(ImportTaskSettings.CopilotInteractionHistory)
         };
 
+        private const string GroupScopePermissionGuidance =
+            "For a group filter, grant the runtime app Group.ReadBasic.All to look up groups and GroupMember.ReadBasic.All to read their direct members. "
+            + "An existing GroupMember.Read.All, Group.Read.All or Directory.Read.All grant covers both group reads instead. "
+            + "Member account details also need User.Read.All (already required by interaction history) or Directory.Read.All. Add Member.Read.Hidden only for groups with hidden membership.";
+
         private static void AddUserScopeFilterCheck(Builder b)
         {
             b.Workload = "All selected user-based imports";
             b.Check("user-scope-filter", new[] { PrerequisiteOwner.SolutionOperator, PrerequisiteOwner.EntraAdmin }, "Optional user-group import filter (UserGroupsFilter)", "Solution administrator + Entra consent administrator",
                 "Runtime setting UserGroupsFilter; members of the named Entra groups",
                 "UserGroupsFilter optionally limits the user-based imports to the members of named Entra groups. The installer does not set it. It limits what the imports process and store; it is not a security boundary and narrows no permission.",
-                "If you set it, grant the runtime app GroupMember.Read.All (Group.Read.All or Directory.Read.All also cover it) so it can read the groups' members. The scope is refreshed hourly, and the last scope that resolved is kept if a refresh fails. Until the filter has resolved once, the imports run unfiltered and log an error, except Copilot interaction history, which then reads nobody. A filter that matches no group imports nobody. A leadership group set in the portal is read the same way, with the same permission.",
+                GroupScopePermissionGuidance + " The scope is refreshed hourly, and the last scope that resolved is kept if a refresh fails. Until the filter has resolved once, the imports run unfiltered and log an error, except Copilot interaction history, which then reads nobody. A filter that matches no group imports nobody. A leadership group set in the portal is read the same way, with the same permissions.",
                 ProjectReference, stage: PrerequisiteStage.BeforeAndAfter, status: PrerequisiteStatus.Optional);
         }
 
