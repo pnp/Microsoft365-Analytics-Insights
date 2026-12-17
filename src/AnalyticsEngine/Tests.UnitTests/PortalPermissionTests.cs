@@ -1569,6 +1569,31 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task CopilotAdoptionMeetingWorkload_UsesSeePiiOnACopyOfTheCachedSummary()
+        {
+            var analysis = SmallAnalysis();
+            var users = Enumerable.Range(1, 12).Select(id => new LicensedUserAdoptionRow { UserId = id }).ToArray();
+            analysis.Summary.MeetingWorkload = CopilotMeetingWorkload.Build(
+                CopilotMeetingWorkloadTests.Window(users.Take(6).Select(person => new MeetingWorkloadRow
+                {
+                    UserId = person.UserId, Organiser = true, HasMeetingContext = person.UserId <= 5,
+                }).ToArray()), users);
+
+            using (var host = CopilotAdoptionHost(analysis, PortalTestHost.SignedIn()))
+            {
+                var reader = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                var cohort = reader["meetingWorkload"]["cohorts"][0];
+                Assert.AreEqual(6, (int)cohort["people"]);
+                Assert.AreEqual(JTokenType.Null, cohort["observedPeople"].Type);
+                Assert.IsTrue((bool)cohort["observationWithheld"]);
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var full = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                Assert.AreEqual(5, (int)full["meetingWorkload"]["cohorts"][0]["observedPeople"]);
+            }
+        }
+
+        [TestMethod]
         public async Task CopilotAdoptionSummary_WithoutSeePii_WithholdsSmallCoworkFigures_OnTheEndpointAndKeepsThemForSeePii()
         {
             var analysis = SmallAnalysis();

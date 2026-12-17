@@ -685,6 +685,9 @@ namespace Common.Entities.CopilotAdoption
             CopilotAdoptionSmallGroups.WithholdSmallestListedGroups(reader, Writable, minPeople);
             CopilotAdoptionSmallGroups.WithholdCoworkOpportunity(reader, Writable, minPeople);
 
+            var meetingWorkload = reader.MeetingWorkload?.WithoutSmallGroups(minPeople);
+            if (!ReferenceEquals(meetingWorkload, reader.MeetingWorkload)) Writable().MeetingWorkload = meetingWorkload;
+
             var seats = LicenceTypeClassification.WithoutSmallSeatIdleCounts(reader.SeatLicenceTypes, minPeople);
             if (!ReferenceEquals(seats, reader.SeatLicenceTypes)) Writable().SeatLicenceTypes = seats;
 
@@ -1244,6 +1247,9 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("seatHolderTimeSavedEstimate")]
         public SeatHolderTimeSavedEstimate SeatHolderTimeSavedEstimate { get; set; } = new SeatHolderTimeSavedEstimate();
+
+        [JsonProperty("meetingWorkload")]
+        public CopilotMeetingWorkload MeetingWorkload { get; set; }
 
         #endregion
 

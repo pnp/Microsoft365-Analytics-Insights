@@ -376,6 +376,7 @@ namespace Common.Entities.CopilotAdoption
         public const string LicensedUserDetail = "LicensedUserDetail";
         public const string LicensedUsageByApp = "LicensedUsageByApp";
         public const string SeatHolderTimeSaved = "SeatHolderTimeSaved";
+        public const string MeetingWorkload = "MeetingWorkload";
         public const string WeeklyTrend = "WeeklyTrend";
         public const string WeeklyTrendCoverage = "WeeklyTrendCoverage";
         public const string UnlicensedActiveUsers = "UnlicensedActiveUsers";

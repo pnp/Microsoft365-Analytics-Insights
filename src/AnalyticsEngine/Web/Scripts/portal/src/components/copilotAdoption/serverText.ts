@@ -193,6 +193,7 @@ export const INCOMPLETE_DATASET_KEYS: readonly TranslationKey[] = [
   'copilotAdoption.server.dataset.copilotLicenceAssignments',
   'copilotAdoption.server.dataset.licensedUserDetail',
   'copilotAdoption.server.dataset.seatHolderTimeSavedInputs',
+  'copilotAdoption.server.dataset.meetingWorkload',
   'copilotAdoption.server.dataset.weeklyCopilotAuditCoverage',
   'copilotAdoption.server.dataset.unlicensedCopilotUsers',
   'copilotAdoption.server.dataset.agentPeriodUsage',

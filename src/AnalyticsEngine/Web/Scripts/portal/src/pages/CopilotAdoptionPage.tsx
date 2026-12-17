@@ -60,6 +60,7 @@ import OpportunitiesPanel from '../components/copilotAdoption/OpportunitiesPanel
 import HabitStrip from '../components/copilotAdoption/HabitStrip';
 import IntensityScatter from '../components/copilotAdoption/IntensityScatter';
 import ActionPlan from '../components/copilotAdoption/ActionPlan';
+import MeetingWorkload from '../components/copilotAdoption/MeetingWorkload';
 import AgentsPanel from '../components/copilotAdoption/AgentsPanel';
 import UnlicensedPanel from '../components/copilotAdoption/UnlicensedPanel';
 import ResourceTypesPanel from '../components/copilotAdoption/ResourceTypesPanel';
@@ -1456,6 +1457,9 @@ function ExecutiveTab({
         blurb={t('copilotAdoption.page.executive.enablementBlurb')}
       />
 
+      <MeetingWorkload evidence={summary.meetingWorkload}
+        onCoach={onDrillToAction && !o.usesExplicitDates ? () => onDrillToAction('coach') : undefined} />
+
       <Card>
         <div className={styles.cardHead}>
           <div>
@@ -1785,6 +1789,9 @@ function AnalystTab({
           <ActionPlan actions={summary.actionPlan} options={o} onSelect={onDrillToAction} />
         </div>
       </Card>
+
+      <MeetingWorkload evidence={summary.meetingWorkload} showProfile
+        onCoach={onDrillToAction && !o.usesExplicitDates ? () => onDrillToAction('coach') : undefined} />
 
       <Card>
         <div className={styles.cardHead}>

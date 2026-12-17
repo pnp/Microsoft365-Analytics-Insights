@@ -48,6 +48,26 @@ namespace Tests.UnitTests
         #region Package validity
 
         [TestMethod]
+        public void MeetingWorkflowSheet_UsesTheSameRedactionAsTheSummary()
+        {
+            var analysis = SyntheticAnalysis();
+            var people = Enumerable.Range(1, 12).Select(id => new LicensedUserAdoptionRow { UserId = id }).ToArray();
+            var snapshot = CopilotMeetingWorkloadTests.Window(people.Take(6).Select(person => new MeetingWorkloadRow
+            {
+                UserId = person.UserId, Organiser = true, HasMeetingContext = person.UserId <= 5, RecurringOrganised = 10,
+            }).ToArray());
+            analysis.Summary.MeetingWorkload = CopilotMeetingWorkload.Build(snapshot, people);
+            var unredacted = SheetCellElements(CopilotAdoptionWorkbook.Build(analysis), "Meeting workflow");
+            var redacted = SheetCellElements(CopilotAdoptionWorkbook.Build(analysis, includeIndividualData: false), "Meeting workflow");
+
+            var countLabel = unredacted.Single(cell => cell.Value == "People with retained meeting context");
+            var countCell = countLabel.Attribute("r").Value.Replace("A", "B");
+            Assert.AreEqual("5", unredacted.Single(cell => cell.Attribute("r").Value == countCell).Value);
+            Assert.AreEqual("Withheld", redacted.Single(cell => cell.Attribute("r").Value == countCell).Value);
+            CollectionAssert.Contains(redacted.Select(cell => cell.Value).ToList(), "60");
+        }
+
+        [TestMethod]
         public void Workbook_CarriesPerSourceCoverageAndBlankUnknownScores()
         {
             var analysis = SyntheticAnalysis();
