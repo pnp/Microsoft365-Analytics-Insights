@@ -954,7 +954,8 @@ namespace App.ControlPanel.Engine
                 "Graph token roles include CallRecords.Read.All (permission only; subscription and queue are post-install resources)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.SentEmails),
-                "Graph token roles include Mail.ReadBasic.All (or Mail.Read when sentiment scoring is on)"),
+                "Graph token roles include Mail.ReadBasic.All (or Mail.Read when sentiment scoring is on; "
+                + "the optional SentEmailSentimentLanguage setting does not change this permission)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.CopilotStudioCredits), null,
                 "no check exercises the Power Platform licensing API. It needs a token for a different audience "

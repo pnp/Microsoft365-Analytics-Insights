@@ -119,8 +119,15 @@ namespace Tests.UnitTests.InstallTests
             CollectionAssert.Contains(acceptable, "Mail.Read", "A broader existing Mail.Read grant always satisfies the import.");
             Assert.AreEqual(!sentiment, acceptable.Contains("Mail.ReadBasic.All"),
                 "Mail.ReadBasic.All cannot read the message bodies that sentiment scoring needs.");
+            var language = report.Requirements.SingleOrDefault(r => r.Id == "sent-email-sentiment-language");
             if (sentiment)
+            {
                 StringAssert.Contains(report.OptionalComponents.Single(c => c.Id == "language").HowToRemove, "Mail.ReadBasic.All");
+                Assert.AreEqual(PrerequisiteCategory.OptionalEnrichment, language.Category);
+                StringAssert.Contains(language.AdminAction, "SentEmailSentimentLanguage");
+            }
+            else
+                Assert.IsNull(language, "Do not ask metadata-only deployments to configure a sentiment language.");
         }
 
         [TestMethod]

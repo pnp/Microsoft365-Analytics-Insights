@@ -30,21 +30,47 @@ namespace Tests.UnitTests
             Assert.AreEqual(string.Empty, AzureLanguageSentEmailSentimentScorer.StripHtml(string.Empty));
         }
 
-        [TestMethod]
-        public async Task SentimentScorer_AsksTheServiceNotToKeepTheEmailText()
+        [DataTestMethod]
+        [DataRow(null, null)]
+        [DataRow(" es ", "es")]
+        [DataRow("zh_chs", "zh-hans")]
+        public async Task SentimentScorer_UsesTheConfiguredLanguageWithoutExtraCalls_AndAsksNotToKeepEmailText(
+            string configuredLanguage, string expectedLanguage)
         {
             var service = new RecordingTextAnalyticsClient();
             var scorer = new AzureLanguageSentEmailSentimentScorer(new DataUtils.CognitiveServicesClient(service),
-                DataUtils.AnalyticsLogger.ConsoleOnlyTracer());
+                DataUtils.AnalyticsLogger.ConsoleOnlyTracer(), configuredLanguage);
 
             var scores = await scorer.ScoreAsync(new[]
             {
-                new GraphSentMessage { Id = "m1", Body = new GraphEmailBody { ContentType = "text", Content = "Thanks for the Contoso forecast" } },
+                new GraphSentMessage { Id = "m1", Body = new GraphEmailBody { ContentType = "html", Content = "<p>Gracias por las previsiones de Contoso</p>" } },
             });
 
             // Unless asked not to, the service keeps each request's text for 48 hours for troubleshooting.
-            Assert.AreEqual(true, service.Sent(RecordingTextAnalyticsClient.Sentiment).Single().DisableServiceLogs);
+            var document = service.Sent(RecordingTextAnalyticsClient.Sentiment).Single();
+            Assert.AreEqual(true, document.DisableServiceLogs);
+            Assert.AreEqual(expectedLanguage, document.Language);
+            Assert.AreEqual("Gracias por las previsiones de Contoso", document.Text);
+            Assert.AreEqual(1, service.TotalCalls, "The configured default must not add language detection or any other billed call.");
             Assert.AreEqual((double?)0.7, scores["m1"]);
+        }
+
+        [TestMethod]
+        public async Task SentimentScorer_UnsupportedLanguageLeavesMessagesUnscoredWithoutRetrying()
+        {
+            var service = new RecordingTextAnalyticsClient();
+            service.UnsupportedLanguages.Add("zz");
+            var scorer = new AzureLanguageSentEmailSentimentScorer(new DataUtils.CognitiveServicesClient(service),
+                DataUtils.AnalyticsLogger.ConsoleOnlyTracer(), "zz");
+
+            var scores = await scorer.ScoreAsync(new[]
+            {
+                new GraphSentMessage { Id = "m1", Body = new GraphEmailBody { Content = "Contoso forecast" } },
+                new GraphSentMessage { Id = "m2", Body = new GraphEmailBody { Content = "Contoso budget" } },
+            });
+
+            Assert.AreEqual(0, scores.Count, "Neither rejected document acquires a score.");
+            Assert.AreEqual(1, service.TotalCalls, "No repeat with another language, and no detection call.");
         }
 
         #region ImportTaskSettings Tests

@@ -31,6 +31,9 @@ namespace Tests.UnitTests
         /// <summary>Languages that sentiment analysis and key phrase extraction reject with <c>UnsupportedLanguageCode</c>.</summary>
         public HashSet<string> UnsupportedLanguages { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Languages rejected only by key phrase extraction.</summary>
+        public HashSet<string> UnsupportedKeyPhraseLanguages { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>Detection calls still to fail with <see cref="DetectionFailure"/>. A failing call's documents are recorded first.</summary>
         public int DetectionFailuresLeft { get; set; }
 
@@ -100,14 +103,14 @@ namespace Tests.UnitTests
             if (failure != null)
                 return Task.FromException<Response<ExtractKeyPhrasesResultCollection>>(failure);
 
-            var results = inputs.Select(d => IsUnsupported(d)
+            var results = inputs.Select(d => IsUnsupported(d) || UnsupportedKeyPhraseLanguages.Contains(d.Language ?? string.Empty)
                 ? TextAnalyticsModelFactory.ExtractKeyPhrasesResult(d.Id, Error("UnsupportedLanguageCode"))
                 : TextAnalyticsModelFactory.ExtractKeyPhrasesResult(d.Id, Statistics(d.Text),
                     TextAnalyticsModelFactory.KeyPhraseCollection(new List<string> { "contoso forecast" }, new List<TextAnalyticsWarning>()))).ToList();
             return Ok(TextAnalyticsModelFactory.ExtractKeyPhrasesResultCollection(results, Batch(results.Count), "test"));
         }
 
-        /// <summary>The Teams path sends bare texts, with one language for the batch. The SDK numbers them from "0".</summary>
+        /// <summary>Exercises the SDK overload that sends bare texts with one language for the batch.</summary>
         public override Task<Response<ExtractKeyPhrasesResultCollection>> ExtractKeyPhrasesBatchAsync(
             IEnumerable<string> documents, string language = null, TextAnalyticsRequestOptions options = null, CancellationToken cancellationToken = default) =>
             ExtractKeyPhrasesBatchAsync(documents.Select((text, i) => new TextDocumentInput(i.ToString(), text) { Language = language }), options, cancellationToken);

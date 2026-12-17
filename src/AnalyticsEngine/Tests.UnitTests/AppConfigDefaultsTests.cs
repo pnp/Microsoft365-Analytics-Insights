@@ -36,6 +36,7 @@ namespace Tests.UnitTests
         private const string ImportStartStaggerMinutes = "ImportStartStaggerMinutes";
         private const string UsageReportsDaysBack = "UsageReportsDaysBack";
         private const string CleanUpConcealedIdentityUsers = AppConfig.CleanUpConcealedIdentityUsersSettingName;
+        private const string SentEmailSentimentLanguage = nameof(AppConfig.SentEmailSentimentLanguage);
         private const string CopilotInteractionSentimentEnabled = nameof(AppConfig.CopilotInteractionSentimentEnabled);
         private const string CopilotInteractionKeyPhrasesEnabled = nameof(AppConfig.CopilotInteractionKeyPhrasesEnabled);
         private const string CopilotInteractionLanguageDetectionEnabled = nameof(AppConfig.CopilotInteractionLanguageDetectionEnabled);
@@ -66,6 +67,7 @@ namespace Tests.UnitTests
             ImportStartStaggerMinutes,
             UsageReportsDaysBack,
             CleanUpConcealedIdentityUsers,
+            SentEmailSentimentLanguage,
             CopilotInteractionSentimentEnabled,
             CopilotInteractionKeyPhrasesEnabled,
             CopilotInteractionLanguageDetectionEnabled,
@@ -136,6 +138,13 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, cfg.CopilotInteractionCognitiveMaxPromptsPerCycle, "A negative budget is not a budget: unlimited.");
             Assert.AreEqual("Contoso History", cfg.CopilotInteractionHistoryGroupsFilter);
             Assert.IsTrue(cfg.CopilotInteractionHistoryCopilotLicensedOnly);
+        }
+
+        [TestMethod]
+        public void SentEmailSentimentLanguage_ReadsTheOptionalRuntimeSetting()
+        {
+            ConfigurationManager.AppSettings.Set(SentEmailSentimentLanguage, " es ");
+            Assert.AreEqual("es", new AppConfig().SentEmailSentimentLanguage);
         }
 
         [TestMethod]

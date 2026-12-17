@@ -3,6 +3,7 @@ using Azure.AI.TextAnalytics;
 using Azure.Core;
 using DataUtils;
 using DataUtils.Sql;
+using Microsoft.Graph.Models;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -10,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
 
 namespace Tests.UnitTests
 {
@@ -372,9 +374,64 @@ namespace Tests.UnitTests
             Assert.AreEqual(true, service.Sent(RecordingTextAnalyticsClient.KeyPhrases).Single().DisableServiceLogs);
         }
 
+        [DataTestMethod]
+        [DataRow("es", "es", true)]
+        [DataRow("zh_chs", "zh-hans", true)]
+        [DataRow("(Unknown)", null, true)]
+        [DataRow(null, null, false)]
+        public async Task TeamsKeyPhrases_ReusesDetectionAndKeepsTheDefaultWhenLanguageIsUnavailable(
+            string detectedCode, string expectedLanguage, bool scored)
+        {
+            var service = new RecordingTextAnalyticsClient
+            {
+                Detection = _ => detectedCode == null ? null : Tuple.Create("Synthetic detected language", detectedCode),
+            };
+            var message = TeamsMessage("Gracias por las previsiones de Contoso");
+
+            var (stats, _) = await message.LoadCognitiveStatsFromCacheOrAI(
+                new CognitiveServicesClient(service), new CapturingLogger(), new ChannelWithReactions());
+
+            Assert.AreEqual(1, service.Calls(RecordingTextAnalyticsClient.Detect), "Do not buy a second detection for phrases.");
+            var phrase = service.Sent(RecordingTextAnalyticsClient.KeyPhrases).Single();
+            Assert.AreEqual(message.Id, phrase.Id);
+            Assert.AreEqual(expectedLanguage, phrase.Language);
+            Assert.AreEqual(true, phrase.DisableServiceLogs);
+            Assert.AreEqual(1, stats.KeyWords["contoso forecast"]);
+            Assert.AreEqual(scored ? 1 : 0, service.Calls(RecordingTextAnalyticsClient.Sentiment),
+                "Only key phrases retain their default-language fallback when detection rejected the document.");
+        }
+
+        [TestMethod]
+        public async Task TeamsKeyPhrases_UnsupportedLanguageIsCountedWithoutRetryOrDroppingSentiment()
+        {
+            var service = new RecordingTextAnalyticsClient { Detection = _ => Tuple.Create("Synthetic language", "zz") };
+            service.UnsupportedKeyPhraseLanguages.Add("zz");
+            var logger = new CapturingLogger();
+            var message = TeamsMessage(TenantText);
+            var client = new CognitiveServicesClient(service);
+            var channel = new ChannelWithReactions();
+
+            var (stats, _) = await message.LoadCognitiveStatsFromCacheOrAI(client, logger, channel);
+            var (_, fromCache) = await message.LoadCognitiveStatsFromCacheOrAI(client, logger, channel);
+
+            Assert.AreEqual(0, stats.KeyWords.Count);
+            Assert.AreEqual(1d, stats.Sentiment);
+            Assert.IsTrue(fromCache);
+            Assert.AreEqual(1, service.Calls(RecordingTextAnalyticsClient.KeyPhrases));
+            Assert.IsTrue(logger.Lines.Any(l => l.Message.Contains("1 message(s) left without phrases")));
+            Assert.IsFalse(logger.Lines.Any(l => l.Message.Contains(TenantText)));
+        }
+
+        private static ChatMessage TeamsMessage(string text) => new ChatMessage
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            CreatedDateTime = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
+            Body = new ItemBody { Content = text, ContentType = BodyType.Text },
+        };
+
         private static Task<List<ExtractKeyPhrasesResult>> ExtractTeamsKeyPhrases(RecordingTextAnalyticsClient service) =>
-            WebJob.Office365ActivityImporter.Engine.Graph.Teams.TeamsCognitiveExtensions.ExtractKeyPhrasesAsync(
-                new CognitiveServicesClient(service), new List<string> { TenantText });
+            TeamsCognitiveExtensions.ExtractKeyPhrasesAsync(
+                new CognitiveServicesClient(service), new List<TextDocumentInput> { new TextDocumentInput("msg", TenantText) });
 
         /// <summary>Detects English for every document except "b", and rejects document "a" in sentiment analysis.</summary>
         private sealed class RejectingTextAnalyticsClient : TextAnalyticsClient

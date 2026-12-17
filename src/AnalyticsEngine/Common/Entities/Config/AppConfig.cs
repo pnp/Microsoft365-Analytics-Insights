@@ -102,6 +102,7 @@ namespace Common.Entities.Config
 
             this.CognitiveEndpoint = ConfigurationManager.AppSettings.Get("CognitiveEndpoint");
             this.CognitiveKey = ConfigurationManager.AppSettings.Get("CognitiveKey");
+            this.SentEmailSentimentLanguage = ReadRuntimeSetting(nameof(SentEmailSentimentLanguage))?.Trim();
             FoundryPromptCategorisationEndpoint = ReadRuntimeSetting(nameof(FoundryPromptCategorisationEndpoint));
             FoundryPromptCategorisationDeployment = ReadRuntimeSetting(nameof(FoundryPromptCategorisationDeployment));
             FoundryPromptCategorisationKey = ReadRuntimeSetting(nameof(FoundryPromptCategorisationKey));
@@ -495,6 +496,12 @@ namespace Common.Entities.Config
 
         public string CognitiveEndpoint { get; set; }
         public string CognitiveKey { get; set; }
+
+        /// <summary>
+        /// Optional Azure AI Language code for sent-email sentiment. Unset keeps the service's English default;
+        /// no per-email detection call is made.
+        /// </summary>
+        public string SentEmailSentimentLanguage { get; set; }
 
         /// <summary>
         /// True when we have enough configuration to talk to Azure AI Language. Valid if the
