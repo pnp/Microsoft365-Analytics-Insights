@@ -135,9 +135,10 @@ values with older reports that included unbucketed volumes and custom tables.
 
 The upload endpoint has to stay anonymous (importers have no Entra identity),
 and the signing secret is public (see the auth model above), so these limits
-are what bound the cost of a request. All three are in
-[`UploadLimits`](Web.Server/Startup/UploadLimits.cs) and
-[`UploadSignature`](Web.Server/Auth/UploadSignature.cs).
+are what bound the cost of a request. See
+[`UploadLimits`](Web.Server/Startup/UploadLimits.cs),
+[`UploadSignature`](Web.Server/Auth/UploadSignature.cs), and
+[`TelemetryReportLimits`](Web.Server/TelemetryReportLimits.cs).
 
 | Limit | Value | What a caller over it gets |
 | --- | --- | --- |
