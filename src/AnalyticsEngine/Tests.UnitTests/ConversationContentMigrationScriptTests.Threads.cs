@@ -1293,5 +1293,75 @@ WHERE n.MigrationId = N'{ThreadPageMigrationId}' AND n.Model = p.Model;"));
                 Assert.AreEqual("Qź", verified.Match.Text, "The later visible match, not the intervening letter, is highlighted.");
             }
         }
+
+        [DataTestMethod]
+        [DataRow(1, "It's", "It's", false)]
+        [DataRow(1, "quarterly forecast", "quarterly forecast", false)]
+        [DataRow(1, "Δ/road", "Δ/road", false)]
+        [DataRow(1, "café/trail", "café/trail", false)]
+        [DataRow(2, "ab", "ÁB", false)]
+        [DataRow(2, "a\u0870b", "a\u0870b", true)]
+        public async Task CurrentSchema_KeywordSearchDoesNotCertifyAbsenceWhenVisibleTextWasNotACandidate(
+            int threadId, string search, string visibleMatch, bool expectHit)
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                UpgradeThreadPaging(db);
+                SeedVisibleSearchCounterexamples(db);
+                db.Execute(@"
+                    UPDATE conversation_content.capture_state
+                    SET full_capture_since_utc = DATEADD(DAY, -10, SYSUTCDATETIME()),
+                        summaries_since_utc = DATEADD(DAY, -10, SYSUTCDATETIME()),
+                        covered_from_utc = DATEADD(DAY, -10, SYSUTCDATETIME()), last_cycle_utc = SYSUTCDATETIME();");
+                var now = DateTime.UtcNow;
+                var source = new SqlConversationContentSource(db.ConnectionString);
+                var visible = ReadThread(db, threadId).Rows.Select(ConversationThreadText.Message);
+                Assert.IsTrue(visible.Any(m => m.Text?.Contains(visibleMatch) == true));
+                using (var host = new PortalTestHost(new[] { typeof(ConversationContentAPIController) },
+                    ConversationContentApiTests.Viewer(PortalRoles.ConversationContent), PortalAccessPolicy.Enforcing,
+                    _ => new ConversationContentAPIController(() => source, () => now)))
+                {
+                    var request = new
+                    {
+                        from = now.AddDays(-7).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        to = now.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        search,
+                        app = threadId == 2 ? "Teams" : null,
+                    };
+                    using (var response = await host.Client.PostAsync("api/ConversationContent/threads",
+                        new StringContent(JObject.FromObject(request).ToString(), Encoding.UTF8, "application/json")))
+                    {
+                        var text = await response.Content.ReadAsStringAsync();
+                        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, text);
+                        var result = JObject.Parse(text);
+                        Assert.AreEqual(ConversationCoverageStates.Covered, (string)result["coverage"]["text"]);
+                        Assert.AreEqual(ConversationCoverageStates.Covered, (string)result["coverage"]["summaries"]);
+                        Assert.IsFalse((bool)result["moreAvailable"]);
+                        var hits = (JArray)result["threads"];
+                        if (!expectHit && hits.Count == 0)
+                            Assert.AreEqual(ConversationResultStates.Unavailable, (string)result["resultState"]);
+                        else
+                        {
+                            var hit = hits.Single();
+                            Assert.AreEqual(threadId, (int)hit["conversationId"]);
+                            Assert.AreEqual(visibleMatch, (string)hit["match"]["text"]);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void SeedVisibleSearchCounterexamples(ScratchDatabase db) => db.Execute(@"
+DECLARE @html nvarchar(max) = N'<p>' + REPLICATE(CAST(N'α ' AS nvarchar(max)), 5000)
+    + N'It&#39;s the quarterly&nbsp;<b>forecast</b></p>';
+DECLARE @envelope nvarchar(max) = N'{""v"":1,""body"":{""contentType"":""text"",""content"":""Contoso \u0394\/road""},'
+    + N'""attachments"":[{""attachmentId"":""a"",""contentType"":""application/vnd.microsoft.card.adaptive"",'
+    + N'""name"":""quarterly forecast"",""content"":""{\""type\"":\""TextBlock\"",\""text\"":\""caf\\u00e9\\/trail\""}""}]}';
+UPDATE b SET body = COMPRESS(x.body), char_count = DATALENGTH(x.body) / 2
+FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
+JOIN (VALUES (N'a2', @html), (N'a4', @envelope), (N'b3', N'An ÁB example'), (N'b4', N'An a' + NCHAR(2160) + N'b example'))
+    x(graph_id, body) ON i.graph_interaction_id = x.graph_id;");
     }
 }

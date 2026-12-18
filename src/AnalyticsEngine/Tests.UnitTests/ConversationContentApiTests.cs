@@ -834,7 +834,7 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task ListThreads_SaysNoMatches_OnlyForACoveredPeriodReadToTheEnd()
+        public async Task ListThreads_DoesNotCertifyNoMatchesFromARawCandidateSearch()
         {
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
@@ -843,7 +843,13 @@ namespace Tests.UnitTests
                 var json = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", search = "zebra" }));
                 Assert.AreEqual(0, ((JArray)json["threads"]).Count);
                 Assert.IsTrue((bool)json["searched"]);
-                Assert.AreEqual(ConversationResultStates.NoMatches, (string)json["resultState"], "Its only match was markup, and the covered period was read to the end.");
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"],
+                    "Rejecting all raw candidates does not prove that no visible matches were skipped.");
+
+                harness.Source.ThreadList = ThreadPage();
+                json = await harness.Json(await harness.Post(ThreadsRoute, new { from = "2026-02-02", to = "2026-02-08", search = "quarterly forecast" }));
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"],
+                    "SQL may return no candidates even when the words are visible across markup.");
 
                 harness.Source.ThreadList = ThreadPage(ThreadRow(1, 7));
                 harness.Source.ThreadList.Matches.Add(BodyMatch(1, 11, ConversationContentFormat.Text, "q\u0870z"));
