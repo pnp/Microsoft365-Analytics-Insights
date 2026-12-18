@@ -320,6 +320,8 @@ Configuration drift between these deployed resources and `infra/TelemetryService
 detected weekly by [`.github/workflows/infra-drift.yml`](../../.github/workflows/infra-drift.yml),
 which runs a read-only `az deployment group what-if` and deploys nothing. See
 [`infra/TelemetryService/drift/README.md`](../../infra/TelemetryService/drift/README.md).
+Maintainers can opt into [History storage alerts](../../infra/TelemetryService/drift/README.md#optional-cosmos-history-storage-alerts)
+for container data usage and the largest reported logical partition.
 
 ## Configuration
 

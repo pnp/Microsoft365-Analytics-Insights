@@ -7,7 +7,8 @@ import { buildParameters } from './build-parameters.mjs';
 const template = JSON.parse(readFileSync(new URL('../azuredeploy.json', import.meta.url), 'utf8'));
 const deployment = template.resources.find(({ type }) => type === 'Microsoft.Resources/deployments');
 const resources = deployment.properties.template.resources;
-const diagnostics = resources.filter(({ type }) => type === 'Microsoft.Insights/diagnosticSettings');
+const diagnostics = resources.filter(({ type, name }) =>
+  type === 'Microsoft.Insights/diagnosticSettings' && name !== 'telemetry-history-partition-statistics');
 const tenant = '00000000-0000-0000-0000-000000000000';
 
 test('platform diagnostics are opt-in at deployment and drift-check scope', () => {

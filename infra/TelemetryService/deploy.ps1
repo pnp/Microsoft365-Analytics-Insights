@@ -55,6 +55,15 @@ param(
     # Send selected platform audit logs to the existing telemetry workspace.
     [switch] $EnablePlatformDiagnostics,
 
+    [ValidatePattern('^$|^/subscriptions/[^/\s]+/resourceGroups/[^/\s]+/providers/Microsoft\.Insights/actionGroups/[^/\s]+$')]
+    [string] $HistoryAlertActionGroupId = '',
+
+    [ValidateRange(0, 2147483647)]
+    [int] $HistoryDataUsageThresholdGiB = 0,
+
+    [ValidateSet('Off', 'Collect', 'Alert', IgnoreCase = $false)]
+    [string] $HistoryPartitionStatisticsMode = 'Off',
+
     [switch] $SkipApplicationPublish,
 
     [switch] $WhatIf
@@ -62,6 +71,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (($HistoryDataUsageThresholdGiB -gt 0 -or $HistoryPartitionStatisticsMode -eq 'Alert') -and !$HistoryAlertActionGroupId) {
+    throw 'Enabling a History storage alert requires -HistoryAlertActionGroupId.'
+}
 
 $script:ScopeName = 'Telemetry.Read'
 $script:RoleName = 'Telemetry.Dashboard.Read'
@@ -1054,6 +1067,9 @@ function New-DeploymentParameterFile {
             azureAdClientId = @{ value = $ClientId }
             loadFirstPartyAuth = @{ value = (-not $SkipFirstPartyAuth) }
             enablePlatformDiagnostics = @{ value = $EnablePlatformDiagnostics.IsPresent }
+            historyAlertActionGroupId = @{ value = $HistoryAlertActionGroupId }
+            historyDataUsageThresholdGiB = @{ value = $HistoryDataUsageThresholdGiB }
+            historyPartitionStatisticsMode = @{ value = $HistoryPartitionStatisticsMode }
             telemetrySecret = @{ value = $TelemetrySecret }
             tags = @{
                 value = @{

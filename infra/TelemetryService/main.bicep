@@ -36,6 +36,22 @@ param loadFirstPartyAuth bool = true
 @description('Send selected Key Vault, Cosmos DB and App Service audit logs to the telemetry workspace.')
 param enablePlatformDiagnostics bool = false
 
+@description('Resource ID of an existing, approved Azure Monitor action group. Required when creating either History alert.')
+param historyAlertActionGroupId string = ''
+
+@description('History container data usage budget in GiB. Zero does not create the metric alert.')
+@minValue(0)
+@maxValue(2147483647)
+param historyDataUsageThresholdGiB int = 0
+
+@description('Off: no partition statistics. Collect: send statistics to the telemetry workspace. Alert: also create the log alert once the table is queryable.')
+@allowed([
+  'Off'
+  'Collect'
+  'Alert'
+])
+param historyPartitionStatisticsMode string = 'Off'
+
 @description('Signed-upload shared secret. This value is stored in Key Vault.')
 @secure()
 param telemetrySecret string
@@ -68,6 +84,9 @@ module telemetryResources './resources.bicep' = {
     azureAdClientId: azureAdClientId
     loadFirstPartyAuth: loadFirstPartyAuth
     enablePlatformDiagnostics: enablePlatformDiagnostics
+    historyAlertActionGroupId: historyAlertActionGroupId
+    historyDataUsageThresholdGiB: historyDataUsageThresholdGiB
+    historyPartitionStatisticsMode: historyPartitionStatisticsMode
     telemetrySecret: telemetrySecret
     tags: union(defaultTags, tags)
   }
