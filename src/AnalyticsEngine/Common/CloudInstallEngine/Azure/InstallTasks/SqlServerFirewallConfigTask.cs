@@ -29,6 +29,7 @@ namespace CloudInstallEngine.Azure.InstallTasks
         private readonly string _keyVaultName;
         private readonly string _appServiceName;
         private readonly Func<bool> _serverCreatedThisRun;
+        private readonly bool _deploysMaintenanceRunbooks;
 
         /// <param name="keyVaultName">
         /// Optional. Enables the first-party Key Vault caller-IP source (see <see cref="PublicIpResolver"/>);
@@ -41,13 +42,15 @@ namespace CloudInstallEngine.Azure.InstallTasks
         /// <param name="serverCreatedThisRun">
         /// Optional. True when this run created the server. Without it every server is treated as pre-existing.
         /// </param>
+        /// <param name="deploysMaintenanceRunbooks">Whether this install includes SQL maintenance runbooks.</param>
         public SqlServerFirewallConfigTask(TaskConfig config, ILogger logger, AzureLocation azureLocation, string keyVaultName = null,
-            string appServiceName = null, Func<bool> serverCreatedThisRun = null)
+            string appServiceName = null, Func<bool> serverCreatedThisRun = null, bool deploysMaintenanceRunbooks = false)
             : base(config, logger, azureLocation, new Dictionary<string, string>())
         {
             _keyVaultName = keyVaultName;
             _appServiceName = appServiceName;
             _serverCreatedThisRun = serverCreatedThisRun ?? (() => false);
+            _deploysMaintenanceRunbooks = deploysMaintenanceRunbooks;
         }
 
         public override string TaskName => "configure SQL Server firewall for local IP";
@@ -96,6 +99,13 @@ namespace CloudInstallEngine.Azure.InstallTasks
                 _logger.LogInformation(
                     $"SQL Server firewall exception for Azure services ('{ALL_AZ_SERVICES_RULE_NAME}') is not present on '{server.Data.Name}'. " +
                     $"Leaving it removed: the App Service reaches the server through {otherPath}.");
+                if (_deploysMaintenanceRunbooks)
+                {
+                    _logger.LogWarning(
+                        "The App Service's SQL network path does not establish access for Azure Automation maintenance runbooks. " +
+                        "With the SQL firewall exception left removed, verify SQL access from the runbooks' execution environment. " +
+                        "If cloud jobs cannot connect, run them on a Hybrid Runbook Worker with an approved path to SQL.");
+                }
                 return;
             }
 

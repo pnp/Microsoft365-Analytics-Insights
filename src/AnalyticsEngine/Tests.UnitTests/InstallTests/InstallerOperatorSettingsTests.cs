@@ -938,10 +938,12 @@ namespace Tests.UnitTests.InstallTests
         // ---------------------------------------------------------------- SQL Azure-services exception (R11-5)
 
         [DataTestMethod]
-        [DataRow("vnet+endpoint", false)]
-        [DataRow("covered-ips", false)]
-        [DataRow("no-path", true)]
-        public async Task SqlFirewall_AnExceptionTheOperatorRemoved_StaysRemovedUnlessTheAppWouldBeCutOff(string appPath, bool expectRecreated)
+        [DataRow("vnet+endpoint", true, false)]
+        [DataRow("covered-ips", true, false)]
+        [DataRow("covered-ips", false, false)]
+        [DataRow("no-path", true, true)]
+        public async Task SqlFirewall_AnExceptionTheOperatorRemoved_StaysRemovedUnlessTheAppWouldBeCutOff(
+            string appPath, bool deploysMaintenanceRunbooks, bool expectRecreated)
         {
             using (var arm = new FakeArm())
             {
@@ -951,7 +953,8 @@ namespace Tests.UnitTests.InstallTests
                     ? Rg + "/providers/Microsoft.Network/virtualNetworks/contoso-vnet/subnets/integration" : null);
                 var logger = new CapturingLogger();
                 var task = new SqlServerFirewallConfigTask(TaskConfig.GetConfigForName("Contoso setup rule"), logger, new AzureLocation("westeurope"),
-                    appServiceName: "contoso-web", serverCreatedThisRun: () => false) { Container = arm.Group };
+                    appServiceName: "contoso-web", serverCreatedThisRun: () => false,
+                    deploysMaintenanceRunbooks: deploysMaintenanceRunbooks) { Container = arm.Group };
 
                 await task.EnsureAzureServicesRuleAsync(await arm.SqlServerResource());
 
@@ -960,7 +963,20 @@ namespace Tests.UnitTests.InstallTests
                 if (expectRecreated)
                     StringAssert.Contains(logger.Single(LogLevel.Warning), "no other way to reach the server");
                 else
+                {
+                    Assert.AreEqual(0, arm.Mutations.Count);
                     Assert.IsTrue(logger.Lines.Any(l => l.Level == LogLevel.Information && l.Message.Contains("Leaving it removed")));
+                    if (deploysMaintenanceRunbooks)
+                    {
+                        var warning = logger.Single(LogLevel.Warning);
+                        StringAssert.Contains(warning, "maintenance runbooks");
+                        StringAssert.Contains(warning, "Hybrid Runbook Worker");
+                    }
+                    else
+                    {
+                        Assert.IsFalse(logger.Lines.Any(l => l.Level == LogLevel.Warning));
+                    }
+                }
             }
         }
 
