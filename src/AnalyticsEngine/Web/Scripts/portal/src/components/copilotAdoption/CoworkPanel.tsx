@@ -16,7 +16,6 @@ import {
   Tooltip,
 } from '@fluentui/react-components';
 import {
-  ArrowDownload16Regular,
   ArrowClockwise16Regular,
   ArrowTrendingLines20Regular,
   Clock20Regular,
@@ -31,6 +30,7 @@ import {
   coworkExportUrl,
   type AdoptionFailure,
 } from '../../api/copilotAdoptionApi';
+import ReportCsvExportButton from '../shared/ReportCsvExportButton';
 import type {
   AdoptionFilterOptions,
   CopilotAdoptionOptions,
@@ -510,10 +510,8 @@ export default function CoworkPanel({
     summary.diagnostics?.generationId, onGenerationChanged, onLoadingChange]);
 
   const sortValue = `${filters.sortBy}:${filters.sortDesc ? 'desc' : 'asc'}`;
-  const exportUrl = useMemo(
-    () => coworkExportUrl(windowDays, filters, seatLicenceTypeIds, ...(dateRange ? [dateRange] as const : [])),
-    [windowDays, filters, seatLicenceTypeIds],
-  );
+  const exportUrl = (excelLocale?: string) =>
+    coworkExportUrl(windowDays, filters, seatLicenceTypeIds, dateRange, excelLocale);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
@@ -962,11 +960,16 @@ export default function CoworkPanel({
           </Button>
           <Tooltip
             content={t('copilotAdoptionCowork.actions.exportTooltip')}
-            relationship="description"
+            relationship="inaccessible"
           >
-            <Button size="small" icon={<ArrowDownload16Regular />} as="a" href={exportUrl}>
-              {t('copilotAdoptionCowork.actions.exportCsv')}
-            </Button>
+            <div>
+              <ReportCsvExportButton
+                appearance="secondary"
+                description={t('copilotAdoptionCowork.actions.exportTooltip')}
+                label={t('copilotAdoptionCowork.actions.exportCsv')}
+                exportUrl={exportUrl}
+              />
+            </div>
           </Tooltip>
         </div>
 

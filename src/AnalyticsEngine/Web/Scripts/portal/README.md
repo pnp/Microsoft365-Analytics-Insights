@@ -853,17 +853,20 @@ blocked degrades to detection instead of throwing.
 
 ### Report CSVs in Excel
 
-In Teams Explorer and Web activity, the main export button still downloads the standard
+In Teams Explorer, Web activity, Copilot Adoption's people lists, the Agent Costs ledger, and
+the User organisations import change log, the main export button still downloads the standard
 comma-delimited CSV. Use the arrow next to it and choose **CSV for Excel** to use the portal's
 regional format: commas and decimal points in English (en-GB), or semicolons and decimal commas
-in Spanish (es-ES). Both files preserve Unicode and have the same English column headings and
-data scope. Match the portal language to Excel's regional settings for direct opening; otherwise,
+in Spanish (es-ES). Both formats preserve Unicode, headings and data scope. The change log keeps
+its localised headings and does not reformat before/after values that look like numbers.
+Match the portal language to Excel's regional settings for direct opening; otherwise,
 use Excel's **From Text/CSV** import and choose the matching delimiter and locale.
 
-The existing `api/TeamsExplorer/export/{section}` and `api/WebActivity/export/{section}` URLs still
-return the original bytes by default, regardless of the request language. Only an explicit
-`excelLocale=en-GB` or `excelLocale=es-ES` selects the Excel variant. Other values leave the standard
-CSV unchanged. This option does not apply to other report exports.
+The existing Teams Explorer, Web activity and Copilot Adoption CSV URLs still return the original
+bytes by default, regardless of the request language. Only an explicit `excelLocale=en-GB` or
+`excelLocale=es-ES` selects the Excel variant. Other values leave the standard CSV unchanged.
+Agent Costs and the change log still build the file in the browser from the existing JSON routes.
+The Copilot Adoption `.xlsx` workbook and CSV repair re-uploads are unchanged.
 
 ### How it works
 

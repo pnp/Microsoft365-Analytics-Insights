@@ -877,7 +877,8 @@ namespace Web.AnalyticsWeb.Controllers
             string sortBy = LicensedUserSortFields.Score,
             bool sortDesc = false,
             string userFilter = null,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            string excelLocale = null)
         {
             if (!TryParseUserFilter(userFilter, out var filter, out var filterError)) return InvalidFilterResponse(filterError);
 
@@ -896,13 +897,8 @@ namespace Web.AnalyticsWeb.Controllers
             var rows = CopilotAdoptionExports.Apply(analysis.LicensedUsers, query).Take(MaxCsvRows).ToList();
 
             return CsvResponse(
-                CsvSerialiser.ToBytes(
-                    rows,
-                    CopilotAdoptionExports.LicensedUserColumns(
-                        analysis.Summary.FiguresIncomplete,
-                        WarningSummary(analysis.Summary))),
-                CsvSerialiser.FileName(ScopedFileNamePrefix("copilot-licensed-users", emailDomain, filter, analysis.Summary), analysis.Summary.GeneratedUtc),
-                analysis.Summary.Diagnostics?.RunId);
+                rows, CopilotAdoptionExports.LicensedUserColumns(analysis.Summary.FiguresIncomplete, WarningSummary(analysis.Summary)),
+                ScopedFileNamePrefix("copilot-licensed-users", emailDomain, filter, analysis.Summary), analysis.Summary, excelLocale);
         }
 
         /// <summary>
@@ -1001,7 +997,8 @@ namespace Web.AnalyticsWeb.Controllers
             string sortBy = LicenceOpportunitySortFields.Score,
             bool sortDesc = true,
             string userFilter = null,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            string excelLocale = null)
         {
             if (!TryParseUserFilter(userFilter, out var filter, out var filterError)) return InvalidFilterResponse(filterError);
 
@@ -1020,13 +1017,8 @@ namespace Web.AnalyticsWeb.Controllers
             var rows = CopilotAdoptionExports.Apply(analysis.Opportunities, query).Take(MaxCsvRows).ToList();
 
             return CsvResponse(
-                CsvSerialiser.ToBytes(
-                    rows,
-                    CopilotAdoptionExports.LicenceOpportunityColumns(
-                        analysis.Summary.FiguresIncomplete,
-                        WarningSummary(analysis.Summary))),
-                CsvSerialiser.FileName(ScopedFileNamePrefix("copilot-licence-opportunities", emailDomain, filter, analysis.Summary), analysis.Summary.GeneratedUtc),
-                analysis.Summary.Diagnostics?.RunId);
+                rows, CopilotAdoptionExports.LicenceOpportunityColumns(analysis.Summary.FiguresIncomplete, WarningSummary(analysis.Summary)),
+                ScopedFileNamePrefix("copilot-licence-opportunities", emailDomain, filter, analysis.Summary), analysis.Summary, excelLocale);
         }
 
         #endregion
@@ -1116,7 +1108,8 @@ namespace Web.AnalyticsWeb.Controllers
             bool sortDesc = true,
             string userFilter = null,
             bool prospectiveOnly = false,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            string excelLocale = null)
         {
             if (!TryParseUserFilter(userFilter, out var filter, out var filterError)) return InvalidFilterResponse(filterError);
 
@@ -1133,13 +1126,8 @@ namespace Web.AnalyticsWeb.Controllers
             var rows = CopilotAdoptionExports.Apply(analysis.CoworkReadiness, query).Take(MaxCsvRows).ToList();
 
             return CsvResponse(
-                CsvSerialiser.ToBytes(
-                    rows,
-                    CopilotAdoptionExports.CoworkReadinessColumns(
-                        analysis.Summary.FiguresIncomplete,
-                        WarningSummary(analysis.Summary))),
-                CsvSerialiser.FileName(ScopedFileNamePrefix("copilot-cowork-readiness", emailDomain, filter, analysis.Summary), analysis.Summary.GeneratedUtc),
-                analysis.Summary.Diagnostics?.RunId);
+                rows, CopilotAdoptionExports.CoworkReadinessColumns(analysis.Summary.FiguresIncomplete, WarningSummary(analysis.Summary)),
+                ScopedFileNamePrefix("copilot-cowork-readiness", emailDomain, filter, analysis.Summary), analysis.Summary, excelLocale);
         }
 
         #endregion
@@ -1596,11 +1584,14 @@ namespace Web.AnalyticsWeb.Controllers
         /// so Excel renders non-ASCII names correctly, and the charset is declared explicitly for
         /// everything that is not Excel.
         /// </summary>
-        private static HttpResponseMessage CsvResponse(byte[] csv, string fileName, string runId)
+        private static HttpResponseMessage CsvResponse<T>(
+            IEnumerable<T> rows, IReadOnlyList<CsvColumn<T>> columns, string prefix, CopilotAdoptionSummary summary, string excelLocale)
         {
+            var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
+            var fileName = CsvSerialiser.FileName(excelCulture == null ? prefix : prefix + "-excel", summary.GeneratedUtc);
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(csv),
+                Content = new ByteArrayContent(CsvSerialiser.ToBytes(rows, columns, excelCulture)),
             };
 
             response.Content.Headers.ContentType = new MediaTypeHeaderValue("text/csv") { CharSet = "utf-8" };
@@ -1608,7 +1599,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 FileName = fileName,
             };
-            AddRunIdHeader(response, runId);
+            AddRunIdHeader(response, summary.Diagnostics?.RunId);
 
             return response;
         }

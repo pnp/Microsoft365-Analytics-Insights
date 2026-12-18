@@ -1,4 +1,5 @@
 import { saveBlob } from '../../api/download';
+import { reportCsvCell } from '../../api/reportCsvExport';
 import type { UserOrgCsvUnusableRow } from '../../types/userOrgs';
 
 export interface UnusableRowsCsvText {
@@ -11,10 +12,7 @@ export interface UnusableRowsCsvText {
 type CsvSeparator = ',' | ';';
 
 export function csvCell(value: string, separator: CsvSeparator = ','): string {
-  const neutralised = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return /[",\r\n]/.test(neutralised) || neutralised.includes(separator)
-    ? `"${neutralised.replace(/"/g, '""')}"`
-    : neutralised;
+  return reportCsvCell(value, separator);
 }
 
 function csvRecord(row: string[], separator: CsvSeparator = ','): string {
@@ -26,9 +24,9 @@ export function csvDocument(rows: string[][], separator: CsvSeparator = ','): st
   return `\uFEFF${rows.map((row) => csvRecord(row, separator)).join('\r\n')}\r\n`;
 }
 
-/** More rows for the comma-delimited import change log, built a page at a time. */
-export function csvRows(rows: string[][]): string {
-  return rows.map((row) => `${csvRecord(row)}\r\n`).join('');
+/** More rows for the import change log, built a page at a time. */
+export function csvRows(rows: string[][], separator: CsvSeparator = ','): string {
+  return rows.map((row) => `${csvRecord(row, separator)}\r\n`).join('');
 }
 
 /** Builds the Excel-friendly UTF-8 CSV listing rows the server refused to import. */

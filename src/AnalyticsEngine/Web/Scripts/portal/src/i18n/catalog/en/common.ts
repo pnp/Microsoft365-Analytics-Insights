@@ -18,6 +18,7 @@ export const common = {
   'common.action.copyToClipboard': 'Copy to clipboard',
   'common.action.export': 'Export',
   'common.csv.exportOptions': 'CSV export options',
+  'common.csv.exportOptionsFor': 'CSV export options: {label}',
   'common.csv.exportExcel': 'CSV for Excel',
   'common.action.print': 'Print',
   'common.action.refresh': 'Refresh',
