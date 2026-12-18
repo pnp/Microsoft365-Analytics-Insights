@@ -26,6 +26,7 @@ const health: Record<keyof typeof en, string> = {
   'health.time.minutesAgo': 'hace {minutes} min',
   'health.time.never': 'nunca',
   'health.reason.allChecksPassing': 'Todas las comprobaciones se superan.',
+  'health.reason.copilotInteractionIdCapacityWarning': 'Las interacciones de Copilot se acercan al límite de identificadores en la base de datos. Póngase en contacto con el administrador de la base de datos antes de que se detenga la importación de interacciones. Eliminar interacciones antiguas no libera identificadores.',
   'health.reason.databaseReachableOpenDataTab': 'Base de datos accesible (abra la pestaña Datos para ver los recuentos).',
   'health.reason.databaseQueryFailed': 'Error en la consulta de base de datos: {error}',
   'health.reason.approximateCountsUnavailable': 'Recuentos aproximados no disponibles: {error}',
@@ -139,6 +140,8 @@ const health: Record<keyof typeof en, string> = {
 
   // Overview panel
   'health.overview.loadingSystemHealth': 'Cargando estado del sistema...',
+  'health.overview.copilotInteractionIdUsage': 'Espacio de identificadores de interacciones de Copilot utilizado: {percent}.',
+  'health.overview.copilotInteractionIdUsageUnknown': 'No se pudo medir el espacio de identificadores de interacciones de Copilot utilizado.',
   'health.overview.intro': 'Una vista única de "¿funciona?". Todos los valores son de solo lectura y de mejor esfuerzo: una incidencia de un origen de datos atenúa una subsección, pero nunca rompe la página. Este Resumen acumula todas las secciones, pero omite los análisis pesados de la base de datos (solo se cargan al abrir la pestaña Datos), por lo que sigue siendo ligero incluso en un inquilino grande.',
   'health.overview.appInsightsNotConfigured': 'Application Insights no está configurado para esta aplicación web, por lo que las subsecciones Actividad de importación, Excepciones y Estado de componentes (Application Insights) no están disponibles. El resumen de datos, la configuración y las comprobaciones de credencial en tiempo de ejecución / Service Bus siguen funcionando.',
   'health.overview.subSectionsHeading': 'Subsecciones',

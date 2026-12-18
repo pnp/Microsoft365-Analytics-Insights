@@ -14,7 +14,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import Spinner from '../Spinner';
-import { useT, type TFunction, type TranslationKey } from '../../i18n';
+import { formatNumber, useT, type TFunction, type TranslationKey } from '../../i18n';
 import type { HealthSummary } from '../../types/health';
 import { type SectionState, SectionReasons, healthStatusText, statusColor, translateHealthReasonText, useHealthStyles } from './healthShared';
 
@@ -89,6 +89,17 @@ export default function OverviewPanel({
           ))}
         </ul>
       )}
+
+      <Text as="p" className={styles.intro}>
+        {data.copilotInteractionIdUsedPercent == null
+          ? t('health.overview.copilotInteractionIdUsageUnknown')
+          : t('health.overview.copilotInteractionIdUsage', {
+              percent: formatNumber(data.copilotInteractionIdUsedPercent / 100, {
+                style: 'percent',
+                maximumFractionDigits: 1,
+              }),
+            })}
+      </Text>
 
       {!data.appInsightsConfigured && (
         <div style={{ marginTop: 12 }}>

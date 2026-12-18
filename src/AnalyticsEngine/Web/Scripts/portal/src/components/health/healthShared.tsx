@@ -380,6 +380,7 @@ export function translateHealthComponentDetail(component: ComponentHealthRow, t:
 }
 
 export function translateHealthReasonText(reason: string, t: TFunction): string {
+  if (reason === 'copilotInteractionId.capacityWarning') return t('health.reason.copilotInteractionIdCapacityWarning');
   if (reason === enHealth['health.reason.allChecksPassing']) return t('health.reason.allChecksPassing');
   if (reason === enHealth['health.reason.databaseReachableOpenDataTab']) {
     return t('health.reason.databaseReachableOpenDataTab');

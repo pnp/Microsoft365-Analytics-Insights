@@ -33,6 +33,7 @@ namespace DataUtils.Health
         public List<ComponentStatusInput> Components { get; set; } = new List<ComponentStatusInput>();
         public List<JobLivenessInput> Jobs { get; set; } = new List<JobLivenessInput>();
         public long SqlCapacityExceptions24h { get; set; }
+        public bool CopilotInteractionIdCapacityWarning { get; set; }
         public bool CallsImportEnabled { get; set; }
         public string WebhookState { get; set; }
         public bool AppInsightsConfigured { get; set; }
@@ -66,6 +67,9 @@ namespace DataUtils.Health
 
             if (input.SchemaUpToDate == false)
                 Raise(HealthStatus.Unhealthy, $"Database schema is behind this build ({input.PendingMigrationCount} migration(s) pending) - run the upgrader.");
+
+            if (input.CopilotInteractionIdCapacityWarning)
+                Raise(HealthStatus.Degraded, "copilotInteractionId.capacityWarning");
 
             foreach (var c in input.Components ?? new List<ComponentStatusInput>())
             {

@@ -24,6 +24,7 @@ export const health = {
   'health.time.minutesAgo': '{minutes} min ago',
   'health.time.never': 'never',
   'health.reason.allChecksPassing': 'All checks passing.',
+  'health.reason.copilotInteractionIdCapacityWarning': 'Copilot interactions are approaching their database ID limit. Contact your database administrator before interaction imports stop. Deleting older interactions does not free up IDs.',
   'health.reason.databaseReachableOpenDataTab': 'Database reachable (open the Data tab for counts).',
   'health.reason.databaseQueryFailed': 'Database query failed: {error}',
   'health.reason.approximateCountsUnavailable': 'Approximate counts unavailable: {error}',
@@ -139,6 +140,8 @@ export const health = {
 
   // Overview panel
   'health.overview.loadingSystemHealth': 'Loading system health...',
+  'health.overview.copilotInteractionIdUsage': 'Copilot interaction ID space used: {percent}.',
+  'health.overview.copilotInteractionIdUsageUnknown': 'Could not measure Copilot interaction ID usage.',
   'health.overview.intro': 'A single "is it working?" view. All values are read-only and best-effort - a data-source hiccup greys out one sub-section, it never breaks the page. This Overview rolls up every section but skips the heavy database scans (those load only when you open the Data tab), so it stays cheap even on a large tenant.',
   'health.overview.appInsightsNotConfigured': 'Application Insights is not configured for this web app, so the Import liveness, Exceptions and Component-health (App Insights) sub-sections are unavailable. The Data overview, Configuration and runtime credential / Service Bus checks still work.',
   'health.overview.subSectionsHeading': 'Sub-sections',

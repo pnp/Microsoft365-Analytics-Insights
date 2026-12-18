@@ -584,6 +584,31 @@ namespace Tests.UnitTests
 
         #region Overview probe row
 
+        [DataTestMethod]
+        [DataRow(1, 0, false)]
+        [DataRow(1610612735, 749, false)]
+        [DataRow(1610612736, 750, true)]
+        [DataRow(int.MaxValue, 1000, true)]
+        public async Task Overview_ShowsIdentityHeadroomAndWarnsAt75Percent(int identity, int tenthsOfPercent, bool warns)
+        {
+            var source = new FakeHealthDataSource { ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = identity } };
+            var summary = await Build(source, new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
+
+            Assert.AreEqual(tenthsOfPercent / 10m, summary.CopilotInteractionIdUsedPercent);
+            Assert.AreEqual(warns, summary.OverallReasons.Contains("copilotInteractionId.capacityWarning"));
+            Assert.AreEqual(0, source.CountsCallCount, "The Overview must never scan interaction rows for identity headroom.");
+        }
+
+        [TestMethod]
+        public async Task Overview_LeavesUnavailableIdentityHeadroomUnknown()
+        {
+            var summary = await Build(new FakeHealthDataSource(), new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
+
+            Assert.IsNull(summary.CopilotInteractionIdUsedPercent);
+            Assert.IsFalse(summary.OverallReasons.Contains("copilotInteractionId.capacityWarning"));
+            Assert.AreEqual(HealthStatusNames.Healthy, summary.Sections.Single(s => s.Key == "data").Status);
+        }
+
         [TestMethod]
         public void OverviewDataRow_ReportsUnhealthyWhenTheProbeFailed()
         {
