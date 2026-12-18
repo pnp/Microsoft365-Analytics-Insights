@@ -130,6 +130,13 @@
       <DependentUpon>202612181930001_DeduplicateConversationKeywordPages.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612181930001_DeduplicateConversationKeywordPages.manual.sql" />
+    <Compile Update="Migrations\202612182125001_PreserveConversationKeywordCandidates.Designer.cs">
+      <DependentUpon>202612182125001_PreserveConversationKeywordCandidates.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612182125001_PreserveConversationKeywordCandidates.resx">
+      <DependentUpon>202612182125001_PreserveConversationKeywordCandidates.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612182125001_PreserveConversationKeywordCandidates.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>
