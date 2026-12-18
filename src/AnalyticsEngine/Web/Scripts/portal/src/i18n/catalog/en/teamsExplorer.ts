@@ -480,7 +480,7 @@ export const teamsExplorer = {
   'teamsExplorer.people.namesObfuscated.setting': 'Display concealed user, group, and site names in all reports',
   'teamsExplorer.people.privacyNotice': 'These lists name individuals. They are intended for running a champions programme or an enablement campaign, not for performance management - Teams activity measures how someone works, not how well.',
   'teamsExplorer.people.champions.title': 'Teams champions',
-  'teamsExplorer.people.champions.description': 'The people getting the most out of Teams - your best enablement recruits.',
+  'teamsExplorer.people.champions.description': 'Potential enablement recruits ranked by their Teams activity in this period. Accounts marked disabled are excluded.',
   'teamsExplorer.people.dormant.title': 'Dormant users',
   'teamsExplorer.people.dormant.description': 'Enabled people licensed for Teams who did nothing in Teams this period.',
   'teamsExplorer.people.dormant.empty': 'Everyone licensed for Teams did something in Teams this period.',

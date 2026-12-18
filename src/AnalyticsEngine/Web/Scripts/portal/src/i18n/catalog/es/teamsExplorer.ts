@@ -482,7 +482,7 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.people.namesObfuscated.setting': 'Mostrar nombres de usuario, grupo y sitio ocultos en todos los informes',
   'teamsExplorer.people.privacyNotice': 'Estas listas nombran a personas. Están pensadas para ejecutar un programa de promotores o una campaña de capacitación, no para la gestión del rendimiento: la actividad de Teams mide cómo trabaja alguien, no qué tan bien.',
   'teamsExplorer.people.champions.title': 'Promotores de Teams',
-  'teamsExplorer.people.champions.description': 'Las personas que más aprovechan Teams: sus mejores candidatos para impulsar la capacitación.',
+  'teamsExplorer.people.champions.description': 'Posibles candidatos para impulsar la capacitación, ordenados por su actividad en Teams durante este periodo. Se excluyen las cuentas marcadas como deshabilitadas.',
   'teamsExplorer.people.dormant.title': 'Usuarios inactivos',
   'teamsExplorer.people.dormant.description': 'Personas habilitadas con licencia de Teams que no hicieron nada en Teams este periodo.',
   'teamsExplorer.people.dormant.empty': 'Todas las personas con licencia de Teams hicieron algo en Teams este periodo.',
