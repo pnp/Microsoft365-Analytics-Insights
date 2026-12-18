@@ -125,6 +125,15 @@ recorded twice for the same message.
 Lookup table for sender and recipient email addresses, shared by `from_address_id` on `sent_emails`
 and `recipient_address_id` on `sent_email_recipients`.
 
+The User Scope purge removes a recipient address when deleting its last reference, in the same SQL
+transaction as the recipient link. It keeps addresses still used by any message, as either sender or
+recipient. This cleanup does not search for orphan addresses from earlier runs. If a mailbox import
+has already looked up an address that the purge then removes, SQL rejects the stale ID; the mailbox
+transaction rolls back and the unchanged checkpoint lets a later cycle replay it. A message that
+arrives too late for recipient cleanup is kept, and the affected user is reported as skipped. Rerun
+the purge to clear the late rows. Apply the database upgrade before using the updated purge; its
+recipient-address index is built offline on editions without online builds and can block writes.
+
 ## Operational notes
 
 - Messages already present in `SentEmails` (matched by `GraphMessageId`) are skipped, so reruns are

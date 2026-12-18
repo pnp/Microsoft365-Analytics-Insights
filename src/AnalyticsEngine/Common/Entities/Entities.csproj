@@ -116,6 +116,13 @@
       <DependentUpon>202612181720001_RecordInstallLogOffset.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612181720001_RecordInstallLogOffset.manual.sql" />
+    <Compile Update="Migrations\202612181900001_IndexSentEmailRecipientAddresses.Designer.cs">
+      <DependentUpon>202612181900001_IndexSentEmailRecipientAddresses.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181900001_IndexSentEmailRecipientAddresses.resx">
+      <DependentUpon>202612181900001_IndexSentEmailRecipientAddresses.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181900001_IndexSentEmailRecipientAddresses.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>

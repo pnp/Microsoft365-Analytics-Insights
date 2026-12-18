@@ -619,6 +619,42 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task ImportSentEmailsForUser_RecipientPrunedAfterLookup_RollsBackAndReplaysWithNewId()
+        {
+            var user = await CreateSavedUserAsync("recipient-pruned");
+            var messageId = "recipient-pruned-" + Guid.NewGuid().ToString("N");
+            var address = messageId + "@contoso.local";
+            var source = new RecordingSentEmailSourceLoader(user, Msg(messageId, user.Mail, new[] { address }));
+            var committer = new RecordingDeltaTokenCommitter();
+            var importer = NewImporter(source, committer);
+            importer.BeforeSentEmailBatchInsertAsync = async (connection, id) =>
+            {
+                // The importer has resolved IDs but not saved any references yet. Another transaction prunes the address.
+                using (var db = new AnalyticsEntitiesContext())
+                {
+                    Assert.AreEqual(1, await db.Database.ExecuteSqlCommandAsync(
+                        "DELETE FROM dbo.email_addresses WHERE address = @p0", address));
+                }
+            };
+
+            var failure = await Assert.ThrowsExceptionAsync<Microsoft.Data.SqlClient.SqlException>(
+                () => importer.ImportSentEmailsForUser(user));
+            Assert.AreEqual(547, failure.Number, "The checked recipient FK refuses the stale address ID.");
+            Assert.AreEqual(0, await CountSentEmailsAsync(messageId), "No incomplete parent may survive a failed recipient save.");
+            Assert.IsFalse(committer.TryGetToken(user, out _), "The mailbox will replay the uncommitted message.");
+
+            importer.BeforeSentEmailBatchInsertAsync = null;
+            await importer.ImportSentEmailsForUser(user);
+            Assert.IsTrue(committer.TryGetToken(user, out _));
+            using (var db = new AnalyticsEntitiesContext())
+            {
+                var saved = await db.SentEmailRecipients.Where(r => r.SentEmail.GraphMessageId == messageId)
+                    .Select(r => r.RecipientAddress.Address).SingleAsync();
+                Assert.AreEqual(address, saved);
+            }
+        }
+
+        [TestMethod]
         public async Task ImportSentEmailsForUsers_HappyPath_CommitsEachDeltaTokenOnceAfterRowsAreSaved()
         {
             var alice = await CreateSavedUserAsync("happy-alice");
