@@ -61,6 +61,66 @@ namespace Tests.UnitTests
             Assert.IsFalse(challenge.LocationQuery.ContainsKey("login_hint"));
         }
 
+        [DataTestMethod]
+        [DataRow("https://contoso.example/", "https", true)]
+        [DataRow("https://contoso.example/", "http", true)]
+        [DataRow("http://localhost/", "http", false)]
+        public async Task SignIn_SessionCookieIsLax_AndSecureForThePublicHttpsUrl(
+            string publicUrl, string callbackScheme, bool secure)
+        {
+            var site = new Site(RedeemShouldNotHappen, webAppUrl: publicUrl);
+            var challengeScheme = new Uri(publicUrl).Scheme;
+            var challenge = await site.SendAsync("GET", "/insights", scheme: challengeScheme);
+
+            Assert.AreEqual("form_post", challenge.LocationQuery["response_mode"]);
+            var nonce = CookieAttributes(challenge, "OpenIdConnect.nonce.");
+            Assert.IsTrue(nonce.Contains("SameSite=None"));
+            Assert.AreEqual(challengeScheme == "https", nonce.Contains("Secure"));
+
+            // Return only Katana's nonce, not a portal session cookie: a cross-site POST won't carry a Lax session.
+            // Vary the scheme reported by the host at the callback independently of the browser-facing URL.
+            var callback = await site.CallbackAsync(challenge, scheme: callbackScheme);
+            Assert.IsNotNull(callback.SignedInIdentity());
+            var session = CookieAttributes(callback, ".AspNet.Cookies=");
+            Assert.IsTrue(session.Contains("SameSite=Lax"), "The portal cookie must state its SameSite policy.");
+            Assert.IsTrue(session.Contains("HttpOnly"));
+            Assert.AreEqual(secure, session.Contains("Secure"));
+        }
+
+        [DataTestMethod]
+        [DataRow("https://contoso.example/", false, "max-age=86400")]
+        [DataRow("http://contoso.example/", true, null)]
+        [DataRow("http://localhost/", false, null)]
+        [DataRow("https://localhost/", false, null)]
+        public async Task TransportSecurity_UsesTheHostsSecureScheme_ExceptOnLoopback(
+            string requestUrl, bool forwardedHttps, string expected)
+        {
+            var site = new Site(RedeemShouldNotHappen, webAppUrl: requestUrl);
+            var response = await site.SendAsync("GET", "/insights", scheme: new Uri(requestUrl).Scheme, forwardedHttps: forwardedHttps);
+
+            Assert.AreEqual(302, response.StatusCode, "The portal must not take over the host's HTTP redirects.");
+            StringAssert.StartsWith(response.Location, AuthorizeEndpoint + "?");
+            Assert.AreEqual(expected, response.Headers["Strict-Transport-Security"]);
+        }
+
+        [TestMethod]
+        public async Task ResponseDefaults_OnChallengeAndCallback_DoNotReplaceAStricterPolicy()
+        {
+            var site = new Site(RedeemShouldNotHappen, webAppUrl: "http://localhost/");
+            var challenge = await site.SendAsync("GET", "/insights", scheme: "http");
+            Assert.AreEqual("nosniff", challenge.Headers["X-Content-Type-Options"]);
+            Assert.AreEqual("strict-origin-when-cross-origin", challenge.Headers["Referrer-Policy"]);
+
+            var callback = await site.SendAsync("POST", "/copilot-cost/callback", scheme: "http");
+            Assert.AreEqual(302, callback.StatusCode);
+            Assert.AreEqual("nosniff", callback.Headers["X-Content-Type-Options"]);
+            CollectionAssert.AreEqual(new[] { "no-referrer" }, callback.Headers.GetValues("Referrer-Policy").ToArray());
+        }
+
+        private static HashSet<string> CookieAttributes(Response response, string prefix) =>
+            new HashSet<string>(response.SetCookies.Single(cookie => cookie.StartsWith(prefix, StringComparison.Ordinal))
+                .Split(';').Skip(1).Select(part => part.Trim()), StringComparer.OrdinalIgnoreCase);
+
         [TestMethod]
         public async Task SignIn_MissingNonceCookie_StartsAFreshChallengeAndOnlySignsInOnSuccess()
         {
@@ -274,9 +334,12 @@ namespace Tests.UnitTests
         private sealed class Site
         {
             private readonly Func<IDictionary<string, object>, Task> _app;
+            private readonly Uri _webAppUrl;
 
-            public Site(Func<string, string, Task<RefreshOAuthToken>> redeem, bool billing = false)
+            public Site(Func<string, string, Task<RefreshOAuthToken>> redeem, bool billing = false,
+                string webAppUrl = DelegatedGraphConsentTests.WebAppUrl)
             {
+                _webAppUrl = new Uri(webAppUrl);
                 var capture = new DelegatedGraphTokenCapture(
                     (code, scopes) =>
                     {
@@ -288,7 +351,7 @@ namespace Tests.UnitTests
                 Options = Startup.CreateOpenIdConnectOptions(
                     DelegatedGraphConsentTests.ClientId,
                     "https://login.contoso.example/00000000-0000-0000-0000-000000000000",
-                    DelegatedGraphConsentTests.WebAppUrl,
+                    webAppUrl,
                     capture,
                     new CookieManager());
 
@@ -304,6 +367,7 @@ namespace Tests.UnitTests
 
                 var app = new AppBuilder();
                 app.SetDataProtectionProvider(new PassThroughProvider());
+                Startup.ConfigureResponseHeaders(app);
                 Startup.ConfigureAuth(app, Options);
                 if (billing)
                 {
@@ -355,7 +419,7 @@ namespace Tests.UnitTests
             /// Plays the identity provider's side of a successful sign-in: posts back an authorisation code and an
             /// ID token for the challenge, carrying the nonce cookie the challenge set, as a browser would.
             /// </summary>
-            public Task<Response> CallbackAsync(Response challenge, string tamper = null)
+            public Task<Response> CallbackAsync(Response challenge, string tamper = null, string scheme = "https")
             {
                 const string code = "synthetic-code";
                 return SendAsync("POST", new Uri(challenge.LocationQuery["redirect_uri"]).AbsolutePath, new Dictionary<string, string>
@@ -364,15 +428,21 @@ namespace Tests.UnitTests
                     ["id_token"] = IdToken(tamper == "nonce" ? "foreign-nonce" : challenge.LocationQuery["nonce"], code),
                     ["state"] = tamper == "state" ? "foreign-state" : challenge.LocationQuery["state"],
                     ["session_state"] = "synthetic-session",
-                }, tamper == "cookie" ? null : challenge.CookieHeader);
+                }, tamper == "cookie" ? null : challenge.CookieHeader, scheme);
             }
 
-            public async Task<Response> SendAsync(string method, string path, IDictionary<string, string> form = null, string cookieHeader = null)
+            public async Task<Response> SendAsync(string method, string path, IDictionary<string, string> form = null,
+                string cookieHeader = null, string scheme = "https", bool forwardedHttps = false)
             {
                 var requestHeaders = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["Host"] = new[] { "contoso.example" },
+                    ["Host"] = new[] { _webAppUrl.Authority },
                 };
+                if (forwardedHttps)
+                {
+                    requestHeaders["X-Forwarded-Proto"] = new[] { "https" };
+                    requestHeaders["X-ARR-SSL"] = new[] { "synthetic" };
+                }
                 Stream body = Stream.Null;
                 if (form != null)
                 {
@@ -391,7 +461,7 @@ namespace Tests.UnitTests
                     ["owin.Version"] = "1.0",
                     ["owin.CallCancelled"] = CancellationToken.None,
                     ["owin.RequestMethod"] = method,
-                    ["owin.RequestScheme"] = "https",
+                    ["owin.RequestScheme"] = scheme,
                     ["owin.RequestPathBase"] = string.Empty,
                     ["owin.RequestPath"] = path,
                     ["owin.RequestQueryString"] = string.Empty,
@@ -456,11 +526,14 @@ namespace Tests.UnitTests
             public Response(IOwinContext context)
             {
                 StatusCode = context.Response.StatusCode;
-                Location = context.Response.Headers["Location"];
-                SetCookies = context.Response.Headers.GetValues("Set-Cookie")?.ToList() ?? new List<string>();
+                Headers = context.Response.Headers;
+                Location = Headers["Location"];
+                SetCookies = Headers.GetValues("Set-Cookie")?.ToList() ?? new List<string>();
             }
 
             public int StatusCode { get; }
+
+            public IHeaderDictionary Headers { get; }
 
             public string Location { get; }
 
