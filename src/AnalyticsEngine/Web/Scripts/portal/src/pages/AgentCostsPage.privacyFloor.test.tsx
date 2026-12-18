@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
+import { saveBlob } from '../api/download';
 import { renderWithProvider } from '../test/renderWithProvider';
 import { loadCatalog } from '../i18n';
 import AgentCostsPage from './AgentCostsPage';
@@ -32,6 +34,7 @@ vi.mock('../api/agentCostsApi', async (importOriginal) => ({
   fetchAzureBreakdown: vi.fn(),
   fetchAllDetailRows: vi.fn(),
 }));
+vi.mock('../api/download', () => ({ saveBlob: vi.fn() }));
 
 const availability: AgentCostAvailability = {
   copilotStudioCreditsEnabled: true,
@@ -149,6 +152,54 @@ async function combinedRowCells(rowText: string): Promise<string[]> {
 }
 
 describe('AgentCostsPage - the privacy floor for a reader without See PII', () => {
+  it('exports only the visible page or the server-filtered ledger with the chosen CSV format', async () => {
+    const user = userEvent.setup();
+    // Tabster's focus discovery needs layout dimensions, which jsdom does not supply.
+    const viewport = vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 880));
+    const layout = vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.parentElement;
+    });
+    onTestFinished(() => {
+      viewport.mockRestore();
+      layout.mockRestore();
+    });
+    const row = { ...flooredDetail.rows[0], agentName: '=2+2;Καλημέρα', billedCredits: 12.5 };
+    vi.mocked(fetchDetail).mockResolvedValue({ ...flooredDetail, rows: [row], totalRows: 2, pageSize: 1 });
+    vi.mocked(fetchAllDetailRows).mockResolvedValue({
+      rows: [row, { ...row, agentName: 'Contoso second page' }], totalRows: 2, truncated: false,
+    });
+    renderWithProvider(<AgentCostsPage />, { access: withoutSeePii, language: 'es' });
+
+    await user.click(await screen.findByRole('button', { name: 'Exportar esta página' }));
+    expect(fetchAllDetailRows).not.toHaveBeenCalled();
+    const [standard, standardName] = vi.mocked(saveBlob).mock.calls[0];
+    expect(standardName).toMatch(/-pagina1\.csv$/);
+    expect(await standard.text()).toContain(",'=2+2;Καλημέρα,");
+    expect(await standard.text()).toContain(',12.5,10,12');
+    expect(await standard.text()).not.toContain('Contoso second page');
+
+    const options = screen.getByRole('button', { name: 'Opciones de exportación CSV: Exportar las 2 filas' });
+    options.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'CSV para Excel' })).toHaveFocus());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(options).toHaveFocus());
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'CSV para Excel' })).toHaveFocus());
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(2));
+    expect(fetchAllDetailRows).toHaveBeenCalledTimes(1);
+    expect(fetchAllDetailRows).toHaveBeenCalledWith(
+      expect.objectContaining({ from: expect.any(String), to: expect.any(String) }), 'credits', 'desc',
+    );
+    const [excel, excelName] = vi.mocked(saveBlob).mock.calls[1];
+    expect(excelName).toMatch(/-filtrado-excel\.csv$/);
+    expect(await excel.text()).toContain(';"\'=2+2;Καλημέρα";');
+    expect(await excel.text()).toContain(';12,5;10;12');
+    expect(await excel.text()).toContain(';Contoso second page;');
+  });
+
   it('says which billed lines every figure leaves out, and gives the combined agents no figures, never zero', async () => {
     renderWithProvider(<AgentCostsPage />, { access: withoutSeePii });
 
@@ -182,6 +233,9 @@ describe('AgentCostsPage - the privacy floor for a reader without See PII', () =
     expect(screen.getAllByText(/^Withheld\. Every billed line in this selection is either one that Microsoft reported fewer than 5 people on/)).toHaveLength(3);
     expect(screen.queryByText('No credit usage in this period.')).not.toBeInTheDocument();
     expect(screen.queryByText('No billed lines match the current filters.')).not.toBeInTheDocument();
+    for (const options of screen.getAllByRole('button', { name: /^CSV export options:/ })) {
+      expect(options).toHaveAttribute('aria-disabled', 'true');
+    }
 
     const cells = await combinedRowCells('One more, all of whose billed lines were left out (fewer than 5 people, or no number of people in a month with such a line)');
     expect(cells.slice(1)).toEqual(['Withheld', 'Withheld', 'Withheld', 'Withheld']);

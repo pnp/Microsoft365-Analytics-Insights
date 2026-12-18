@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { apiFetch, PortalPermissionError, ReportScopeError, SessionExpiredError, UnexpectedServerError } from './http';
 import {
   AdoptionGenerationChangedError, AdoptionRequestError, adoptionFailure, adoptionFailureText, canRetryAdoptionRequest,
-  fetchAdoptionFilters, fetchAdoptionSummary, fetchCowork, coworkExportUrl, rebuildAdoption, workbookExportUrl,
+  fetchAdoptionFilters, fetchAdoptionSummary, fetchCowork, coworkExportUrl, licensedUsersExportUrl, opportunitiesExportUrl,
+  rebuildAdoption, workbookExportUrl,
 } from './copilotAdoptionApi';
 import { loadCatalog, setActiveLanguage, translateActive, translateStatic } from '../i18n';
 
@@ -79,6 +80,38 @@ describe('copilotAdoptionApi query building', () => {
     }
     expect(new URL(coworkExportUrl(28, { ...filters, prospectiveOnly: false }), 'https://contoso.example')
       .searchParams.has('prospectiveOnly')).toBe(false);
+  });
+
+  it('adds only the explicit locale to each people-list CSV URL', () => {
+    const scope = { search: 'Contoso & team', userFilter: 'synthetic-filter', sortBy: 'score', sortDesc: true };
+    const range = { from: '2026-09-01', to: '2026-09-30' };
+    const exports = [
+      (locale?: string) => licensedUsersExportUrl(28, {
+        ...scope, bands: [], actions: [], reclaimEligibility: '', coworkOnly: true, disabledOnly: false,
+      }, [2], range, locale),
+      (locale?: string) => opportunitiesExportUrl(28, {
+        ...scope, recommendedOnly: true, existingCopilotUsersOnly: false,
+      }, [2], range, locale),
+      (locale?: string) => coworkExportUrl(28, {
+        ...scope, tiers: [], recommendedOnly: false, coworkUsersOnly: false, prospectiveOnly: true,
+      }, [2], range, locale),
+    ];
+
+    for (const exportUrl of exports) {
+      const standard = new URL(exportUrl());
+      expect(standard.searchParams.get('search')).toBe(scope.search);
+      expect(standard.searchParams.get('from')).toBe(range.from);
+      expect(standard.searchParams.get('userFilter')).toBe(scope.userFilter);
+      expect(standard.searchParams.get('seatLicenceTypeIds')).toBe('2');
+      expect(standard.searchParams.has('excelLocale')).toBe(false);
+      for (const locale of ['en-GB', 'es-ES']) {
+        const excel = new URL(exportUrl(locale));
+        expect(excel.pathname).toBe(standard.pathname);
+        expect(excel.searchParams.get('excelLocale')).toBe(locale);
+        excel.searchParams.delete('excelLocale');
+        expect(excel.href).toBe(standard.href);
+      }
+    }
   });
 });
 

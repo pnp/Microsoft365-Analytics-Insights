@@ -17,10 +17,11 @@ import {
   tokens,
   type SelectTabEventHandler,
 } from '@fluentui/react-components';
-import { ArrowClockwise16Regular, ArrowDownload16Regular } from '@fluentui/react-icons';
+import { ArrowClockwise16Regular } from '@fluentui/react-icons';
 
 import { plural, useT, type TFunction, type TranslationKey } from '../i18n';
 import { agentProfileHref } from '../api/agentProfileApi';
+import { reportCsvFileName } from '../api/reportCsvExport';
 import {
   AgentCostsApiError,
   fetchAllDetailRows,
@@ -68,6 +69,7 @@ import {
 } from '../components/agentCosts/agentCostShared';
 import { usePortalAccess } from '../access';
 import InfoTip from '../components/shared/InfoTip';
+import ReportCsvExportButton from '../components/shared/ReportCsvExportButton';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import { SortableTh } from '../components/copilotAdoption/adoptionShared';
 
@@ -579,22 +581,24 @@ export default function AgentCostsPage() {
   const totalPages = detail ? Math.max(1, Math.ceil(detail.totalRows / detail.pageSize)) : 1;
   const activeDimension = CREDIT_DIMENSIONS.find((d) => d.key === dimension);
 
-  const exportPage = useCallback(() => {
+  const exportPage = useCallback((excelLocale?: string) => {
     if (!detail) return;
+    const filename = t('agentCosts.export.pageFilename', { from: filters.from, to: filters.to, page: detail.page });
     saveCsv(
-      detailRowsToCsv(detail.rows, t),
-      t('agentCosts.export.pageFilename', { from: filters.from, to: filters.to, page: detail.page }),
+      detailRowsToCsv(detail.rows, excelLocale),
+      reportCsvFileName(filename, excelLocale),
     );
   }, [detail, filters.from, filters.to, t]);
 
-  const exportAll = useCallback(async () => {
+  const exportAll = useCallback(async (excelLocale?: string) => {
     setExporting(true);
     setNotice(null);
     try {
       const result = await fetchAllDetailRows(filters, sort, direction);
+      const filename = t('agentCosts.export.filteredFilename', { from: filters.from, to: filters.to });
       saveCsv(
-        detailRowsToCsv(result.rows, t),
-        t('agentCosts.export.filteredFilename', { from: filters.from, to: filters.to }),
+        detailRowsToCsv(result.rows, excelLocale),
+        reportCsvFileName(filename, excelLocale),
       );
       setNotice(
         result.truncated
@@ -999,22 +1003,21 @@ export default function AgentCostsPage() {
                 </div>
               </div>
               <div className={styles.controls}>
-                <Button
-                  appearance="subtle"
-                  icon={<ArrowDownload16Regular />}
+                <ReportCsvExportButton
+                  size="medium"
+                  distinguishOptions
                   disabled={detailLoading || !detail || detail.rows.length === 0}
-                  onClick={exportPage}
-                >
-                  {t('agentCosts.detail.exportPage')}
-                </Button>
-                <Button
+                  onExport={exportPage}
+                  label={t('agentCosts.detail.exportPage')}
+                />
+                <ReportCsvExportButton
                   appearance="primary"
-                  icon={<ArrowDownload16Regular />}
+                  size="medium"
+                  distinguishOptions
                   disabled={exporting || detailLoading || !detail || detail.totalRows === 0}
-                  onClick={exportAll}
-                >
-                  {exporting ? t('agentCosts.detail.exporting') : t('agentCosts.detail.exportAllRows', { rows: detail ? formatCount(detail.totalRows) : '' })}
-                </Button>
+                  onExport={exportAll}
+                  label={exporting ? t('agentCosts.detail.exporting') : t('agentCosts.detail.exportAllRows', { rows: detail ? formatCount(detail.totalRows) : '' })}
+                />
               </div>
             </div>
 

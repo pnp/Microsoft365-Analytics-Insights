@@ -1,4 +1,5 @@
 import { EN_CATALOG, formatDateParts, formatNumber, parseApiDate, translateActive, type TFunction, type TranslationKey } from '../../i18n';
+import { reportCsvCell, reportCsvDialect } from '../../api/reportCsvExport';
 import type { AgentCostDetailRow, AzureDimension, CreditDimension } from '../../types/agentCosts';
 import { saveBlob } from '../../api/download';
 
@@ -198,29 +199,17 @@ export const AZURE_DIMENSIONS: { key: AzureDimension; labelKey: TranslationKey }
 ];
 
 /**
- * Quotes a CSV field, doubling any embedded quotes, and neutralises spreadsheet formulas.
- *
- * Agent names, tool names, channels and knowledge sources are all tenant-controlled free text. A value
- * beginning `=`, `+`, `-`, `@`, or a tab/carriage return is executed as a formula when the file is opened
- * in Excel or Sheets - quoting does not prevent that. Prefixing with an apostrophe forces the cell to be
- * read as text, which is the standard mitigation and is invisible once the file is open.
- */
-function csvCell(value: string | number | null | undefined): string {
-  if (value == null) return '';
-  const text = String(value);
-
-  const neutralised = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
-
-  return /[",\r\n]/.test(neutralised) ? `"${neutralised.replace(/"/g, '""')}"` : neutralised;
-}
-
-/**
  * Builds a CSV of the granular rows currently on screen.
  *
  * Exported client-side from the rows already fetched, so it always matches exactly what the admin can
  * see - there is no second query that could return different figures than the table they are looking at.
  */
-export function detailRowsToCsv(rows: AgentCostDetailRow[], _t?: TFunction): string {
+export function detailRowsToCsv(rows: AgentCostDetailRow[], excelLocale?: string): string {
+  const { separator, decimalSeparator, excel } = reportCsvDialect(excelLocale);
+  // Keep the legacy escaping of signed values in standard CSV. In Excel mode only typed numbers
+  // skip formula protection, so a credit reversal is a number rather than text.
+  const csvCell = (value: string | number | null | undefined) =>
+    reportCsvCell(excel ? value ?? '' : String(value ?? ''), separator, decimalSeparator);
   const header = [
     'Usage date',
     'Agent',
@@ -248,10 +237,10 @@ export function detailRowsToCsv(rows: AgentCostDetailRow[], _t?: TFunction): str
       r.distinctUsers ?? '',
     ]
       .map(csvCell)
-      .join(','),
+      .join(separator),
   );
 
-  return [header.map(csvCell).join(','), ...lines].join('\r\n');
+  return [header.map(csvCell).join(separator), ...lines].join('\r\n');
 }
 
 /** Saves text to disk via a transient object URL, without navigating away. */

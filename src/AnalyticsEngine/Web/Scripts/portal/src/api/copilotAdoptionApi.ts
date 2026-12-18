@@ -1,4 +1,5 @@
 ﻿import { translateActive } from '../i18n/runtime';
+import { withExcelCsvLocale } from './reportCsvExport';
 import type { TranslationKey } from '../i18n/catalog';
 import type { TranslationValues } from '../i18n/translate';
 import {
@@ -418,9 +419,10 @@ export function licensedUsersExportUrl(
   filters: LicensedUserFilters,
   seatLicenceTypeIds?: number[],
   dateRange?: DateRange | null,
+  excelLocale?: string,
 ): string {
   const params = applyLicensedUserFilters(scopeParams(windowDays, seatLicenceTypeIds, dateRange), filters);
-  return `${baseUrl()}/licensed-users/export?${params}`;
+  return `${baseUrl()}/licensed-users/export?${withExcelCsvLocale(params, excelLocale)}`;
 }
 
 export function opportunitiesExportUrl(
@@ -428,9 +430,10 @@ export function opportunitiesExportUrl(
   filters: OpportunityFilters,
   seatLicenceTypeIds?: number[],
   dateRange?: DateRange | null,
+  excelLocale?: string,
 ): string {
   const params = applyOpportunityFilters(scopeParams(windowDays, seatLicenceTypeIds, dateRange), filters);
-  return `${baseUrl()}/opportunities/export?${params}`;
+  return `${baseUrl()}/opportunities/export?${withExcelCsvLocale(params, excelLocale)}`;
 }
 
 /**
@@ -445,9 +448,10 @@ export function coworkExportUrl(
   filters: CoworkFilters,
   seatLicenceTypeIds?: number[],
   dateRange?: DateRange | null,
+  excelLocale?: string,
 ): string {
   const params = applyCoworkFilters(scopeParams(windowDays, seatLicenceTypeIds, dateRange), filters);
-  return `${baseUrl()}/cowork/export?${params}`;
+  return `${baseUrl()}/cowork/export?${withExcelCsvLocale(params, excelLocale)}`;
 }
 
 /**
