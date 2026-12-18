@@ -574,6 +574,8 @@ export const admin = {
   'admin.profiling.traceLogs.title': 'Trace logs',
 
   // Install log.
+  'admin.installLog.appliedLegacy': '{date} (installer time; zone not recorded)',
+  'admin.installLog.appliedUtc': '{date} UTC',
   'admin.installLog.ariaLabel': 'Install log',
   'admin.installLog.close': 'Close',
   'admin.installLog.columnApplied': 'Applied',

@@ -128,7 +128,8 @@ namespace Tests.UnitTests
         // AddTeamsScoredMessageCount adds the nullable Teams channel-day sentiment denominator and a new EF snapshot.
         // BoundConversationCaptureGapStatus changes only a stored procedure and reuses that snapshot.
         // PinConversationThreadPages adds nullable metadata outside the EF model and also reuses that snapshot.
-        private const string LatestId = "202612181430001_PinConversationThreadPages";
+        // RecordInstallLogOffset adds a nullable DateTimeOffset on the mapped install-history entity.
+        private const string LatestId = "202612181720001_RecordInstallLogOffset";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

@@ -582,6 +582,8 @@ const admin: Record<keyof typeof en, string> = {
   'admin.profiling.traceLogs.title': 'Registros de seguimiento',
 
   // Install log.
+  'admin.installLog.appliedLegacy': '{date} (hora del instalador; zona no registrada)',
+  'admin.installLog.appliedUtc': '{date} (hora UTC)',
   'admin.installLog.ariaLabel': 'Registro de instalación',
   'admin.installLog.close': 'Cerrar',
   'admin.installLog.columnApplied': 'Aplicado',

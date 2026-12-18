@@ -41,12 +41,12 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
         /// </summary>
         public override async Task<BaseSolutionInstallConfig> GetLastAppliedSolutionConfig()
         {
-            var latestConfig = await _db.ConfigStates.LatestSavedFirst().Take(1).ToListAsync();
-            if (latestConfig.Count == 1 && !string.IsNullOrEmpty(latestConfig[0].ConfigJson))
+            var latestConfig = await _db.ConfigStates.LatestSavedFirst().Select(c => c.ConfigJson).FirstOrDefaultAsync();
+            if (!string.IsNullOrEmpty(latestConfig))
             {
                 try
                 {
-                    return JsonConvert.DeserializeObject<BaseSolutionInstallConfig>(latestConfig[0].ConfigJson);
+                    return JsonConvert.DeserializeObject<BaseSolutionInstallConfig>(latestConfig);
                 }
                 catch (JsonReaderException)
                 {

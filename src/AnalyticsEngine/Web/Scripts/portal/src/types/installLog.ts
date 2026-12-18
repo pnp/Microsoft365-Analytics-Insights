@@ -3,6 +3,7 @@
 export interface InstallLogEntry {
   id: number;
   dateApplied: string;
+  dateAppliedWithOffset?: string;
   installedByUser: string | null;
   messages: string | null;
   configJson: string | null;
