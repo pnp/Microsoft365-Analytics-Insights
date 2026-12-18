@@ -326,7 +326,7 @@ which runs a read-only `az deployment group what-if` and deploys nothing. See
 | `CosmosDb:ContainerNameHistory` | yes | Container for the append-only history (partition key `/AnonClientId`). |
 | `CosmosDb:ContainerNameAnnotations` | optional | Container for maintainer annotations (partition key `/id`). Defaults to `annotations`. Must not be the current container, whose documents every upload replaces. |
 | `AZURE_TENANT_ID` | optional | Set when your default Azure tenant differs from the Cosmos account's home tenant. |
-| `MaxDashboardItems` | optional | Cap on the number of client records the dashboard endpoints will pull in one request. Defaults to `5000`. |
+| `MaxDashboardItems` | optional | Cap on the number of client records the dashboard endpoints will pull in one request. Defaults to `5000`. When there are more clients, Cosmos selects the first records by anonymous client ID, not by upload time. Totals cover only that subset; the client list still displays it newest first. |
 | `DashboardCacheSeconds` | optional | How long the dashboard endpoints cache the Cosmos read for. Defaults to `60`. Set to `0` to disable caching (useful for local debugging). |
 | `MaxUploadsPerAddressPerHour` | optional | How many uploads one IP address may send in an hour — see [Upload limits](#upload-limits). Defaults to `30`; zero, negative or unreadable values also mean `30`, so the limit cannot be switched off by mistake. |
 
