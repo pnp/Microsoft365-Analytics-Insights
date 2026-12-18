@@ -255,10 +255,10 @@ export default function WebActivityPage() {
   const onTabSelect: SelectTabEventHandler = (_: any, d: any) => setSelectedTab(d.value as TabKey);
 
   const runExport = useCallback(
-    async (section: WebActivityExportSection) => {
+    async (section: WebActivityExportSection, excelLocale?: string) => {
       setExporting(true);
       try {
-        await downloadWebActivityExport(section, days);
+        await downloadWebActivityExport(section, days, excelLocale ? { excelLocale } : undefined);
         toast.success(t('webActivity.page.exportDownloaded'));
       } catch (e: unknown) {
         toast.error(e instanceof Error ? e.message : t('webActivity.page.exportFailed'));
@@ -368,9 +368,9 @@ export default function WebActivityPage() {
         {selectedTab === 'pages' && pagesData && (
           <PagesPanel
             data={pagesData}
-            onExportPages={() => runExport('pages')}
-            onExportQuiet={() => runExport('quiet-pages')}
-            onExportSlow={() => runExport('slow-pages')}
+            onExportPages={(locale) => runExport('pages', locale)}
+            onExportQuiet={(locale) => runExport('quiet-pages', locale)}
+            onExportSlow={(locale) => runExport('slow-pages', locale)}
             exporting={exporting}
           />
         )}
@@ -379,10 +379,10 @@ export default function WebActivityPage() {
           <JourneysPanel
             data={journeysData}
             clickTrackingAvailable={availability?.clickTrackingAvailable ?? true}
-            onExportEntry={() => runExport('entry-pages')}
-            onExportExit={() => runExport('exit-pages')}
-            onExportTransitions={() => runExport('transitions')}
-            onExportFlows={() => runExport('flows')}
+            onExportEntry={(locale) => runExport('entry-pages', locale)}
+            onExportExit={(locale) => runExport('exit-pages', locale)}
+            onExportTransitions={(locale) => runExport('transitions', locale)}
+            onExportFlows={(locale) => runExport('flows', locale)}
             exporting={exporting}
           />
         )}
@@ -393,7 +393,7 @@ export default function WebActivityPage() {
           <SearchPanel
             data={searchData}
             searchAvailable={availability?.searchAvailable ?? true}
-            onExportTerms={() => runExport('search-terms')}
+            onExportTerms={(locale) => runExport('search-terms', locale)}
             exporting={exporting}
           />
         )}
@@ -401,7 +401,7 @@ export default function WebActivityPage() {
         {selectedTab === 'technology' && technologyData && (
           <TechnologyPanel
             data={technologyData}
-            onExportDetail={() => runExport('technology')}
+            onExportDetail={(locale) => runExport('technology', locale)}
             exporting={exporting}
           />
         )}

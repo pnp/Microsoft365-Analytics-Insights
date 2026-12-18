@@ -2,6 +2,7 @@ import { translateActive } from '../i18n/runtime';
 import type { TranslationKey } from '../i18n/catalog';
 import { apiFetch } from './http';
 import { filenameFromResponse, saveBlob } from './download';
+import { reportCsvQuery, type ReportCsvExportOptions } from './reportCsvExport';
 import type {
   TeamsAdoption,
   TeamsAvailability,
@@ -84,15 +85,14 @@ export async function downloadTeamsExport(
   section: TeamsExportSection,
   days: number,
   groupBy: TeamsGrouping,
-  top = 500,
-  signal?: AbortSignal,
+  options: ReportCsvExportOptions = {},
 ): Promise<void> {
-  const qs = new URLSearchParams({ days: String(days), groupBy, top: String(top) });
+  const qs = reportCsvQuery({ days: String(days), groupBy }, options);
 
   const response = await apiFetch(`${baseUrl()}/export/${section}?${qs}`, {
     method: 'GET',
     headers: { Accept: 'text/csv' },
-    signal,
+    signal: options.signal,
   });
 
   if (!response.ok) {

@@ -462,6 +462,40 @@ namespace Tests.UnitTests
             });
         }
 
+        [TestMethod]
+        public async Task Export_CachesExcelAndStandardFilesSeparately_WithoutSharingProtectedRows()
+        {
+            var store = new FakeWebActivityStore();
+            store.Pages.TopPages[0].AverageSecondsOnPage = 1.25;
+            const string path = "api/WebActivity/export/pages?days=28&top=49";
+            const string spanishPath = path + "&excelLocale=es-ES";
+
+            await WithHost(store, Enumerable.Empty<string>(), async host =>
+            {
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var excel = await host.Client.GetStringAsync(spanishPath);
+                StringAssert.StartsWith(excel, "Page title;URL;Site;");
+                StringAssert.Contains(excel, ";1,25;");
+                StringAssert.Contains(excel, "Grievances");
+                StringAssert.Contains(excel, "Unique page views");
+
+                var standard = await host.Client.GetStringAsync(path);
+                StringAssert.StartsWith(standard, "Page title,URL,Site,");
+                StringAssert.Contains(standard, ",1.25,");
+                Assert.AreEqual(excel, await host.Client.GetStringAsync(spanishPath));
+                Assert.AreEqual(2, store.PagesCalls, "A repeat download must use the corresponding cache entry.");
+
+                host.Principal = PortalTestHost.SignedIn();
+                var floored = await host.Client.GetStringAsync(spanishPath);
+                StringAssert.StartsWith(floored, "Page title;URL;Site;");
+                Assert.IsFalse(floored.Contains("Grievances"));
+                Assert.IsFalse(floored.Contains("Unique page views"));
+
+                using (var refused = await host.Client.GetAsync("api/WebActivity/export/search-terms?excelLocale=es-ES"))
+                    Assert.AreEqual(HttpStatusCode.Forbidden, refused.StatusCode);
+            });
+        }
+
         private static string FirstField(string csvLine) => csvLine.Split(',')[0];
 
         /// <summary>

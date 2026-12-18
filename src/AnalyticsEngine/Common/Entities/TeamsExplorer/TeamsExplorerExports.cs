@@ -10,8 +10,8 @@ namespace Common.Entities.TeamsExplorer
     /// Reuses <see cref="CsvSerialiser"/> rather than formatting CSV here. That is deliberate: it
     /// already handles the three things that silently ruin an exported user list - a UTF-8 BOM so
     /// Excel renders non-Latin team and department names instead of mojibake, neutralised formula
-    /// injection for values that come from the customer's own directory, and invariant number and
-    /// date formatting. Re-implementing any of that would reintroduce bugs that are already fixed.
+    /// injection for values that come from the customer's own directory, and invariant formatting
+    /// by default. Re-implementing any of that would reintroduce bugs that are already fixed.
     /// </remarks>
     public static class TeamsExplorerExports
     {

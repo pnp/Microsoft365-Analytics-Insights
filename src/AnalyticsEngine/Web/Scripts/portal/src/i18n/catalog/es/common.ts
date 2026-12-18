@@ -14,6 +14,8 @@ const common: Record<keyof typeof en, string> = {
   'common.action.close': 'Cerrar',
   'common.action.copyToClipboard': 'Copiar al portapapeles',
   'common.action.export': 'Exportar',
+  'common.csv.exportOptions': 'Opciones de exportación CSV',
+  'common.csv.exportExcel': 'CSV para Excel',
   'common.action.print': 'Imprimir',
   'common.action.refresh': 'Actualizar',
   'common.action.retry': 'Reintentar',

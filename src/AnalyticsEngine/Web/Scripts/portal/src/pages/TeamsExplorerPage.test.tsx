@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { loadCatalog } from '../i18n';
 import { renderWithProvider } from '../test/renderWithProvider';
 import TeamsExplorerPage from './TeamsExplorerPage';
 import type {
@@ -18,6 +20,7 @@ const mockMeetings = vi.fn();
 const mockCollaboration = vi.fn();
 const mockConversations = vi.fn();
 const mockPeople = vi.fn();
+const mockExport = vi.fn();
 
 vi.mock('../api/teamsExplorerApi', () => ({
   fetchTeamsAvailability: (...args: unknown[]) => mockAvailability(...args),
@@ -27,7 +30,7 @@ vi.mock('../api/teamsExplorerApi', () => ({
   fetchTeamsCollaboration: (...args: unknown[]) => mockCollaboration(...args),
   fetchTeamsConversations: (...args: unknown[]) => mockConversations(...args),
   fetchTeamsPeople: (...args: unknown[]) => mockPeople(...args),
-  downloadTeamsExport: vi.fn(),
+  downloadTeamsExport: (...args: unknown[]) => mockExport(...args),
 }));
 
 const window28: TeamsWindow = {
@@ -192,6 +195,35 @@ beforeEach(() => {
 });
 
 describe('TeamsExplorerPage', () => {
+  it('offers an explicit Excel download in Spanish and supports opening it from the keyboard', async () => {
+    const user = userEvent.setup();
+    mockPeople.mockResolvedValue(people());
+    await loadCatalog('es');
+    // Tabster skips focus discovery in a zero-size document with no layout.
+    const viewport = vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 880));
+    const layout = vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.parentElement;
+    });
+    onTestFinished(() => {
+      viewport.mockRestore();
+      layout.mockRestore();
+    });
+    renderWithProvider(<TeamsExplorerPage />, { language: 'es' });
+
+    await user.click(await screen.findByRole('tab', { name: 'Personas' }));
+    const [options] = await screen.findAllByRole('button', { name: 'Opciones de exportación CSV' });
+    options.focus();
+    await user.keyboard('{Enter}');
+    const excel = await screen.findByRole('menuitem', { name: 'CSV para Excel' });
+    expect(excel).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(options).toHaveFocus();
+    expect(mockExport).not.toHaveBeenCalled();
+
+    await user.keyboard('{Enter}{Enter}');
+    expect(mockExport).toHaveBeenCalledWith('people', 28, 'department', { excelLocale: 'es-ES' });
+  });
+
   it('opens on the overview and loads only that tab', async () => {
     renderWithProvider(<TeamsExplorerPage />);
 

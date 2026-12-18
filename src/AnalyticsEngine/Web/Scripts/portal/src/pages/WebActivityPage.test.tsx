@@ -333,6 +333,10 @@ describe('WebActivityPage', () => {
     fireEvent.click(exportButton);
 
     // The export must carry the period the reader is looking at, not the default.
-    await waitFor(() => expect(mockExport).toHaveBeenCalledWith('quiet-pages', 90));
+    await waitFor(() => expect(mockExport).toHaveBeenCalledWith('quiet-pages', 90, undefined));
+
+    fireEvent.click(within(section as HTMLElement).getByRole('button', { name: 'CSV export options' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'CSV for Excel' }));
+    await waitFor(() => expect(mockExport).toHaveBeenCalledWith('quiet-pages', 90, { excelLocale: 'en-GB' }));
   });
 });
