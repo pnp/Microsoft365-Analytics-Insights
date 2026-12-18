@@ -29,7 +29,7 @@ namespace DataUtils.Http
         private readonly Func<CancellationToken, Task<AccessToken>> _getAccessToken;
         private AccessToken auth;
         public ConfidentialClientApplicationHttpHandler(ImportAppIndentityOAuthContext appIndentity)
-            : this(_ => appIndentity.GetAccessToken(), new HttpClientHandler()) { }
+            : this(appIndentity.GetAccessToken, new HttpClientHandler()) { }
 
         public ConfidentialClientApplicationHttpHandler(Func<CancellationToken, Task<AccessToken>> getAccessToken, HttpMessageHandler transport)
             : base(transport)
@@ -57,6 +57,7 @@ namespace DataUtils.Http
                 }
                 catch (HttpRequestException)
                 {
+                    response.Dispose();
                     throw;
                 }
                 catch

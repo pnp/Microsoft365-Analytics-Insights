@@ -146,6 +146,120 @@ namespace Tests.UnitTests
             Assert.AreEqual(TimeSpan.Zero, clock.Elapsed, "The client must not shorten the server's deadline to fit the local budget.");
         }
 
+        [DataTestMethod]
+        [DataRow(HttpCompletionOption.ResponseHeadersRead)]
+        [DataRow(HttpCompletionOption.ResponseContentRead)]
+        public async Task ExecuteHttpCallWithThrottleRetries_StalledRetryUsesOnlyTheRemainingBudget(HttpCompletionOption completionOption)
+        {
+            const string url = "https://graph.microsoft.com/v1.0/users/contoso@example.invalid/messages?$skiptoken=SYNTHETIC";
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var throttledContent = new DisposalTrackingContent();
+            var retryContent = new PausedBodyContent();
+            var handler = new PausedRetryHandler(clock, "9", throttledContent,
+                completionOption == HttpCompletionOption.ResponseContentRead ? retryContent : null);
+
+            using (retryContent)
+            using (var client = NewClient(handler, clock, retryBudgetSeconds: 10))
+            {
+                var call = client.GetAsyncWithThrottleRetries(url, completionOption, AnalyticsLogger.ConsoleOnlyTracer());
+                AssertAttemptOffsets(clock, handler, 0, 9);
+                Assert.AreEqual(1, client.ConcurrentCalls);
+                Assert.IsTrue(throttledContent.Disposed, "Release the throttled response before the retry starts.");
+
+                clock.Advance(TimeSpan.FromMilliseconds(999));
+                Assert.IsFalse(handler.RetryToken.IsCancellationRequested, "Do not shorten the remaining budget.");
+                clock.Advance(TimeSpan.FromMilliseconds(1));
+                Assert.IsTrue(handler.RetryToken.IsCancellationRequested, "Cancel the actual transport, not just its waiter.");
+
+                var error = await AssertThrowsAsync<HttpRequestException>(() => call);
+                Assert.IsInstanceOfType(error.InnerException, typeof(TimeoutException));
+                Assert.IsFalse(error.Message.Contains("contoso@example.invalid") || error.Message.Contains("SYNTHETIC"));
+                Assert.AreEqual(0, client.ConcurrentCalls);
+                Assert.AreEqual(1, client.ThrottledCalls, "The cancelled send is not another throttle.");
+                Assert.AreEqual(0, client.CompletedCalls);
+                if (completionOption == HttpCompletionOption.ResponseContentRead)
+                    Assert.IsTrue(retryContent.Disposed, "A failed buffer read must release the response.");
+                AssertAttemptOffsets(clock, handler, 0, 9);
+            }
+        }
+
+        [TestMethod]
+        public async Task ExecuteHttpCallWithThrottleRetries_DoesNotStartARetryAtTheDeadline()
+        {
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = SequencedHandler.FromStatuses(clock, HeaderStatus((HttpStatusCode)429, "Retry-After", "10"), Status(HttpStatusCode.OK));
+            using (var client = NewClient(handler, clock, retryBudgetSeconds: 10))
+            {
+                await AssertThrowsAsync<HttpRequestException>(() => client.GetAsyncWithThrottleRetries(
+                    "https://contoso.example/throttled", AnalyticsLogger.ConsoleOnlyTracer()));
+                AssertAttemptOffsets(clock, handler, 0);
+                Assert.AreEqual(TimeSpan.FromSeconds(10), clock.Elapsed);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(HttpCompletionOption.ResponseHeadersRead)]
+        [DataRow(HttpCompletionOption.ResponseContentRead)]
+        [Timeout(10000)]
+        public async Task ExecuteHttpCallWithThrottleRetries_SlowLegalResponseRemainsReadable(HttpCompletionOption completionOption)
+        {
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var throttledContent = new DisposalTrackingContent();
+            var retryContent = new PausedBodyContent();
+            var handler = new PausedRetryHandler(clock, "9", throttledContent, retryContent);
+
+            using (var client = NewClient(handler, clock, retryBudgetSeconds: 30))
+            {
+                var call = client.GetAsyncWithThrottleRetries("https://contoso.example/reports", completionOption,
+                    AnalyticsLogger.ConsoleOnlyTracer());
+                clock.Advance(TimeSpan.FromSeconds(10));
+                retryContent.FirstChunk.TrySetResult(true);
+                clock.Advance(TimeSpan.FromSeconds(10));
+                if (completionOption == HttpCompletionOption.ResponseContentRead)
+                {
+                    Assert.IsFalse(call.IsCompleted, "Buffered callers still await the entire response.");
+                    retryContent.FinalChunk.TrySetResult(true);
+                }
+
+                using (var response = await call)
+                {
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                    clock.Advance(TimeSpan.FromSeconds(2));
+                    Assert.IsFalse(handler.RetryToken.IsCancellationRequested, "The send deadline must stop at its completion boundary.");
+                    retryContent.FinalChunk.TrySetResult(true);
+                    Assert.AreEqual("OK", await response.Content.ReadAsStringAsync());
+                    Assert.IsFalse(retryContent.Disposed);
+                }
+                Assert.IsTrue(retryContent.Disposed);
+                Assert.AreEqual(0, client.ConcurrentCalls);
+                Assert.AreEqual(1, client.CompletedCalls);
+                AssertAttemptOffsets(clock, handler, 0, 9);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task ExecuteHttpCallWithThrottleRetries_PreservesLegacyAttemptWithNoSendBudget(bool tokenAware)
+        {
+            const string url = "https://contoso.example/reports";
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = SequencedHandler.FromStatuses(clock, () =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(15));
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            });
+
+            using (var client = NewClient(handler, clock, retryBudgetSeconds: tokenAware ? 0 : 10))
+            using (var response = tokenAware
+                ? await client.ExecuteHttpCallWithThrottleRetries(ct => client.GetAsync(url, ct), url)
+                : await client.ExecuteHttpCallWithThrottleRetries(() => client.GetAsync(url), url))
+            {
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                Assert.AreEqual(1, client.CompletedCalls);
+            }
+        }
+
         [TestMethod]
         public async Task ExecuteHttpCallWithThrottleRetries_RepeatedRetryAfterHintsEachSetANewDeadline()
         {
@@ -254,11 +368,17 @@ namespace Tests.UnitTests
             var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
             using (var cts = new CancellationTokenSource())
             {
-                var handler = new CallerCanceledHandler(clock, cts);
+                var handler = new StalledHandler(clock);
 
                 using (var client = NewClient(handler, clock, retryBudgetSeconds: 30))
                 {
-                    await AssertThrowsAsync<TaskCanceledException>(() => client.GetAsyncWithThrottleRetries("https://contoso.example/cancelled", AnalyticsLogger.ConsoleOnlyTracer(), cts.Token));
+                    var call = client.GetAsyncWithThrottleRetries("https://contoso.example/cancelled", AnalyticsLogger.ConsoleOnlyTracer(), cts.Token);
+                    Assert.AreEqual(1, client.ConcurrentCalls);
+                    cts.Cancel();
+                    await AssertThrowsAsync<TaskCanceledException>(() => call);
+                    Assert.AreEqual(0, client.ConcurrentCalls);
+                    Assert.AreEqual(0, client.ThrottledCalls);
+                    Assert.AreEqual(0, client.CompletedCalls);
                 }
 
                 AssertAttemptOffsets(clock, handler, 0);
@@ -451,8 +571,11 @@ namespace Tests.UnitTests
             return null;
         }
 
-        public sealed class FakeRetryClock : IAutoThrottleHttpClientClock
+        public sealed class FakeRetryClock : IAutoThrottleHttpClientDeadlineClock
         {
+            private readonly Dictionary<TaskCompletionSource<bool>, DateTimeOffset> _deadlines =
+                new Dictionary<TaskCompletionSource<bool>, DateTimeOffset>();
+
             public FakeRetryClock(DateTimeOffset startUtc)
             {
                 StartUtc = startUtc;
@@ -468,20 +591,49 @@ namespace Tests.UnitTests
             {
                 BeforeDelay?.Invoke(delay, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                UtcNow = UtcNow.Add(delay);
+                Advance(delay);
                 cancellationToken.ThrowIfCancellationRequested();
                 return Task.FromResult(0);
             }
+
+            public void Advance(TimeSpan amount)
+            {
+                TaskCompletionSource<bool>[] due;
+                lock (_deadlines)
+                {
+                    UtcNow += amount;
+                    due = _deadlines.Where(deadline => deadline.Value <= UtcNow).Select(deadline => deadline.Key).ToArray();
+                }
+                foreach (var timer in due)
+                    timer.TrySetResult(true);
+            }
+
+            async Task IAutoThrottleHttpClientDeadlineClock.WaitForDeadlineAsync(TimeSpan delay, CancellationToken cancellationToken)
+            {
+                var timer = new TaskCompletionSource<bool>();
+                lock (_deadlines)
+                    _deadlines.Add(timer, UtcNow + delay);
+                try
+                {
+                    using (cancellationToken.Register(() => timer.TrySetCanceled()))
+                        await timer.Task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_deadlines)
+                        _deadlines.Remove(timer);
+                }
+            }
         }
 
-        private sealed class RequestRecord
+        internal sealed class RequestRecord
         {
             public DateTimeOffset TimestampUtc { get; set; }
             public HttpMethod Method { get; set; }
             public Uri RequestUri { get; set; }
         }
 
-        private abstract class RecordingHandler : HttpMessageHandler
+        internal abstract class RecordingHandler : HttpMessageHandler
         {
             private readonly FakeRetryClock _clock;
             private readonly List<RequestRecord> _requests = new List<RequestRecord>();
@@ -549,19 +701,88 @@ namespace Tests.UnitTests
             }
         }
 
-        private sealed class CallerCanceledHandler : RecordingHandler
+        private sealed class StalledHandler : RecordingHandler
         {
-            private readonly CancellationTokenSource _cts;
-
-            public CallerCanceledHandler(FakeRetryClock clock, CancellationTokenSource cts) : base(clock)
+            public StalledHandler(FakeRetryClock clock) : base(clock)
             {
-                _cts = cts;
             }
 
-            protected override Task<HttpResponseMessage> SendRecordedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            protected override async Task<HttpResponseMessage> SendRecordedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                _cts.Cancel();
-                return Task.FromCanceled<HttpResponseMessage>(cancellationToken);
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                throw new InvalidOperationException("The stalled request must be cancelled.");
+            }
+        }
+
+        internal sealed class PausedRetryHandler : RecordingHandler
+        {
+            private readonly string _retryAfter;
+            private readonly HttpContent _throttledContent;
+            private readonly PausedBodyContent _retryContent;
+
+            public PausedRetryHandler(FakeRetryClock clock, string retryAfter, HttpContent throttledContent = null,
+                PausedBodyContent retryContent = null) : base(clock)
+            {
+                _retryAfter = retryAfter;
+                _throttledContent = throttledContent;
+                _retryContent = retryContent;
+            }
+
+            public CancellationToken RetryToken { get; private set; }
+
+            protected override async Task<HttpResponseMessage> SendRecordedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (Requests.Count == 1)
+                {
+                    var throttled = new HttpResponseMessage((HttpStatusCode)429) { Content = _throttledContent };
+                    throttled.Headers.TryAddWithoutValidation("Retry-After", _retryAfter);
+                    return throttled;
+                }
+
+                RetryToken = cancellationToken;
+                if (_retryContent == null)
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                    throw new InvalidOperationException("The stalled request must be cancelled.");
+                }
+
+                _retryContent.SendToken = cancellationToken;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = _retryContent };
+            }
+        }
+
+        internal sealed class PausedBodyContent : HttpContent
+        {
+            public CancellationToken SendToken { get; set; }
+            public TaskCompletionSource<bool> FirstChunk { get; } = new TaskCompletionSource<bool>();
+            public TaskCompletionSource<bool> FinalChunk { get; } = new TaskCompletionSource<bool>();
+            public bool Disposed { get; private set; }
+
+            protected override async Task SerializeToStreamAsync(Stream stream, TransportContext context)
+            {
+                using (SendToken.Register(() =>
+                {
+                    FirstChunk.TrySetCanceled();
+                    FinalChunk.TrySetCanceled();
+                }))
+                {
+                    await FirstChunk.Task.ConfigureAwait(false);
+                    stream.WriteByte((byte)'O');
+                    await FinalChunk.Task.ConfigureAwait(false);
+                    stream.WriteByte((byte)'K');
+                }
+            }
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 2;
+                return true;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                Disposed = disposing || Disposed;
+                base.Dispose(disposing);
             }
         }
 

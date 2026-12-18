@@ -136,6 +136,14 @@ Area timing lines (`SentEmailChunk` `*Ms`, audit `save-phase timing` / `metadata
 
 Each area lists key lines (`{}` are values), what healthy looks like, a decision table and a query. Lines are `traces` unless marked event.
 
+Across the activity import, exception `HTTP retry budget exhausted calling {endpoint}.` with inner
+`The total HTTP retry deadline elapsed.` means a manual HTTP call ran out of its total retry budget
+(one hour by default), not that the service throttled it. The endpoint is a redacted shape. The
+deadline covers token-aware sends through response headers for streamed downloads, or through
+buffering for buffered callers. It does not time the body after the headers have been returned.
+`Retry deadline for {endpoint} exceeds the remaining retry budget` instead means the next wait
+would not fit. The client stopped instead of shortening a server Retry-After or its fallback delay.
+
 ### 3.1 User import and identity reconciliation
 
 Prefix **`User import - `** (activity job, stage `GraphMainPass`).
