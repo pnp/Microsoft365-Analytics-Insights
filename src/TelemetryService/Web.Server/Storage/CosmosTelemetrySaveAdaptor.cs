@@ -70,14 +70,17 @@ namespace Web.Storage
         }
 
         /// <summary>
-        /// Reads the latest record for every client from the "current" container.
-        /// Cross-partition query, capped to <paramref name="maxItems"/> so the dashboard cannot
-        /// pull an unbounded scan if the install grows.
+        /// Reads latest records from the "current" container. A capped read selects by anonymous
+        /// client ID across partitions, rather than taking whichever documents Cosmos returns first.
         /// </summary>
         public async Task<IReadOnlyList<AnonUsageStatsModel>> LoadAllCurrentAsync(int? maxItems = null)
         {
+            if (maxItems <= 0) return Array.Empty<AnonUsageStatsModel>();
+
             var results = new List<AnonUsageStatsModel>();
-            var query = new QueryDefinition("SELECT * FROM c");
+            var query = maxItems is int limit
+                ? new QueryDefinition("SELECT TOP @limit * FROM c ORDER BY c.AnonClientId ASC").WithParameter("@limit", limit)
+                : new QueryDefinition("SELECT * FROM c");
             using (var iterator = _currentStatsContainer.GetItemQueryIterator<AnonUsageStatsModel>(query))
             {
                 while (iterator.HasMoreResults)
@@ -90,10 +93,6 @@ namespace Web.Storage
                             continue;
                         }
                         results.Add(item);
-                        if (maxItems.HasValue && results.Count >= maxItems.Value)
-                        {
-                            return results;
-                        }
                     }
                 }
             }

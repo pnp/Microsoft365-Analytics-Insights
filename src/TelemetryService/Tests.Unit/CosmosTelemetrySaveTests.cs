@@ -13,13 +13,7 @@ public class CosmosTelemetrySaveTests
     public async Task SaveOrUpdate_PartitionsHistoryAndCurrentByTheSameAnonymousClient()
     {
         using var gateway = new CosmosGateway();
-        using var client = new CosmosClient(CosmosGateway.Endpoint, Convert.ToBase64String(new byte[64]),
-            new CosmosClientOptions
-            {
-                ConnectionMode = ConnectionMode.Gateway,
-                LimitToEndpoint = true,
-                HttpClientFactory = () => new HttpClient(gateway, disposeHandler: false),
-            });
+        using var client = CreateClient(gateway);
         var store = new CosmosTelemetrySaveAdaptor(client, new StorageConfig());
         var report = TestData.Client("contoso-install", new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
 
@@ -37,6 +31,26 @@ public class CosmosTelemetrySaveTests
         Assert.AreEqual($"{report.AnonClientId}-{report.Generated!.Value.Ticks}", history.GetProperty("id").GetString());
         Assert.AreEqual(report.AnonClientId, history.GetProperty("Update").GetProperty("AnonClientId").GetString());
     }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(-1)]
+    public async Task LoadAllCurrent_NonPositiveCapReturnsEmptyWithoutReadingDocuments(int maxItems)
+    {
+        using var gateway = new CosmosGateway();
+        using var client = CreateClient(gateway);
+        var store = new CosmosTelemetrySaveAdaptor(client, new StorageConfig());
+
+        Assert.AreEqual(0, (await store.LoadAllCurrentAsync(maxItems)).Count);
+    }
+
+    private static CosmosClient CreateClient(CosmosGateway gateway) =>
+        new(CosmosGateway.Endpoint, Convert.ToBase64String(new byte[64]), new CosmosClientOptions
+        {
+            ConnectionMode = ConnectionMode.Gateway,
+            LimitToEndpoint = true,
+            HttpClientFactory = () => new HttpClient(gateway, disposeHandler: false),
+        });
 
     private sealed class StorageConfig : IStatsServiceCosmosConfig
     {
