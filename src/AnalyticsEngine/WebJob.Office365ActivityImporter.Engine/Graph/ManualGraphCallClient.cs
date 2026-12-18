@@ -75,7 +75,15 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
             }
         }
 
-        public async Task<T> GetAsyncWithThrottleRetries<T>(string url, Action<string> jsonStringAction)
+        public Task<T> GetAsyncWithThrottleRetries<T>(string url, Action<string> jsonStringAction) =>
+            ReadJsonWithThrottleRetriesAsync<T>(url, jsonStringAction, null);
+
+        internal Task<PageableGraphResponseWithDelta<T>> GetDailyReportPageAsync<T>(string url, int pageNumber) =>
+            ReadJsonWithThrottleRetriesAsync<PageableGraphResponseWithDelta<T>>(url, null,
+                (response, body) => GraphResponseEvidence.CheckDailyReportPage(response, new Uri(url), body, pageNumber));
+
+        private async Task<T> ReadJsonWithThrottleRetriesAsync<T>(string url, Action<string> jsonStringAction,
+            Action<HttpResponseMessage, string> validateResponse)
         {
             // 'using' so the underlying socket is released promptly rather than waiting for finalisation.
             using (var callResponse = await this.GetAsyncWithThrottleRetries(url, base._logger))
@@ -90,6 +98,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 {
                     throw FailureFor(callResponse, url, callResponseBody, ex);
                 }
+
+                validateResponse?.Invoke(callResponse, callResponseBody);
 
                 // Get call
                 T dto = default(T);
