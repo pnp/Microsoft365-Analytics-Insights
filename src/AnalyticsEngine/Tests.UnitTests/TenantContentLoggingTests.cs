@@ -164,10 +164,12 @@ namespace Tests.UnitTests
             var unscoredOnly = ChatStats(results.Where(r => r.Parent == samples[0].Parent));
             CollectionAssert.AreEqual(new[] { "Contosan" }, unscoredOnly.Languages);
             Assert.IsNull(unscoredOnly.Sentiment, "No message was scored.");
+            Assert.AreEqual(0, unscoredOnly.ScoredMessagesCount);
 
             var mixed = ChatStats(results);
             CollectionAssert.AreEquivalent(new[] { "Contosan", "English" }, mixed.Languages);
             Assert.AreEqual(1.0, mixed.Sentiment, "The unscored message counts neither as negative nor as neutral.");
+            Assert.AreEqual(1, mixed.ScoredMessagesCount);
         }
 
         /// <summary>

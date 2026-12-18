@@ -381,7 +381,7 @@ export type TeamsTeamRow = {
   reactions: number | null;
   /** For a reader without See PII: one to four people reacted, so the reactions are withheld. */
   reactionsWithheld?: boolean;
-  /** 0 negative, 0.5 NEUTRAL, 1 positive - chat-count weighted. Never render as a percentage. */
+  /** 0 negative, 0.5 NEUTRAL, 1 positive - weighted by scored messages. Never render as a percentage. */
   sentiment: number | null;
   activeDays: number;
   /** False means "not measured", not "quiet" - the team was never authorised. */

@@ -450,15 +450,15 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.collaboration.membershipSnapshotNote': 'La pertenencia a equipos se lee desde la instantánea de pertenencia más reciente por equipo, no desde todo el historial; de lo contrario, se contaría a cada persona que alguna vez haya sido miembro.',
 
   'teamsExplorer.conversations.cognitiveOff.endpoint': 'Los servicios cognitivos no están configurados, por lo que los mensajes de canal nunca se puntúan: no se pueden producir frases clave, idiomas detectados ni sentimiento. Establezca {endpoint} (con una clave o con la entidad de servicio en tiempo de ejecución) en la aplicación web y el importador, y después espere al siguiente ciclo de importación de Teams.',
-  'teamsExplorer.conversations.nothingScored': 'Los servicios cognitivos están configurados, pero ningún día de canal de este periodo tiene todavía una puntuación. La puntuación se realiza durante la importación de Teams y solo para equipos autorizados para análisis profundos; compruebe la página Permisos de Teams y deje al importador un ciclo para ponerse al día.',
+  'teamsExplorer.conversations.nothingScored': 'No se puede mostrar el sentimiento de este periodo. La importación de Teams solo puntúa los mensajes de los equipos autorizados para análisis profundos. Los datos antiguos sin un recuento de mensajes puntuados se excluyen. Seleccione un periodo más reciente o consulte la página Permisos de Teams.',
   'teamsExplorer.conversations.keywords.title': 'De qué hablan las personas',
   'teamsExplorer.conversations.keywords.description': 'Las frases clave extraídas de la conversación de canal.',
   'teamsExplorer.conversations.keywords.empty': 'No se extrajeron frases clave para este periodo.',
   'teamsExplorer.conversations.keywords.withheld':
     'Oculto para proteger la privacidad: las frases clave se toman de lo que escribieron las personas, y nada de lo registrado indica cuántas personas escribieron cada una.',
   'teamsExplorer.conversations.sentimentOverTime.title': 'Sentimiento a lo largo del tiempo',
-  'teamsExplorer.conversations.sentimentOverTime.description': 'Ponderado por recuento de mensajes, semana a semana.',
-  'teamsExplorer.conversations.sentimentOverTime.empty': 'No hay conversación puntuada en este periodo.',
+  'teamsExplorer.conversations.sentimentOverTime.description': 'Ponderado por el número de mensajes puntuados, semana a semana.',
+  'teamsExplorer.conversations.sentimentOverTime.empty': 'No hay datos de sentimiento disponibles para este periodo.',
   'teamsExplorer.conversations.languages.title': 'Idiomas en uso',
   'teamsExplorer.conversations.languages.description': 'En qué escribe realmente la organización.',
   'teamsExplorer.conversations.languages.withheld':
@@ -473,7 +473,7 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.conversations.sentimentByChannel.aria': 'Sentimiento por canal',
   'teamsExplorer.conversations.sentimentByChannel.withheldNote':
     'Los canales de equipos con menos de {count} miembros no se muestran. Cuando se omite alguno, o hay más canales de los que se pueden mostrar, también se omite el canal del equipo más pequeño que se mostraría, para que ningún equipo pequeño se pueda identificar ni deducir de los totales.',
-  'teamsExplorer.conversations.scoredChannelDays': '{count} días de canal de este periodo tienen una puntuación de sentimiento. La puntuación solo cubre equipos autorizados para análisis profundos.',
+  'teamsExplorer.conversations.scoredChannelDays': '{count} días de canal de este periodo tienen una puntuación y un recuento de mensajes puntuados. Los datos antiguos sin ese recuento se excluyen de las medias de sentimiento, pero no de los totales de mensajes.',
 
   'teamsExplorer.people.usageReportsOff': 'La importación de informes de uso de Microsoft 365 está desactivada, por lo que no hay actividad de Teams por usuario y nadie se puede clasificar. Active {importName} en el instalador y conceda a la aplicación en tiempo de ejecución {permission}.',
   'teamsExplorer.people.usageReportsOff.importName': 'informes de uso de Graph',

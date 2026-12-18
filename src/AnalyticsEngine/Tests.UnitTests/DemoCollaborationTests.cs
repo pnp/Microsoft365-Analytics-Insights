@@ -221,6 +221,8 @@ namespace Tests.UnitTests
                 string key = row[4] + ":" + (((DateTime)row[3] - options.Start).Days);
                 Assert.IsTrue(seen.Add(key), "Only one channel/day row");
                 Assert.AreEqual(channels[key], (int)row[1]);
+                Assert.AreEqual(row[2] == null ? 0 : channels[key], (int)row[5],
+                    "Synthetic sentiment is reportable only when it carries its scored-message count.");
             }
             var groupRows = capture.For(DemoTables.EngageGroupActivity);
             Assert.AreEqual(groups.Count, groupRows.Count);

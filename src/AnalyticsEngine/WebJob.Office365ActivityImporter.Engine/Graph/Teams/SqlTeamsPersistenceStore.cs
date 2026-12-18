@@ -141,7 +141,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 .Where(s => s.Date == stats.ForDate.Date && s.ChannelID == dbChannel.ID).SingleOrDefaultAsync();
             if (existingLog == null)
             {
-                existingLog = new ChannelStatsLog { Channel = dbChannel, ChatsCount = stats.ChatsCount, SentimentScore = stats.Sentiment, Date = stats.ForDate.Date };
+                existingLog = new ChannelStatsLog
+                {
+                    Channel = dbChannel,
+                    ChatsCount = stats.ChatsCount,
+                    ScoredMessagesCount = stats.ScoredMessagesCount,
+                    SentimentScore = stats.Sentiment,
+                    Date = stats.ForDate.Date
+                };
                 _lookup.Database.TeamChannelStats.Add(existingLog);
             }
             else

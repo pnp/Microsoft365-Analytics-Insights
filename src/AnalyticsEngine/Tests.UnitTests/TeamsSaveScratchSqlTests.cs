@@ -204,7 +204,11 @@ namespace Tests.UnitTests
             {
                 MessageIds.AddRange(channel.Messages.Select(m => m.Id));
                 return Task.FromResult(channel.Messages.GetUniqueDates()
-                    .Select(day => new MessageCognitiveStats(channel, day) { ChatsCount = channel.Messages.GetByDate(day).Count, Sentiment = 0.5 })
+                    .Select(day =>
+                    {
+                        var messages = channel.Messages.GetByDate(day).Count;
+                        return new MessageCognitiveStats(channel, day) { ChatsCount = messages, ScoredMessagesCount = messages, Sentiment = 0.5 };
+                    })
                     .ToList());
             }
         }

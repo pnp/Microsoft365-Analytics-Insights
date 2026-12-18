@@ -84,7 +84,7 @@ export const common = {
   // Sentiment traffic light
   'common.sentiment.notScored': 'Not scored for this period. {note}',
   'common.sentiment.detail': 'Sentiment {score} ({band}). {note}',
-  'common.sentiment.scaleNote': 'Sentiment runs 0 (negative) to 1 (positive), weighted by message count, and 0.5 is neutral. It is not a percentage of positive messages.',
+  'common.sentiment.scaleNote': 'Sentiment runs 0 (negative) to 1 (positive), weighted by the number of scored messages, and 0.5 is neutral. It is not a percentage of positive messages.',
   'common.sentiment.band.negative': 'negative',
   'common.sentiment.band.leaningNegative': 'leaning negative',
   'common.sentiment.band.neutral': 'neutral',
