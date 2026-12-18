@@ -851,6 +851,20 @@ because somebody who has landed on a portal in a language they cannot read also 
 a settings page to fix it. The choice is kept in `localStorage`, and a browser with site data
 blocked degrades to detection instead of throwing.
 
+### Report CSVs in Excel
+
+In Teams Explorer and Web activity, the main export button still downloads the standard
+comma-delimited CSV. Use the arrow next to it and choose **CSV for Excel** to use the portal's
+regional format: commas and decimal points in English (en-GB), or semicolons and decimal commas
+in Spanish (es-ES). Both files preserve Unicode and have the same English column headings and
+data scope. Match the portal language to Excel's regional settings for direct opening; otherwise,
+use Excel's **From Text/CSV** import and choose the matching delimiter and locale.
+
+The existing `api/TeamsExplorer/export/{section}` and `api/WebActivity/export/{section}` URLs still
+return the original bytes by default, regardless of the request language. Only an explicit
+`excelLocale=en-GB` or `excelLocale=es-ES` selects the Excel variant. Other values leave the standard
+CSV unchanged. This option does not apply to other report exports.
+
 ### How it works
 
 | File | Role |

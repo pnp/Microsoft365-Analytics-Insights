@@ -241,7 +241,8 @@ namespace Web.AnalyticsWeb.Controllers
         public async Task<HttpResponseMessage> Export(
             string section,
             int days = WebActivityQuery.DefaultWindowDays,
-            int top = WebActivityQuery.MaximumTop)
+            int top = WebActivityQuery.MaximumTop,
+            string excelLocale = null)
         {
             if (!WebActivityExports.IsKnownSection(section))
             {
@@ -261,16 +262,19 @@ namespace Web.AnalyticsWeb.Controllers
 
             var query = await BuildQueryAsync(days, top).ConfigureAwait(false);
             var normalised = section.ToLowerInvariant();
+            var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
 
             // A file narrowed by the administrator's global filter says so in its name, because a file
             // outlives the page it was downloaded from and is forwarded without it.
-            var fileNamePrefix = WebActivityExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty);
+            var fileNamePrefix = WebActivityExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty)
+                + (excelCulture == null ? string.Empty : "-excel");
 
             // Exports rebuild a whole tab, so a repeated click - or a script - would re-run every
             // query behind it. Cached on its own key (the display cache is capped at a different row
             // count, so the two can never be confused), and per kind of reader, because a reader
-            // without See PII is sent fewer rows.
-            var cacheKey = query.CacheKey("export::" + normalised + (seePii ? string.Empty : "::without-see-pii"));
+            // without See PII is sent fewer rows. Only share bytes with requests for the same CSV dialect.
+            var cacheKey = query.CacheKey("export::" + normalised + (seePii ? string.Empty : "::without-see-pii")
+                + (excelCulture == null ? string.Empty : "::excel-" + excelCulture.Name));
             if (MemoryCache.Default.Get(cacheKey) is byte[] cachedCsv)
             {
                 return CsvResponse(cachedCsv, CsvSerialiser.FileName(fileNamePrefix, DateTime.UtcNow));
@@ -294,7 +298,7 @@ namespace Web.AnalyticsWeb.Controllers
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-quiet");
                     if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(pages.QuietPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii));
+                    csv = CsvSerialiser.ToBytes(pages.QuietPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii), excelCulture);
                     break;
                 }
 
@@ -303,7 +307,7 @@ namespace Web.AnalyticsWeb.Controllers
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-slowest");
                     if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(pages.SlowestPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii));
+                    csv = CsvSerialiser.ToBytes(pages.SlowestPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii), excelCulture);
                     break;
                 }
 
@@ -314,7 +318,8 @@ namespace Web.AnalyticsWeb.Controllers
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
                     csv = CsvSerialiser.ToBytes(
                         journeys.EntryPages,
-                        WebActivityExports.EndpointPageColumns("Visits entering here", includeBounce: true));
+                        WebActivityExports.EndpointPageColumns("Visits entering here", includeBounce: true),
+                        excelCulture);
                     break;
                 }
 
@@ -325,7 +330,8 @@ namespace Web.AnalyticsWeb.Controllers
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
                     csv = CsvSerialiser.ToBytes(
                         journeys.ExitPages,
-                        WebActivityExports.EndpointPageColumns("Visits ending here", includeBounce: false));
+                        WebActivityExports.EndpointPageColumns("Visits ending here", includeBounce: false),
+                        excelCulture);
                     break;
                 }
 
@@ -334,7 +340,7 @@ namespace Web.AnalyticsWeb.Controllers
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-transitions");
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(journeys.Transitions, WebActivityExports.TransitionColumns());
+                    csv = CsvSerialiser.ToBytes(journeys.Transitions, WebActivityExports.TransitionColumns(), excelCulture);
                     break;
                 }
 
@@ -343,7 +349,7 @@ namespace Web.AnalyticsWeb.Controllers
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-flows");
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(journeys.Flows, WebActivityExports.FlowColumns());
+                    csv = CsvSerialiser.ToBytes(journeys.Flows, WebActivityExports.FlowColumns(), excelCulture);
                     break;
                 }
 
@@ -351,7 +357,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var search = await _store.GetSearchAsync(query).ConfigureAwait(false);
                     failure = ErrorFor(search, "search-terms");
-                    csv = CsvSerialiser.ToBytes(search.TopTerms, WebActivityExports.SearchTermColumns());
+                    csv = CsvSerialiser.ToBytes(search.TopTerms, WebActivityExports.SearchTermColumns(), excelCulture);
                     break;
                 }
 
@@ -365,7 +371,7 @@ namespace Web.AnalyticsWeb.Controllers
                         technology = technology.WithoutSmallGroups(minimum, cities, query.Top);
                     }
 
-                    csv = CsvSerialiser.ToBytes(technology.Detail, WebActivityExports.TechnologyColumns());
+                    csv = CsvSerialiser.ToBytes(technology.Detail, WebActivityExports.TechnologyColumns(), excelCulture);
                     break;
                 }
 
@@ -374,7 +380,7 @@ namespace Web.AnalyticsWeb.Controllers
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-top");
                     if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(pages.TopPages, WebActivityExports.PageColumns(includeVisitFigures: seePii));
+                    csv = CsvSerialiser.ToBytes(pages.TopPages, WebActivityExports.PageColumns(includeVisitFigures: seePii), excelCulture);
                     break;
                 }
             }

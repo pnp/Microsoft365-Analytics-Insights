@@ -2,7 +2,6 @@ import {
   makeStyles,
   tokens,
   Text,
-  Button,
   Badge,
   Table,
   TableHeader,
@@ -13,7 +12,7 @@ import {
   MessageBar,
   MessageBarBody,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import PiiHiddenNote from '../shared/PiiHiddenNote';
 import type { TeamsPeople, TeamsPersonRow } from '../../types/teamsExplorer';
@@ -76,8 +75,8 @@ export default function PeoplePanel({
 }: {
   data: TeamsPeople;
   usageReportsAvailable: boolean;
-  onExportChampions: () => void;
-  onExportDormant: () => void;
+  onExportChampions: ExportReportCsv;
+  onExportDormant: ExportReportCsv;
   exporting: boolean;
   showPii: boolean;
 }) {
@@ -172,15 +171,11 @@ export default function PeoplePanel({
               isEmpty={data.champions.length === 0}
             >
               <div className={styles.exportRow}>
-                <Button
-                  appearance="subtle"
-                  size="small"
-                  icon={<ArrowDownload16Regular />}
-                  onClick={onExportChampions}
+                <ReportCsvExportButton
+                  label={t('teamsExplorer.action.exportCsv')}
+                  onExport={onExportChampions}
                   disabled={exporting}
-                >
-                  {t('teamsExplorer.action.exportCsv')}
-                </Button>
+                />
               </div>
               <PeopleTable rows={data.champions} styles={styles} wrapClass={shared.tableWrap} t={t} />
             </SectionCard>
@@ -194,15 +189,11 @@ export default function PeoplePanel({
               note={dormantNote}
             >
               <div className={styles.exportRow}>
-                <Button
-                  appearance="subtle"
-                  size="small"
-                  icon={<ArrowDownload16Regular />}
-                  onClick={onExportDormant}
+                <ReportCsvExportButton
+                  label={t('teamsExplorer.action.exportCsv')}
+                  onExport={onExportDormant}
                   disabled={exporting}
-                >
-                  {t('teamsExplorer.action.exportCsv')}
-                </Button>
+                />
               </div>
               <PeopleTable rows={data.dormant} styles={styles} wrapClass={shared.tableWrap} t={t} />
             </SectionCard>

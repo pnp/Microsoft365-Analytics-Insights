@@ -1,5 +1,4 @@
 import {
-  Button,
   Table,
   TableBody,
   TableCell,
@@ -7,7 +6,7 @@ import {
   TableHeaderCell,
   TableRow,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import StackedAreaChart from '../charts/StackedAreaChart';
 import PageTable from './PageTable';
@@ -46,9 +45,9 @@ export default function PagesPanel({
   exporting,
 }: {
   data: WebActivityPages;
-  onExportPages: () => void;
-  onExportQuiet: () => void;
-  onExportSlow: () => void;
+  onExportPages: ExportReportCsv;
+  onExportQuiet: ExportReportCsv;
+  onExportSlow: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useWebActivityStyles();
@@ -72,10 +71,8 @@ export default function PagesPanel({
     empty: t('webActivity.pages.quiet.empty'),
   });
   const sitesLeftOut = leftOutNote(t, data.minimumGroupSize, data.withheldSites);
-  const exportButton = (onClick: () => void) => (
-    <Button appearance="subtle" size="small" icon={<ArrowDownload16Regular />} onClick={onClick} disabled={exporting}>
-      {t('webActivity.common.export')}
-    </Button>
+  const exportButton = (onExport: ExportReportCsv) => (
+    <ReportCsvExportButton label={t('webActivity.common.export')} onExport={onExport} disabled={exporting} />
   );
 
   const items: KpiDefinition[] = [

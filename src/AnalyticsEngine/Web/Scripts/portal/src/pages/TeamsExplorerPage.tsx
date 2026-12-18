@@ -215,13 +215,13 @@ export default function TeamsExplorerPage() {
   const onTabSelect: SelectTabEventHandler = (_: any, d: any) => setSelectedTab(d.value as TabKey);
 
   const runExport = useCallback(
-    async (section: TeamsExportSection) => {
+    async (section: TeamsExportSection, excelLocale?: string) => {
       setExporting(true);
       try {
-        await downloadTeamsExport(section, days, groupBy);
-      toast.success(t('teamsExplorer.page.toast.exportDownloaded'));
+        await downloadTeamsExport(section, days, groupBy, excelLocale ? { excelLocale } : undefined);
+        toast.success(t('teamsExplorer.page.toast.exportDownloaded'));
       } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : t('teamsExplorer.page.toast.exportFailed'));
+        toast.error(e instanceof Error ? e.message : t('teamsExplorer.page.toast.exportFailed'));
       } finally {
         setExporting(false);
       }
@@ -330,8 +330,8 @@ export default function TeamsExplorerPage() {
             data={collaboration}
             analyticsAvailable={availability?.teamsAnalyticsAvailable ?? true}
             authorisedTeams={availability?.authorisedTeams ?? 0}
-            onExportTeams={() => runExport('teams')}
-            onExportChannels={() => runExport('channels')}
+            onExportTeams={(locale) => runExport('teams', locale)}
+            onExportChannels={(locale) => runExport('channels', locale)}
             exporting={exporting}
           />
         )}
@@ -342,8 +342,8 @@ export default function TeamsExplorerPage() {
           <PeoplePanel
             data={people}
             usageReportsAvailable={availability?.usageReportsAvailable ?? true}
-            onExportChampions={() => runExport('people')}
-            onExportDormant={() => runExport('dormant')}
+            onExportChampions={(locale) => runExport('people', locale)}
+            onExportDormant={(locale) => runExport('dormant', locale)}
             exporting={exporting}
             showPii={canSeePii}
           />

@@ -1,5 +1,4 @@
 import {
-  Button,
   Table,
   TableBody,
   TableCell,
@@ -7,7 +6,7 @@ import {
   TableHeaderCell,
   TableRow,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import DonutChart from '../charts/DonutChart';
 import StackedAreaChart from '../charts/StackedAreaChart';
@@ -50,7 +49,7 @@ export default function TechnologyPanel({
   exporting,
 }: {
   data: WebActivityTechnology;
-  onExportDetail: () => void;
+  onExportDetail: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useWebActivityStyles();
@@ -217,15 +216,11 @@ export default function TechnologyPanel({
           query={queryFor(data.queries, 'tech-detail')}
           isEmpty={data.detail.length === 0}
           actions={
-            <Button
-              appearance="subtle"
-              size="small"
-              icon={<ArrowDownload16Regular />}
-              onClick={onExportDetail}
+            <ReportCsvExportButton
+              label={t('webActivity.common.export')}
+              onExport={onExportDetail}
               disabled={exporting}
-            >
-              {t('webActivity.common.export')}
-            </Button>
+            />
           }
         >
           <div className={styles.tableWrap}>
