@@ -417,6 +417,11 @@ namespace App.ControlPanel.Engine.Prerequisites
     /// </summary>
     public static class DeploymentPrerequisites
     {
+        internal const string TeamsChannelContentSecretRequirement =
+            "Connecting Teams for delegated channel messages and replies, and refreshing that connection, require the runtime app's client secret even when it uses a certificate for app-only Team metadata.";
+        internal const string TeamsCallRecordsSecretRequirement =
+            "Teams call-record ingestion and the webhook subscription status check require the runtime app's client secret. A certificate alone cannot run these features.";
+
         private const string Graph = "Microsoft Graph - application, admin consent";
         private const string GraphScope = "Runtime app / tenant";
         private const string GraphReference = "https://learn.microsoft.com/graph/permissions-reference";
@@ -464,6 +469,11 @@ namespace App.ControlPanel.Engine.Prerequisites
                     "Channel messages and replies are read with per-Team delegated refresh tokens, not the runtime app-only token.",
                     "Consent these delegated permissions; allow openid, email, profile and offline_access. Register the portal Web sign-in redirect URI. A Portal.Administration operator uses Connect to Microsoft Teams and authorises each Team they can access. Private/shared channels still require membership.",
                     "https://learn.microsoft.com/graph/api/channel-list-messages");
+                b.Add("teams-channel-content-credential", PrerequisiteCategory.AppRegistration, "Runtime client secret for Teams channel content",
+                    "Runtime app registration", "Portal connection and importer token refresh",
+                    TeamsChannelContentSecretRequirement,
+                    "If you need channel messages and replies, supply the runtime app's client secret through your normal deployment process. Do not copy its value into this handoff. Without a secret, app-only Team metadata can still import, but the delegated Teams connection will not work.",
+                    ProjectReference, status: PrerequisiteStatus.Check);
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.Calls), "Teams call records", b =>
             {
@@ -472,6 +482,10 @@ namespace App.ControlPanel.Engine.Prerequisites
                 b.Check("calls-webhook", new[] { PrerequisiteOwner.NetworkOwner, PrerequisiteOwner.TeamsAdmin }, "Public HTTPS call-record webhook", "Network / Teams administrator", "Portal webhook and Service Bus queue",
                     "Microsoft Graph must reach and validate the calls webhook even when the solution's data services are private.",
                     "Keep the notification endpoint reachable by Graph. Ensure Service Bus is enabled and reachable by the web app and importer. Permission consent alone does not prove subscription or queue readiness.", GraphReference);
+                b.Add("teams-call-records-credential", PrerequisiteCategory.AppRegistration, "Runtime client secret for Teams call records",
+                    "Runtime app registration", "Portal webhook and importer",
+                    TeamsCallRecordsSecretRequirement,
+                    "Supply the runtime app's client secret through your normal deployment process, or deselect Teams call records if the runtime must remain certificate-only. Do not copy the secret value into this handoff.", ProjectReference);
             }),
             new WorkloadDefinition(nameof(ImportTaskSettings.SentEmails), "Sent email metadata", b =>
             {

@@ -441,6 +441,7 @@ const admin: Record<keyof typeof en, string> = {
   'admin.serviceConfiguration.webhook.active': 'Activo',
   'admin.serviceConfiguration.webhook.callRecordsPermission': 'CallRecords.Read.All',
   'admin.serviceConfiguration.webhook.couldNotCheck': 'No se pudo comprobar',
+  'admin.serviceConfiguration.webhook.runtimeSecretRequired': 'Se requiere un secreto de cliente',
   'admin.serviceConfiguration.webhook.detail.subscriptionsUnreadable':
     'Microsoft Graph respondió sin una lista legible de suscripciones, por lo que no se pudo comprobar el webhook. Vuelva a cargar la página para intentarlo de nuevo.',
   'admin.serviceConfiguration.webhook.detail.webAppUrlMissing': 'WebAppURL no está configurado, por lo que no se puede determinar la dirección URL de suscripción del webhook.',

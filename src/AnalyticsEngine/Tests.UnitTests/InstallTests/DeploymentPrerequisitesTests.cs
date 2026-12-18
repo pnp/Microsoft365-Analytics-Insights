@@ -28,6 +28,48 @@ namespace Tests.UnitTests.InstallTests
             HealthMonitoring = new HealthMonitoringConfig { Enabled = false }
         };
 
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        [DataRow(true, true)]
+        public void RuntimeClientSecretGuidance_OnlyCoversTheSelectedTeamsCapabilities(bool teams, bool calls)
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.GraphTeams = teams;
+            config.SolutionConfig.ImportTaskSettings.Calls = calls;
+
+            var items = DeploymentPrerequisites.Build(config).Requirements;
+            var channelContent = items.SingleOrDefault(r => r.Id == "teams-channel-content-credential");
+            var callRecords = items.SingleOrDefault(r => r.Id == "teams-call-records-credential");
+            Assert.AreEqual(teams, channelContent != null);
+            Assert.AreEqual(calls, callRecords != null);
+            if (teams)
+            {
+                StringAssert.Contains(channelContent.Purpose, "delegated channel messages and replies");
+                StringAssert.Contains(channelContent.Purpose, "app-only Team metadata");
+                Assert.AreNotEqual(PrerequisiteStatus.Blocker, channelContent.Status);
+            }
+            if (calls)
+                StringAssert.Contains(callRecords.Purpose, "ingestion and the webhook subscription status check");
+        }
+
+        [TestMethod]
+        public void TestConfiguration_DoesNotMistakeAnUnsuppliedInstallerSecretForMissingRuntimeCredentials()
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.Calls = true;
+
+            var guidance = SolutionInstallVerifier.RuntimeSecretGuidance(config).ToArray();
+            StringAssert.Contains(guidance[0], "does not check the deployed runtime");
+            StringAssert.Contains(guidance[0], "supplied during deployment");
+            StringAssert.Contains(guidance[1], "Teams call-record ingestion");
+            Assert.AreEqual(2, guidance.Length);
+
+            config.RuntimeAccountOffice365.Secret = "contoso-synthetic";
+            Assert.IsFalse(SolutionInstallVerifier.RuntimeSecretGuidance(config).Any());
+        }
+
         [TestMethod]
         public void Catalogue_DecidesPrerequisitesForEveryImportToggle()
         {

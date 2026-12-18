@@ -26,6 +26,17 @@ function sectionLabel(t: TFunction, key: string, fallback: string): string {
   return translated === catalogKey ? fallback : translated;
 }
 
+function sectionNote(t: TFunction, reason: string): string {
+  switch (reason) {
+    case 'health.reason.teamsChannelContentNeedsRuntimeSecret':
+      return t('health.overview.teamsChannelContentNeedsRuntimeSecret');
+    case 'health.reason.teamsCallRecordsNeedRuntimeSecret':
+      return t('health.overview.teamsCallRecordsNeedRuntimeSecret');
+    default:
+      return translateHealthReasonText(reason, t);
+  }
+}
+
 const useStyles = makeStyles({
   reasons: {
     marginTop: '8px',
@@ -131,7 +142,7 @@ export default function OverviewPanel({
                 </Badge>
               </TableCell>
               <TableCell>
-                <SectionReasons reasons={s.reasons.map((reason) => translateHealthReasonText(reason, t))} />
+                <SectionReasons reasons={s.reasons.map((reason) => sectionNote(t, reason))} />
               </TableCell>
               <TableCell>
                 <Button size="small" appearance="subtle" onClick={() => onOpenSection(s.key)}>

@@ -1,6 +1,7 @@
 ﻿extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
+using AnalyticsWeb::Web.AnalyticsWeb.Models;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.Health;
 using Common.Entities;
 using Common.Entities.Config;
@@ -632,6 +633,68 @@ namespace Tests.UnitTests
         #endregion
 
         #region Config section
+
+        [DataTestMethod]
+        [DataRow(true, true, true, null, true, true)]
+        [DataRow(true, true, true, "contoso-synthetic", false, false)]
+        [DataRow(true, false, true, "", true, false)]
+        [DataRow(true, true, false, " ", false, true)]
+        [DataRow(true, false, false, null, false, false)]
+        [DataRow(false, true, true, null, true, true)]
+        public async Task Config_DiagnosesOnlyEnabledCapabilitiesWithoutARuntimeSecret(
+            bool useCertificate, bool calls, bool teams, string runtimeSecret, bool warnTeams, bool warnCalls)
+        {
+            const string teamsKey = "health.reason.teamsChannelContentNeedsRuntimeSecret";
+            const string callsKey = "health.reason.teamsCallRecordsNeedRuntimeSecret";
+            var config = new TestsAppConfig
+            {
+                UseClientCertificate = useCertificate,
+                KeyVaultUrl = null,
+                AppInsightsConnectionString = null,
+                ClientSecret = runtimeSecret,
+                ImportJobSettings = new ImportTaskSettings { GraphTeams = teams, Calls = calls }
+            };
+            var source = new FakeHealthDataSource
+            {
+                PendingMigrations = new List<string>(),
+                CallWebhookStatus = new CallWebhookStatusResult
+                {
+                    CallsImportEnabled = calls,
+                    WebhookState = calls ? "Active" : "Disabled"
+                },
+                CallWebhookStatusException = warnCalls ? new InvalidOperationException("The subscription probe should be skipped.") : null
+            };
+            var service = Build(source, new InMemoryHealthCache());
+
+            var section = await service.LoadConfigAsync(config);
+            Assert.IsNull(section.ConfigError);
+            Assert.AreEqual(true, section.SchemaUpToDate);
+            Assert.AreEqual(warnTeams, section.Reasons.Contains(teamsKey));
+            Assert.AreEqual(warnCalls, section.Reasons.Contains(callsKey));
+            Assert.AreEqual(warnTeams || warnCalls ? HealthStatusNames.Degraded : HealthStatusNames.Healthy, section.Status);
+            Assert.AreEqual(warnCalls ? "MissingRuntimeSecret" : calls ? "Active" : "Disabled", section.WebhookState);
+
+            var summary = await service.LoadSummaryAsync(config);
+            Assert.AreEqual(warnTeams, summary.OverallReasons.Contains(teamsKey));
+            Assert.AreEqual(warnCalls, summary.OverallReasons.Contains(callsKey));
+        }
+
+        [TestMethod]
+        public async Task ServiceConfiguration_ReportsMissingCallsSecretBeforeCheckingTheWebhookUrl()
+        {
+            var status = new SystemStatus(null);
+            await status.LoadCallWebhookStatus(new TestsAppConfig
+            {
+                UseClientCertificate = true,
+                ClientSecret = null,
+                WebAppURL = null,
+                ImportJobSettings = new ImportTaskSettings { Calls = true }
+            });
+
+            Assert.AreEqual("MissingRuntimeSecret", status.CallWebhookState.ToString());
+            Assert.IsNull(status.CallWebhookStatusDetail);
+            Assert.IsNull(status.CallWebhookExpiry);
+        }
 
         [TestMethod]
         public async Task Config_SchemaReadFailure_IsReportedWithoutLosingTheRestOfTheSection()
