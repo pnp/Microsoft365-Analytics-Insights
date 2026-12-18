@@ -57,9 +57,16 @@ namespace Web.Storage
         }
         public async Task SaveOrUpdate(AnonUsageStatsModel model)
         {
-            var historicalUpdate = new HistoricalUpdate(model);
-            await _historyStatsContainer.UpsertItemAsync(historicalUpdate);
+            var historicalUpdate = new PartitionedHistoricalUpdate(model);
+            await _historyStatsContainer.UpsertItemAsync(historicalUpdate, new PartitionKey(historicalUpdate.AnonClientId));
             await _currentStatsContainer.UpsertItemAsync(model);
+        }
+
+        private sealed class PartitionedHistoricalUpdate : HistoricalUpdate
+        {
+            public PartitionedHistoricalUpdate(AnonUsageStatsModel update) : base(update) { }
+
+            public string AnonClientId => Update.AnonClientId;
         }
 
         /// <summary>
