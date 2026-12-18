@@ -41,7 +41,12 @@ export function buildParameters(rawInfraParameters, tenantId) {
     throw new Error('AZURE_TENANT_ID is not set.');
   }
 
+  if (Object.hasOwn(supplied, 'enablePlatformDiagnostics') && typeof supplied.enablePlatformDiagnostics !== 'boolean') {
+    throw new Error('enablePlatformDiagnostics must be a boolean.');
+  }
+
   const merged = {
+    enablePlatformDiagnostics: false,
     ...supplied,
     azureAdTenantId: tenantId,
     telemetrySecret: SECRET_PLACEHOLDER,

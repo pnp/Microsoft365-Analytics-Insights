@@ -58,7 +58,8 @@ repository secrets and variables, reusing what `telemetry-service.yml` already n
   "appIntegrationSubnetPrefix": "<App Service integration subnet CIDR>",
   "privateEndpointSubnetPrefix": "<private endpoint subnet CIDR>",
   "azureAdClientId": "<app registration client id>",
-  "loadFirstPartyAuth": true
+  "loadFirstPartyAuth": true,
+  "enablePlatformDiagnostics": false
 }
 ```
 
@@ -77,6 +78,22 @@ The credential needs only **Reader** on the resource group plus
 the deployment credential it already has more than enough.
 
 If either variable is unset the job logs a notice and skips, so a fork never sees a red check.
+
+### Optional platform audit logs
+
+Before deploying with `-EnablePlatformDiagnostics`, review access to the existing telemetry Log
+Analytics workspace and expected ingestion costs. The deployment identity needs
+`Microsoft.Insights/diagnosticSettings/write` on the Key Vault, Cosmos DB account and App Service.
+The switch sends Key Vault `AuditEvent`, Cosmos `ControlPlaneRequests` and App Service
+`AppServiceAuditLogs` (publishing sign-ins) to that workspace. The entries can contain audit
+metadata such as resource names and caller details. The setting does not opt into Cosmos query
+logging, telemetry request or payload logging, or App Service HTTP logs.
+
+After an authorised deployment, set `enablePlatformDiagnostics` to `true` in
+`TELEMETRY_INFRA_PARAMETERS` so the drift check expects the settings. The default is `false`;
+omitting the deployment switch does not remove settings from an earlier incremental deployment.
+To stop collection, remove only the `telemetry-platform-audit` setting from each resource and
+restore the drift parameter to `false`. Previously collected data follows the workspace's retention.
 
 ## The ignore rules
 

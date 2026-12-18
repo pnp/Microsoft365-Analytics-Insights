@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "3017006612670132831"
+      "templateHash": "14294038938894489726"
     }
   },
   "parameters": {
@@ -68,6 +68,13 @@
       "defaultValue": true,
       "metadata": {
         "description": "Load App Service Authentication's first-party modules (WEBSITE_LOAD_FIRST_PARTY_AUTH), which validate tokens with MISE v2. App Service only accepts the setting on a subscription it has enabled for first-party authentication, so set this to false anywhere else."
+      }
+    },
+    "enablePlatformDiagnostics": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Send selected Key Vault, Cosmos DB and App Service audit logs to the telemetry workspace."
       }
     },
     "telemetrySecret": {
@@ -136,6 +143,9 @@
           "loadFirstPartyAuth": {
             "value": "[parameters('loadFirstPartyAuth')]"
           },
+          "enablePlatformDiagnostics": {
+            "value": "[parameters('enablePlatformDiagnostics')]"
+          },
           "telemetrySecret": {
             "value": "[parameters('telemetrySecret')]"
           },
@@ -150,7 +160,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "2554462964036226854"
+              "templateHash": "2151110486599984842"
             }
           },
           "parameters": {
@@ -185,6 +195,10 @@
                 "description": "Load App Service Authentication's first-party modules (WEBSITE_LOAD_FIRST_PARTY_AUTH), which validate tokens with MISE v2. App Service only accepts the setting on a subscription it has enabled for first-party authentication, so set this to false anywhere else."
               }
             },
+            "enablePlatformDiagnostics": {
+              "type": "bool",
+              "defaultValue": false
+            },
             "telemetrySecret": {
               "type": "securestring"
             },
@@ -208,6 +222,7 @@
             "keyVaultName": "[take(format('kv{0}{1}', variables('compactPrefix'), variables('suffix')), 24)]",
             "telemetrySecretName": "telemetry-upload-signing-key",
             "logAnalyticsName": "[take(format('log-{0}-{1}', parameters('namePrefix'), variables('suffix')), 63)]",
+            "diagnosticSettingName": "telemetry-platform-audit",
             "appInsightsName": "[take(format('appi-{0}-{1}', parameters('namePrefix'), variables('suffix')), 260)]",
             "cosmosPrivateDnsZoneName": "privatelink.documents.azure.com",
             "keyVaultPrivateDnsZoneName": "privatelink.vaultcore.azure.net",
@@ -812,6 +827,66 @@
                 "[resourceId('Microsoft.Network/privateEndpoints/privateDnsZoneGroups', format('pep-{0}', variables('keyVaultName')), 'default')]",
                 "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.Web/sites', parameters('webAppName')), variables('keyVaultSecretsUserRoleDefinitionId')))]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('keyVaultName'), variables('telemetrySecretName'))]",
+                "[resourceId('Microsoft.Web/sites', parameters('webAppName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enablePlatformDiagnostics')]",
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+              "name": "[variables('diagnosticSettingName')]",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
+                "logs": [
+                  {
+                    "category": "AuditEvent",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enablePlatformDiagnostics')]",
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+              "name": "[variables('diagnosticSettingName')]",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
+                "logs": [
+                  {
+                    "category": "ControlPlaneRequests",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enablePlatformDiagnostics')]",
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.Web/sites', parameters('webAppName'))]",
+              "name": "[variables('diagnosticSettingName')]",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
+                "logs": [
+                  {
+                    "category": "AppServiceAuditLogs",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
                 "[resourceId('Microsoft.Web/sites', parameters('webAppName'))]"
               ]
             }

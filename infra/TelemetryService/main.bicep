@@ -33,6 +33,9 @@ param azureAdClientId string
 @description('Load App Service Authentication\'s first-party modules (WEBSITE_LOAD_FIRST_PARTY_AUTH), which validate tokens with MISE v2. App Service only accepts the setting on a subscription it has enabled for first-party authentication, so set this to false anywhere else.')
 param loadFirstPartyAuth bool = true
 
+@description('Send selected Key Vault, Cosmos DB and App Service audit logs to the telemetry workspace.')
+param enablePlatformDiagnostics bool = false
+
 @description('Signed-upload shared secret. This value is stored in Key Vault.')
 @secure()
 param telemetrySecret string
@@ -64,6 +67,7 @@ module telemetryResources './resources.bicep' = {
     azureAdTenantId: tenant().tenantId
     azureAdClientId: azureAdClientId
     loadFirstPartyAuth: loadFirstPartyAuth
+    enablePlatformDiagnostics: enablePlatformDiagnostics
     telemetrySecret: telemetrySecret
     tags: union(defaultTags, tags)
   }
