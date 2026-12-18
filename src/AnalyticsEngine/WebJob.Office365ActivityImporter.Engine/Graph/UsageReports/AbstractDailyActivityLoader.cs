@@ -353,7 +353,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
         /// propagates out of the <c>Task.WhenAll</c>, the timestamp is never re-saved, and the phase is
         /// retried next cycle with the real HTTP status recorded in Application Insights.
         ///
-        /// A genuinely empty day (Graph returns 200 with no rows) is unaffected and still loads as empty.
+        /// A genuinely empty day requires direct HTTP 200 responses with explicit JSON value arrays,
+        /// no rows across all pages, and a valid end to paging. Certification still waits for settlement.
         ///
         /// A 404 is still lenient, as it always was: the pager returns the rows gathered so far. Those rows are saved,
         /// but the coverage ledger certifies neither "complete" with later pages missing nor "empty" from
@@ -361,9 +362,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
         /// </remarks>
         protected virtual Task<List<TUserActivityUserDetail>> LoadReportPageForDateFromGraph(DateTime date)
         {
-            var requestUrl = $"{ReportGraphURL}(date={date.ToString("yyyy-MM-dd")})?$format=application/json";
-            return _client.LoadAllPagesPlusDeltaWithThrottleRetries<TUserActivityUserDetail>(requestUrl, Telemetry, deltaTokenFunc: null,
-                throwOnHttpError: true, onPageFailed: (ex, page) => RecordUnfinishedDownload(date, page, ex));
+            var requestUrl = FormattableString.Invariant($"{ReportGraphURL}(date={date:yyyy-MM-dd})?$format=application/json");
+            return _client.LoadDailyReportPagesAsync<TUserActivityUserDetail>(requestUrl, Telemetry,
+                (ex, page) => RecordUnfinishedDownload(date, page, ex));
         }
 
         /// <summary>
@@ -523,7 +524,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
                     if (CoverageStore != null)
                         await CoverageStore.BeginDayAsync(CoverageSource, dt.Value.Date);
                     var requestedUtc = Clock.UtcNow;
-                    var dayReports = await LoadReportPageForDateFromGraph(dt.Value) ?? new List<TUserActivityUserDetail>();
+                    var dayReports = await LoadReportPageForDateFromGraph(dt.Value)
+                        ?? throw new InvalidOperationException("The daily usage report returned no collection.");
                     if (!datesLoaded.Add(dt.Value.Date))
                     {
                         Telemetry.LogWarning($"Duplicate date {dt.Value.ToString("dd-MM-yyyy")}");

@@ -29,6 +29,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
             return results;
         }
 
+        internal static Task<List<T>> LoadDailyReportPagesAsync<T>(this ManualGraphCallClient client, string url, ILogger logger, Action<System.Net.Http.HttpRequestException, int> onPageFailed) =>
+            LoadPageableGraphResponseAllWithOptionalDelta<T>(client, url, logger, deltaTokenFunc: null, throwOnNotFound: false,
+                throwOnHttpError: true, onPageFailed: onPageFailed, readPage: client.GetDailyReportPageAsync<T>);
+
         /// <param name="throwOnNotFound">
         /// When true, a 404 is rethrown as <see cref="GraphResourceNotFoundException"/> so the caller can
         /// tell "this resource does not exist" apart from "this resource exists but is empty". Defaults to
@@ -47,7 +51,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         /// reported to the admin as "this tenant has no Copilot licences" while recording a clean import.
         /// Any caller that reads meaning into emptiness, or that writes an import log, must pass true.
         /// </param>
-        static async Task<List<T>> LoadPageableGraphResponseAllWithOptionalDelta<T>(ManualGraphCallClient client, string url, ILogger logger, Func<string, Task> deltaTokenFunc, bool throwOnNotFound, bool throwOnHttpError, Action<System.Net.Http.HttpRequestException, int> onPageFailed)
+        static async Task<List<T>> LoadPageableGraphResponseAllWithOptionalDelta<T>(ManualGraphCallClient client, string url, ILogger logger, Func<string, Task> deltaTokenFunc, bool throwOnNotFound, bool throwOnHttpError, Action<System.Net.Http.HttpRequestException, int> onPageFailed,
+            Func<string, int, Task<PageableGraphResponseWithDelta<T>>> readPage = null)
         {
             var allResults = new List<T>();
 
@@ -61,7 +66,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 PageableGraphResponseWithDelta<T> queryResult = null;
                 try
                 {
-                    queryResult = await client.GetAsyncWithThrottleRetries<PageableGraphResponseWithDelta<T>>(nextUrl);
+                    queryResult = readPage == null
+                        ? await client.GetAsyncWithThrottleRetries<PageableGraphResponseWithDelta<T>>(nextUrl)
+                        : await readPage(nextUrl, pageCount);
                     pageSuccess = true;
                 }
                 catch (GraphResourceNotFoundException ex)
