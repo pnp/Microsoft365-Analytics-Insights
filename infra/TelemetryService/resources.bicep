@@ -14,6 +14,19 @@ param loadFirstPartyAuth bool = true
 
 param enablePlatformDiagnostics bool = false
 
+param historyAlertActionGroupId string = ''
+
+@minValue(0)
+@maxValue(2147483647)
+param historyDataUsageThresholdGiB int = 0
+
+@allowed([
+  'Off'
+  'Collect'
+  'Alert'
+])
+param historyPartitionStatisticsMode string = 'Off'
+
 @secure()
 param telemetrySecret string
 
@@ -637,6 +650,123 @@ resource cosmosDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-pre
       }
     ]
   }
+}
+
+resource historyDataUsageAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = if (historyDataUsageThresholdGiB > 0) {
+  name: 'telemetry-history-data-usage'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'History container data usage exceeded the configured storage budget.'
+    enabled: true
+    autoMitigate: true
+    severity: 3
+    scopes: [
+      cosmosAccount.id
+    ]
+    evaluationFrequency: 'PT15M'
+    windowSize: 'PT30M'
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'HistoryDataUsage'
+          criterionType: 'StaticThresholdCriterion'
+          metricNamespace: 'Microsoft.DocumentDB/databaseAccounts'
+          metricName: 'DataUsageV2'
+          skipMetricValidation: false
+          dimensions: [
+            {
+              name: 'DatabaseName'
+              operator: 'Include'
+              values: [
+                cosmosDatabaseName
+              ]
+            }
+            {
+              name: 'CollectionName'
+              operator: 'Include'
+              values: [
+                historyContainerName
+              ]
+            }
+          ]
+          operator: 'GreaterThan'
+          threshold: historyDataUsageThresholdGiB * 1073741824 // GiB to bytes.
+          timeAggregation: 'Maximum'
+        }
+      ]
+    }
+    actions: [
+      {
+        actionGroupId: historyAlertActionGroupId
+      }
+    ]
+  }
+  dependsOn: [
+    historyContainer
+  ]
+}
+
+resource historyPartitionDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (historyPartitionStatisticsMode != 'Off') {
+  name: 'telemetry-history-partition-statistics'
+  scope: cosmosAccount
+  properties: {
+    workspaceId: logAnalytics.id
+    logAnalyticsDestinationType: 'Dedicated'
+    logs: [
+      {
+        category: 'PartitionKeyStatistics'
+        enabled: true
+      }
+    ]
+  }
+}
+
+resource historyPartitionSizeAlert 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = if (historyPartitionStatisticsMode == 'Alert') {
+  name: 'telemetry-history-largest-reported-partition'
+  location: location
+  kind: 'LogAlert'
+  tags: tags
+  properties: {
+    description: 'A reported logical partition in History exceeded 70% of the default 20 GiB limit. This alert does not identify the partition.'
+    enabled: true
+    autoMitigate: true
+    severity: 2
+    scopes: [
+      logAnalytics.id
+    ]
+    evaluationFrequency: 'PT1H'
+    windowSize: 'PT1H'
+    skipQueryValidation: false
+    criteria: {
+      allOf: [
+        {
+          query: join([
+            'CDBPartitionKeyStatistics'
+            '| where _ResourceId =~ "${cosmosAccount.id}"'
+            '| where DatabaseName == "${cosmosDatabaseName}" and CollectionName == "${historyContainerName}"'
+            '| summarize arg_max(SizeKb, TimeGenerated)'
+            '| where isnotnull(SizeKb)'
+            '| project TimeGenerated, SizeKb'
+          ], '\n')
+          metricMeasureColumn: 'SizeKb'
+          timeAggregation: 'Maximum'
+          operator: 'GreaterThan'
+          // Microsoft Learn's example warns at 70% of 20 GiB, in the table's KiB units.
+          threshold: 14 * 1024 * 1024
+        }
+      ]
+    }
+    actions: {
+      actionGroups: [
+        historyAlertActionGroupId
+      ]
+    }
+  }
+  dependsOn: [
+    historyPartitionDiagnostics
+  ]
 }
 
 resource webAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (enablePlatformDiagnostics) {
