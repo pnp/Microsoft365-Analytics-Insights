@@ -503,6 +503,16 @@ export interface CopilotInvestmentSummary {
   individualDataHidden: boolean;
 }
 
+/** The report withheld as a whole; there are no figures to render apart from the scoped seat count. */
+export interface CopilotInvestmentSuppressedSummary
+  extends Pick<CopilotInvestmentSummary, 'generatedUtc' | 'fromUtc' | 'toUtc' | 'windowDays' | 'filtered'> {
+  suppressed: true;
+  seatHolders: number;
+  minimumPeople: number;
+}
+
+export type CopilotInvestmentView = CopilotInvestmentSummary | CopilotInvestmentSuppressedSummary;
+
 export interface InvestmentPersonRow {
   userId: number;
   userPrincipalName: string | null;

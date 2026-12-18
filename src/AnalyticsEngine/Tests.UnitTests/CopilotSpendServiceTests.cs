@@ -485,6 +485,94 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        [DataRow(0)]
+        [DataRow(1)]
+        [DataRow(4)]
+        [DataRow(5)]
+        public async Task SmallInvestmentViews_OnlyShowTheScopedSeatCount_OnScreenAndInTheWorkbook(int holders)
+        {
+            var directory = Directory(); // Six in scope: the manager is outside the filter.
+            var source = new FixedDirectory(directory);
+            var scopes = new ReportScopeResolver(GlobalFilterProviders.Fixed(new GlobalFilterRecord
+            {
+                FilterJson = "[{\"d\":\"manager\",\"v\":[\"" + Boss + "\"]}]",
+                Revision = 1,
+                StorageAvailable = true,
+            }), source);
+            var analysis = new CopilotAdoptionAnalysis
+            {
+                Summary = new CopilotAdoptionSummary { DataSources = new AdoptionDataSources { AuditAvailable = true } },
+                LicensedUsers = Enumerable.Range(1, holders).Where(id => id != 3)
+                    .Select(id => new LicensedUserAdoptionRow
+                    {
+                        UserId = id,
+                        UserPrincipalName = $"person{id}@contoso.example",
+                        ActiveDays = 7,
+                        SignalSource = id == 2 ? CopilotAdoptionScoring.SignalSourceUsageReport : CopilotAdoptionScoring.SignalSourceAudit,
+                    })
+                    .Concat(new[] { new LicensedUserAdoptionRow { UserId = 100, UserPrincipalName = Boss, ActiveDays = 9 } }).ToList(),
+                LicensedUsersNotAnalysed = holders >= 3 ? new[] { 3 } : Array.Empty<int>(),
+            };
+            var name = Guid.NewGuid().ToString("N");
+            using (var factsCache = new MemoryCache("investment-small-facts-" + name))
+            using (var resultsCache = new MemoryCache("investment-small-results-" + name))
+            {
+                var service = new CopilotInvestmentReportService(
+                    new CopilotInvestmentFactsCache(new FakeFacts(Credits(1, 2, 3, 4, 5, 6, 100), Studio()), factsCache),
+                    () => new CopilotInvestmentAssumptionsStore(new InMemoryKeyValueStore(), isDurable: true),
+                    source, () => new ImportTaskSettings { Copilot = true, GraphUsersMetadata = true }, () => true,
+                    resultsCache);
+                var reader = InvestmentController(scopes, service, seePii: false, analysis: analysis);
+                var withPii = InvestmentController(scopes, service, seePii: true, analysis: analysis);
+                async Task<JObject> Summary(CopilotInvestmentAPIController controller)
+                {
+                    var response = await (await controller.Summary()).ExecuteAsync(CancellationToken.None);
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+                    return JObject.Parse(await response.Content.ReadAsStringAsync());
+                }
+
+                var full = await Summary(withPii); // The same scoped aggregate cache is warm.
+                Assert.AreEqual(holders, (int)full["investment"]["seats"]["holders"]);
+                var summary = await Summary(reader);
+                var workbook = await reader.ExportWorkbook(language: "es");
+                Assert.AreEqual(HttpStatusCode.OK, workbook.StatusCode);
+                var sheets = CopilotInvestmentWorkbookLanguageTests.Sheets(await workbook.Content.ReadAsByteArrayAsync());
+
+                if (holders > 0 && holders < 5)
+                {
+                    Assert.AreEqual(true, (bool?)summary["suppressed"], "The directory scope and the balance contributors are not the seat population.");
+                    Assert.AreEqual(holders, (int)summary["seatHolders"]);
+                    Assert.AreEqual(5, (int)summary["minimumPeople"]);
+                    CollectionAssert.AreEquivalent(
+                        new[] { "suppressed", "seatHolders", "minimumPeople", "fromUtc", "toUtc", "generatedUtc", "windowDays", "filtered" },
+                        summary.Properties().Select(p => p.Name).ToArray(), "No partial or zeroed evidence, activity, credit or money fields.");
+                    var sheet = sheets.Single();
+                    var text = PortalCatalog.For("copilotInvestment", PortalLanguage.Spanish);
+                    CollectionAssert.Contains(sheet.Cells.Select(c => c.Text).ToList(),
+                        text.Text("copilotInvestment.suppressed.body", ("minimum", "5")));
+                    CollectionAssert.AreEqual(
+                        new[] { "title", "period", "generated", "holders" }.Select(key => text.Text("copilotInvestment.workbook.exec." + key)).ToArray(),
+                        sheet.Cells.Where(c => c.Ref.StartsWith("A", StringComparison.Ordinal)).Select(c => c.Text).ToArray(),
+                        "The sheet has no hidden report sections or rows with placeholder zeroes.");
+                    var countLabel = sheet.Cells.Single(c => c.Text == text.Text("copilotInvestment.workbook.exec.holders"));
+                    Assert.AreEqual(holders.ToString(), sheet.Cells.Single(c => c.Ref == "B" + countLabel.Ref.Substring(1)).Value);
+                }
+                else
+                {
+                    Assert.IsNull(summary["suppressed"]);
+                    Assert.AreEqual(holders, (int)summary["investment"]["seats"]["holders"]);
+                    Assert.IsTrue(sheets.Count > 1, "Zero or five scoped holders keeps the normal workbook.");
+                }
+
+                var fullAgain = await Summary(withPii);
+                Assert.IsTrue(JToken.DeepEquals(full, fullAgain), "The shared result was not changed by the suppressed response.");
+                var fullWorkbook = await withPii.ExportWorkbook();
+                Assert.AreEqual(HttpStatusCode.OK, fullWorkbook.StatusCode);
+                Assert.IsTrue(CopilotInvestmentWorkbookLanguageTests.Sheets(await fullWorkbook.Content.ReadAsByteArrayAsync()).Count > 1);
+            }
+        }
+
+        [TestMethod]
         public async Task TheBalanceTrend_WithholdsAReadingOfTooFewPeople_FromAReaderWithoutSeePii_OnBothReports()
         {
             // The newest sweep is today's, so the trend's sample dates fall in the period that ends now; its tail read two people.
@@ -524,7 +612,7 @@ namespace Tests.UnitTests
         }
 
         private static CopilotInvestmentAPIController InvestmentController(ReportScopeResolver resolver, CopilotInvestmentReportService service,
-            bool seePii = true)
+            bool seePii = true, CopilotAdoptionAnalysis analysis = null)
         {
             var configuration = new HttpConfiguration();
             configuration.Properties[typeof(PortalAccessPolicy)] = PortalAccessPolicy.Enforcing;
@@ -533,8 +621,8 @@ namespace Tests.UnitTests
             var identity = new ClaimsIdentity("Test");
             identity.AddClaim(new Claim("upn", "reader@contoso.example"));
             if (seePii) identity.AddClaim(new Claim("roles", PortalRoles.SeePii));
-            // No adoption evidence on this deployment, so the analysis coordinator is never asked.
-            var coordinator = new AdoptionCoordinator(new NoAdoption(), new NoAdoption(), (windowDays, hasOverride) => NullAnalysisTelemetry.Instance,
+            var adoption = new FixedAdoption(analysis);
+            var coordinator = new AdoptionCoordinator(adoption, adoption, (windowDays, hasOverride) => NullAnalysisTelemetry.Instance,
                 TimeSpan.FromMinutes(10));
             return new CopilotInvestmentAPIController(coordinator, resolver, () => service)
             {
@@ -544,14 +632,21 @@ namespace Tests.UnitTests
             };
         }
 
-        private sealed class NoAdoption : AdoptionRunner, AdoptionCache
+        private sealed class FixedAdoption : AdoptionRunner, AdoptionCache
         {
+            private readonly CopilotAdoptionAnalysis _analysis;
+
+            public FixedAdoption(CopilotAdoptionAnalysis analysis) => _analysis = analysis;
+
             public Task<CopilotAdoptionAnalysis> RunAsync(int windowDays, DateTime? fromUtc, DateTime? toUtc, DateTime? toExclusiveUtc, bool usesExplicitDates,
                 List<int> seatLicenceTypeIds, CopilotAdoptionEffectiveScoreSettings scoreSettings, ICopilotAdoptionRunTelemetry telemetry, CopilotAdoptionAnalysis previous = null) =>
                 throw new AssertFailedException("No adoption analysis is run on a deployment without adoption evidence.");
 
-            public bool TryGet(string key, out CopilotAdoptionAnalysis analysis) =>
-                throw new AssertFailedException("No adoption analysis is read on a deployment without adoption evidence.");
+            public bool TryGet(string key, out CopilotAdoptionAnalysis analysis)
+            {
+                analysis = _analysis ?? throw new AssertFailedException("No adoption analysis is read on a deployment without adoption evidence.");
+                return true;
+            }
 
             public void Set(string key, CopilotAdoptionAnalysis analysis, TimeSpan ttl) =>
                 throw new AssertFailedException("No adoption analysis is stored on a deployment without adoption evidence.");
