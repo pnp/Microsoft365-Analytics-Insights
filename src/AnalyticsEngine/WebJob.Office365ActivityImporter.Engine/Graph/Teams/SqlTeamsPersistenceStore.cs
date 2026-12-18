@@ -81,6 +81,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         /// (<c>TeamMembershipLookupBenchmarkTests</c>): a 2,000-member Team's check went from 2,000 queries and 7.0M logical
         /// reads to one query and 59. Rows are written at midnight UTC, but the range also matches any time of day, as the old
         /// comparison did.
+        /// When there are enough uncached UPNs, read existing users in bounded groups. Only exact spellings enter the
+        /// existing cache from this lookahead, in member order. A miss or legacy spelling still follows the original lookup and save path.
         /// </remarks>
         public async Task SaveMembers(List<BaseUser> members, O365Team team)
         {
@@ -93,12 +95,35 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     .Select(t => t.UserID)
                     .ToListAsync()
                 : new List<int>());
-            foreach (var member in members)
+            const int window = TeamsAndCallsDBLookupManager.MemberLookupWindow;
+            for (var start = 0; start < members.Count; start += window)
             {
-                var user = await _lookup.GetOrCreateUser(member.UserPrincipalName, true);
-                if (loggedToday.IsNew(user))
+                var end = start + Math.Min(window, members.Count - start);
+                IReadOnlyDictionary<string, User> existing = null;
+                var canReadAhead = true;
+                for (var i = start; i < end; i++)
                 {
-                    _lookup.Database.TeamMembershipLogs.Add(new TeamMembershipLog { Team = dbTeam, User = user, Date = today });
+                    var name = members[i].UserPrincipalName;
+                    if (!_lookup.TryUseMemberUser(name, existing, out var user))
+                    {
+                        if (canReadAhead)
+                        {
+                            canReadAhead = false;
+                            existing = await _lookup.ReadExistingMemberUsers(Enumerable.Range(i, end - i)
+                                .Select(index => members[index]?.UserPrincipalName));
+                        }
+                        if (!_lookup.TryUseMemberUser(name, existing, out user))
+                        {
+                            // The normal lookup can create a user and flush pending relationships. Never
+                            // consume a result read before that boundary, or seed the cache out of order.
+                            existing = null;
+                            user = await _lookup.GetOrCreateUser(name, true);
+                        }
+                    }
+                    if (loggedToday.IsNew(user))
+                    {
+                        _lookup.Database.TeamMembershipLogs.Add(new TeamMembershipLog { Team = dbTeam, User = user, Date = today });
+                    }
                 }
             }
         }

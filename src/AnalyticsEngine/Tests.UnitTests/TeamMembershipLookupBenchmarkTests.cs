@@ -12,6 +12,7 @@ using System.Data.Entity.Migrations;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using WebJob.Office365ActivityImporter.Engine.Entities;
@@ -39,6 +40,137 @@ namespace Tests.UnitTests
         private const int UserCount = 2000;
         private const int SmallTeamCount = 100;
         private const int SmallTeamSize = 40;
+        private const int DirectorySize = 200000;
+
+        /// <summary>
+        /// Separately measures user resolution at directory scale, with no change to the daily membership range query.
+        /// </summary>
+        [TestMethod]
+        [TestCategory("Benchmark")]
+        public async Task MemberResolution_ColdOverlappingAndWarm_Synthetic()
+        {
+            if (Environment.GetEnvironmentVariable("TEAMS_MEMBER_RESOLUTION_BENCHMARK") != "1")
+                Assert.Inconclusive("Set TEAMS_MEMBER_RESOLUTION_BENCHMARK=1 to run the synthetic benchmark.");
+
+            var output = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "teams-member-resolution-benchmark.txt");
+            File.WriteAllText(output, "200,000 synthetic users; median of five paired runs with alternating order after a discarded warm-up. " +
+                "Measures SaveMembers excluding the final SaveChanges. Overlap/warm cache filled from a different Team's users.\r\n" +
+                "| Collation | Members / cache | Path | All queries | User queries | Logical reads | Elapsed ms | User plan |\r\n");
+            foreach (var collation in new[] { "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CI_AS" })
+            using (var database = ScratchDatabase.Create("TeamsMemberResolutionBench", collation))
+            {
+                new DbMigrator(new Configuration
+                {
+                    TargetDatabase = new DbConnectionInfo(database.ConnectionString, "Microsoft.Data.SqlClient"),
+                }).Update();
+                Assert.AreEqual(collation, database.Scalar("SELECT collation_name FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.users') AND name = N'user_name'"));
+                database.Execute($@"
+WITH n AS (SELECT TOP ({DirectorySize}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+INSERT dbo.users (user_name, mail) SELECT
+    'user' + RIGHT('000000' + CAST(i AS varchar(6)), 6) + '@contoso.example',
+    'mail' + RIGHT('000000' + CAST(i AS varchar(6)), 6) + '@contoso.example' FROM n;
+INSERT dbo.teams (graph_id, name, discovered, has_refresh_token)
+VALUES ('00000000-0000-0000-0000-000000000001', N'Contoso', '20250101', 0);
+UPDATE STATISTICS dbo.users WITH FULLSCAN;");
+                foreach (var count in new[] { SmallTeamSize, UserCount })
+                foreach (var (cache, warm) in new[] { ("cold", 0), ("75% overlap", 3 * count / 4), ("warm", count) })
+                {
+                    // Spread the keys across the index. Interleave warm and cold ones in the overlapping Team.
+                    string Upn(int i) => $"user{1 + i * 199 % DirectorySize:000000}@contoso.example";
+                    var source = new O365Team { Id = "00000000-0000-0000-0000-000000000001", DisplayName = "Contoso" };
+                    source.Users = Enumerable.Range(0, count).Select(i => new BaseUser { UserPrincipalName = Upn(i) }).ToList();
+                    var warmNames = Enumerable.Range(0, count).Where(i => warm == count || warm > 0 && i % 4 != 0)
+                        .Select(Upn).ToList();
+                    await MeasureMemberResolution(database, output, collation, $"{count} / {cache}", source, warmNames);
+                }
+            }
+        }
+
+        private static async Task MeasureMemberResolution(ScratchDatabase database, string output, string collation,
+            string scenario, O365Team source, List<string> warmNames)
+        {
+            var samples = new[] { new MemberResolutionSamples(), new MemberResolutionSamples() };
+            for (var attempt = 0; attempt < 6; attempt++)
+            for (var order = 0; order < 2; order++)
+            {
+                var mode = (attempt + order) % 2;
+                var sample = samples[mode];
+                var recorder = sample.Recorder;
+                using (var db = new AnalyticsEntitiesContext(database.ConnectionString, true, false))
+                {
+                    await db.Database.Connection.OpenAsync();
+                    var lookup = new TeamsAndCallsDBLookupManager(db);
+                    using (var store = new SqlTeamsPersistenceStore(lookup))
+                    {
+                        foreach (var name in warmNames)
+                            await lookup.GetOrCreateUser(name, true);
+
+                        await db.Database.ExecuteSqlCommandAsync(TransactionalBehavior.DoNotEnsureTransaction, "ALTER DATABASE SCOPED CONFIGURATION CLEAR PROCEDURE_CACHE;");
+                        var before = await SessionReads(db);
+                        recorder.Queries = recorder.MatchingQueries = 0;
+                        DbInterception.Add(recorder);
+                        var watch = Stopwatch.StartNew();
+                        try
+                        {
+                            if (mode == 1)
+                                await store.SaveMembers(source.Users, source);
+                            else
+                                await SaveMembersPerUser(lookup, source);
+                        }
+                        finally
+                        {
+                            watch.Stop();
+                            DbInterception.Remove(recorder);
+                        }
+                        var after = await SessionReads(db);
+                        Assert.AreEqual(source.Users.Count, db.ChangeTracker.Entries<TeamMembershipLog>().Count(e => e.State == EntityState.Added));
+                        if (attempt > 0)
+                        {
+                            sample.Reads.Add(after - before);
+                            sample.Elapsed.Add(watch.Elapsed.TotalMilliseconds);
+                            sample.AllQueries.Add(recorder.Queries);
+                            sample.UserQueries.Add(recorder.MatchingQueries);
+                        }
+                    }
+                }
+            }
+            for (var mode = 0; mode < samples.Length; mode++)
+            {
+                var sample = samples[mode];
+                var recorder = sample.Recorder;
+                var plan = await PlanAsync(database.ConnectionString, recorder.Text, recorder.Parameters, "users");
+                var line = $"| {collation} | {scenario} | {(mode == 1 ? "batch" : "per-user")} | {Median(sample.AllQueries)} | {Median(sample.UserQueries)} | " +
+                    $"{Median(sample.Reads)} | {Median(sample.Elapsed):N1} | {plan} |";
+                Console.WriteLine(line);
+                File.AppendAllText(output, line + Environment.NewLine);
+            }
+        }
+
+        private sealed class MemberResolutionSamples
+        {
+            public FirstQueryRecorder Recorder { get; } = new FirstQueryRecorder("users");
+            public List<long> Reads { get; } = new List<long>();
+            public List<double> Elapsed { get; } = new List<double>();
+            public List<int> AllQueries { get; } = new List<int>();
+            public List<int> UserQueries { get; } = new List<int>();
+        }
+
+        private static async Task SaveMembersPerUser(TeamsAndCallsDBLookupManager lookup, O365Team source)
+        {
+            var team = await lookup.GetOrCreateTeam(source.Id, source.DisplayName);
+            var today = DateTime.UtcNow.Date;
+            var tomorrow = today.AddDays(1);
+            var ids = new HashSet<int>(await lookup.Database.TeamMembershipLogs
+                .Where(m => m.TeamID == team.ID && m.Date >= today && m.Date < tomorrow)
+                .Select(m => m.UserID).ToListAsync());
+            var seen = new HashSet<User>();
+            foreach (var member in source.Users)
+            {
+                var user = await lookup.GetOrCreateUser(member.UserPrincipalName, true);
+                if (seen.Add(user) && (!user.IsSavedToDB || ids.Add(user.ID)))
+                    lookup.Database.TeamMembershipLogs.Add(new TeamMembershipLog { Team = team, User = user, Date = today });
+            }
+        }
 
         [TestMethod]
         [TestCategory("Benchmark")]
@@ -83,7 +215,7 @@ UPDATE STATISTICS dbo.team_membership_log WITH FULLSCAN;");
                         await Measure(database, output, $"{days} days", label, "before: per member, DATEPART", db => PerMember(db, teamId, members, today));
                         await Measure(database, output, $"{days} days", label, "after: per Team, date range", db => PerTeam(db, teamId, today));
 
-                        // The whole of SaveMembers: resolving each member's user row is unchanged and still one IX_users seek each.
+                        // The whole of SaveMembers. User resolution is measured separately in the directory-scale benchmark.
                         var source = Team(database, teamId);
                         await Measure(database, output, $"{days} days", label, "SaveMembers before (users + per-member check)", db => SaveMembersBefore(db, source));
                         await Measure(database, output, $"{days} days", label, "SaveMembers after (users + one check)", db => SaveMembersAfter(db, source));
@@ -147,12 +279,13 @@ UPDATE STATISTICS dbo.team_membership_log WITH FULLSCAN;");
             }
         }
 
-        /// <summary>The production <c>SaveMembers</c>. Nothing is saved.</summary>
+        /// <summary>The date-range change alone, keeping per-user resolution to isolate the membership query. Nothing is saved.</summary>
         private static async Task<int> SaveMembersAfter(AnalyticsEntitiesContext db, O365Team team)
         {
-            using (var store = new SqlTeamsPersistenceStore(new TeamsAndCallsDBLookupManager(db)))
+            var lookup = new TeamsAndCallsDBLookupManager(db);
+            using (new SqlTeamsPersistenceStore(lookup))
             {
-                await store.SaveMembers(team.Users, team);
+                await SaveMembersPerUser(lookup, team);
                 return team.Users.Count;
             }
         }
@@ -270,7 +403,10 @@ SELECT team_id, user_id, CAST(SYSUTCDATETIME() AS date) FROM dbo.bench_members W
         /// </summary>
         private sealed class FirstQueryRecorder : DbCommandInterceptor
         {
+            private readonly string _table;
+            public FirstQueryRecorder(string table = "team_membership_log") { _table = table; }
             public int Queries { get; set; }
+            public int MatchingQueries { get; set; }
             public string Text { get; private set; }
             public List<SqlParameter> Parameters { get; private set; }
 
@@ -278,20 +414,31 @@ SELECT team_id, user_id, CAST(SYSUTCDATETIME() AS date) FROM dbo.bench_members W
             {
                 if (command.CommandText.IndexOf("dm_exec_sessions", StringComparison.OrdinalIgnoreCase) >= 0) return;
                 Queries++;
-                if (Text != null || command.CommandText.IndexOf("[team_membership_log]", StringComparison.OrdinalIgnoreCase) < 0) return;
+                if (command.CommandText.IndexOf($"[dbo].[{_table}]", StringComparison.OrdinalIgnoreCase) < 0) return;
+                MatchingQueries++;
+                if (Text != null) return;
                 Text = command.CommandText;
                 Parameters = command.Parameters.Cast<SqlParameter>().Select(p => (SqlParameter)((ICloneable)p).Clone()).ToList();
             }
         }
 
         /// <summary>The actual plan's operators on <c>team_membership_log</c>, with their index and the parameters' SQL types.</summary>
-        private static async Task<string> PlanAsync(string connectionString, string text, List<SqlParameter> parameters)
+        private static async Task<string> PlanAsync(string connectionString, string text, List<SqlParameter> parameters, string table = "team_membership_log")
         {
             if (text == null) return "(no query)";
             using (var connection = new SqlConnection(connectionString))
             {
                 await connection.OpenAsync();
-                using (var command = new SqlCommand("SET STATISTICS XML ON", connection)) await command.ExecuteNonQueryAsync();
+                var tableReads = 0L;
+                if (table == "users")
+                {
+                    connection.InfoMessage += (_, args) =>
+                    {
+                        foreach (Match match in Regex.Matches(args.Message, @"Table 'users'\. Scan count \d+, logical reads (\d+)"))
+                            tableReads += long.Parse(match.Groups[1].Value);
+                    };
+                }
+                using (var command = new SqlCommand("SET STATISTICS XML ON; SET STATISTICS IO ON;", connection)) await command.ExecuteNonQueryAsync();
                 using (var command = new SqlCommand(text, connection))
                 {
                     command.Parameters.AddRange(parameters.Select(p => (SqlParameter)((ICloneable)p).Clone()).ToArray());
@@ -308,15 +455,20 @@ SELECT team_id, user_id, CAST(SYSUTCDATETIME() AS date) FROM dbo.bench_members W
                                 foreach (var relOp in XDocument.Parse(reader.GetString(0)).Descendants(ns + "RelOp"))
                                 {
                                     var target = relOp.Elements().SelectMany(e => e.Elements(ns + "Object"))
-                                        .FirstOrDefault(o => ((string)o.Attribute("Table") ?? "").Contains("team_membership_log"));
+                                        .FirstOrDefault(o => (string)o.Attribute("Table") == $"[{table}]");
+                                    var op = (string)relOp.Attribute("PhysicalOp");
                                     if (target != null)
-                                        operators.Add($"{relOp.Attribute("PhysicalOp")?.Value} {target.Attribute("Index")?.Value}");
+                                        operators.Add($"{op} {target.Attribute("Index")?.Value}");
+                                    else if (table == "users" && (op == "Nested Loops" || op == "Merge Join" || op == "Hash Match" || op == "Stream Aggregate"))
+                                        operators.Add(op);
                                 }
                             }
                         } while (await reader.NextResultAsync());
                     }
-                    var types = string.Join(", ", parameters.Select(p => $"{p.ParameterName} {p.SqlDbType.ToString().ToLowerInvariant()}"));
-                    return string.Join(" + ", operators.Distinct()) + $" ({types})";
+                    var types = string.Join(", ", parameters.GroupBy(p => p.SqlDbType).Select(group => $"{group.Count()} {group.Key.ToString().ToLowerInvariant()}"));
+                    if (parameters.Count == 0) types = "no parameters";
+                    var io = table == "users" ? $"; replay: {tableReads} user-table reads" : string.Empty;
+                    return string.Join(" + ", operators.Distinct()) + $" ({types}{io})";
                 }
             }
         }

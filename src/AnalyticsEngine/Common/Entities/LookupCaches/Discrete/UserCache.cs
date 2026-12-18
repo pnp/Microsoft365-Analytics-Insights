@@ -1,7 +1,10 @@
-﻿using System;
+﻿using Microsoft.Data.SqlClient;
+using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Data.Entity.Infrastructure;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -19,6 +22,96 @@ namespace Common.Entities.LookupCaches
             return await GetOrCreateNewResource(username, new User { UserPrincipalName = username }, v);
         }
 
+        internal const int MemberLookupWindow = 128;
+        private const int MaxNamesPerMemberQuery = 32;
+        private const int MinimumColdMemberLookups = 16;
+
+        /// <summary>
+        /// Reads an ordered prefix of existing member users without publishing them to the shared chunk cache.
+        /// Legacy spellings and misses still need the ordinary lookup, which may write and flush pending links.
+        /// </summary>
+        internal async Task<IReadOnlyDictionary<string, User>> ReadExistingMemberUsers(IEnumerable<string> names)
+        {
+            OperationToken.ThrowIfCancellationRequested();
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            var candidates = new List<string>();
+            foreach (var name in names.Take(MemberLookupWindow))
+            {
+                var key = name?.Trim();
+                if (TryGetCached(key, out _)) continue;
+                if (key == null || key.Length > ExistingUserIds.UserNameColumnLength ||
+                    key.IndexOf('@') <= 0 || key.Any(c => c < '!' || c > '~'))
+                    break;
+
+                if (keys.Add(key)) candidates.Add(key);
+            }
+
+            if (candidates.Count < MinimumColdMemberLookups) return null;
+
+            var found = new Dictionary<string, User>(StringComparer.Ordinal);
+            try
+            {
+                for (var start = 0; start < candidates.Count; start += MaxNamesPerMemberQuery)
+                {
+                    var end = start + Math.Min(MaxNamesPerMemberQuery, candidates.Count - start);
+                    if (end - start < MinimumColdMemberLookups) break;
+                    var user = Expression.Parameter(typeof(User), "user");
+                    var upn = Expression.Property(user, nameof(User.UserPrincipalName));
+                    Expression any = null;
+                    for (var i = start; i < end; i++)
+                    {
+                        var name = candidates[i];
+                        // Capture each UPN as a varchar parameter, just as Load does. An ordinary EF Contains
+                        // embeds Unicode literals, which prevents IX_users seeks under SQL collations.
+                        Expression<Func<string>> ansiName = () => DbFunctions.AsNonUnicode(name);
+                        var comparison = Expression.Equal(upn, ansiName.Body);
+                        any = any == null ? comparison : Expression.OrElse(any, comparison);
+                    }
+
+                    // Group under SQL's column collation: if the unique index is absent, the lowest id
+                    // still wins. The stored spelling comes from SQL, not from an already tracked object.
+                    var lowest = EntityStore.Where(Expression.Lambda<Func<User, bool>>(any, user))
+                        .GroupBy(row => row.UserPrincipalName)
+                        .Select(group => new { Name = group.Key, Id = group.Min(row => row.ID) });
+                    var rows = await (from match in lowest
+                                      join row in EntityStore on match.Id equals row.ID
+                                      where row.UserPrincipalName == match.Name
+                                      select new { User = row, StoredName = row.UserPrincipalName })
+                        .ToDictionaryAsync(row => row.StoredName, StringComparer.Ordinal, OperationToken);
+
+                    for (var i = start; i < end; i++)
+                    {
+                        var key = candidates[i];
+                        if (!rows.TryGetValue(key, out var row)) return found;
+                        found.Add(key, row.User);
+                    }
+                }
+            }
+            catch (Exception ex) when (!OperationToken.IsCancellationRequested && IsMemberReadFailure(ex))
+            {
+                // A failed speculative read must not prevent an earlier member's normal lookup/save.
+                // The normal path still reports any read failure that affects an actual lookup.
+            }
+            return found;
+        }
+
+        internal bool TryUseMemberUser(string name, IReadOnlyDictionary<string, User> existing, out User user)
+        {
+            OperationToken.ThrowIfCancellationRequested();
+            var key = name?.Trim();
+            if (TryGetCached(key, out user)) return true;
+            if (string.IsNullOrEmpty(key) || existing == null || !existing.TryGetValue(key, out var found)) return false;
+            user = AddOrGetCached(key, found);
+            return true;
+        }
+
+        private static bool IsMemberReadFailure(Exception exception)
+        {
+            for (var ex = exception; ex != null; ex = ex.InnerException)
+                if (ex is SqlException || ex is RetryLimitExceededException) return true;
+            return false;
+        }
+
         /// <summary>
         /// The user with this UPN, or null. Users are matched exactly as the unique index <c>IX_users</c> matches them:
         /// by the column's collation (case-insensitive on every supported install), ignoring trailing spaces. Duplicate
@@ -31,7 +124,8 @@ namespace Common.Entities.LookupCaches
         /// precedence: SQL Server converts the COLUMN to compare. Under a SQL collation - the Azure SQL Database
         /// default - that conversion cannot be turned into a seek, so every call scanned the whole of
         /// <c>IX_users</c>. A Windows collation could still seek, through a range computed from the converted value
-        /// and a residual conversion; it is now a plain seek. This runs once for every UPN a cache has not seen yet:
+        /// and a residual conversion; it is now a plain seek. For callers resolving UPNs individually, this runs once
+        /// for every UPN a cache has not seen yet:
         /// the get-or-create path for users who are not in SQL yet, and the user import caching each user it has just
         /// inserted.
         /// </para>
