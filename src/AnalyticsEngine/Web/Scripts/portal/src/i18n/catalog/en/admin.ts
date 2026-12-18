@@ -558,9 +558,9 @@ export const admin = {
   'admin.profiling.title': 'Profiling',
   'admin.profiling.traceLogs.ariaLabel': 'Profiling trace logs',
   'admin.profiling.traceLogs.columnMessage': 'Message',
-  'admin.profiling.traceLogs.columnWhen': 'When',
+  'admin.profiling.traceLogs.columnWhen': 'Database time',
   'admin.profiling.traceLogs.description':
-    'Trace output written by the profiling runbooks (profiling.TraceLogs), newest first.',
+    'Trace output written by the profiling runbooks (profiling.TraceLogs), newest first. Times are shown as recorded by the database, without conversion. Azure SQL Database uses UTC; SQL Server and Azure SQL Managed Instance use their configured time zone.',
   'admin.profiling.traceLogs.loading': 'Loading…',
   'admin.profiling.traceLogs.loadingTraceLogs': 'Loading trace logs...',
   'admin.profiling.traceLogs.next': 'Next',

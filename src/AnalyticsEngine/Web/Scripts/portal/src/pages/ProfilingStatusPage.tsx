@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   Title3,
   Body1,
@@ -82,10 +82,8 @@ function formatDate(d: string | null): string {
 }
 
 /**
- * When a trace line was written, exactly as `profiling.usp_Trace` stored it. That is SQL's `GETDATE()`, the database
- * server's own clock: UTC on Azure SQL Database, but local time on a SQL Server set to another zone. Nothing records
- * which, so the time is neither converted nor labelled; reading and printing it in UTC just keeps the stored
- * wall-clock time unchanged in every browser.
+ * `profiling.usp_Trace` stores the database's `GETDATE()` without an offset. Parsing and formatting in UTC
+ * preserves its wall-clock value; it does not mean the database clock was UTC.
  */
 function formatTraceTime(d: string): string {
   return formatDateParts(parseApiDate(d), { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
@@ -171,6 +169,7 @@ const TRACE_SQL = 'SELECT Id, [Datetime], Message FROM profiling.TraceLogs ORDER
 export default function ProfilingStatusPage() {
   const styles = useStyles();
   const t = useT();
+  const traceDescriptionId = useId();
 
   // Re-fetch both sections when the user clicks Refresh.
   const [reloadKey, setReloadKey] = useState(0);
@@ -282,7 +281,7 @@ export default function ProfilingStatusPage() {
         </Text>
         <SqlPopover sql={TRACE_SQL} title={t('admin.profiling.traceLogs.sqlTitle')} buttonLabel="SQL" />
       </div>
-      <Body1 block className={styles.muted} style={{ marginTop: '4px' }}>
+      <Body1 block id={traceDescriptionId} className={styles.muted} style={{ marginTop: '4px' }}>
         {t('admin.profiling.traceLogs.description')}
       </Body1>
 
@@ -334,7 +333,11 @@ export default function ProfilingStatusPage() {
               <Spinner size={48} label={t('admin.profiling.traceLogs.loadingTraceLogs')} />
             </div>
           ) : (
-            <Table size="small" aria-label={t('admin.profiling.traceLogs.ariaLabel')}>
+            <Table
+              size="small"
+              aria-label={t('admin.profiling.traceLogs.ariaLabel')}
+              aria-describedby={traceDescriptionId}
+            >
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell style={{ width: 200 }}>{t('admin.profiling.traceLogs.columnWhen')}</TableHeaderCell>
