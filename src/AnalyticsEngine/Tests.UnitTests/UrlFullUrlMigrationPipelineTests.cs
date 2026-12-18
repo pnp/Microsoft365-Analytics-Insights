@@ -130,7 +130,8 @@ namespace Tests.UnitTests
         // PinConversationThreadPages adds nullable metadata outside the EF model and also reuses that snapshot.
         // RecordInstallLogOffset adds a nullable DateTimeOffset on the mapped install-history entity.
         // IndexSentEmailRecipientAddresses reuses that snapshot.
-        private const string LatestId = "202612181900001_IndexSentEmailRecipientAddresses";
+        // DeduplicateConversationKeywordPages alters list_threads without changing that snapshot.
+        private const string LatestId = "202612181930001_DeduplicateConversationKeywordPages";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

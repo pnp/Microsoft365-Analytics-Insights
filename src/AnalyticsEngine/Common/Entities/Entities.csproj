@@ -123,6 +123,13 @@
       <DependentUpon>202612181900001_IndexSentEmailRecipientAddresses.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612181900001_IndexSentEmailRecipientAddresses.manual.sql" />
+    <Compile Update="Migrations\202612181930001_DeduplicateConversationKeywordPages.Designer.cs">
+      <DependentUpon>202612181930001_DeduplicateConversationKeywordPages.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181930001_DeduplicateConversationKeywordPages.resx">
+      <DependentUpon>202612181930001_DeduplicateConversationKeywordPages.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181930001_DeduplicateConversationKeywordPages.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>
