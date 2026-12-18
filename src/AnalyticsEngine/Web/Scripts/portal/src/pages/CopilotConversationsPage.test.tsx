@@ -473,21 +473,6 @@ describe('Copilot conversations page', () => {
     expect(await screen.findByText('No matches were found for \u201Cbudget\u201D in Word. Search can miss words in conversations that are kept.')).toBeTruthy();
   });
 
-  it('explains the keyword search limitation in Spanish even when the period is covered', async () => {
-    await loadCatalog('es');
-    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
-    vi.mocked(listConversationThreads).mockResolvedValue(
-      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'unavailable' }),
-    );
-    const user = userEvent.setup();
-    renderPage({ language: 'es', access: CONTENT_READER });
-
-    await user.type(await screen.findByLabelText('Palabra clave o frase (opcional)'), 'presupuesto');
-    await user.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
-
-    expect(await screen.findByText('No se encontraron coincidencias para «presupuesto». La búsqueda puede omitir palabras de las conversaciones conservadas.')).toBeTruthy();
-  });
-
   it('loads more conversations on request and shows a thread that comes back on a later page only once', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, namesVisible: true });
     vi.mocked(listConversationThreads)
@@ -763,6 +748,20 @@ describe('Copilot conversations page', () => {
       ),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Cambiar la búsqueda' })).toBeTruthy();
+  });
+
+  it('explains the keyword search limitation in Spanish even when the period is covered', async () => {
+    await loadCatalog('es');
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'unavailable' }),
+    );
+    renderPage({ language: 'es', access: CONTENT_READER });
+
+    fireEvent.change(await screen.findByLabelText('Palabra clave o frase (opcional)'), { target: { value: 'presupuesto' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
+
+    expect(await screen.findByText('No se encontraron coincidencias para «presupuesto». La búsqueda puede omitir palabras de las conversaciones conservadas.')).toBeTruthy();
   });
 
   it('with no import that read everyone, says so, and a covered person search shows its own result without contradicting it', async () => {
