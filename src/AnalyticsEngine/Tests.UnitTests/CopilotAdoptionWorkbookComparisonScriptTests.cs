@@ -138,6 +138,74 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void CappedPersonSheets_DoNotTurnMatchingScopeIntoFixedMembership()
+        {
+            var earlier = Earlier();
+            var later = LaterOf(earlier);
+            earlier.Summary.Options.MaxWorkbookUserRows = later.Summary.Options.MaxWorkbookUserRows = 1;
+            later.LicensedUsers[0].UserId += 1000;
+            later.LicensedUsers[0].UserPrincipalName = "replacement@contoso.example";
+
+            byte[] Export(CopilotAdoptionAnalysis analysis)
+            {
+                var workbook = CopilotAdoptionWorkbook.Build(analysis);
+                using (var stream = new MemoryStream(workbook))
+                using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                using (var sheet = zip.GetEntry(SheetPart(zip, "Licensed users")).Open())
+                {
+                    var text = XDocument.Load(sheet).Descendants(Main + "t").Select(t => t.Value).ToList();
+                    CollectionAssert.Contains(text, "Licensed users - TRUNCATED");
+                    CollectionAssert.Contains(text, analysis.LicensedUsers[0].UserPrincipalName);
+                }
+                return workbook;
+            }
+
+            var result = Compare(Save("before.xlsx", Export(earlier)), Save("after.xlsx", Export(later)));
+
+            Assert.AreEqual(0, result.ExitCode, result.ToString());
+            StringAssert.Contains(FactLine(result, "activeUsers"), "+7");
+            Assert.IsTrue(result.Lines.Any(line => line.StartsWith("  OK", StringComparison.Ordinal) && line.Contains("Population scope")));
+            StringAssert.Contains(result.Output, "matching scope text does not prove fixed membership");
+            Assert.IsFalse(result.Output.Contains(earlier.LicensedUsers[0].UserPrincipalName));
+            Assert.IsFalse(result.Output.Contains(later.LicensedUsers[0].UserPrincipalName));
+        }
+
+        [TestMethod]
+        public void AnUnchangedOverlappingControl_IsOnlyASeparateScopeComparison()
+        {
+            var tenant = Earlier();
+            foreach (var user in tenant.LicensedUsers)
+                user.EmailDomain = user.UserId == 0 ? "fabrikam.example" : "contoso.com";
+            var pilot = CopilotAdoptionScopeFilter.Apply(
+                tenant,
+                CopilotAdoptionScope.ForEmailDomain("contoso.com"),
+                new CopilotAdoptionService(tenant.Summary.Options).FinaliseSummary);
+            Assert.IsTrue(pilot.LicensedUsers.Count > 0 && pilot.LicensedUsers.Count < tenant.LicensedUsers.Count,
+                "The pilot is a proper subset of the nominal whole-tenant control.");
+            var pilotBefore = Save("pilot-before.xlsx", pilot);
+            var controlBefore = Save("control-before.xlsx", tenant);
+            tenant.Summary.FromUtc = tenant.Summary.FromUtc.AddDays(90);
+            tenant.Summary.ToUtc = tenant.Summary.ToUtc.AddDays(90);
+            tenant.Summary.GeneratedUtc = tenant.Summary.GeneratedUtc.AddDays(90);
+            var controlAfter = Save("control-after.xlsx", tenant);
+
+            var separateControl = Compare(controlBefore, controlAfter, "-Format", "Csv", "-IncludeUnchanged");
+            Assert.AreEqual(0, separateControl.ExitCode, separateControl.ToString());
+            var activeUsers = separateControl.Lines.Single(line => line.StartsWith("\"Snapshot facts\",\"activeUsers\",", StringComparison.Ordinal));
+            StringAssert.EndsWith(activeUsers, ",\"0\",\"\"");
+            var caution = separateControl.Lines.SingleOrDefault(line => line.StartsWith("\"Caution\",\"Interpretation\",", StringComparison.Ordinal));
+            Assert.IsNotNull(caution, "A portable report also needs the interpretation limit.");
+            StringAssert.Contains(caution, "disjoint groups");
+            StringAssert.Contains(caution, "No control-adjusted change or intervention effect is estimated.");
+            Assert.IsFalse(separateControl.Output.Contains(pilot.LicensedUsers[0].UserPrincipalName));
+
+            AssertRefused(Compare(pilotBefore, controlAfter), "Population scope");
+            var forced = Compare(pilotBefore, controlAfter, "-Force");
+            Assert.AreEqual(0, forced.ExitCode, forced.ToString());
+            StringAssert.Contains(forced.Output, "No control-adjusted change or intervention effect is estimated.");
+        }
+
+        [TestMethod]
         public void AForecastTheScorerWithheld_DoesNotCompareAsADecline()
         {
             var analysis = Earlier();
@@ -253,8 +321,8 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// The CSV is for a board pack: it opens in Excel with non-Latin text intact, it shows on its own
-        /// that the comparison was fair, and tenant text cannot be read by Excel as a formula.
+        /// The CSV opens in Excel with non-Latin text intact, carries the comparability checks,
+        /// and tenant text cannot be read by Excel as a formula.
         /// </summary>
         [TestMethod]
         public void Csv_IsWrittenForABoardPack()
@@ -279,7 +347,7 @@ namespace Tests.UnitTests
             var lines = File.ReadAllLines(output, Encoding.UTF8);
             Assert.AreEqual("\"Section\",\"Key\",\"Before\",\"After\",\"Change\",\"Note\"", lines[0]);
             Assert.IsTrue(lines.Any(l => l.StartsWith("\"Comparability\",\"Product build\",", StringComparison.Ordinal) && l.EndsWith(",\"match\"", StringComparison.Ordinal)),
-                "The CSV must carry the comparability checks, so it proves on its own that the comparison was fair.");
+                "The CSV must carry the comparability checks so it shows which checks passed.");
 
             var activeUsers = lines.Single(l => l.StartsWith("\"Snapshot facts\",\"activeUsers\",", StringComparison.Ordinal));
             StringAssert.Contains(activeUsers, "\"+7\"");
