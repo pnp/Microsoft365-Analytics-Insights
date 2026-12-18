@@ -225,7 +225,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
             // The query POST is a read, and the lambda builds fresh content on every attempt, so it is safe to
             // replay: without this a single 502/503/504 failed the whole scope until the next cycle.
             using (var response = await _httpClient.ExecuteHttpCallWithThrottleRetries(
-                () => _httpClient.PostAsync(url, new StringContent(body, Encoding.UTF8, "application/json")), url,
+                ct => _httpClient.PostAsync(url, new StringContent(body, Encoding.UTF8, "application/json"), ct), url,
                 isReplayableIdempotentGet: true))
             {
                 if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
