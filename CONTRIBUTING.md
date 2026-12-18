@@ -108,6 +108,26 @@ credentials (`ClientID`, `ClientSecret`, `TenantGUID`) are empty:
 
 Never commit these files. Git ignores them, so keep it that way.
 
+#### Portal host policies
+
+The portal and its sign-in recovery page allow same-origin framing only.
+Managed responses default to `nosniff` and `strict-origin-when-cross-origin`.
+This does not change SharePoint tracker CORS, the Graph webhook contract, or
+top-level export links. The IIS `Server` banner is owned by the host or gateway.
+
+The managed pipeline emits one day of host-only HSTS when IIS reports HTTPS,
+except on loopback. HTTPS enforcement stays with App Service or the gateway;
+the application does not redirect HTTP or trust raw forwarding headers. Manage
+HSTS at a TLS-terminating gateway if IIS sees HTTP, and verify that Katana sees
+HTTPS for OIDC (for example, by using HTTPS to the backend). Avoid duplicating
+headers at the gateway, and preserve the stricter `no-referrer` on the Copilot
+cost callback.
+
+An HTTPS `WebAppURL` makes the portal session cookie `Secure` even behind TLS
+termination. It is `SameSite=Lax`; the separate OIDC nonce and billing callback
+cookies must still cross the sign-in POST. Do not blanket-override their cookie
+flags. Local HTTP smoke tests do not prove browser sign-in.
+
 ### Building
 
 Open `src/AnalyticsEngine/O365 Advanced Analytics Engine.sln` in Visual Studio

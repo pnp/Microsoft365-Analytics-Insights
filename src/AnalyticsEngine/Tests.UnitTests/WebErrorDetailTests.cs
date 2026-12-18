@@ -63,6 +63,20 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void WebTemplate_DisablesFrameworkVersionHeaders_AndAllowsOnlySameOriginFraming()
+        {
+            var template = XDocument.Load(WebProjectFile("Web.Template.config"));
+            var runtime = template.Root.Element("system.web").Element("httpRuntime");
+            Assert.AreEqual("false", (string)runtime.Attribute("enableVersionHeader"));
+
+            var headers = template.Root.Element("system.webServer").Element("httpProtocol")?.Element("customHeaders");
+            Assert.IsNotNull(headers, "The IIS header policy must cover static documents too.");
+            Assert.IsTrue(headers.Elements("remove").Any(e => (string)e.Attribute("name") == "X-Powered-By"));
+            var frame = headers.Elements("add").SingleOrDefault(e => (string)e.Attribute("name") == "X-Frame-Options");
+            Assert.AreEqual("SAMEORIGIN", (string)frame?.Attribute("value"));
+        }
+
+        [TestMethod]
         public async Task AgentCosts_UnexpectedFailure_SendsItsCode_ButNotTheExceptionMessage()
         {
             var store = new ThrowingAgentCostStore("synthetic private detail: Server=contoso-sql.database.windows.net");
