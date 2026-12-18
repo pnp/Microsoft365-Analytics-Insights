@@ -399,6 +399,42 @@ namespace Tests.UnitTests
             Assert.AreEqual("previous-delta", (await store.GetDeltaToken("team-1", channel.Id))?.Token);
         }
 
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        public async Task ChannelPaging_RootsAtCap_RequireAnExhaustedTerminalPage(bool extraItem, bool continuation)
+        {
+            const int limit = TeamsCrawlPagingPolicy.MaxMessagesPerChannel;
+            var deltaUrl = DeltaLink("completed");
+            var prefix = string.Join(",", Enumerable.Range(1, limit - 1).Select(i => "{\"id\":\"root-" + i + "\"}"));
+            var lastPage = "{\"value\":[{\"id\":\"last-root\"}"
+                + (extraItem ? ",{\"id\":\"unread-root\"}" : "") + "]"
+                + (continuation ? ",\"@odata.nextLink\":\"" + deltaUrl.Replace("$deltatoken=completed", "$skiptoken=unread") + "\""
+                    : ",\"@odata.deltaLink\":\"" + deltaUrl + "\"") + "}";
+            var handler = new StubGraphHandler().Route("/messages/delta", request =>
+            {
+                if (request.RequestUri.Query == "?$skiptoken=last-page")
+                    return StubGraphHandler.Response(HttpStatusCode.OK, lastPage);
+
+                Assert.AreEqual("?$deltatoken=previous", request.RequestUri.Query, "Do not follow a continuation beyond the cap.");
+                return StubGraphHandler.Response(HttpStatusCode.OK, "{\"value\":[" + prefix + "],\"@odata.nextLink\":\""
+                    + deltaUrl.Replace("$deltatoken=completed", "$skiptoken=last-page") + "\"}");
+            });
+            var reader = new GraphChannelMessagesPageReader(StubGraphHandler.Client(handler));
+
+            var result = await reader.LoadRootMessages("team-1", "channel-1", new TeamChannelDeltaTokenInfo { Token = "previous" });
+
+            Assert.AreEqual(2, handler.Requests.Count);
+            Assert.AreEqual(limit, result.Messages.Count, "Page completion must not raise the item cap.");
+            Assert.AreEqual("last-root", result.Messages.Last().Id);
+            Assert.AreEqual(!extraItem && !continuation, result.Completed);
+            if (result.Completed)
+                Assert.AreEqual(deltaUrl, result.Deltalink);
+            else
+                Assert.IsTrue(string.IsNullOrEmpty(result.Deltalink), "A partial read must not expose a delta link.");
+        }
+
         /// <summary>
         /// An expired user-delegated token aborts the whole team's crawl, but tokens returned by
         /// earlier channels stay pending so they can be committed if those earlier channels are still

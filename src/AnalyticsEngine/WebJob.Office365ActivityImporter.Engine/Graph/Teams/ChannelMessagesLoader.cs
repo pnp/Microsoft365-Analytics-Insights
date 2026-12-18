@@ -252,14 +252,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             var firstPage = await deltaBuilder.GetAsDeltaGetResponseAsync();
             if (firstPage == null) return null;
 
-            int loaded = 0;
-            var iterator = PageIterator<ChatMessage, DeltaGetResponse>
-                .CreatePageIterator(_client, firstPage, msg =>
-                {
-                    rootMsgs.Add(msg);
-                    loaded++;
-                    return TeamsCrawlPagingPolicy.ShouldContinuePaging(loaded, TeamsCrawlPagingPolicy.MaxMessagesPerChannel);
-                }, errorMapping: new Dictionary<string, ParsableFactory<IParsable>>
+            var (completed, deltaLink) = await ReadBoundedPages(firstPage, rootMsgs, TeamsCrawlPagingPolicy.MaxMessagesPerChannel,
+                new Dictionary<string, ParsableFactory<IParsable>>
                 {
                     // PageIterator otherwise turns the service body into an untyped ServiceException.
                     // Keep the precise OData error on continuation pages, not just the first request.
@@ -267,13 +261,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     { "5XX", ODataError.CreateFromDiscriminatorValue }
                 });
 
-            await iterator.IterateAsync();
-
             return new ChannelRootMessagesPageResult
             {
                 Messages = rootMsgs,
-                Deltalink = iterator.Deltalink,
-                Completed = iterator.State != PagingState.Paused
+                Deltalink = deltaLink,
+                Completed = completed
             };
         }
 
@@ -287,22 +279,42 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 return new ChannelRepliesPageResult { Replies = allReplies, Completed = true };
             }
 
-            int loaded = 0;
-            var iterator = PageIterator<ChatMessage, ChatMessageCollectionResponse>
-                .CreatePageIterator(_client, firstPage, reply =>
-                {
-                    allReplies.Add(reply);
-                    loaded++;
-                    return TeamsCrawlPagingPolicy.ShouldContinuePaging(loaded, TeamsCrawlPagingPolicy.MaxRepliesPerMessage);
-                });
-
-            await iterator.IterateAsync();
-
+            var (completed, _) = await ReadBoundedPages(firstPage, allReplies, TeamsCrawlPagingPolicy.MaxRepliesPerMessage);
             return new ChannelRepliesPageResult
             {
                 Replies = allReplies,
-                Completed = iterator.State != PagingState.Paused
+                Completed = completed
             };
         }
+
+        private async Task<(bool Completed, string DeltaLink)> ReadBoundedPages<TPage>(TPage firstPage,
+            List<ChatMessage> messages, int limit, Dictionary<string, ParsableFactory<IParsable>> errorMapping = null)
+            where TPage : IParsable, IAdditionalDataHolder, new()
+        {
+            // Let the SDK inspect the page's links after the last allowed item. Returning false on that
+            // item itself hides the terminal link even when nothing is unread, causing a replay.
+            var iterator = PageIterator<ChatMessage, TPage>.CreatePageIterator(_client, firstPage, message =>
+            {
+                if (messages.Count >= limit) return false; // Another item on this page is still unread.
+                messages.Add(message);
+                return true;
+            }, requestConfigurator: request => messages.Count < limit ? request : throw new ContinuationAtPageLimitException(),
+                errorMapping: errorMapping);
+
+            try
+            {
+                await iterator.IterateAsync();
+            }
+            catch (ContinuationAtPageLimitException)
+            {
+                // The SDK found a continuation, but has not sent it. Preserve the cap without probing another page.
+                return (false, null);
+            }
+
+            var completed = iterator.State == PagingState.Complete || iterator.State == PagingState.Delta;
+            return (completed, completed ? iterator.Deltalink : null);
+        }
+
+        private sealed class ContinuationAtPageLimitException : Exception { }
     }
 }
