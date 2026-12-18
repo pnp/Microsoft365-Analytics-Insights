@@ -136,11 +136,11 @@ The Office 365 activity importer sends the project team an anonymous report abou
 
 - a random ID generated for the installation, which isn't derived from your tenant;
 - the build number, and which imports are switched on;
-- the name, row count and size of each table in the solution's database;
+- the schema and table names defined in the product's data model, with bucketed row counts and allocated sizes (under 1 MiB is reported as zero); customer-added tables are not included;
 - a count of records scored by Azure AI Language;
 - rounded or bucketed Copilot and licence adoption figures, with licences named only by Microsoft's published SKU part numbers. Figures that would describe too few people are withheld or rolled together.
 
-It never contains tenant, user or content identifiers: no tenant ID, people's names, email addresses, departments, agent names, URLs, prompts or other text from your tenant.
+New reports do not send tenant, user or content identifiers: no tenant ID, people's names, email addresses, departments, agent names, URLs, prompts or other text from your tenant. Older versions could send custom database table names and unbucketed table volumes; upgrading changes future reports, not the history already collected.
 
 **To turn it off**, untick **Allow anonymous usage reporting to help improve the product** in the installer's **Review & deploy** section, then deploy. The importer follows the configuration the installer last deployed, so unticking the box without deploying changes nothing. The [Telemetry service](https://github.com/pnp/Microsoft365-Analytics-Insights/wiki/Telemetry%20Service) page lists every field.
 

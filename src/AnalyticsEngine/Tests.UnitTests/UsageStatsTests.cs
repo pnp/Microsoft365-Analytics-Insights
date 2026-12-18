@@ -94,11 +94,8 @@ namespace Tests.UnitTests
                 Assert.IsFalse(string.IsNullOrEmpty(latestReportJson));
                 var latestReport = JsonConvert.DeserializeObject<AnonUsageStatsModel>(latestReportJson);
                 Assert.IsNotNull(latestReport);
-                Assert.IsTrue(latestReport.TableStats.Count > 0);
-                Assert.IsFalse(string.IsNullOrEmpty(latestReport.TableStats[0].TableName));
-                Assert.IsFalse(string.IsNullOrEmpty(latestReport.TableStats[0].SchemaName), "Table stats must record the owning schema so dbo tables can be told apart from other schemas");
-                Assert.IsTrue(latestReport.TableStats.Where(s => s.TotalSpaceMB > 0).Any());
-                Assert.IsTrue(latestReport.TableStats.Where(s => s.Rows > 0).Any());
+                var configStat = latestReport.TableStats.Single(s => s.SchemaName == "dbo" && s.TableName == "sys_configs");
+                Assert.AreEqual(5L, configStat.Rows, "The single saved configuration is reported in the small positive bucket.");
 
                 // One row per table: a table with several indexes must not be reported multiple times
                 var duplicated = latestReport.TableStats.GroupBy(s => $"{s.SchemaName}.{s.TableName}").Where(g => g.Count() > 1).Select(g => g.Key).ToList();
@@ -106,6 +103,49 @@ namespace Tests.UnitTests
 
                 Assert.IsNull(latestReport.ConfiguredSolutionsEnabledDescription);
                 Assert.IsTrue(latestReport.ConfiguredImportsEnabledDescription == cfg.SolutionConfig.ImportTaskSettings.ToSettingsString());
+            }
+        }
+
+        [TestMethod]
+        public async Task SqlUsageStatsBuilder_ReportsOnlyMappedTablesWithBucketedVolumes()
+        {
+            using (var scratch = ScratchDatabase.Create("TelemetryTables", "Latin1_General_100_CI_AS"))
+            {
+                scratch.Execute(@"
+CREATE TABLE dbo.sys_telemetry_reports (
+    id int IDENTITY NOT NULL PRIMARY KEY, submitted datetime NOT NULL, report nvarchar(max) NULL
+);
+CREATE INDEX IX_SyntheticSubmitted ON dbo.sys_telemetry_reports (submitted);
+INSERT dbo.sys_telemetry_reports (submitted, report)
+SELECT GETUTCDATE(), N'{""padding"":""' + REPLICATE(CAST(N'x' AS nvarchar(max)), 300000) + N'""}'
+FROM (VALUES (1), (2), (3)) n(i);
+CREATE TABLE dbo.teams_channel_stats_log (id int NOT NULL PRIMARY KEY, sentiment_score float NULL);
+CREATE TABLE dbo.ContosoCustom (id int NOT NULL PRIMARY KEY);
+CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
+");
+                scratch.Execute("CREATE SCHEMA contoso;");
+                scratch.Execute("CREATE TABLE contoso.sys_telemetry_reports (id int NOT NULL PRIMARY KEY);");
+
+                var logger = AnalyticsLogger.ConsoleOnlyTracer();
+                var handler = new StubHandler(HttpStatusCode.OK);
+                using (var db = new AnalyticsEntitiesContext(scratch.ConnectionString, true, false))
+                using (var client = new HttpClient(handler))
+                using (var uploader = new WebApiStatsUploader("https://stats.example/", "test-secret", logger, client))
+                {
+                    var builder = new SqlUsageStatsBuilder(db, logger, Guid.Empty);
+                    await uploader.UploadToServer(await builder.LoadUsageStatsModel(new BaseSolutionInstallConfig()));
+
+                    var report = JsonConvert.DeserializeObject<TelemetryPayload>(handler.RequestBody).StatsModel;
+                    CollectionAssert.AreEquivalent(
+                        new[] { "dbo.sys_telemetry_reports", "dbo.teams_channel_stats_log" },
+                        report.TableStats.Select(t => $"{t.SchemaName}.{t.TableName}").ToArray());
+                    var populated = report.TableStats.Single(t => t.TableName == "sys_telemetry_reports");
+                    Assert.AreEqual(5L, populated.Rows);
+                    Assert.AreEqual(5m, populated.TotalSpaceMB);
+                    var empty = report.TableStats.Single(t => t.TableName == "teams_channel_stats_log");
+                    Assert.AreEqual(0L, empty.Rows);
+                    Assert.AreEqual(0m, empty.TotalSpaceMB);
+                }
             }
         }
 
@@ -512,9 +552,13 @@ namespace Tests.UnitTests
         {
             private readonly HttpStatusCode _status;
             public StubHandler(HttpStatusCode status) { _status = status; }
+            public string RequestBody { get; private set; }
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-                => Task.FromResult(new HttpResponseMessage(_status) { RequestMessage = request });
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                RequestBody = await request.Content.ReadAsStringAsync();
+                return new HttpResponseMessage(_status) { RequestMessage = request };
+            }
         }
     }
 
