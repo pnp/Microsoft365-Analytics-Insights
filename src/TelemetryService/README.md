@@ -27,6 +27,11 @@ installations (the AnalyticsEngine importer in
 - Exposes an Entra-protected read API + React dashboard that surfaces
   aggregate stats across all reporting installations.
 
+New importer reports include table metrics only for tables mapped by the product's
+data model. Row counts and allocated sizes are bucketed; allocations below 1 MiB
+are reported as zero. Treat dashboard totals as estimates: they can mix bucketed
+values with older reports that included unbucketed volumes and custom tables.
+
 ## Projects
 
 | Project | What it is |
