@@ -271,6 +271,8 @@ namespace Web.AnalyticsWeb.Controllers
                 ConversationThreadListResult result;
                 try
                 {
+                    // Keep the default reason code (0): list_threads uses this legacy portal call shape to
+                    // stream raw candidates, so a hidden match never suppresses a visible match on a later page.
                     result = await source.ListThreadsAsync(new ConversationThreadListRequest
                     {
                         FromUtc = fromUtc,
