@@ -1233,7 +1233,7 @@ OPTION (RECOMPILE);" + TenantWide;
         #region People
 
         /// <summary>
-        /// The champions leaderboard: the people getting most out of Teams, with the call figures that
+        /// The champions leaderboard: people to recruit now, with the call figures that
         /// only the call-records import can supply.
         /// </summary>
         public const string Champions = @"
@@ -1272,7 +1272,7 @@ SELECT TOP (@top)
 FROM PerUser AS p
 INNER JOIN dbo.users AS u ON u.id = p.user_id
 LEFT JOIN dbo.user_departments AS dep ON dep.id = u.department_id
-WHERE p.ActiveDays > 0
+WHERE p.ActiveDays > 0 AND " + EnabledUsersPredicate + @"
 ORDER BY p.ActiveDays DESC,
          (p.ChannelMessages + p.PrivateMessages + p.MeetingsAttended) DESC,
          u.user_name

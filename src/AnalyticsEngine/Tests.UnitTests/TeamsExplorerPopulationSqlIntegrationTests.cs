@@ -244,6 +244,18 @@ namespace Tests.UnitTests
         private static int SegmentsOf(TeamsSegmentTrendPoint week) => (week.Power ?? 0) + (week.Regular ?? 0) + (week.Light ?? 0);
 
         [TestMethod]
+        public async Task People_ChampionsExcludeDisabledAccountsWithoutChangingHistoricalDepartmentCounts()
+        {
+            var people = await NewStore().GetPeopleAsync(_powerWeek);
+            AssertNoQueryFailed(people);
+
+            CollectionAssert.AreEqual(
+                new[] { "person1@contoso.com", "person2@contoso.com", "person3@contoso.com" },
+                people.Champions.Select(p => p.UserPrincipalName).ToArray());
+            Assert.AreEqual(4, people.ChampionsByDepartment.Single(d => d.Name == "Contoso Analysts").Count);
+        }
+
+        [TestMethod]
         public async Task People_OverTheDirectoryPopulation_EveryDepartmentsPowerUsersAddUpToThePowerSegment_AndLeaveTheDisabledAccountOut()
         {
             var store = NewStore();
