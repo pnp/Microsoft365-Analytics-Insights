@@ -52,6 +52,9 @@ param(
     # which does not satisfy the MISE compliance KPI.
     [switch] $SkipFirstPartyAuth,
 
+    # Send selected platform audit logs to the existing telemetry workspace.
+    [switch] $EnablePlatformDiagnostics,
+
     [switch] $SkipApplicationPublish,
 
     [switch] $WhatIf
@@ -1050,6 +1053,7 @@ function New-DeploymentParameterFile {
             privateEndpointSubnetPrefix = @{ value = $PrivateEndpointSubnetPrefix }
             azureAdClientId = @{ value = $ClientId }
             loadFirstPartyAuth = @{ value = (-not $SkipFirstPartyAuth) }
+            enablePlatformDiagnostics = @{ value = $EnablePlatformDiagnostics.IsPresent }
             telemetrySecret = @{ value = $TelemetrySecret }
             tags = @{
                 value = @{

@@ -12,6 +12,8 @@ param azureAdClientId string
 @description('Load App Service Authentication\'s first-party modules (WEBSITE_LOAD_FIRST_PARTY_AUTH), which validate tokens with MISE v2. App Service only accepts the setting on a subscription it has enabled for first-party authentication, so set this to false anywhere else.')
 param loadFirstPartyAuth bool = true
 
+param enablePlatformDiagnostics bool = false
+
 @secure()
 param telemetrySecret string
 
@@ -34,6 +36,7 @@ var annotationsContainerName = 'annotations'
 var keyVaultName = take('kv${compactPrefix}${suffix}', 24)
 var telemetrySecretName = 'telemetry-upload-signing-key'
 var logAnalyticsName = take('log-${namePrefix}-${suffix}', 63)
+var diagnosticSettingName = 'telemetry-platform-audit'
 var appInsightsName = take('appi-${namePrefix}-${suffix}', 260)
 var cosmosPrivateDnsZoneName = 'privatelink.documents.azure.com'
 var keyVaultPrivateDnsZoneName = 'privatelink.vaultcore.azure.net'
@@ -606,6 +609,48 @@ resource webAppSettings 'Microsoft.Web/sites/config@2024-04-01' = {
     keyVaultRoleAssignment
     telemetrySigningSecret
   ]
+}
+
+resource keyVaultDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (enablePlatformDiagnostics) {
+  name: diagnosticSettingName
+  scope: keyVault
+  properties: {
+    workspaceId: logAnalytics.id
+    logs: [
+      {
+        category: 'AuditEvent'
+        enabled: true
+      }
+    ]
+  }
+}
+
+resource cosmosDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (enablePlatformDiagnostics) {
+  name: diagnosticSettingName
+  scope: cosmosAccount
+  properties: {
+    workspaceId: logAnalytics.id
+    logs: [
+      {
+        category: 'ControlPlaneRequests'
+        enabled: true
+      }
+    ]
+  }
+}
+
+resource webAppDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (enablePlatformDiagnostics) {
+  name: diagnosticSettingName
+  scope: webApp
+  properties: {
+    workspaceId: logAnalytics.id
+    logs: [
+      {
+        category: 'AppServiceAuditLogs'
+        enabled: true
+      }
+    ]
+  }
 }
 
 output webAppName string = webApp.name
