@@ -62,7 +62,8 @@ finish, make another pass with a **new** checkpoint, because inserts behind a
 watermark cannot be guaranteed by any one-pass repair.
 Retained payloads over 1 MiB (1,048,576 bytes) are skipped explicitly; a batch buffers
 at most 8 MiB (8,388,608 bytes) of UTF-16 retained payload text, not total process
-memory. `Unrecoverable` reports invalid/missing/oversized input;
+memory. `Unrecoverable` reports invalid/missing/oversized input, including a null
+item inside a retained messages, accessed resources, or model details list;
 `UnknownKind` reports replayed agent records whose retained evidence cannot price
 the agent. These are not successful credit recoveries.
 
