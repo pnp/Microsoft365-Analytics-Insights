@@ -102,6 +102,13 @@
       <DependentUpon>202612181000001_BoundConversationCaptureGapStatus.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612181000001_BoundConversationCaptureGapStatus.manual.sql" />
+    <Compile Update="Migrations\202612181430001_PinConversationThreadPages.Designer.cs">
+      <DependentUpon>202612181430001_PinConversationThreadPages.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181430001_PinConversationThreadPages.resx">
+      <DependentUpon>202612181430001_PinConversationThreadPages.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181430001_PinConversationThreadPages.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>

@@ -392,6 +392,29 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         internal static string Format(DateTime createdUtc, int interactionId) =>
             createdUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "." + interactionId.ToString(CultureInfo.InvariantCulture);
 
+        internal static string FormatList(DateTime createdUtc, int interactionId, long? captureVersion) =>
+            Format(createdUtc, interactionId) + (captureVersion.HasValue
+                ? "." + captureVersion.Value.ToString(CultureInfo.InvariantCulture)
+                : string.Empty);
+
+        internal static bool TryParseList(string cursor, out DateTime? createdUtc, out int? interactionId, out long? captureVersion)
+        {
+            createdUtc = null;
+            interactionId = null;
+            captureVersion = null;
+            if (string.IsNullOrWhiteSpace(cursor)) return true;
+            cursor = cursor.Trim();
+            if (cursor.Length > 52) return false;
+            var separator = cursor.LastIndexOf('.');
+            if (separator <= 0 || cursor.IndexOf('.') == separator)
+                return TryParse(cursor, out createdUtc, out interactionId);
+            if (!long.TryParse(cursor.Substring(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var version)
+                || !TryParse(cursor.Substring(0, separator), out createdUtc, out interactionId))
+                return false;
+            captureVersion = version;
+            return true;
+        }
+
         internal static bool TryParse(string cursor, out DateTime? createdUtc, out int? interactionId)
         {
             createdUtc = null;

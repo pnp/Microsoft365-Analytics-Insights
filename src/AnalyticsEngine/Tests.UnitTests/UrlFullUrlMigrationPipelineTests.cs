@@ -127,7 +127,8 @@ namespace Tests.UnitTests
         // changing the model. ExplainConversationAppMatches adds read metadata with the same unchanged snapshot.
         // AddTeamsScoredMessageCount adds the nullable Teams channel-day sentiment denominator and a new EF snapshot.
         // BoundConversationCaptureGapStatus changes only a stored procedure and reuses that snapshot.
-        private const string LatestId = "202612181000001_BoundConversationCaptureGapStatus";
+        // PinConversationThreadPages adds nullable metadata outside the EF model and also reuses that snapshot.
+        private const string LatestId = "202612181430001_PinConversationThreadPages";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

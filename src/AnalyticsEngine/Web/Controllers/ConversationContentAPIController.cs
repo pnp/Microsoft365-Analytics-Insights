@@ -235,7 +235,7 @@ namespace Web.AnalyticsWeb.Controllers
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
                 }
 
-                if (!ConversationCursor.TryParse(body.Cursor, out var afterCreatedUtc, out var afterInteractionId))
+                if (!ConversationCursor.TryParseList(body.Cursor, out var afterCreatedUtc, out var afterInteractionId, out var captureVersion))
                 {
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode, ConversationContentErrors.CursorInvalidMessage);
                 }
@@ -281,11 +281,19 @@ namespace Web.AnalyticsWeb.Controllers
                         MaxThreads = ThreadsPageSize,
                         AfterCreatedUtc = afterCreatedUtc,
                         AfterInteractionId = afterInteractionId,
+                        CaptureVersion = captureVersion,
                     }, cancellationToken);
                 }
                 catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.ProcedureMissing)
                 {
                     return ThreadsNotInstalled("threads", ex);
+                }
+                catch (Exception ex) when (captureVersion.HasValue && ConversationContentStore.SqlErrorNumber(ex) is int number
+                    && (number == ConversationContentStore.ThreadCursorRefused
+                        || number == ConversationContentStore.TooManyProcedureArguments
+                        || number == ConversationContentStore.UnknownProcedureParameter))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode, ConversationContentErrors.CursorInvalidMessage);
                 }
 
                 // As for a read: the person's coverage rests only on what their read records before and after both vouch for.
@@ -317,7 +325,7 @@ namespace Web.AnalyticsWeb.Controllers
                     Coverage = coverage,
                     MoreAvailable = result.MoreAvailable,
                     NextCursor = result.MoreAvailable && result.ResumeAfterCreatedUtc.HasValue && result.ResumeAfterInteractionId.HasValue
-                        ? ConversationCursor.Format(result.ResumeAfterCreatedUtc.Value, result.ResumeAfterInteractionId.Value)
+                        ? ConversationCursor.FormatList(result.ResumeAfterCreatedUtc.Value, result.ResumeAfterInteractionId.Value, result.CaptureVersion)
                         : null,
                     Scanned = result.Scanned,
                     Threads = threads,
