@@ -764,7 +764,9 @@ namespace Tests.UnitTests.InstallTests
                 StringAssert.Contains(upgrade.Purpose, "whether or not conversation content is switched on");
                 StringAssert.Contains(upgrade.Purpose, "202612161500001_ExplainConversationAppMatches");
                 StringAssert.Contains(upgrade.AdminAction, "then 202612161500001_ExplainConversationAppMatches.manual.sql");
-                StringAssert.Contains(upgrade.AdminAction, "Pause portal reads");
+                StringAssert.Contains(upgrade.AdminAction,
+                    "before 202612181000001_BoundConversationCaptureGapStatus.manual.sql, then 202612181430001_PinConversationThreadPages.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction, "Pause portal reads and the Office 365 importer WebJob");
                 StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
                     "Switching capture off does not delete what was kept: expiry still needs the role.");
                 StringAssert.Contains(service.AdminAction, "Do this even with both capture switches off");

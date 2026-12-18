@@ -324,6 +324,7 @@ namespace Common.Entities.ConversationContent
         public int MaxScanned { get; set; } = 20000;
         public DateTime? AfterCreatedUtc { get; set; }
         public int? AfterInteractionId { get; set; }
+        public long? CaptureVersion { get; set; }
 
         /// <inheritdoc cref="ConversationReadRequest.PortalUserUpn"/>
         public string PortalUserUpn { get; set; }
@@ -361,8 +362,8 @@ namespace Common.Entities.ConversationContent
         public ConversationInteractionKind? PreviewKind { get; set; }
         public ConversationContentFormat? PreviewFormat { get; set; }
 
-        /// <summary>The stored original for the preview. SQL cuts plain text to 2,000 characters;
-        /// oversized structured originals are omitted by the application reader.</summary>
+        /// <summary>The stored original for the preview. Plain text is cut to 2,000 characters;
+        /// oversized structured originals are omitted.</summary>
         public string PreviewText { get; set; }
         public bool PreviewOmitted { get; set; }
         public string PreviewSummary { get; set; }
@@ -400,6 +401,9 @@ namespace Common.Entities.ConversationContent
     {
         public long? AuditId { get; set; }
         public bool MoreAvailable { get; set; }
+
+        /// <summary>Pass this version with the resume key; null on older database procedures.</summary>
+        public long? CaptureVersion { get; set; }
 
         /// <inheritdoc cref="ConversationReadResult.RetainedFromUtc"/>
         public DateTime? RetainedFromUtc { get; set; }
@@ -498,6 +502,8 @@ namespace Common.Entities.ConversationContent
         private const int MaxDisplayPreviewChars = 8192;
 
         public const int ProcedureMissing = 2812;
+        public const int TooManyProcedureArguments = 8144;
+        public const int UnknownProcedureParameter = 8145;
         public const int BodiesNotAuthorised = 51101;
         public const int FullCaptureOff = 51102;
         public const int SummariesNotAuthorised = 51103;
@@ -507,6 +513,7 @@ namespace Common.Entities.ConversationContent
         public const int PortalReadRefused = 51112;
         public const int ReasonMissing = 51113;
         public const int RangeRefused = 51114;
+        public const int ThreadCursorRefused = 51117;
         public const int CaseReferenceTooLong = 51118;
         public const int SearchRefused = 51119;
         public const int ExpiryNotAuthorised = 51121;
@@ -1024,6 +1031,8 @@ END CATCH;";
                 Add(command, "@max_scanned", SqlDbType.Int, request.MaxScanned);
                 Add(command, "@after_created_utc", SqlDbType.DateTime, request.AfterCreatedUtc);
                 Add(command, "@after_interaction_id", SqlDbType.Int, request.AfterInteractionId);
+                if (request.CaptureVersion.HasValue)
+                    Add(command, "@capture_version", SqlDbType.BigInt, request.CaptureVersion);
                 Add(command, "@portal_user_upn", SqlDbType.NVarChar, request.PortalUserUpn, 256);
                 Add(command, "@portal_user_object_id", SqlDbType.UniqueIdentifier, request.PortalUserObjectId);
                 var auditId = Output(command, "@audit_id", SqlDbType.BigInt);
@@ -1039,6 +1048,7 @@ END CATCH;";
                 using (cancellationToken.Register(command.Cancel))
                 using (var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken))
                 {
+                    var previewOmitted = OptionalColumn(reader, "preview_omitted");
                     while (await reader.ReadAsync(cancellationToken))
                     {
                         var thread = new ConversationThreadRow
@@ -1060,12 +1070,14 @@ END CATCH;";
                         };
                         (thread.PreviewText, thread.PreviewOmitted) = await ReadDisplayPreviewAsync(reader, "preview_text", previewBuffer);
                         thread.PreviewSummary = reader["preview_summary"] as string;
+                        thread.PreviewOmitted |= previewOmitted >= 0 && reader.GetBoolean(previewOmitted);
                         result.Threads.Add(thread);
                     }
 
                     if (await reader.NextResultAsync(cancellationToken))
                     {
                         var appOrdinal = OptionalColumn(reader, "message_app_class");
+                        var matchPreviewOmitted = OptionalColumn(reader, "preview_omitted");
                         while (await reader.ReadAsync(cancellationToken))
                         {
                             var match = new ConversationThreadMatchRow
@@ -1087,6 +1099,7 @@ END CATCH;";
                             match.InSummary = reader["in_summary"] is bool inSummary && inSummary;
                             match.Certain = reader["certain"] is bool certain && certain;
                             match.AppClass = appOrdinal < 0 ? null : reader.GetValue(appOrdinal) as string;
+                            match.PreviewOmitted |= matchPreviewOmitted >= 0 && reader.GetBoolean(matchPreviewOmitted);
                             result.Matches.Add(match);
                         }
                     }
@@ -1100,6 +1113,8 @@ END CATCH;";
                                 thread.AppClasses.Add(reader["app_class"] as string);
                         }
                     }
+                    if (await reader.NextResultAsync(cancellationToken) && await reader.ReadAsync(cancellationToken))
+                        result.CaptureVersion = Nullable<long>(reader, "capture_version");
                 }
                 // Output parameters arrive once the reader is closed.
                 result.AuditId = auditId.Value is long id ? id : (long?)null;

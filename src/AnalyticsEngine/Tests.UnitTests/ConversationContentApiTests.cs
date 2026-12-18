@@ -634,8 +634,10 @@ namespace Tests.UnitTests
             }
         }
 
-        [TestMethod]
-        public async Task ListThreads_PassesSearchAppAndPeriod_NotLegacyAuditInputs_AndPagesByCursor()
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ListThreads_PassesSearchAppAndPeriod_NotLegacyAuditInputs_AndPagesByCursor(bool upgraded)
         {
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
@@ -644,6 +646,7 @@ namespace Tests.UnitTests
                 harness.Source.ThreadList.MoreAvailable = true;
                 harness.Source.ThreadList.ResumeAfterCreatedUtc = Created(11);
                 harness.Source.ThreadList.ResumeAfterInteractionId = 11;
+                harness.Source.ThreadList.CaptureVersion = upgraded ? 0L : (long?)null;
                 var first = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "legal", caseReference = "  CASE-0001  ", from = "2026-02-02", to = "2026-02-08", search = "  quarterly \t plan ", app = " Word " }));
 
                 var request = harness.Source.LastThreadsRequest;
@@ -658,13 +661,14 @@ namespace Tests.UnitTests
                 Assert.IsNull(request.UserId);
                 Assert.AreEqual(ConversationContentAPIController.ThreadsPageSize, request.MaxThreads);
                 Assert.IsNull(request.AfterCreatedUtc);
+                Assert.IsNull(request.CaptureVersion);
                 Assert.AreEqual(43L, (long)first["auditId"]);
                 Assert.AreEqual(120, (int)first["scanned"]);
                 Assert.IsTrue((bool)first["searched"]);
                 Assert.AreEqual(ConversationResultStates.Content, (string)first["resultState"]);
                 Assert.AreEqual("quarterly plan", (string)first["threads"][0]["match"]["text"]);
                 Assert.IsTrue((bool)first["moreAvailable"]);
-                Assert.AreEqual(ConversationCursor.Format(Created(11), 11), (string)first["nextCursor"]);
+                Assert.AreEqual(ConversationCursor.Format(Created(11), 11) + (upgraded ? ".0" : ""), (string)first["nextCursor"]);
                 Assert.AreEqual(request.FromUtc, harness.Source.StatusFrom);
                 Assert.AreEqual(request.ToUtc, harness.Source.StatusTo);
                 Assert.AreEqual(ConversationCoverageStates.Covered, (string)first["coverage"]["text"]);
@@ -675,12 +679,15 @@ namespace Tests.UnitTests
                 harness.Source.ThreadList.MoreAvailable = true;
                 harness.Source.ThreadList.ResumeAfterCreatedUtc = Created(5);
                 harness.Source.ThreadList.ResumeAfterInteractionId = 5;
+                harness.Source.ThreadList.CaptureVersion = upgraded ? 0L : (long?)null;
                 var empty = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "legal", from = "2026-02-02", to = "2026-02-08", search = "quarterly plan", cursor = (string)first["nextCursor"] }));
                 Assert.AreEqual(Created(11), harness.Source.LastThreadsRequest.AfterCreatedUtc);
                 Assert.AreEqual(11, harness.Source.LastThreadsRequest.AfterInteractionId);
+                Assert.AreEqual(upgraded ? 0L : (long?)null, harness.Source.LastThreadsRequest.CaptureVersion);
                 Assert.AreEqual(0, ((JArray)empty["threads"]).Count);
                 Assert.AreEqual(ConversationResultStates.Unavailable, (string)empty["resultState"]);
-                Assert.AreEqual(ConversationCursor.Format(Created(5), 5), (string)empty["nextCursor"], "An empty page must still give the next page.");
+                Assert.AreEqual(ConversationCursor.Format(Created(5), 5) + (upgraded ? ".0" : ""), (string)empty["nextCursor"],
+                    "An empty page must preserve the resume key and capture version.");
                 Assert.AreEqual(2, harness.Source.Reads, "Every page still calls the governed read.");
                 Assert.AreEqual(2, harness.Source.StatusCalls, "The resume still checks SQL installation, role and policy.");
                 Assert.IsNull(harness.Source.StatusFrom, "Only the first status call aggregates gaps.");
