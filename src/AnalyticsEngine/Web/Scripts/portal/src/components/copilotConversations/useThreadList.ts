@@ -82,7 +82,9 @@ export function useThreadList() {
           seen.add(thread.conversationId);
           return true;
         });
-        const earlierGaps = list?.last.coverage.reasons.filter((reason) => reason === 'captureFailures' || reason === 'summaryGaps') ?? [];
+        const earlierGaps = list?.last.coverage.reasons.filter(
+          (reason) => reason === 'captureFailures' || reason === 'summaryGaps' || reason === 'captureGapsLowerBound',
+        ) ?? [];
         list = {
           request,
           threads: list ? [...list.threads, ...added] : added,

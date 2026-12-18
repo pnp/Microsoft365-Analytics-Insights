@@ -95,6 +95,13 @@
       <DependentUpon>202612180900001_AddTeamsScoredMessageCount.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612180900001_AddTeamsScoredMessageCount.manual.sql" />
+    <Compile Update="Migrations\202612181000001_BoundConversationCaptureGapStatus.Designer.cs">
+      <DependentUpon>202612181000001_BoundConversationCaptureGapStatus.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181000001_BoundConversationCaptureGapStatus.resx">
+      <DependentUpon>202612181000001_BoundConversationCaptureGapStatus.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181000001_BoundConversationCaptureGapStatus.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>

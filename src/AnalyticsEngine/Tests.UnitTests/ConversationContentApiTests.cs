@@ -353,6 +353,7 @@ namespace Tests.UnitTests
             {
                 ("covered", s => { }, "2026-02-02", "2026-02-08", ConversationResultStates.NoActivity, null),
                 ("capture failures", s => s.PeriodBodyGapItems = 3, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.CaptureFailures),
+                ("gap check is a lower bound even with no known gaps", s => s.PeriodGapItemsLowerBound = true, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.CaptureGapsLowerBound),
                 ("capture off", s => s.FullCaptureEnabled = false, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.FullCaptureOff),
                 ("before opt-in", s => s.FullCaptureSinceUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc), "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.BeforeFullCapture),
                 ("expired", s => { }, "2026-01-02", "2026-01-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.Expired),

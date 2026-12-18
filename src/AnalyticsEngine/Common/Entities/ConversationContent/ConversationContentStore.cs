@@ -229,6 +229,7 @@ namespace Common.Entities.ConversationContent
         /// <summary>Capture gaps overlapping the period asked about; null when no period was given.</summary>
         public long? PeriodBodyGapItems { get; set; }
         public long? PeriodSummaryGapItems { get; set; }
+        public bool PeriodGapItemsLowerBound { get; set; }
 
         /// <summary>For a status asked about one person: the period over which the importer has read their conversations
         /// without a break while capture was on (<c>conversation_content.user_reads</c>). Both null when it has not: they are
@@ -852,6 +853,7 @@ namespace Common.Entities.ConversationContent
                     using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                     {
                         if (!await reader.ReadAsync(cancellationToken)) return new ConversationContentStatus { Installed = true };
+                        var lowerBound = OptionalColumn(reader, "period_gap_items_lower_bound");
                         return new ConversationContentStatus
                         {
                             Installed = true,
@@ -880,6 +882,7 @@ namespace Common.Entities.ConversationContent
                             AuditOverdueHours = Convert.ToInt32(reader["audit_overdue_hours"]),
                             PeriodBodyGapItems = reader["period_body_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_body_gap_items"]),
                             PeriodSummaryGapItems = reader["period_summary_gap_items"] is DBNull ? (long?)null : Convert.ToInt64(reader["period_summary_gap_items"]),
+                            PeriodGapItemsLowerBound = lowerBound >= 0 && reader.GetBoolean(lowerBound),
                             UserReadFromUtc = Utc(reader, "user_read_from_utc"),
                             UserReadToUtc = Utc(reader, "user_read_to_utc"),
                             CallerIsReader = Value<bool>(reader, "caller_is_reader"),

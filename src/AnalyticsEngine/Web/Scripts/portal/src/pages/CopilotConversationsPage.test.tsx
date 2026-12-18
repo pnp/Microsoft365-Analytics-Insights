@@ -477,12 +477,12 @@ describe('Copilot conversations page', () => {
     expect(screen.queryByRole('button', { name: 'Load more conversations' })).toBeNull();
   });
 
-  it('keeps the first page’s known capture gap when later pages do not check for new gaps', async () => {
+  it('keeps the first page’s known gaps and check limit when later pages do not recheck', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
     vi.mocked(listConversationThreads)
       .mockResolvedValueOnce(threadsPage({
         threads: [thread(1)],
-        coverage: { text: 'partial', summaries: 'covered', reasons: ['captureFailures'] },
+        coverage: { text: 'partial', summaries: 'partial', reasons: ['captureFailures', 'captureGapsLowerBound'] },
         moreAvailable: true,
         nextCursor: 'cursor-1',
       }))
@@ -495,10 +495,12 @@ describe('Copilot conversations page', () => {
 
     await runSearch(user);
     expect(await screen.findByText(/Some messages in this period could not be stored/)).toBeTruthy();
+    expect(screen.getByText(/capture-gap check reached its limit/)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Load more conversations' }));
 
     expect(await screen.findByText(/Capture gaps are checked on the first page/)).toBeTruthy();
     expect(screen.getByText(/Some messages in this period could not be stored/)).toBeTruthy();
+    expect(screen.getByText(/capture-gap check reached its limit/)).toBeTruthy();
   });
 
   it('opens a thread found by a search, reads on to the message that matched and marks it, and goes back without reading the list again', async () => {
