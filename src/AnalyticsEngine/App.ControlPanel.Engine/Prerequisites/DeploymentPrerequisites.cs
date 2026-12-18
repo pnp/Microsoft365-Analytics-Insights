@@ -1,3 +1,4 @@
+using App.ControlPanel.Engine.Entities;
 using Common.Entities;
 using Common.Entities.CopilotCosts;
 using Common.Entities.Installer;
@@ -738,10 +739,11 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "The installer grants runtime secret Get/List and certificate Get, and managed-identity secret/certificate Get. RBAC vaults use these built-in roles; access-policy vaults use the corresponding permissions.",
                 "Keep vault reads separate from management roles. Certificate private-key retrieval also needs secret access. Grant no vault-write access to these runtime identities.");
             if (config.SqlAuthMode == SqlServerAuthMode.EntraId)
-                b.Add("sql-runtime", PrerequisiteCategory.RuntimeAccess, "db_datareader + db_datawriter + db_ddladmin + conversation_content_service",
+                b.Add("sql-runtime", PrerequisiteCategory.RuntimeAccess, "db_datareader + db_datawriter + conversation_content_service + EXECUTE + " +
+                    SqlContainedUserScript.AppServiceDdlGrants,
                     "App Service system-assigned managed identity - SQL contained user", "Analytics database only",
-                    "Current Entra-authentication path grants these roles to the App Service identity for the portal and hosted WebJobs; Azure RBAC Reader/Contributor does not grant SQL data access. conversation_content_service lets the solution store and expire Copilot conversation content and call its audited read procedure; the installer creates the role when it is missing.",
-                    "Provision the contained user and these database roles. Keep the installer database owner separate. Existing SQL authentication is detected at deployment, so validate existing-server mode rather than assume this selection converts it.",
+                    "In Entra mode the portal and hosted WebJobs need DDL only in dbo for their staging tables. The installer grants the scoped permissions before it removes any direct db_ddladmin membership on the verified identity. conversation_content_service allows governed conversation operations and is created when missing. Azure RBAC does not grant SQL data access.",
+                    "Keep the installer database owner separate. When upgrading by hand, confirm the contained user's identity and grant the scoped permissions before removing its direct db_ddladmin membership. Use Test Configuration with the detected SQL target to check direct grants. Existing SQL authentication is detected, not converted.",
                     "https://learn.microsoft.com/azure/azure-sql/database/authentication-aad-overview");
             else
                 b.Check("sql-login", new[] { PrerequisiteOwner.DatabaseOwner }, "SQL-login access (legacy mode)", "SQL administrator", "Analytics database connection",
@@ -1011,7 +1013,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 "Approval to keep Copilot conversation content", "Privacy / data-protection owner + DBA",
                 "Analytics database - conversation_content schema",
                 kept + " kept in the analytics database for ConversationContentRetentionDays (default 30), for the people in the import's user scope. Approved readers do not supply a reason or case reference, and conversation reads do not create access-audit records. Searches can cover any retained period, with an optional app filter.",
-                "Approve this in your data-protection impact assessment first: the installer applies the config file's switches but does not decide them. Size the database and its log for the text: about 1.3 GB per million interactions with both kinds kept. Give Portal.ConversationContent and the SQL reader role only to approved readers. dbo (the server's SQL and Microsoft Entra admins, and the solution's own login with SQL authentication) and members of db_owner, db_securityadmin and db_ddladmin (which includes the App Service identity) can lift these controls, so enable Azure SQL auditing separately if access logging is required.",
+                "Approve this in your data-protection impact assessment first: the installer applies the config file's switches but does not decide them. Size the database and its log for the text: about 1.3 GB per million interactions with both kinds kept. Give Portal.ConversationContent and the SQL reader role only to approved readers. dbo (the server's SQL and Microsoft Entra admins, and the solution's own login with SQL authentication) and members of db_owner, db_securityadmin and db_ddladmin can lift these controls, so enable Azure SQL auditing separately if access logging is required. Entra installs should scope the App Service's DDL to dbo; verify this on upgraded databases.",
                 ProjectReference,
                 "Privacy / data-protection owner approves before the switch is turned on; the DBA sizes the database. The installer writes the switches from its config file; it does not make this decision.");
             b.Add("sql-conversation-content-readers", PrerequisiteCategory.RuntimeAccess, "conversation_content_reader (+ conversation_content_auditor)",

@@ -16,6 +16,8 @@ using Common.Entities;
 using Common.Entities.Installer;
 using DataUtils;
 using DataUtils.Http;
+using DataUtils.Sql;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -147,7 +149,8 @@ namespace App.ControlPanel.Engine
         /// </remarks>
         async Task VerifySqlConnectivity(ResourceGroupResource testRg)
         {
-            var connectionString = SavedTestTargetWins(_testConfig) ? _testConfig.SQLConnectionString : null;
+            var savedTarget = SavedTestTargetWins(_testConfig);
+            var connectionString = savedTarget ? _testConfig.SQLConnectionString : null;
 
             if (connectionString == null)
             {
@@ -161,7 +164,44 @@ namespace App.ControlPanel.Engine
                 return;
             }
 
-            await ExecuteAndReportFailure("SQL connectivity", () => base.VerifySQL(connectionString));
+            bool reachable = false;
+            await ExecuteAndReportFailure("SQL connectivity", async () => { reachable = await base.VerifySQL(connectionString); });
+            if (reachable && !savedTarget && AzureSqlTokenAuth.NeedsAccessToken(connectionString)
+                && !string.IsNullOrWhiteSpace(Config.AppServiceWebAppName) && !string.IsNullOrWhiteSpace(Config.SQLServerDatabaseName))
+            {
+                await ExecuteAndReportFailure("App Service SQL staging grants", () => VerifyAppServiceDdlGrantsAsync(connectionString));
+            }
+        }
+
+        private async Task VerifyAppServiceDdlGrantsAsync(string connectionString)
+        {
+            var builder = new SqlConnectionStringBuilder(connectionString) { InitialCatalog = Config.SQLServerDatabaseName };
+            using (var connection = AzureSqlTokenAuth.CreateConnection(builder.ConnectionString, CancellationToken))
+            {
+                try
+                {
+                    await connection.OpenAsync(CancellationToken);
+                }
+                catch (SqlException ex) when (ex.Number == 4060 || ex.Number == 916 || ex.Number == 911)
+                {
+                    _logger.LogInformation("The analytics database is not yet accessible to Test Configuration; the App Service SQL grants were not checked.");
+                    return;
+                }
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.CommandText = SqlContainedUserScript.InspectAppServiceDdlGrantsSql;
+                    cmd.Parameters.Add("@appServiceName", System.Data.SqlDbType.NVarChar, 128).Value = Config.AppServiceWebAppName;
+                    var state = await cmd.ExecuteScalarAsync(CancellationToken);
+                    if (state == null)
+                        _logger.LogInformation("No visible Microsoft Entra database user matches the configured App Service. Its SQL grants could not be checked.");
+                    else if ((int)state == -1)
+                        _logger.LogWarning("The App Service SQL user still has a direct db_ddladmin grant. Rerun deployment to scope its runtime DDL to dbo.");
+                    else if ((int)state == 0)
+                        _logger.LogWarning($"The App Service SQL user is missing direct staging grants ({SqlContainedUserScript.AppServiceDdlGrants}). Rerun deployment or ask the database administrator to check the grants.");
+                    else
+                        _logger.LogInformation("The database user matching the App Service name has the expected direct SQL staging grants and no direct db_ddladmin grant. This check does not test sign-in as that identity.");
+                }
+            }
         }
 
         /// <summary>
