@@ -356,6 +356,148 @@ namespace Tests.UnitTests
             }
         }
 
+        [TestMethod]
+        public async Task SaveMembers_BoundsColdLookupsAndReusesTheChunkCache()
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            string Upn(int i) => $"batched-{i}-{suffix}@contoso.example";
+            var source = new O365Team { Id = "team-" + suffix, DisplayName = "Contoso" };
+            const int count = 276;
+            List<int> ids;
+            using (var db = NewContext())
+            {
+                var users = Enumerable.Range(0, count)
+                    .Select(i => new Common.Entities.User { UserPrincipalName = Upn(i), AccountEnabled = i != 0 }).ToList();
+                db.users.AddRange(users);
+                await db.SaveChangesAsync();
+                ids = users.Select(user => user.ID).ToList();
+            }
+
+            var members = Enumerable.Range(0, count).Select(i => new BaseUser { UserPrincipalName = Upn(i) }).ToList();
+            members.Add(new BaseUser { UserPrincipalName = " " + Upn(0).ToUpperInvariant() + " " });
+            int teamId = 0;
+            var queries = await RecordQueries(async db =>
+            {
+                using (var store = new SqlTeamsPersistenceStore(new TeamsAndCallsDBLookupManager(db)))
+                {
+                    var team = await store.GetOrCreateTeam(source);
+                    teamId = team.ID;
+                    await store.SaveMembers(members, source);
+                    await store.SaveChanges(source, team);
+                    members.Reverse();
+                    await store.SaveMembers(members, source);
+                    await store.SaveChanges(source, team);
+                }
+            });
+
+            var userQueries = queries.Where(sql => IsSelectFrom(sql, "users")).ToList();
+            Assert.IsTrue(userQueries.Count > 0 && userQueries.Count <= 9,
+                $"Cold names require at most nine user reads and a warm repeat requires none; got {userQueries.Count}.");
+            Assert.IsFalse(userQueries.Any(sql => sql.Contains(suffix)), "UPNs must be passed as parameters, not embedded in SQL text.");
+            using (var db = NewContext())
+            {
+                var saved = await db.TeamMembershipLogs.Where(row => row.TeamID == teamId).Select(row => row.UserID).ToListAsync();
+                CollectionAssert.AreEquivalent(ids, saved, "Membership keeps the mapped rows, including a disabled user, and does not duplicate case/space variants.");
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task SaveMembers_DoesNotUseLookaheadPastAnImplicitSave(bool failSpeculativeRead)
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            string Upn(string alias) => $"{alias}-{suffix}@contoso.example";
+            var source = new O365Team { Id = "team-" + suffix, DisplayName = "Contoso" };
+            var existing = Enumerable.Range(0, 18).Select(i => new Common.Entities.User { UserPrincipalName = Upn("known" + i) }).ToList();
+            var original = new Common.Entities.User { UserPrincipalName = Upn("target") };
+            var replacement = new Common.Entities.User { UserPrincipalName = Upn("replacement") };
+            using (var db = NewContext())
+            {
+                db.users.AddRange(existing.Concat(new[] { original, replacement }));
+                await db.SaveChangesAsync();
+            }
+
+            using (var db = NewContext())
+            using (var store = new SqlTeamsPersistenceStore(new TeamsAndCallsDBLookupManager(db)))
+            {
+                var team = await store.GetOrCreateTeam(source);
+                var members = existing.Select(user => new BaseUser { UserPrincipalName = user.UserPrincipalName }).ToList();
+                members.Add(new BaseUser { UserPrincipalName = Upn("not-in-sql") });
+                members.Add(new BaseUser { UserPrincipalName = Upn("target") });
+
+                var context = ((IObjectContextAdapter)db).ObjectContext;
+                void ExchangeNames(object sender, EventArgs args)
+                {
+                    context.SavingChanges -= ExchangeNames;
+                    using (var writer = NewContext())
+                    {
+                        writer.Database.ExecuteSqlCommand(
+                            "UPDATE dbo.users SET user_name = @p0 WHERE id = @p1; UPDATE dbo.users SET user_name = @p2 WHERE id = @p3;",
+                            Upn("retired"), original.ID, Upn("target"), replacement.ID);
+                    }
+                }
+
+                context.SavingChanges += ExchangeNames;
+                var failure = new MemberBatchFailure(_catalog);
+                if (failSpeculativeRead) DbInterception.Add(failure);
+                try
+                {
+                    await store.SaveMembers(members, source);
+                }
+                finally
+                {
+                    if (failSpeculativeRead) DbInterception.Remove(failure);
+                }
+                if (failSpeculativeRead) Assert.AreEqual(1, failure.Count, "The batched read failed, not the individual fallbacks.");
+                Assert.AreEqual(existing.Count, await db.TeamMembershipLogs.CountAsync(row => row.TeamID == team.ID),
+                    "The newly created user still flushes only the earlier membership rows.");
+                await store.SaveChanges(source, team);
+                var ids = await db.TeamMembershipLogs.Where(row => row.TeamID == team.ID).Select(row => row.UserID).ToListAsync();
+                Assert.IsTrue(ids.Contains(replacement.ID), "The lookup after the implicit save observes the concurrent rename.");
+                Assert.IsFalse(ids.Contains(original.ID), "It must not use a result read before the save.");
+            }
+        }
+
+        [TestMethod]
+        public async Task SaveMembers_StillResolvesLegacyDuplicatesToLowestId()
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            string Upn(string alias) => $"{alias}-{suffix}@contoso.example";
+            var source = new O365Team { Id = "team-" + suffix, DisplayName = "Contoso" };
+            using (var db = NewContext())
+            using (var transaction = db.Database.BeginTransaction())
+            using (var store = new SqlTeamsPersistenceStore(new TeamsAndCallsDBLookupManager(db)))
+            {
+                // Emulate a legacy database where the unique index is missing, only inside this rolled-back fixture.
+                await UpnLookupVarcharParameterTests.DropUniqueUserNameIndexAsync(db);
+                Task<int> Insert(string upn) => db.Database.SqlQuery<int>(
+                    "INSERT INTO dbo.users (user_name) OUTPUT INSERTED.id VALUES (@p0)", upn).SingleAsync();
+                var firstExact = await Insert(Upn("exact"));
+                var laterExact = await Insert(Upn("exact"));
+                var firstVariant = await Insert(Upn("variant").ToUpperInvariant());
+                var laterVariant = await Insert(Upn("variant"));
+                var members = new List<BaseUser> { new BaseUser { UserPrincipalName = Upn("exact") } };
+                for (var i = 0; i < 18; i++)
+                {
+                    var upn = Upn("known" + i);
+                    await Insert(upn);
+                    members.Add(new BaseUser { UserPrincipalName = upn });
+                }
+                members.Add(new BaseUser { UserPrincipalName = Upn("variant") });
+
+                var team = await store.GetOrCreateTeam(source);
+                await store.SaveMembers(members, source);
+                await store.SaveChanges(source, team);
+                var ids = await db.TeamMembershipLogs.Where(row => row.TeamID == team.ID).Select(row => row.UserID).ToListAsync();
+                CollectionAssert.Contains(ids, firstExact);
+                CollectionAssert.Contains(ids, firstVariant);
+                CollectionAssert.DoesNotContain(ids, laterExact);
+                CollectionAssert.DoesNotContain(ids, laterVariant);
+                transaction.Rollback();
+            }
+        }
+
         /// <summary>
         /// Owners and each channel's tabs follow the same rule: one query for the Team's owners and one for a channel's tabs logged
         /// today - not one per owner and per tab - and nothing is recorded twice when the Team is saved again.
@@ -402,6 +544,25 @@ namespace Tests.UnitTests
 
         private static bool IsSelectFrom(string sql, string table)
             => sql.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) && sql.IndexOf($"[dbo].[{table}]", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        private sealed class MemberBatchFailure : DbCommandInterceptor
+        {
+            private readonly string _catalog;
+
+            public MemberBatchFailure(string catalog) { _catalog = catalog; }
+
+            public int Count { get; private set; }
+
+            public override void ReaderExecuting(DbCommand command, DbCommandInterceptionContext<DbDataReader> interceptionContext)
+            {
+                if (string.Equals(command.Connection?.Database, _catalog, StringComparison.OrdinalIgnoreCase)
+                    && command.Parameters.Count > 1 && IsSelectFrom(command.CommandText, "users"))
+                {
+                    Count++;
+                    interceptionContext.Exception = new RetryLimitExceededException("Synthetic retry limit for member read-ahead.");
+                }
+            }
+        }
 
         /// <summary>Runs <paramref name="work"/> on a new context and returns every reader command it sent to this test's database.</summary>
         private static async Task<List<string>> RecordQueries(Func<AnalyticsEntitiesContext, Task> work)
