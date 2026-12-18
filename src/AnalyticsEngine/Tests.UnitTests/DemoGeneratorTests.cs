@@ -502,7 +502,7 @@ namespace Tests.UnitTests
             var options = Options();
             var population = new DemoPopulation(options);
             var sink = Generate(options, t => t == DemoTables.CopilotUsage || t == DemoTables.CopilotCounts);
-            var details = sink.For(DemoTables.CopilotUsage);
+            var details = sink.For(DemoTables.CopilotUsage).Where(r => (int)r[3] == 28).ToList();
             // The official report now covers every reported day, exactly like the M365 daily tables: the
             // rolling 28-day counters are warmed up before the window starts rather than inside it.
             Assert.AreEqual(population.Skus[1].Members * (options.Days - 2), details.Count);
@@ -518,7 +518,6 @@ namespace Tests.UnitTests
                     Assert.IsTrue(date >= options.Start && date <= options.ReportEnd);
                     int end = (int)(date - options.Start).TotalDays;
                     var window = Enumerable.Range(end - 27, 28).Select(timeline.Day).ToList();
-                    Assert.AreEqual(28, row[3]);
                     Assert.AreEqual(window.Sum(d => d.CopilotTurns), row[4]);
                     Assert.AreEqual(window.Count(d => d.CopilotTurns > 0), row[7]);
                     Assert.AreEqual(0, row[6]);
@@ -537,6 +536,44 @@ namespace Tests.UnitTests
                 {
                     Assert.IsNull(row[3], "Trend's key is period-independent.");
                     if (!DemoCalendar.IsWeekday(date)) { Assert.AreEqual(0, row[6]); Assert.AreEqual(0L, row[7]); }
+                }
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("2026-09-01", 4)]
+        [DataRow("2026-09-02", 5)]
+        public void WeeklyCopilotReadings_AreLicensedSundaySnapshotsWithSevenDaysOfCounters(string asOf, int weeks)
+        {
+            var options = DemoOptions.Parse(new[] { "--preview", "--users", "40", "--days", "31",
+                "--as-of", asOf }, DateTime.UtcNow);
+            var population = new DemoPopulation(options);
+            var details = Generate(options, t => t == DemoTables.CopilotUsage).For(DemoTables.CopilotUsage);
+            var weekly = details.Where(r => (int)r[3] == 7).ToArray();
+            var daily = details.Where(r => (int)r[3] == 28).ToDictionary(r => (r[0], r[1]));
+            var firstSunday = new DateTime(2026, 8, 2);
+            var sundays = Enumerable.Range(0, weeks).Select(w => firstSunday.AddDays(7 * w)).ToArray();
+            var licensedUsers = Enumerable.Range(1, options.Users).Where(id => population.User(id).CopilotLicensed).ToArray();
+            CollectionAssert.AreEquivalent(licensedUsers, weekly.Select(r => (int)r[0]).Distinct().ToArray());
+            Assert.IsTrue(weekly.Any(r => (int)r[4] == 0), "A licensed user without use must still be measured.");
+            Assert.IsTrue(weekly.Any(r => (int)r[4] > 0), "The fixture must exercise non-zero weekly counters.");
+            foreach (var group in weekly.GroupBy(r => (int)r[0]))
+            {
+                CollectionAssert.AreEqual(sundays, group.Select(r => (DateTime)r[1]).ToArray());
+                var timeline = new DemoTimeline(options, population.User(group.Key));
+                foreach (var row in group)
+                {
+                    int end = ((DateTime)row[1] - options.Start).Days;
+                    var offsets = Enumerable.Range(end - 6, 7).ToArray();
+                    Assert.AreEqual(offsets.Sum(d => timeline.Day(d).CopilotTurns), row[4]);
+                    Assert.AreEqual(offsets.Sum(d => Enumerable.Range(0, timeline.Day(d).CopilotTurns)
+                        .Count(slot => timeline.HostIndex(d, slot) == 0)), row[5]);
+                    Assert.AreEqual(0, row[6]);
+                    Assert.AreEqual(offsets.Count(d => timeline.Day(d).CopilotTurns > 0), row[7]);
+                    var sameDate = daily[(row[0], row[1])];
+                    Assert.AreEqual(sameDate[2], row[2], "The overall last activity is as of the refresh date.");
+                    CollectionAssert.AreEqual(sameDate.Skip(8).ToArray(), row.Skip(8).ToArray(),
+                        "Per-app last activity and identity flags agree across periods for the same refresh date.");
                 }
             }
         }
@@ -1229,7 +1266,7 @@ namespace Tests.UnitTests
             TestContext.WriteLine(JsonConvert.SerializeObject(summary, Formatting.Indented));
         }
 
-        private static RecordingSink Generate(DemoOptions options, Func<DemoTable, bool> capture)
+        internal static RecordingSink Generate(DemoOptions options, Func<DemoTable, bool> capture)
         {
             var recording = new RecordingSink(capture);
             var summary = DemoCommand.NewSummary(options);
