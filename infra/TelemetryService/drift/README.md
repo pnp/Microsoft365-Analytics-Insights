@@ -18,6 +18,12 @@ repository told you nothing about the actual state.
 
 ## How it works
 
+On infrastructure pull requests, the workflow builds `main.bicep` (which includes
+`resources.bicep`) with the pinned Bicep CLI and compares the parsed JSON with
+`azuredeploy.json`, the file `deploy.ps1` deploys. This check needs no Azure sign-in.
+After editing Bicep, run `az bicep build --file main.bicep --outfile azuredeploy.json`
+from `infra/TelemetryService` using the workflow's `BICEP_VERSION`, and commit the output.
+
 [`../../../.github/workflows/infra-drift.yml`](../../../.github/workflows/infra-drift.yml) runs
 weekly and on demand:
 

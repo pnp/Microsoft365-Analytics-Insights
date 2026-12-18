@@ -30,6 +30,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Match the compiler that generated the committed azuredeploy.json.
+  BICEP_VERSION: v0.46.1
+  AZURE_BICEP_USE_BINARY_FROM_PATH: 'false'
+
 concurrency:
   group: infra-drift-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -53,6 +58,15 @@ jobs:
       - name: Run filter tests
         working-directory: infra/TelemetryService/drift
         run: node --test
+
+      - name: Check that the deployment template matches Bicep
+        working-directory: infra/TelemetryService
+        run: |
+          set -euo pipefail
+          az bicep install --version "$BICEP_VERSION"
+          compiled="$RUNNER_TEMP/telemetry-azuredeploy.json"
+          az bicep build --file main.bicep --outfile "$compiled"
+          node drift/check-arm-template.mjs azuredeploy.json "$compiled"
 
   drift:
     name: Check deployed resources against the template
@@ -105,7 +119,7 @@ jobs:
 
       - name: Install Bicep
         if: steps.config.outputs.configured == 'true'
-        run: az bicep install
+        run: az bicep install --version "$BICEP_VERSION"
 
       # TELEMETRY_INFRA_PARAMETERS is the readable {"name": value} form because a human sets it;
       # ARM wants {"name": {"value": ...}}. build-parameters.mjs does the conversion and is unit
