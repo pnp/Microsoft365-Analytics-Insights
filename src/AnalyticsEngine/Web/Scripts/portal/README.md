@@ -1051,6 +1051,9 @@ npm test                  # every vitest test, including the translation checks
 npx vitest run src/i18n   # just the translation checks
 ```
 
+Vitest and the production build share the same locked Vite version. The test workers are forked
+with Node's Web Storage disabled so jsdom supplies the browser storage APIs.
+
 **A test that renders in Spanish must let the Spanish catalog arrive first.** `I18nProvider` shows
 English until the catalog's dynamic import resolves, and Vitest loads modules afresh for each test
 file, so a file's first Spanish render waits for that import. On a busy machine it can take longer
