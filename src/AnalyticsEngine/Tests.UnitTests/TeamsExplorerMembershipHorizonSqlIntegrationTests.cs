@@ -108,6 +108,7 @@ namespace Tests.UnitTests
                 Date = _window.ToExclusiveUtc.AddDays(-2),
                 ChatsCount = 12,
                 SentimentScore = 0.8,
+                ScoredMessagesCount = 1,
             });
         }
 
@@ -165,6 +166,38 @@ namespace Tests.UnitTests
             Assert.IsTrue(trimmedConversations.SentimentByTeam.Any(r => r.Name == CurrentTeam), "The current team's sentiment is shown.");
             Assert.IsTrue(trimmedConversations.SentimentByChannel.Any(r => r.Name == CurrentTeam + " / General"),
                 "The current team's channel sentiment is shown.");
+        }
+
+        [TestMethod]
+        public async Task AnUnweightedTeamWithTheSameName_DoesNotRaiseTheSentimentPrivacyFloor()
+        {
+            using (var scratch = ScratchDatabase.Create("TeamsSentimentFloor"))
+            {
+                scratch.Execute(@"
+CREATE TABLE dbo.teams (id int NOT NULL PRIMARY KEY, [name] nvarchar(100) NOT NULL);
+CREATE TABLE dbo.teams_channels (id int NOT NULL PRIMARY KEY, team_id int NOT NULL, [name] nvarchar(100) NOT NULL);
+CREATE TABLE dbo.team_membership_log (team_id int NOT NULL, user_id int NOT NULL, [date] datetime NOT NULL);
+CREATE TABLE dbo.teams_channel_stats_log (channel_id int NOT NULL, [date] datetime NOT NULL,
+    chats_count int NULL, sentiment_score float NULL, scored_messages_count int NULL);
+INSERT dbo.teams VALUES (1, N'Contoso'), (2, N'Contoso');
+INSERT dbo.teams_channels VALUES (1, 1, N'General'), (2, 2, N'General');
+INSERT dbo.team_membership_log VALUES (1, 1, '20260105'), (2, 2, '20260105'), (2, 3, '20260105'),
+    (2, 4, '20260105'), (2, 5, '20260105'), (2, 6, '20260105');
+INSERT dbo.teams_channel_stats_log VALUES (1, '20260105', 10, 0.8, 1), (2, '20260105', 30, 0.3, NULL);");
+
+                using (var db = new AnalyticsEntitiesContext(scratch.ConnectionString, true, false))
+                {
+                    foreach (var sql in new[] { TeamsExplorerSql.SentimentByTeam, TeamsExplorerSql.SentimentByChannel })
+                    {
+                        var rows = await db.Database.SqlQuery<TeamsSentimentRow>(sql,
+                            new SqlParameter("@top", 10), new SqlParameter("@from", new DateTime(2026, 1, 1)),
+                            new SqlParameter("@to", new DateTime(2026, 1, 6))).ToListAsync();
+                        var row = rows.Single();
+                        Assert.AreEqual(1, row.Members, "Only the team that contributed scores can count toward the floor.");
+                        Assert.AreEqual(40, row.Messages, "The message total still includes the older activity.");
+                    }
+                }
+            }
         }
 
         private static async Task<(TeamsCollaboration Collaboration, TeamsConversations Conversations)> ReadSectionsAsync()

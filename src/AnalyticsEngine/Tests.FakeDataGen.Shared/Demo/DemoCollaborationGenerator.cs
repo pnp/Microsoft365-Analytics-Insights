@@ -340,7 +340,8 @@ namespace Tests.FakeDataGen.Demo
                         int id = channel * _options.Days + day + 1;
                         uint draw = DemoRandom.Value(_options.Seed, channel + 1, day, 1060);
                         var sentiment = Sentiment(draw);
-                        _sink.Write(DemoTables.ChannelStats, id, messages, sentiment, _options.Start.AddDays(day), channel + 1);
+                        _sink.Write(DemoTables.ChannelStats, id, messages, sentiment, _options.Start.AddDays(day), channel + 1,
+                            sentiment == null ? 0 : messages);
                         if (sentiment == null) continue;
                         int keyword = (int)(draw % (uint)KeywordNames.Length);
                         _sink.Write(DemoTables.ChannelKeywords, keyword + 1, id, Math.Max(1, messages / 3));

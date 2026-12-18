@@ -20,6 +20,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
             chatStats.Languages.AddRange(results.SentimentAndLanguages.Select(r => r.LanguageName).Distinct());
             chatStats.Sentiment = results.SentimentAndLanguages.Select(r => r.SentimentScore).Where(s => s.HasValue).Average();
+            chatStats.ScoredMessagesCount = chatStats.Sentiment.HasValue ? 1 : 0;
 
             foreach (var keyphrase in results.KeyPhrases)
             {

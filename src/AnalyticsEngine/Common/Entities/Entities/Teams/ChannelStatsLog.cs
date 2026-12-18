@@ -31,6 +31,10 @@ namespace Common.Entities.Entities.Teams
         [Column("sentiment_score")]
         public double? SentimentScore { get; set; }
 
+        /// <summary>Messages that contributed to the day's mean; null when the denominator is unknown.</summary>
+        [Column("scored_messages_count")]
+        public int? ScoredMessagesCount { get; set; }
+
         #endregion
 
         public static async Task<ChannelStatsLog> GetOrCreateForDateAndChannelId(AnalyticsEntitiesContext context, DateTime date, TeamChannel channelDB)

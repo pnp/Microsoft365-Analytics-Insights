@@ -37,7 +37,7 @@ namespace Tests.UnitTests
     /// <item>Per-day metrics sum across the window. The report is requested per date, so the values
     /// are daily figures rather than rolling totals - if that ever changed, every total on the page
     /// would be multiplied by the window length.</item>
-    /// <item>Channel sentiment is weighted by message count, and 0.5 is neutral.</item>
+    /// <item>Channel sentiment is weighted by scored message count, and 0.5 is neutral.</item>
     /// </list>
     /// </remarks>
     [TestClass]
@@ -367,24 +367,39 @@ namespace Tests.UnitTests
 
             db.ChannelTabLogs.Add(new ChannelTabLog { ChannelID = general.ID, TabID = tab.ID, Date = Today.AddDays(-4) });
 
-            // Two scored days with different message counts, so the weighted mean is not the simple
-            // average: (0.0 * 10 + 1.0 * 30) / 40 = 0.75.
+            var recentDay = Today.AddDays(-7);
+            var monday = recentDay.AddDays(-((int)recentDay.DayOfWeek + 6) % 7);
+            // Three negatives and one positive (0.25); weighting by all messages would yield 0.75.
             var negativeDay = new ChannelStatsLog
             {
                 ChannelID = general.ID,
-                Date = Today.AddDays(-5),
+                Date = monday,
                 ChatsCount = 10,
+                ScoredMessagesCount = 3,
                 SentimentScore = 0.0,
             };
             var positiveDay = new ChannelStatsLog
             {
                 ChannelID = general.ID,
-                Date = Today.AddDays(-4),
+                Date = monday.AddDays(1),
                 ChatsCount = 30,
+                ScoredMessagesCount = 1,
                 SentimentScore = 1.0,
             };
             db.TeamChannelStats.Add(negativeDay);
             db.TeamChannelStats.Add(positiveDay);
+            db.TeamChannelStats.Add(new ChannelStatsLog
+            {
+                ChannelID = general.ID, Date = monday.AddDays(2), ChatsCount = 50, ScoredMessagesCount = 0,
+            });
+            db.TeamChannelStats.Add(new ChannelStatsLog
+            {
+                ChannelID = general.ID, Date = monday.AddDays(3), ChatsCount = 100, SentimentScore = 1.0,
+            });
+            db.TeamChannelStats.Add(new ChannelStatsLog
+            {
+                ChannelID = general.ID, Date = monday.AddDays(-7), ChatsCount = 200, SentimentScore = 1.0,
+            });
             db.SaveChanges();
 
             db.TeamChannelStatKeywords.Add(new ChannelLogKeyword
@@ -647,17 +662,33 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task SentimentIsWeightedByMessageCountAndNeutralIsAHalf()
+        public async Task EverySentimentAggregateWeightsScoredMessagesWithoutDroppingActivity()
         {
-            var conversations = await NewStore().GetConversationsAsync(NewQuery(), true);
-
+            var store = NewStore();
+            var conversations = await store.GetConversationsAsync(NewQuery(), true);
             var team = conversations.SentimentByTeam.Single();
+            var channel = conversations.SentimentByChannel.Single();
 
-            // (0.0 * 10 + 1.0 * 30) / 40 = 0.75. A simple mean of the two days would be 0.5, which is
-            // neutral - the opposite conclusion.
-            Assert.AreEqual(0.75, team.Sentiment, 0.0001);
-            Assert.AreEqual(40, team.Messages);
+            Assert.AreEqual(0.25, team.Sentiment, 0.0001);
+            Assert.AreEqual(0.25, channel.Sentiment, 0.0001);
+            Assert.AreEqual(390, team.Messages);
+            Assert.AreEqual(390, channel.Messages);
             Assert.AreEqual(2, conversations.ScoredChannelDays);
+
+            var trend = conversations.SentimentTrend;
+            Assert.AreEqual(2, trend.Count);
+            Assert.IsNull(trend[0].Sentiment, "A week with only legacy scores has no usable sentiment.");
+            Assert.AreEqual(200, trend[0].Messages);
+            Assert.AreEqual(0.25, trend[1].Sentiment.Value, 0.0001);
+            Assert.AreEqual(190, trend[1].Messages);
+
+            var collaboration = await store.GetCollaborationAsync(NewQuery());
+            var teamLeaderboard = collaboration.Teams.Single(t => t.Name == GreekTeamName);
+            var channelLeaderboard = collaboration.Channels.Single(c => c.TeamName == GreekTeamName);
+            Assert.AreEqual(0.25, teamLeaderboard.Sentiment.Value, 0.0001);
+            Assert.AreEqual(0.25, channelLeaderboard.Sentiment.Value, 0.0001);
+            Assert.AreEqual(390, teamLeaderboard.Messages);
+            Assert.AreEqual(390, channelLeaderboard.Messages);
         }
 
         [TestMethod]

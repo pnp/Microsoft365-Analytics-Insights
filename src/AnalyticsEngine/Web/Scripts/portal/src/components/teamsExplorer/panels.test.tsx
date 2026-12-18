@@ -182,12 +182,12 @@ describe('ConversationsPanel', () => {
     expect(screen.queryByText('assembly line')).not.toBeInTheDocument();
   });
 
-  it('distinguishes "configured but nothing scored yet" from "not configured"', () => {
+  it('explains why a configured report can have no usable sentiment', () => {
     renderWithProvider(
       <ConversationsPanel data={conversations({ scoredChannelDays: 0, sentimentByTeam: [] })} />,
     );
 
-    expect(screen.getByText(/no channel day in this period carries a score yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Older data without a count of scored messages is excluded/)).toBeInTheDocument();
   });
 
   it('always states the sentiment scale next to a sentiment figure', () => {

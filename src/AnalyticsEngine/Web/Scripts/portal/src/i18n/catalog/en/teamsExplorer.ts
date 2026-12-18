@@ -448,15 +448,15 @@ export const teamsExplorer = {
   'teamsExplorer.collaboration.membershipSnapshotNote': 'Team membership is read from the most recent membership snapshot per team, not from the whole history - otherwise every person who has ever been a member would be counted.',
 
   'teamsExplorer.conversations.cognitiveOff.endpoint': 'Cognitive services are not configured, so channel messages are never scored: key phrases, detected languages and sentiment cannot be produced. Set {endpoint} (with either a key or the runtime service principal) on the web application and the importer, then wait for the next Teams import cycle.',
-  'teamsExplorer.conversations.nothingScored': 'Cognitive services are configured, but no channel day in this period carries a score yet. Scoring happens during the Teams import, and only for teams that have been authorised for deep analytics - so check the Teams permissions page and give the importer a cycle to catch up.',
+  'teamsExplorer.conversations.nothingScored': 'No sentiment can be reported for this period. The Teams import scores messages only for teams authorised for deep analytics. Older data without a count of scored messages is excluded, so select a more recent period or check the Teams permissions page.',
   'teamsExplorer.conversations.keywords.title': 'What people are talking about',
   'teamsExplorer.conversations.keywords.description': 'The key phrases extracted from channel conversation.',
   'teamsExplorer.conversations.keywords.empty': 'No key phrases were extracted for this period.',
   'teamsExplorer.conversations.keywords.withheld':
     'Hidden to protect privacy: key phrases are taken from what people wrote, and nothing recorded says how many people wrote each one.',
   'teamsExplorer.conversations.sentimentOverTime.title': 'Sentiment over time',
-  'teamsExplorer.conversations.sentimentOverTime.description': 'Weighted by message count, week by week.',
-  'teamsExplorer.conversations.sentimentOverTime.empty': 'No scored conversation in this period.',
+  'teamsExplorer.conversations.sentimentOverTime.description': 'Weighted by the number of scored messages, week by week.',
+  'teamsExplorer.conversations.sentimentOverTime.empty': 'No sentiment data available for this period.',
   'teamsExplorer.conversations.languages.title': 'Languages in use',
   'teamsExplorer.conversations.languages.description': 'What the organisation actually writes in.',
   'teamsExplorer.conversations.languages.withheld':
@@ -471,7 +471,7 @@ export const teamsExplorer = {
   'teamsExplorer.conversations.sentimentByChannel.aria': 'Sentiment by channel',
   'teamsExplorer.conversations.sentimentByChannel.withheldNote':
     'Channels of teams with fewer than {count} members are not listed. When any are left out, or there are more channels than can be listed, the channel of the smallest team that would otherwise be listed is left out too, so that no small team can be singled out or worked out from the totals.',
-  'teamsExplorer.conversations.scoredChannelDays': '{count} channel-days in this period carry a sentiment score. Scoring only covers teams authorised for deep analytics.',
+  'teamsExplorer.conversations.scoredChannelDays': '{count} channel-days in this period have a score and a known count of scored messages. Older data without that count is excluded from sentiment averages, not from message totals.',
 
   'teamsExplorer.people.usageReportsOff': 'The Microsoft 365 usage reports import is switched off, so there is no per-user Teams activity and nobody can be ranked. Enable {importName} in the installer and grant the runtime app {permission}.',
   'teamsExplorer.people.usageReportsOff.importName': 'Graph usage reports',

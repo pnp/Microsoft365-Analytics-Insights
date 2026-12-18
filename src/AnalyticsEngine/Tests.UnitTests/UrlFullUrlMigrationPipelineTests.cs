@@ -125,7 +125,8 @@ namespace Tests.UnitTests
         // procedures and three NULLable read_audit columns for the conversation browser; also raw-SQL with the
         // predecessor snapshot verbatim. SimplifyConversationReads then replaces the read procedures without
         // changing the model. ExplainConversationAppMatches adds read metadata with the same unchanged snapshot.
-        private const string LatestId = "202612161500001_ExplainConversationAppMatches";
+        // AddTeamsScoredMessageCount adds the nullable Teams channel-day sentiment denominator and a new EF snapshot.
+        private const string LatestId = "202612180900001_AddTeamsScoredMessageCount";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

@@ -942,6 +942,15 @@ Members AS (
     GROUP BY m.team_id
 )";
 
+        // Legacy channel-days have no known denominator; they still contribute to message totals.
+        private const string HasUsableSentiment = "s.sentiment_score IS NOT NULL AND s.scored_messages_count > 0";
+        private const string SentimentMessageCount =
+            "CASE WHEN " + HasUsableSentiment + " " +
+            "THEN CAST(s.scored_messages_count AS bigint) ELSE 0 END";
+        private const string SumScoredMessages = "SUM(" + SentimentMessageCount + ")";
+        private const string SumSentimentWeight = "SUM(ISNULL(s.sentiment_score, 0) * (" + SentimentMessageCount + "))";
+        private const string WeightedSentiment = SumSentimentWeight + " / NULLIF(" + SumScoredMessages + ", 0)";
+
         /// <summary>
         /// The team leaderboard. Membership is taken from the most recent membership log date per team
         /// rather than from every row, because <c>team_membership_log</c> is an append-only history and
@@ -966,10 +975,7 @@ Stats AS (
            -- flag while grouping by team counts channel-days. A team with ten busy channels would
            -- report 300 active days in a 30-day window - a figure that cannot exist.
            COUNT(DISTINCT CASE WHEN ISNULL(s.chats_count, 0) > 0 THEN s.[date] END) AS MessageDays,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE s.sentiment_score * ISNULL(s.chats_count, 0) END) AS SentimentWeight,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END)     AS ScoredMessages
+           " + WeightedSentiment + @" AS Sentiment
     FROM dbo.teams_channel_stats_log AS s
     INNER JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
     WHERE s.[date] >= @from AND s.[date] < @to
@@ -999,8 +1005,7 @@ SELECT TOP (@top)
     ISNULL(st.Messages, 0)                          AS Messages,
     ISNULL(re.Reactions, 0)                         AS Reactions,
     ISNULL(re.ReactingUsers, 0)                     AS ReactingUsers,
-    CASE WHEN ISNULL(st.ScoredMessages, 0) > 0
-         THEN st.SentimentWeight / st.ScoredMessages END AS Sentiment,
+    st.Sentiment                                   AS Sentiment,
     ISNULL(st.MessageDays, 0)                       AS ActiveDays,
     CAST(t.has_refresh_token AS int)                AS Authorised
 FROM dbo.teams AS t
@@ -1025,10 +1030,7 @@ Stats AS (
     SELECT s.channel_id,
            SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)) AS Messages,
            SUM(CASE WHEN ISNULL(s.chats_count, 0) > 0 THEN 1 ELSE 0 END) AS MessageDays,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE s.sentiment_score * ISNULL(s.chats_count, 0) END) AS SentimentWeight,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END)     AS ScoredMessages
+           " + WeightedSentiment + @" AS Sentiment
     FROM dbo.teams_channel_stats_log AS s
     WHERE s.[date] >= @from AND s.[date] < @to
     GROUP BY s.channel_id
@@ -1055,8 +1057,7 @@ SELECT TOP (@top)
     ISNULL(st.Messages, 0)      AS Messages,
     ISNULL(re.Reactions, 0)     AS Reactions,
     ISNULL(re.ReactingUsers, 0) AS ReactingUsers,
-    CASE WHEN ISNULL(st.ScoredMessages, 0) > 0
-         THEN st.SentimentWeight / st.ScoredMessages END AS Sentiment,
+    st.Sentiment                AS Sentiment,
     ISNULL(st.MessageDays, 0)   AS ActiveDays,
     ISNULL(mem.Members, 0)      AS TeamMembers
 FROM dbo.teams_channels AS ch
@@ -1159,7 +1160,7 @@ ORDER BY [Count] DESC
 OPTION (RECOMPILE);" + TenantWide;
 
         /// <summary>
-        /// Weekly sentiment, weighted by message count exactly as the importer weights it when it
+        /// Weekly sentiment, weighted by scored message count as the importer weights it when it
         /// merges a day's scores, so the chart agrees with the stored per-day figure.
         /// </summary>
         public static string SentimentTrend()
@@ -1169,10 +1170,7 @@ OPTION (RECOMPILE);" + TenantWide;
             return $@"
 SELECT
     {week} AS WeekStart,
-    CASE WHEN SUM(CASE WHEN s.sentiment_score IS NULL THEN 0 ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END) > 0
-         THEN SUM(CASE WHEN s.sentiment_score IS NULL THEN 0 ELSE s.sentiment_score * ISNULL(s.chats_count, 0) END)
-              / SUM(CASE WHEN s.sentiment_score IS NULL THEN 0 ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END)
-         END AS Sentiment,
+    {WeightedSentiment} AS Sentiment,
     ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages
 FROM dbo.teams_channel_stats_log AS s
 WHERE s.[date] >= @from AND s.[date] < @to
@@ -1182,7 +1180,7 @@ OPTION (RECOMPILE);{TenantWide}";
         }
 
         /// <summary>
-        /// Sentiment per team, weighted by message count, with the team's members: the people the row describes, for the
+        /// Sentiment per team, weighted by scored message count, with the team's members: the people the row describes, for the
         /// floor a reader without See PII is held to (#844). Teams that share a name are one row, so their largest
         /// membership is the people it describes at least.
         /// </summary>
@@ -1190,49 +1188,44 @@ OPTION (RECOMPILE);{TenantWide}";
 WITH " + LatestTeamMembers + @"
 SELECT TOP (@top)
     t.[name] AS Name,
-    SUM(s.sentiment_score * ISNULL(s.chats_count, 0))
-        / NULLIF(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Sentiment,
-    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0)       AS Messages,
-    ISNULL(MAX(mem.Members), 0)                                    AS Members
+    " + WeightedSentiment + @" AS Sentiment,
+    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages,
+    ISNULL(MAX(CASE WHEN " + HasUsableSentiment + @" THEN mem.Members ELSE 0 END), 0) AS Members
 FROM dbo.teams_channel_stats_log AS s
 INNER JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
 INNER JOIN dbo.teams AS t ON t.id = ch.team_id
 LEFT JOIN Members AS mem ON mem.team_id = t.id
 WHERE s.[date] >= @from AND s.[date] < @to
-  AND s.sentiment_score IS NOT NULL
-  AND ISNULL(s.chats_count, 0) > 0
 GROUP BY t.[name]
+HAVING " + SumScoredMessages + @" > 0
 ORDER BY Messages DESC
 OPTION (RECOMPILE);" + TenantWide;
 
-        /// <summary>Sentiment per channel, weighted by message count, with its team's members (see <see cref="SentimentByTeam"/>).</summary>
+        /// <summary>Sentiment per channel, weighted by scored message count, with its team's members (see <see cref="SentimentByTeam"/>).</summary>
         public const string SentimentByChannel = @"
 WITH " + LatestTeamMembers + @"
 SELECT TOP (@top)
     t.[name] + N' / ' + ch.[name] AS Name,
-    SUM(s.sentiment_score * ISNULL(s.chats_count, 0))
-        / NULLIF(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Sentiment,
-    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0)       AS Messages,
-    ISNULL(MAX(mem.Members), 0)                                    AS Members
+    " + WeightedSentiment + @" AS Sentiment,
+    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages,
+    ISNULL(MAX(CASE WHEN " + HasUsableSentiment + @" THEN mem.Members ELSE 0 END), 0) AS Members
 FROM dbo.teams_channel_stats_log AS s
 INNER JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
 INNER JOIN dbo.teams AS t ON t.id = ch.team_id
 LEFT JOIN Members AS mem ON mem.team_id = t.id
 WHERE s.[date] >= @from AND s.[date] < @to
-  AND s.sentiment_score IS NOT NULL
-  AND ISNULL(s.chats_count, 0) > 0
 GROUP BY t.[name] + N' / ' + ch.[name]
+HAVING " + SumScoredMessages + @" > 0
 ORDER BY Messages DESC
 OPTION (RECOMPILE);" + TenantWide;
 
         /// <summary>
-        /// Channel-days that actually carry a score. Distinguishes "cognitive services are off" from
-        /// "they are on but nothing has been scored yet", which look identical on an empty chart.
+        /// Channel-days with a usable score and denominator.
         /// </summary>
         public const string ScoredChannelDays = @"
 SELECT COUNT_BIG(*) AS ScoredChannelDays
 FROM dbo.teams_channel_stats_log AS s
-WHERE s.[date] >= @from AND s.[date] < @to AND s.sentiment_score IS NOT NULL
+WHERE s.[date] >= @from AND s.[date] < @to AND " + HasUsableSentiment + @"
 OPTION (RECOMPILE);" + TenantWide;
 
         #endregion

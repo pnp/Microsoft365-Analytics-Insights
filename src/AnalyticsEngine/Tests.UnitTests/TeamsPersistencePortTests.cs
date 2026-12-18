@@ -380,7 +380,8 @@ namespace Tests.UnitTests
                 if (Fail) return Task.FromException<List<MessageCognitiveStats>>(new InvalidOperationException("synthetic cognitive failure"));
                 return Task.FromResult(channel.Messages.GroupBy(m => m.CreatedDateTime.Value.Date).Select(g => new MessageCognitiveStats(channel, g.Key)
                 {
-                    ChatsCount = g.Count(), Sentiment = 0.75, KeyWords = new Dictionary<string, int> { ["Contoso"] = 1 }, Languages = new List<string> { "en" }
+                    ChatsCount = g.Count(), ScoredMessagesCount = g.Count(), Sentiment = 0.75,
+                    KeyWords = new Dictionary<string, int> { ["Contoso"] = 1 }, Languages = new List<string> { "en" }
                 }).ToList());
             }
         }

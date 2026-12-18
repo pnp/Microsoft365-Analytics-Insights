@@ -1307,8 +1307,8 @@ namespace Common.Entities.TeamsExplorer
         public int ReactingUsers { get; set; }
 
         /// <summary>
-        /// Chat-count weighted mean sentiment: 0 negative, 0.5 NEUTRAL, 1 positive. Null when
-        /// cognitive services never scored this team. Not a percentage.
+        /// Scored-message weighted mean sentiment: 0 negative, 0.5 NEUTRAL, 1 positive.
+        /// Null when this team has no usable sentiment in the window. Not a percentage.
         /// </summary>
         public double? Sentiment { get; set; }
 
@@ -1514,7 +1514,7 @@ namespace Common.Entities.TeamsExplorer
     {
         public DateTime WeekStart { get; set; }
 
-        /// <summary>Chat-count weighted mean, 0-1, where 0.5 is neutral. Null for an unscored week.</summary>
+        /// <summary>Mean of scored messages on days with known counts, 0-1, where 0.5 is neutral.</summary>
         public double? Sentiment { get; set; }
 
         public long Messages { get; set; }
@@ -1543,7 +1543,7 @@ namespace Common.Entities.TeamsExplorer
         /// <summary>False when cognitive services are not configured, so nothing here can exist.</summary>
         public bool CognitiveAvailable { get; set; }
 
-        /// <summary>Channel-day rows that carry a sentiment score. Zero means "enabled but nothing scored yet".</summary>
+        /// <summary>Channel-day rows that carry a sentiment score with a known, nonzero denominator.</summary>
         public long ScoredChannelDays { get; set; }
 
         public List<TeamsNamedCountRow> Keywords { get; set; } = new List<TeamsNamedCountRow>();
