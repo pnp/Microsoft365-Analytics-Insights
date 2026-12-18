@@ -145,6 +145,7 @@ const conversationContent: Record<keyof typeof en, string> = {
   'conversationContent.coverage.expired': 'El contenido de parte de este período ya no está disponible, por el período de retención o por una eliminación anterior.',
   'conversationContent.coverage.captureFailures': 'Algunos mensajes de este período no se pudieron almacenar, así que el texto está incompleto. El registro del importador tiene los detalles.',
   'conversationContent.coverage.captureGapsNotRechecked': 'Los fallos y las omisiones de captura se comprueban en la primera página de la búsqueda, no en las siguientes. Vuelva a iniciar la búsqueda para comprobar si hay fallos u omisiones nuevos.',
+  'conversationContent.coverage.captureGapsLowerBound': 'La comprobación de fallos y omisiones de captura alcanzó su límite. Puede haber más fallos u omisiones, por lo que no se confirma la cobertura de este período.',
   'conversationContent.coverage.summaryGaps': 'Algunas respuestas de este período no tienen resumen, porque el resumen falló o alcanzó su límite para la ejecución.',
   'conversationContent.coverage.pendingImport': 'Parte de este período todavía no se ha importado para todas las personas del ámbito.',
   'conversationContent.coverage.personNotRead': 'El importador no ha leído las conversaciones de esta persona con la captura activada: está fuera de su ámbito, no tiene licencia de Copilot o todavía no ha llegado a ella.',

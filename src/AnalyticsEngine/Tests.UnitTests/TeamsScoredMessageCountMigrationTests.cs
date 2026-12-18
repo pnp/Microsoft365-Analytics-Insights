@@ -52,11 +52,10 @@ WHERE chats_count = 10 AND sentiment_score = 0.0 AND scored_messages_count = 1;"
                 var recordedModel = (byte[])db.Scalar($"SELECT Model FROM dbo.__MigrationHistory WHERE MigrationId = N'{Migration.Id}'");
                 CollectionAssert.AreEqual(Convert.FromBase64String(Migration.Target), recordedModel,
                     "The manual stamp must contain the new EF model, not the predecessor's model.");
-                const string historyCountSql = "SELECT COUNT(*) FROM dbo.__MigrationHistory;";
-                var historyCount = db.Scalar(historyCountSql);
+                var expectedHistory = migrator.GetDatabaseMigrations().Concat(migrator.GetPendingMigrations()).ToArray();
                 migrator.Update();
-                Assert.AreEqual(historyCount, db.Scalar(historyCountSql),
-                    "The next EF upgrade should not generate an automatic migration after the manual upgrade.");
+                CollectionAssert.AreEquivalent(expectedHistory, migrator.GetDatabaseMigrations().ToArray(),
+                    "The next EF upgrade should only append explicit successor migrations after the manual upgrade.");
             }
         }
 

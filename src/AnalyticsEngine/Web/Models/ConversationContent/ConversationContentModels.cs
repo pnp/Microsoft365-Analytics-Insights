@@ -145,6 +145,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         internal const string CaptureFailures = "captureFailures";
         internal const string SummaryGaps = "summaryGaps";
         internal const string CaptureGapsNotRechecked = "captureGapsNotRechecked";
+        internal const string CaptureGapsLowerBound = "captureGapsLowerBound";
         internal const string PendingImport = "pendingImport";
         /// <summary>Asked about one person, who has no read record: outside the import's scope, purged, or not reached.</summary>
         internal const string PersonNotRead = "personNotRead";
@@ -219,11 +220,13 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                     ConversationCoverageReasons.BeforeSummaries, ConversationCoverageReasons.SummaryGaps, summaryReasons)
                 : Off(ConversationCoverageReasons.SummariesOff, summaryReasons);
 
-            if (!captureGapsChecked && (text != ConversationCoverageStates.NotCovered || summaries != ConversationCoverageStates.NotCovered))
+            if ((!captureGapsChecked || status.PeriodGapItemsLowerBound)
+                && (text != ConversationCoverageStates.NotCovered || summaries != ConversationCoverageStates.NotCovered))
             {
                 if (text == ConversationCoverageStates.Covered) text = ConversationCoverageStates.Partial;
                 if (summaries == ConversationCoverageStates.Covered) summaries = ConversationCoverageStates.Partial;
-                textReasons.Add(ConversationCoverageReasons.CaptureGapsNotRechecked);
+                textReasons.Add(captureGapsChecked ? ConversationCoverageReasons.CaptureGapsLowerBound
+                    : ConversationCoverageReasons.CaptureGapsNotRechecked);
             }
 
             return new ConversationCoverageModel
