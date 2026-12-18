@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Graph.Models;
 using Microsoft.Graph.Models.ODataErrors;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
@@ -15,11 +16,13 @@ using System.Data.Entity.Infrastructure;
 using System.Data.Entity.Infrastructure.Interception;
 using System.Data.Entity.Migrations;
 using System.Linq;
+using System.Net;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine.Entities;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
 using Configuration = Common.Entities.Migrations.Configuration;
+using StubGraphHandler = Tests.UnitTests.TeamsCrawlTests.StubGraphHandler;
 
 namespace Tests.UnitTests
 {
@@ -106,6 +109,85 @@ namespace Tests.UnitTests
             Assert.AreEqual("token-2", (await tokens.GetDeltaToken(teamId, channelId)).Token, "The full read's token replaced the rejected one.");
         }
 
+        [TestMethod]
+        public async Task ChannelPaging_ExactlyTheReplyCap_DoesNotReplaySavedActivityOnTheNextCycle()
+        {
+            const string teamId = "contoso-reply-cap";
+            const string channelId = "channel-reply-cap";
+            const int limit = TeamsCrawlPagingPolicy.MaxRepliesPerMessage;
+            const int pageSize = 50;
+            var deltaUrl = $"https://graph.microsoft.com/v1.0/teams/{teamId}/channels/{channelId}/messages/delta";
+            var repliesUrl = $"https://graph.microsoft.com/v1.0/teams/{teamId}/channels/{channelId}/messages/thread/replies";
+            var tokens = new InMemoryTeamChannelDeltaTokenStore();
+            await tokens.SetDeltaToken(teamId, channelId, new TeamChannelDeltaTokenInfo
+            {
+                Token = "previous",
+                LastUpdated = LastWeek.UtcDateTime
+            });
+
+            var oldThread = GraphMessage("thread", LastWeek.AddDays(-1), false);
+            var newRoot = GraphMessage("next-root", DateTimeOffset.UtcNow.AddMinutes(10), true);
+            var replyPagesRead = 0;
+            var secondCycle = false;
+            var handler = new StubGraphHandler()
+                .Route("/messages/delta", request =>
+                {
+                    if (request.RequestUri.Query == "?$deltatoken=finished-thread")
+                        return Page(new[] { newRoot }, "@odata.deltaLink", deltaUrl + "?$deltatoken=finished-next");
+
+                    Assert.AreEqual("?$deltatoken=previous", request.RequestUri.Query);
+                    return Page(secondCycle ? new[] { oldThread, newRoot } : new[] { oldThread },
+                        "@odata.deltaLink", deltaUrl + "?$deltatoken=finished-thread");
+                })
+                .Route("/thread/replies", request =>
+                {
+                    const string marker = "?$skiptoken=reply-";
+                    var query = request.RequestUri.Query;
+                    var start = query.Length == 0 ? 0 : int.Parse(query.Substring(marker.Length));
+                    var size = Math.Min(pageSize, limit - start);
+                    var next = start + size;
+                    replyPagesRead++;
+                    return Page(Enumerable.Range(start, size).Select(i => GraphMessage("reply-" + i, LastWeekNextDay, i < 2)),
+                        "@odata.nextLink", next < limit ? repliesUrl + marker + next : null);
+                })
+                .Json("/next-root/replies", "{\"value\":[]}");
+            var reader = new GraphChannelMessagesPageReader(StubGraphHandler.Client(handler));
+
+            var firstAnalyse = await CrawlAndSave(teamId, channelId, reader, tokens);
+            var firstTotals = await Totals(channelId);
+            var firstToken = (await tokens.GetDeltaToken(teamId, channelId)).Token;
+            secondCycle = true;
+            var secondAnalyse = await CrawlAndSave(teamId, channelId, reader, tokens);
+            var secondTotals = await Totals(channelId);
+
+            Assert.AreEqual((limit, 2), (firstTotals.Chats, firstTotals.Reactions),
+                "Two reactions with identical user, type and time belong to different replies and both count.");
+            Assert.AreEqual((limit + 1, 3), (secondTotals.Chats, secondTotals.Reactions), "Only the unseen message and reaction may be added.");
+            Assert.AreEqual(limit, firstAnalyse.Distinct().Count());
+            CollectionAssert.AreEqual(new[] { "next-root" }, secondAnalyse);
+            Assert.AreEqual("finished-thread", firstToken);
+            Assert.AreEqual("finished-next", (await tokens.GetDeltaToken(teamId, channelId)).Token);
+            Assert.AreEqual((limit + pageSize - 1) / pageSize, replyPagesRead, "Do not reread the completed thread.");
+
+            object GraphMessage(string id, DateTimeOffset created, bool hasReaction) => new
+            {
+                id,
+                createdDateTime = created,
+                body = new { contentType = "text", content = "Contoso Καλημέρα" },
+                reactions = hasReaction ? new object[] { new {
+                    reactionType = "like", createdDateTime = created,
+                    user = new { user = new { id = "00000000-0000-0000-0000-000000000000" } }
+                } } : Array.Empty<object>()
+            };
+
+            System.Net.Http.HttpResponseMessage Page(IEnumerable<object> items, string linkProperty, string link)
+            {
+                var payload = new Dictionary<string, object> { ["value"] = items };
+                if (link != null) payload[linkProperty] = link;
+                return StubGraphHandler.Response(HttpStatusCode.OK, JsonConvert.SerializeObject(payload));
+            }
+        }
+
         private static ChatMessage Message(string id, DateTimeOffset created, params ChatMessageReaction[] reactions) => new ChatMessage
         {
             Id = id,
@@ -131,7 +213,7 @@ namespace Tests.UnitTests
 
         /// <summary>One cycle of the crawl for one channel, as <c>O365Team.LoadTeamFull</c> and the Teams importer run it.</summary>
         /// <returns>The messages whose text was handed to Azure AI Language.</returns>
-        private static async Task<List<string>> CrawlAndSave(string teamId, string channelId, ScriptedChannel graph, ITeamChannelDeltaTokenStore tokens)
+        private static async Task<List<string>> CrawlAndSave(string teamId, string channelId, IChannelMessagesPageReader graph, ITeamChannelDeltaTokenStore tokens)
         {
             var channel = new ChannelWithReactions { Id = channelId, DisplayName = "Contoso Καλημέρα" };
             var team = new O365Team { Id = teamId, DisplayName = "Contoso", HasRefreshToken = true, Channels = new List<ChannelWithReactions> { channel } };
