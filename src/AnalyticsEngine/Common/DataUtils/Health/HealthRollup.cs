@@ -36,6 +36,8 @@ namespace DataUtils.Health
         public bool CopilotInteractionIdCapacityWarning { get; set; }
         public bool CallsImportEnabled { get; set; }
         public string WebhookState { get; set; }
+        public bool TeamsChannelContentNeedsRuntimeSecret { get; set; }
+        public bool CallsNeedRuntimeSecret { get; set; }
         public bool AppInsightsConfigured { get; set; }
         /// <summary>Any of the App Insights cards failed to load (liveness / exceptions / component health).</summary>
         public bool AnyTelemetryQueryError { get; set; }
@@ -96,10 +98,14 @@ namespace DataUtils.Health
             if (input.SqlCapacityExceptions24h > 0)
                 Raise(HealthStatus.Degraded, $"{input.SqlCapacityExceptions24h} SQL capacity / read-only exception(s) in the last 24h - check database storage.");
 
-            // Missing is usually transient - the importer's subscription timer re-creates it within minutes (and logs the gap as
-            // "[Calls Webhook] Subscription lapsed") - so treat it as Degraded, not Unhealthy.
-            if (input.CallsImportEnabled && (string.Equals(input.WebhookState, "Missing", StringComparison.OrdinalIgnoreCase)
-                                             || string.Equals(input.WebhookState, "Error", StringComparison.OrdinalIgnoreCase)))
+            if (input.TeamsChannelContentNeedsRuntimeSecret)
+                Raise(HealthStatus.Degraded, "health.reason.teamsChannelContentNeedsRuntimeSecret");
+
+            if (input.CallsNeedRuntimeSecret)
+                Raise(HealthStatus.Degraded, "health.reason.teamsCallRecordsNeedRuntimeSecret");
+            // A missing subscription is usually transient - the importer's timer re-creates it within minutes.
+            else if (input.CallsImportEnabled && (string.Equals(input.WebhookState, "Missing", StringComparison.OrdinalIgnoreCase)
+                                                  || string.Equals(input.WebhookState, "Error", StringComparison.OrdinalIgnoreCase)))
                 Raise(HealthStatus.Degraded, $"Teams calls webhook subscription is '{input.WebhookState}'.");
 
             if (input.AppInsightsConfigured && input.AnyTelemetryQueryError)

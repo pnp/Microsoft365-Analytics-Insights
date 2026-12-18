@@ -59,6 +59,8 @@ namespace App.ControlPanel.Engine
             // Validate the configuration itself first (names, accounts, region, etc.) so fundamental
             // mistakes are reported before we make any Azure calls.
             ReportConfigValidationIssues();
+            foreach (var guidance in RuntimeSecretGuidance(Config))
+                _logger.LogInformation(guidance);
 
             // When public access is disabled the data-plane checks below (DNS, Key Vault) only succeed
             // from a host with private-network line-of-sight to the resources - tell the operator up-front.
@@ -131,6 +133,18 @@ namespace App.ControlPanel.Engine
             WindowsVersionCheck();
 
             _logger.LogInformation("Tests completed.");
+        }
+
+        internal static IEnumerable<string> RuntimeSecretGuidance(SolutionInstallConfig config)
+        {
+            if (!string.IsNullOrWhiteSpace(config?.RuntimeAccountOffice365?.Secret)) yield break;
+
+            var settings = config?.SolutionConfig?.ImportTaskSettings;
+            if (settings?.GraphTeams != true && settings?.Calls != true) yield break;
+
+            yield return "Test Configuration does not check the deployed runtime's client secret. If a secret is to be supplied during deployment, verify Service health afterwards.";
+            if (settings.GraphTeams) yield return DeploymentPrerequisites.TeamsChannelContentSecretRequirement;
+            if (settings.Calls) yield return DeploymentPrerequisites.TeamsCallRecordsSecretRequirement;
         }
 
         /// <summary>

@@ -120,21 +120,27 @@ namespace Web.AnalyticsWeb.Models
             return status;
         }
 
+        internal static bool CallsNeedRuntimeSecret(AppConfig config) =>
+            config?.ImportJobSettings?.Calls == true && string.IsNullOrWhiteSpace(config.ClientSecret);
+
         /// <summary>
-        /// Works out the state of the Teams call-records webhook subscription for display on the
-        /// homepage. If calls import is off there is nothing to check; otherwise it asks Microsoft
-        /// Graph whether a matching subscription is currently registered, and when it expires - using
-        /// the same matching rules as the importer's <c>CallWebhook</c>, over Graph's REST API rather
-        /// than the Graph SDK. The Graph result is cached briefly so we don't call Graph on every page
-        /// load, and any failure is caught so a Graph error never breaks the homepage.
+        /// Shows the Teams call-records webhook subscription in Service configuration. If Calls is
+        /// enabled and its credential is present, checks Microsoft Graph for a matching subscription
+        /// and expiry. Successful lookups are cached briefly; failures do not break the page.
         /// </summary>
-        private async Task LoadCallWebhookStatus(AppConfig config)
+        internal async Task LoadCallWebhookStatus(AppConfig config)
         {
             this.CallsImportEnabled = config.ImportJobSettings != null && config.ImportJobSettings.Calls;
 
             if (!this.CallsImportEnabled)
             {
                 this.CallWebhookState = CallWebhookSubscriptionState.Disabled;
+                return;
+            }
+
+            if (CallsNeedRuntimeSecret(config))
+            {
+                this.CallWebhookState = CallWebhookSubscriptionState.MissingRuntimeSecret;
                 return;
             }
 
@@ -220,6 +226,9 @@ namespace Web.AnalyticsWeb.Models
 
         /// <summary>Calls import is on but the subscription status couldn't be checked (e.g. a Graph error).</summary>
         Error,
+
+        /// <summary>Calls import is on, but ingestion and the subscription check need a runtime client secret.</summary>
+        MissingRuntimeSecret,
     }
 
     public class UnknownConfigSystemStatus : SystemStatus
