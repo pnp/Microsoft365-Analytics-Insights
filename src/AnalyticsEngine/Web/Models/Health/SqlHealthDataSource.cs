@@ -28,8 +28,9 @@ namespace Web.AnalyticsWeb.Models.Health
         /// <summary>Per-query SQL timeout for the heavy Data-section scans.</summary>
         public const int SqlQueryTimeoutSecs = 20;
 
-        /// <summary>The overall roll-up only needs "can we reach the DB?", so its probe is capped even shorter.</summary>
+        /// <summary>Per-query timeout for the lightweight reachability probe.</summary>
         public const int DbProbeTimeoutSecs = 10;
+        private const int IdentityProbeTimeoutSecs = 3;
 
         private readonly IAnalyticsDbContextFactory _contextFactory;
 
@@ -50,8 +51,31 @@ namespace Web.AnalyticsWeb.Models.Health
                 {
                     db.Database.CommandTimeout = DbProbeTimeoutSecs;
                     await db.Database.SqlQuery<int>("SELECT 1").ToListAsync();
+
+                    var result = new DatabaseProbeResult();
+                    try
+                    {
+                        db.Database.CommandTimeout = IdentityProbeTimeoutSecs;
+                        // IDENT_CURRENT includes rolled-back and deleted IDs and requires only existing table
+                        // access, not VIEW DATABASE STATE. Guard the seed, increment and type the percentage assumes.
+                        var current = await db.Database.SqlQuery<int?>(@"
+SELECT TRY_CONVERT(int, IDENT_CURRENT(N'dbo.copilot_interactions'))
+WHERE EXISTS (
+    SELECT 1 FROM sys.identity_columns
+    WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U')
+      AND name = N'id' AND system_type_id = TYPE_ID(N'int')
+      AND seed_value = CONVERT(sql_variant, 1) AND increment_value = CONVERT(sql_variant, 1)
+);").SingleOrDefaultAsync();
+
+                        if (current > 0)
+                            result.CopilotInteractionIdentity = current;
+                    }
+                    catch (Exception)
+                    {
+                        // Unknown identity headroom does not undo the successful reachability probe.
+                    }
+                    return result;
                 }
-                return new DatabaseProbeResult();
             }
             catch (Exception ex)
             {

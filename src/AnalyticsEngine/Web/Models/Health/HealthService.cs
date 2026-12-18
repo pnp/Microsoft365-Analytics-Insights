@@ -41,6 +41,7 @@ namespace Web.AnalyticsWeb.Models.Health
     public class HealthService
     {
         public const int CacheSeconds = 60;
+        private const decimal CopilotInteractionIdWarningPercent = 75m;
 
         internal static readonly IReadOnlyDictionary<string, string> ImportLabelsBySettingProperty =
             new Dictionary<string, string>(StringComparer.Ordinal)
@@ -289,7 +290,7 @@ namespace Web.AnalyticsWeb.Models.Health
 
             // Load the cheap-to-medium sections in parallel (each own context / cached credential) and
             // reuse their caches, so clicking into a tab afterwards is instant. The heavy SQL Data
-            // section is NOT loaded here - the roll-up only needs DB reachability (a cheap SELECT 1).
+            // section is NOT loaded here - the roll-up only needs DB reachability and identity metadata.
             var configTask = LoadConfigAsync(config);
             var componentsTask = LoadComponentsAsync(config);
             var livenessTask = LoadLivenessAsync(config);
@@ -301,12 +302,19 @@ namespace Web.AnalyticsWeb.Models.Health
             var components = componentsTask.Result;
             var liveness = livenessTask.Result;
             var exceptions = exceptionsTask.Result;
-            var dataError = dbProbeTask.Result?.Error;
+            var dbProbe = dbProbeTask.Result;
+            var dataError = dbProbe?.Error;
+            if (dbProbe?.CopilotInteractionIdentity is int identity && dbProbe.Reachable)
+            {
+                // Truncation keeps the displayed percentage below the warning threshold until actually reached.
+                summary.CopilotInteractionIdUsedPercent = Math.Floor(identity * 1000m / int.MaxValue) / 10m;
+            }
 
             var input = new HealthRollupInput
             {
                 NowUtc = summary.LoadedAtUtc,
                 DataError = dataError,
+                CopilotInteractionIdCapacityWarning = summary.CopilotInteractionIdUsedPercent >= CopilotInteractionIdWarningPercent,
                 SchemaUpToDate = cfg.SchemaUpToDate,
                 PendingMigrationCount = cfg.PendingMigrations?.Count ?? 0,
                 SqlCapacityExceptions24h = exceptions.SqlCapacityExceptions24h,
