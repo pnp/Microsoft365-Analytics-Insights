@@ -47,7 +47,8 @@ namespace Web
             }
 
 
-            if (payload?.StatsModel == null || !payload.StatsModel.IsValid)
+            if (payload?.StatsModel == null || !payload.StatsModel.IsValid
+                || !TelemetryReportLimits.Accepts(payload.StatsModel))
             {
                 return BadRequest();
             }
