@@ -69,6 +69,30 @@ namespace Tests.UnitTests
             return database;
         }
 
+        /// <summary>Creates a fresh, pre-named test run catalog so the generated configuration and fixture agree.</summary>
+        internal static ScratchDatabase CreateNamed(SqlConnectionStringBuilder configured)
+        {
+            var name = configured.InitialCatalog;
+            if (!Regex.IsMatch(name, @"\AUT_(Run|Office)_[a-f0-9]{32}\z"))
+                throw new ArgumentException("A generated test run catalog is required.", nameof(configured));
+
+            var master = new SqlConnectionStringBuilder(configured.ConnectionString) { InitialCatalog = "master" };
+            var database = new ScratchDatabase(name, master.ConnectionString, configured.ConnectionString);
+            // Claim ownership only after creation succeeds; an existing catalog must never be dropped on failure.
+            ExecuteOn(master.ConnectionString, "CREATE DATABASE " + QuoteName(name) + ";");
+
+            try
+            {
+                ExecuteOn(master.ConnectionString, AutoCloseOffSql(name));
+                return database;
+            }
+            catch
+            {
+                database.Dispose();
+                throw;
+            }
+        }
+
         /// <summary>
         /// Creates database <paramref name="name"/>, in <paramref name="collation"/> or the server's when null,
         /// with <c>AUTO_CLOSE OFF</c>. Run it on <c>master</c>.

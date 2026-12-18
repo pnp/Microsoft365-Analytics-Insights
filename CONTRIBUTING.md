@@ -185,10 +185,9 @@ The complete hosted suite runs once in the stable-release pipeline on the exact
 Do not use a full hosted run as the normal PR test/debug loop.
 
 **.NET tests.** The tests live in `src/AnalyticsEngine/Tests.UnitTests`. Build
-the project in Release, then run a filtered subset with `vstest.console.exe`
-from a Developer PowerShell for Visual Studio (or use Test Explorer). A fresh
-checkout has `App.Release.config`; Debug requires your own untracked
-`App.Debug.config`.
+the project in Release, then run a filtered subset from a Developer PowerShell
+for Visual Studio. A fresh checkout has `App.Release.config`; Debug requires
+your own untracked `App.Debug.config`.
 
 ```powershell
 msbuild src\AnalyticsEngine\Tests.UnitTests\Tests.UnitTests.csproj /restore /p:Configuration=Release
@@ -206,15 +205,36 @@ Rebuilds overwrite this generated configuration; prepare it again afterwards.
 Never put local credentials or machine settings in tracked release configuration.
 
 ```powershell
-vstest.console.exe src\AnalyticsEngine\Tests.UnitTests\bin\Release\Tests.UnitTests.dll /TestCaseFilter:"FullyQualifiedName~UserImportCheckpoint|FullyQualifiedName~GlobalFilter"
+.\src\AnalyticsEngine\Tests.UnitTests\Run-IsolatedSqlTests.ps1 -Filter 'FullyQualifiedName~UserImportCheckpoint|FullyQualifiedName~GlobalFilter'
 ```
 
-* **LocalDB.** Most SQL tests use the shared `UnitTestingSPOInsights` database on
-  `(localdb)\MSSQLLocalDB`. The tests create it and apply every migration
-  the first time a test opens it. Some tests create, and then drop, a database
-  of their own. Don't run two test runs against the shared database at the same
-  time: they interfere with each other. If its schema gets out of step with the
-  code, drop `UnitTestingSPOInsights` and the next run rebuilds it.
+* **LocalDB.** Use `Run-IsolatedSqlTests.ps1` for local SQL runs. It copies the
+  built assembly and generated configuration into a private directory under
+  `bin`, leaving the original untouched. Each VSTest run creates its own
+  analytics and fake subscriptions catalogs with `AUTO_CLOSE OFF`, applies
+  the analytics migrations and drops both catalogs on normal completion.
+  By default they use `(localdb)\MSSQLLocalDB`; use the generated configuration
+  or `-LocalDbInstance` to select another LocalDB instance. Don't enable MSTest
+  in-assembly parallelization: legacy classes share the catalog within one run.
+  A forcibly terminated test host can leave its `UT_Run_…` and `UT_Office_…`
+  catalogs behind; the next run uses new names.
+* **Instance-wide dependencies.** Separate runs can share one instance if
+  they don't use the same global `##` staging tables in `tempdb`. This
+  includes the SQL save paths of the audit and App Insights importers, and
+  the global-table fixtures in `DataUtilsTests` and `InsertBatchOverWidthTests`.
+  Run those tests serially on a given instance, or use a separate instance for
+  each run. For example, create one with `sqllocaldb create ContosoTests -s`
+  and pass `-LocalDbInstance ContosoTests` to the runner. The runner does not
+  isolate Azurite or live services.
+  The opt-in `ActivityApiDbStressTests` select their own destination; run those
+  serially unless each run is given a separate instance via `STRESS_CONN`.
+* **Direct VSTest/Test Explorer.** Pure unit-test filters can still run directly
+  without creating a database. Without the isolation runner, tests that use
+  `new AnalyticsEntitiesContext()`, `name=SPOInsightsEntities`, the default
+  `AppConfig` SQL connection, or `FakeOfficeServicesDB` still use the generated
+  configuration as-is. Run those SQL tests serially, with no other run or app
+  using its catalogs, or use the isolation runner instead. Stable CI runs on
+  separate runners and is unchanged.
 * **A test that creates its own database uses `ScratchDatabase`**: `Create`, or
   `CreateDatabaseSql` when the fixture needs its own connection, or
   `AutoCloseOffSql` straight after EF has created the database. Each turns
