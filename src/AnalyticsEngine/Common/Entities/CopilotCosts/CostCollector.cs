@@ -11,7 +11,7 @@ namespace Common.Entities.CopilotCosts
         public static readonly HashSet<string> Outcomes = new HashSet<string>(StringComparer.Ordinal)
         {
             "observed", "partial", "complete", "inventory", "context", "busy", "throttled",
-            "sourceUnavailable", "sourceFailure", "invalidResponse", "invalidPage", "permissionDenied",
+            "sourceUnavailable", "sourceFailure", "schemaMismatch", "invalidResponse", "invalidPage", "permissionDenied",
             "notFound", "reconnectRequired", "disconnected", "identityUnavailable", "databaseUnavailable",
             "storageUnavailable", "storageCorrupt", "accountMismatch", "sliceCompleted", "sliceTimedOut", "idle"
         };
@@ -75,6 +75,12 @@ namespace Common.Entities.CopilotCosts
                         catch (CostConnectionException ex)
                         {
                             outcome = ex.Status;
+                            if (ex.Status == "schemaMismatch")
+                            {
+                                // Keep the user pending; retrying individual users won't repair the Graph request.
+                                apiFailed = true;
+                                throw;
+                            }
                             if (ex.Status != "notFound" && ex.Status != "busy")
                             {
                                 apiFailed = true;
