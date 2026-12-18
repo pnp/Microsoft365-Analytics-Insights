@@ -147,26 +147,22 @@ function EmptyListBanner({ list, request }: { list: ThreadList; request: Convers
   );
 
   if (request.app) {
+    const app = copilotAppName(t, request.app);
     return (
       <MessageBar intent={last.resultState === 'unavailable' && explained ? 'warning' : 'info'}>
-        <MessageBarBody>{t('conversationContent.threads.nothingFoundApp', { app: copilotAppName(t, request.app) })}</MessageBarBody>
+        <MessageBarBody>
+          {request.search
+            ? t('conversationContent.threads.nothingFoundSearchApp', { search: quoted, app })
+            : t('conversationContent.threads.nothingFoundApp', { app })}
+        </MessageBarBody>
       </MessageBar>
     );
   }
 
-  if (last.resultState === 'noActivity' || last.resultState === 'noMatches') {
-    let text: string;
-    if (request.search) {
-      text = forPerson
-        ? t('conversationContent.threads.noMatchesPerson', { search: quoted })
-        : t('conversationContent.threads.noMatches', { search: quoted });
-    } else {
-      text = forPerson ? t('conversationContent.results.noActivityPerson') : t('conversationContent.results.noActivity');
-    }
+  if (!request.search && last.resultState === 'noActivity') {
+    const text = forPerson ? t('conversationContent.results.noActivityPerson') : t('conversationContent.results.noActivity');
     return <MessageBar intent="info"><MessageBarBody>{text}</MessageBarBody></MessageBar>;
   }
-  // The server says "unavailable" whenever it can't vouch for the whole period - including a search that took more than
-  // one call to finish. With no coverage note to point at, say only that nothing was found.
   if (last.resultState === 'unavailable' && explained) {
     return (
       <MessageBar intent="warning">

@@ -437,15 +437,55 @@ describe('Copilot conversations page', () => {
     ).toBeTruthy();
     const cursors = vi.mocked(listConversationThreads).mock.calls.map((call) => call[0].cursor);
     expect(cursors).toEqual([undefined, 'cursor-1', 'cursor-2', 'cursor-3', 'cursor-4', 'cursor-5']);
-    expect(screen.queryByText(/No conversation was found/)).toBeNull();
+    expect(screen.queryByText(/No matches were found/)).toBeNull();
 
     await user.click(keepSearching);
-    // A search that took more than one call can't vouch for the whole period, so it says only that nothing was found.
-    expect(await screen.findByText('No conversation was found in this period that holds \u201Cbudget\u201D.')).toBeTruthy();
+    expect(await screen.findByText('No matches were found for \u201Cbudget\u201D. Search can miss words in conversations that are kept.')).toBeTruthy();
     expect(listConversationThreads).toHaveBeenCalledTimes(7);
     expect(vi.mocked(listConversationThreads).mock.calls[6][0]).toMatchObject({ search: 'budget', cursor: 'cursor-6' });
     expect(screen.queryByRole('button', { name: 'Keep searching' })).toBeNull();
     expect(screen.queryByText(/Access audit reference/)).toBeNull();
+  });
+
+  it('does not claim absence even when an older server reports no matches and complete retention', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'noMatches' }),
+    );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { keyword: 'quarterly forecast' });
+
+    expect(await screen.findByText('No matches were found for \u201Cquarterly forecast\u201D. Search can miss words in conversations that are kept.')).toBeTruthy();
+  });
+
+  it('explains that a keyword search can miss retained text when an app filter is selected', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'unavailable' }),
+    );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { keyword: 'budget', app: 'IPM.SkypeTeams.Message.Copilot.Word' });
+
+    expect(await screen.findByText('No matches were found for \u201Cbudget\u201D in Word. Search can miss words in conversations that are kept.')).toBeTruthy();
+  });
+
+  it('explains the keyword search limitation in Spanish even when the period is covered', async () => {
+    await loadCatalog('es');
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'unavailable' }),
+    );
+    const user = userEvent.setup();
+    renderPage({ language: 'es', access: CONTENT_READER });
+
+    await user.type(await screen.findByLabelText('Palabra clave o frase (opcional)'), 'presupuesto');
+    await user.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
+
+    expect(await screen.findByText('No se encontraron coincidencias para «presupuesto». La búsqueda puede omitir palabras de las conversaciones conservadas.')).toBeTruthy();
   });
 
   it('loads more conversations on request and shows a thread that comes back on a later page only once', async () => {
