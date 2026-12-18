@@ -231,6 +231,34 @@ WHERE r.copilot_chat_id = @id", new SqlParameter("@id", proven)).SingleAsync());
             foreach (var id in ids) Assert.AreEqual(0, await Credit(id));
         }
 
+        [DataTestMethod]
+        [DataRow("Messages")]
+        [DataRow("AccessedResources")]
+        [DataRow("ModelTransparencyDetails")]
+        public async Task Replay_SkipsNullEvidenceItems_AndResumesToAPricedRecord(string collection)
+        {
+            var at = new DateTime(2007, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(
+                new Random(Guid.NewGuid().GetHashCode()).Next(1, 10000000));
+            const string valid = @"{""AppHost"":""Office"",""Messages"":[{""Id"":""response"",""isPrompt"":false}]}";
+            var malformed = Newtonsoft.Json.Linq.JObject.Parse(valid);
+            malformed[collection] = Newtonsoft.Json.Linq.JArray.Parse("[null]");
+            var skipped = await AddHistorical(at, "CopilotStudio.CustomEngine." + Guid.NewGuid(), malformed.ToString());
+            var recoverable = await AddHistorical(at.AddSeconds(1), "CopilotStudio.CustomEngine." + Guid.NewGuid(), valid);
+
+            var first = await CopilotHistoricalRepair.RunBatchAsync(_Connection(), at, at.AddMinutes(1),
+                null, null, 1, NullLogger.Instance);
+            Assert.AreEqual(1, first.Unrecoverable, $"A null {collection} item is not evidence.");
+            Assert.AreEqual(0, first.Replayed);
+            Assert.AreEqual(skipped, first.AfterEventId);
+            Assert.AreEqual(0, await Credit(skipped));
+
+            var second = await CopilotHistoricalRepair.RunBatchAsync(_Connection(), at, at.AddMinutes(1),
+                first.AfterTime, first.AfterEventId, 1, NullLogger.Instance, first.AfterUserId);
+            Assert.AreEqual(1, second.Replayed);
+            Assert.AreEqual(recoverable, second.AfterEventId);
+            Assert.AreEqual(2, await Credit(recoverable), "A malformed neighbor must not block a supported estimate.");
+        }
+
         [TestMethod]
         public async Task Replay_KeysetRetainsAllUsersAtTheSameTimestampIncludingNullUser()
         {
