@@ -11,6 +11,12 @@ def expression(sql_file, server, database):
 
 
 root = Path(__file__).parent
+stamped_queries = {
+    "CopilotActivity": expression("activity.sql", "ServerName", "DatabaseName"),
+    "Copilot Agents": expression("agents.sql", '"localhost"', '"Analytics"'),
+    "Copilot Chats": expression("chats.sql", '"localhost"', '"Analytics"'),
+    "Copilot Accessed Resource Lookups": expression("resources.sql", '"localhost"', '"Analytics"'),
+}
 for name in ["Copilot Activity Dashboard.pbit", "Copilot Agent Interactions.pbit"]:
     path = root / name
     with zipfile.ZipFile(path) as archive:
@@ -20,12 +26,9 @@ for name in ["Copilot Activity Dashboard.pbit", "Copilot Agent Interactions.pbit
         if entry.filename == "DataModelSchema":
             model = json.loads(data.decode("utf-16le"))
             for table in model["model"]["tables"]:
-                query = {"Copilot Agents": "agents.sql", "Copilot Chats": "chats.sql",
-                         "Copilot Accessed Resource Lookups": "resources.sql",
-                         "CopilotActivity": "activity.sql"}.get(table["name"])
+                query = stamped_queries.get(table["name"])
                 if query:
-                    server, database = ('ServerName', 'DatabaseName') if table["name"] == "CopilotActivity" else ('"localhost"', '"Analytics"')
-                    table["partitions"][0]["source"]["expression"] = expression(query, server, database)
+                    table["partitions"][0]["source"]["expression"] = query
                 if table["name"] == "Copilot Agents":
                     for column in table["columns"]:
                         if column["name"] == "Is Custom Agent":
@@ -45,6 +48,27 @@ for name in ["Copilot Activity Dashboard.pbit", "Copilot Agent Interactions.pbit
                         text = json.dumps(value).replace("Custom agent", "Customer-built").replace("Standard Copilot", "Microsoft")
                         measure["expression"] = json.loads(text)
             data = json.dumps(model, ensure_ascii=False, indent=2).encode("utf-16le")
+        if entry.filename == "UnappliedChanges":
+            # Apply Changes can reintroduce SQL from Power Query's saved copies.
+            pending = json.loads(data.decode("utf-16le"))
+            changed = False
+            for query in pending["queries"]:
+                formula = stamped_queries.get(query["name"])
+                if formula is None:
+                    continue
+                if query["text"] != formula:
+                    query["text"] = formula
+                    changed = True
+                last_loaded = query.get("lastLoadedAsTableFormulaText")
+                if last_loaded:
+                    cached = json.loads(last_loaded)
+                    root_formula = "\n".join(formula)
+                    if cached["RootFormulaText"] != root_formula:
+                        cached["RootFormulaText"] = root_formula
+                        query["lastLoadedAsTableFormulaText"] = json.dumps(cached, ensure_ascii=False, separators=(",", ":"))
+                        changed = True
+            if changed:
+                data = json.dumps(pending, ensure_ascii=False, separators=(",", ":")).encode("utf-16le")
         if entry.filename.endswith(".json") or entry.filename == "DataModelSchema":
             encoding = "utf-16le" if entry.filename == "DataModelSchema" else "utf-8"
             text = data.decode(encoding)

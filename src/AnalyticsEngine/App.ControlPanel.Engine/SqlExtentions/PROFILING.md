@@ -21,10 +21,12 @@ apart are **not** sufficient evidence of duplicates; distinct rapid prompts stay
 counted. Previously compiled weeks do not change automatically: recompile affected
 weeks after repairing source data.
 
-The two legacy templates in `reports\Copilot` use the adjacent SQL sources, embedded
-by `Update-Templates.py`. Their inventory categories are **Customer-built /
-Microsoft / Unknown**, independently of billing kind. A legacy false flag does
-not establish Microsoft origin. No-agent use is separate from Unknown origin.
+The two legacy templates in `reports\Copilot` use the adjacent SQL sources.
+`Update-Templates.py` stamps both the model and any saved Power Query copies;
+otherwise **Apply Changes** can restore stale SQL. Their inventory categories
+are **Customer-built / Microsoft / Unknown**, independently of billing kind. A
+legacy false flag does not establish Microsoft origin. No-agent use is separate
+from Unknown origin.
 Resources unique to either record of a paired turn remain attributed to the counted
 turn; only the same full resource tuple is counted once. Maker testing is excluded.
 The credit field is an **audit-derived estimate, not billed consumption**. Missing

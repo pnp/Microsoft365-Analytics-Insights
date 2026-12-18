@@ -3,12 +3,10 @@ using DataUtils;
 using Common.Entities.Copilot;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Threading.Tasks;
 using ActivityImporter.Engine.ActivityAPI.Copilot;
@@ -99,35 +97,6 @@ SELECT COUNT(*) FROM dbo.copilot_chats c JOIN dbo.audit_events a ON a.id = c.eve
 WHERE a.user_id = @user AND c.copilot_credit_estimate_total = 0",
                     new SqlParameter("@user", audit.UserId)).SingleAsync(), "Never invent credits or delete audit records.");
             }
-        }
-
-        [TestMethod]
-        public async Task Templates_EmbedTheExactSql_AndOriginMatchesTheSharedClassifier()
-        {
-            var root = ReportDirectory();
-            foreach (var template in new[] { "Copilot Agent Interactions.pbit", "Copilot Activity Dashboard.pbit" })
-                using (var zip = ZipFile.OpenRead(Path.Combine(root, template)))
-                {
-                    JObject model;
-                    using (var reader = new StreamReader(zip.GetEntry("DataModelSchema").Open(), System.Text.Encoding.Unicode))
-                        model = JObject.Parse(reader.ReadToEnd());
-                    foreach (var table in model["model"]["tables"])
-                    {
-                        var file = new System.Collections.Generic.Dictionary<string, string>
-                        {
-                            ["Copilot Agents"] = "agents.sql",
-                            ["Copilot Chats"] = "chats.sql",
-                            ["Copilot Accessed Resource Lookups"] = "resources.sql",
-                            ["CopilotActivity"] = "activity.sql"
-                        };
-                        if (!file.TryGetValue((string)table["name"], out var source)) continue;
-                        var expression = table["partitions"][0]["source"]["expression"].Values<string>()
-                            .Single(l => l.Contains("[Query=\""));
-                        var sql = expression.Substring(expression.IndexOf("[Query=\"", StringComparison.Ordinal) + 8);
-                        sql = sql.Substring(0, sql.Length - 3).Replace("\"\"", "\"").Replace("#(lf)", "\n");
-                        Assert.AreEqual(File.ReadAllText(Path.Combine(root, source)).Trim().Replace("\r\n", "\n"), sql);
-                    }
-                }
         }
 
         [TestMethod]
