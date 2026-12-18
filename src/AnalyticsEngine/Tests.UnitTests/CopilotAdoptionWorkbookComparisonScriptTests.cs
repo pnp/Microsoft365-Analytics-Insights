@@ -142,15 +142,58 @@ namespace Tests.UnitTests
         {
             var analysis = Earlier();
             var before = Save("before.xlsx", analysis);
-            // Only the workload-only candidate lost a required volume. The Chat subset is still modelled.
-            analysis.Opportunities.Single(c => c.UnlicensedCopilotInteractions == 0).EmailsRead = null;
+            var recommended = analysis.Summary.RecommendedForLicence;
+            // Partial activity now supports an estimate. With no observed activity at all, however,
+            // the same candidates still have an unknown forecast, not measured zero hours.
+            foreach (var candidate in analysis.Opportunities)
+                candidate.TeamsMeetings = candidate.EmailsSent = candidate.EmailsRead = candidate.FilesViewedOrEdited = null;
             new CopilotAdoptionService(analysis.Summary.Options).FinaliseSummary(analysis);
+            Assert.IsTrue(recommended > 0);
+            Assert.AreEqual(recommended, analysis.Summary.RecommendedForLicence, "Missing inputs must not remove the candidates.");
+
             var result = Compare(before, Save("after.xlsx", analysis));
             Assert.AreEqual(0, result.ExitCode, result.ToString());
-            StringAssert.Contains(FactLine(result, "licenceOpportunityEstimate.hoursPerMonthHigh"),
-                "blank in the later file - unknown now, so no change is calculated");
+            foreach (var cohort in new[] { "licenceOpportunityEstimate", "licenceChatUsersEstimate", "licenceAllCandidatesEstimate" })
+                StringAssert.Contains(FactLine(result, cohort + ".hoursPerMonthHigh"),
+                    "blank in the later file - unknown now, so no change is calculated");
+        }
+
+        [TestMethod]
+        public void PartialLicenceEstimate_StaysNumeric_WithItsEvidenceAndWorkbookCaveat()
+        {
+            var analysis = Earlier();
+            var before = Save("before.xlsx", analysis);
+            var earlierHours = analysis.Summary.LicenceOpportunityEstimate.HoursPerMonthHigh;
+            var earlierPeople = analysis.Summary.LicenceOpportunityEstimate.CohortUsers;
+            // Only the workload-only candidate lost a volume. Available activity and the Chat subset remain.
+            analysis.Opportunities.Single(c => c.UnlicensedCopilotInteractions == 0).EmailsRead = null;
+            new CopilotAdoptionService(analysis.Summary.Options).FinaliseSummary(analysis);
+            var laterHours = analysis.Summary.LicenceOpportunityEstimate.HoursPerMonthHigh;
+            Assert.AreEqual(earlierPeople, analysis.Summary.LicenceOpportunityEstimate.CohortUsers);
+            Assert.IsTrue(laterHours > 0 && laterHours < earlierHours, "Only the missing activity is removed from the model.");
+
+            var workbook = CopilotAdoptionWorkbook.Build(analysis);
+            var result = Compare(before, Save("after.xlsx", workbook));
+            Assert.AreEqual(0, result.ExitCode, result.ToString());
+            var hours = FactLine(result, "licenceOpportunityEstimate.hoursPerMonthHigh");
+            StringAssert.Contains(hours, earlierHours.ToString("G15", CultureInfo.InvariantCulture));
+            StringAssert.Contains(hours, laterHours.ToString("G15", CultureInfo.InvariantCulture));
+            StringAssert.Contains(hours, (laterHours - earlierHours).ToString("G15", CultureInfo.InvariantCulture));
+            var evidence = FactLine(result, "licenceOpportunityEstimate.partialData");
+            StringAssert.Contains(evidence, "No");
+            StringAssert.Contains(evidence, "Yes");
             Assert.IsFalse(result.Lines.Any(l => l.StartsWith("licenceChatUsersEstimate.hoursPerMonthHigh ", StringComparison.Ordinal)),
                 "The unchanged Chat cohort is not listed as a change.");
+
+            using (var stream = new MemoryStream(workbook))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            using (var sheet = zip.GetEntry(SheetPart(zip, "Licence estimate (modelled)")).Open())
+            {
+                var text = XDocument.Load(sheet).Descendants(Main + "t").Select(t => t.Value);
+                Assert.IsTrue(text.Any(t => t.StartsWith("Partial-data estimate:", StringComparison.Ordinal)
+                    && t.Contains("not a complete forecast")),
+                    "The exported model must explain the partial evidence, not just publish a lower numeric figure.");
+            }
         }
 
         [TestMethod]
