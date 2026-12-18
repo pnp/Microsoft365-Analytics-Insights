@@ -18,9 +18,9 @@
  * costs nothing there, and a caller cannot see from the call site whether a new endpoint stamps its
  * dates. `src/i18n/lint/apiDateParsing.test.ts` fails on a date string parsed any other way.
  *
- * It is not for a value that genuinely is local wall-clock time with its zone lost. The install
- * log's `dateApplied` is `DateTime.Now` on whichever machine ran the installer; nothing records
- * that machine's zone, so reading it as UTC would move it by an offset that cannot be recovered.
+ * A historical wall-clock value with no known zone (such as a legacy install log timestamp)
+ * can use this parser only when it is formatted in UTC and labelled as the recorded wall time,
+ * not as a UTC instant. This preserves the original value even across a browser's clock change.
  */
 
 /** An ISO 8601 date-time with no `Z` and no offset, as Json.NET writes a `DateTime` read from SQL. */

@@ -82,12 +82,12 @@ namespace Web.AnalyticsWeb.Models
 
 
             // Load config: the one saved last, as the importer reads it
-            var latestConfig = await db.ConfigStates.LatestSavedFirst().Take(1).ToListAsync();
-            if (latestConfig.Count == 1 && !string.IsNullOrEmpty(latestConfig[0].ConfigJson))
+            var latestConfig = await db.ConfigStates.LatestSavedFirst().Select(c => c.ConfigJson).FirstOrDefaultAsync();
+            if (!string.IsNullOrEmpty(latestConfig))
             {
                 try
                 {
-                    status = new SystemStatus(latestConfig[0].ConfigJson);
+                    status = new SystemStatus(latestConfig);
                 }
                 catch (JsonReaderException)
                 {

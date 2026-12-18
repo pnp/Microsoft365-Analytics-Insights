@@ -188,10 +188,12 @@ namespace App.ControlPanel
                     // If we're here, EF has successfully updated/verified the DB. Now register the config and events involved in the install.
                     // The snapshot is redacted here too, because an installer older than this build sends it with the
                     // encrypted SQL administrator password and app registration secrets in it.
+                    var applied = DateTimeOffset.Now;
                     db.ConfigStates.Add(new Common.Entities.Config.ConfigState
                     {
                         InstalledByUser = initInfo.SetupUserName,
-                        DateApplied = DateTime.Now,
+                        DateApplied = applied.DateTime,
+                        DateAppliedWithOffset = applied,
                         Messages = initInfo.Events.ToSingleString(),
                         ConfigJson = InstallConfigSnapshotRedactor.Redact(initInfo.ConfigurationJSon)
                     });

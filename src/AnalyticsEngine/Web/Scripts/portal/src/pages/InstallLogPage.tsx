@@ -31,7 +31,7 @@ import { DocumentText16Regular, TextBulletListSquare16Regular } from '@fluentui/
 import { fetchInstallLog } from '../api/installLogApi';
 import type { InstallLogEntry } from '../types/installLog';
 import Spinner from '../components/Spinner';
-import { formatDateParts, useT, useTNode } from '../i18n';
+import { formatDateParts, parseApiDate, useT, useTNode } from '../i18n';
 
 const useStyles = makeStyles({
   configJson: {
@@ -69,6 +69,10 @@ const useStyles = makeStyles({
   },
   card: {
     marginTop: '16px',
+    overflowX: 'auto',
+  },
+  table: {
+    minWidth: '680px',
   },
   dialogSurface: {
     maxWidth: '90vw',
@@ -83,6 +87,13 @@ export default function InstallLogPage() {
   const [entries, setEntries] = useState<InstallLogEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  function appliedAt(entry: InstallLogEntry) {
+    const date = formatDateParts(parseApiDate(entry.dateAppliedWithOffset ?? entry.dateApplied), {
+      dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC',
+    });
+    return t(entry.dateAppliedWithOffset ? 'admin.installLog.appliedUtc' : 'admin.installLog.appliedLegacy', { date });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -120,8 +131,8 @@ export default function InstallLogPage() {
       )}
 
       {!loading && entries && (
-        <Card className={styles.card}>
-          <Table aria-label={t('admin.installLog.ariaLabel')} size="small">
+        <Card className={styles.card} role="region" aria-label={t('admin.installLog.ariaLabel')} tabIndex={0}>
+          <Table aria-label={t('admin.installLog.ariaLabel')} className={styles.table} size="small">
             <TableHeader>
               <TableRow>
                 <TableHeaderCell style={{ width: 200 }}>{t('admin.installLog.columnApplied')}</TableHeaderCell>
@@ -141,7 +152,7 @@ export default function InstallLogPage() {
               {entries.map((e) => (
                 <TableRow key={e.id}>
                   <TableCell>
-                    {formatDateParts(new Date(e.dateApplied), { dateStyle: 'short', timeStyle: 'medium' })}
+                    {appliedAt(e)}
                     {e.isCurrent && (
                       <Badge appearance="filled" color="brand" size="small" style={{ marginLeft: 8 }}>
                         {t('admin.installLog.current')}
@@ -161,10 +172,7 @@ export default function InstallLogPage() {
                           <DialogBody>
                             <DialogTitle>
                               {t('admin.installLog.dialogTitle', {
-                                appliedAt: formatDateParts(new Date(e.dateApplied), {
-                                  dateStyle: 'short',
-                                  timeStyle: 'medium',
-                                }),
+                                appliedAt: appliedAt(e),
                               })}
                             </DialogTitle>
                             <DialogContent>
