@@ -57,7 +57,7 @@ namespace Web.Dashboard
             foreach (var c in clients)
             {
                 if (c == null) continue;
-                var tables = c.TableStats ?? new List<AnonUsageStatsModel.TableStat>();
+                var tables = TelemetryReportLimits.ReadStoredTables(c).ToList();
                 var adoption = c.Adoption;
                 var copilot = adoption?.Copilot;
 
@@ -75,8 +75,8 @@ namespace Web.Dashboard
                     ConfiguredImportsEnabledDescription = c.ConfiguredImportsEnabledDescription,
                     ConfiguredSolutionsEnabledDescription = c.ConfiguredSolutionsEnabledDescription,
                     DataPointsFromAITotal = c.DataPointsFromAITotal,
-                    Rows = tables.Sum(t => t?.Rows ?? 0L),
-                    TotalSpaceMB = tables.Sum(t => t?.TotalSpaceMB ?? 0m),
+                    Rows = tables.Sum(t => t.Rows),
+                    TotalSpaceMB = tables.Sum(t => t.TotalSpaceMB),
                     TableCount = tables.Count,
                     EnabledImports = ParseSettings(c.ConfiguredImportsEnabledDescription)
                         .Where(kv => kv.Value)
@@ -234,28 +234,17 @@ namespace Web.Dashboard
                     else featureAcc.DisabledCount++;
                 }
 
-                var tables = c.TableStats;
-                if (tables == null)
-                {
-                    rowsPerClient.Add(0);
-                    spacePerClient.Add(0m);
-                    tablesPerClient.Add(0);
-                    continue;
-                }
-
                 long clientRows = 0;
                 decimal clientSpace = 0m;
                 var clientTableCount = 0;
 
-                foreach (var t in tables)
+                foreach (var t in TelemetryReportLimits.ReadStoredTables(c))
                 {
-                    if (t == null || string.IsNullOrEmpty(t.TableName)) continue;
-
                     clientRows += t.Rows;
                     clientSpace += t.TotalSpaceMB;
                     clientTableCount++;
 
-                    stats.TotalRows += t.Rows;
+                    stats.TotalRows = AddRows(stats.TotalRows, t.Rows);
                     stats.TotalSpaceMB += t.TotalSpaceMB;
 
                     var schema = string.IsNullOrWhiteSpace(t.SchemaName) ? null : t.SchemaName.Trim();
@@ -271,7 +260,7 @@ namespace Web.Dashboard
                         };
                         tableAccumulators[display] = acc;
                     }
-                    acc.Rows += t.Rows;
+                    acc.Rows = AddRows(acc.Rows, t.Rows);
                     acc.TotalSpaceMB += t.TotalSpaceMB;
                     acc.ClientCount++;
                 }
@@ -292,7 +281,7 @@ namespace Web.Dashboard
                 .Select(g => new SchemaTotal
                 {
                     SchemaName = g.Key,
-                    Rows = g.Sum(t => t.Rows),
+                    Rows = g.Aggregate(0L, (total, table) => AddRows(total, table.Rows)),
                     TotalSpaceMB = g.Sum(t => t.TotalSpaceMB),
                     TableCount = g.Count()
                 })
@@ -510,6 +499,9 @@ namespace Web.Dashboard
 
             return result;
         }
+
+        // Individual reports are bounded; a configured dashboard can still sum more than fits in its long API fields.
+        private static long AddRows(long total, long rows) => total + Math.Min(rows, long.MaxValue - total);
 
         private static long Median(List<long> values)
         {

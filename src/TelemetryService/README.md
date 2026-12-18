@@ -143,6 +143,7 @@ are what bound the cost of a request. All three are in
 | --- | --- | --- |
 | Signature shape | Exactly what importers send: `$2a$04$` followed by 53 characters of bcrypt salt and hash (60 in all). Checked **before** BCrypt runs. | `401`, and a warning in the log that names the expected shape (never the value). |
 | Request body | 1 MiB (`UploadLimits.MaxRequestBodyBytes`). | `413`. |
+| Client ID and table metrics | A 32-digit hexadecimal ID, or a 64-digit hexadecimal legacy ID. Up to 1,024 tables; each has a name, 0 to 1 trillion rows and 0 to 1 billion MiB allocated. Older reports without a table schema are still accepted. | `400`; nothing is stored. |
 | Requests per IP address | 30 an hour (fixed window), configurable with `MaxUploadsPerAddressPerHour`. Every request counts, accepted or not. IPv6 addresses are counted per `/64`. | `429` with `Retry-After`. |
 
 - **Why the signature shape is checked first.** A bcrypt hash names its own
@@ -167,6 +168,11 @@ are what bound the cost of a request. All three are in
   reaches a quarter of the limit. The limit also keeps every stored document
   well inside Cosmos DB's 2 MB item size. Before it, ASP.NET Core's default of
   about 30 MB applied.
+- **Why validate table metrics.** The ranges allow for large installations
+  while preventing invalid or overflowing totals. Dashboard reads skip
+  invalid table entries in older stored reports and ignore oversized table
+  lists, without discarding the other metrics or rewriting the reports.
+  Row totals saturate at the API's 64-bit limit rather than wrapping.
 - **Why 30 an hour.** An importer uploads at most once a day after a successful
   upload, and on its next import cycle after a failed one, so even several
   installs sharing one outbound address stay far below it. A refused importer

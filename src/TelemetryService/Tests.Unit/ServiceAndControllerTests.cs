@@ -101,9 +101,9 @@ public class TelemetryControllerTests
             })
             .Build());
 
-    private static TelemetryPayload ValidPayload(string clientId = "client-1")
+    private static TelemetryPayload ValidPayload()
     {
-        var model = TestData.Client(clientId, DateTime.UtcNow).WithTables(("dbo", "t", 1, 1m));
+        var model = TestData.Client(Guid.Empty.ToString("N"), DateTime.UtcNow).WithTables(("dbo", "t", 1, 1m));
         return new TelemetryPayload(model, Secret);
     }
 
