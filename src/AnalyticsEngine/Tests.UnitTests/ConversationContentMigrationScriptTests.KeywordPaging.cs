@@ -1,10 +1,12 @@
 extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
+using Common.Entities.ConversationContent;
 using Common.Entities.Migrations;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.Data;
 using System.Data.Entity.Infrastructure;
 using System.Data.Entity.Migrations;
 using System.IO;
@@ -16,6 +18,7 @@ namespace Tests.UnitTests
     {
         private const string KeywordPagingId = "202612181930001_DeduplicateConversationKeywordPages";
         private const string KeywordPagingPredecessorId = "202612181900001_IndexSentEmailRecipientAddresses";
+        private const string CandidatePagingId = "202612182125001_PreserveConversationKeywordCandidates";
 
         private static string KeywordScript(string id) =>
             File.ReadAllText(Path.Combine(Path.GetDirectoryName(FindThreadsScriptPath()), id + ".manual.sql"));
@@ -26,6 +29,134 @@ namespace Tests.UnitTests
 SELECT N'{KeywordPagingPredecessorId}', ContextKey, Model, ProductVersion
 FROM dbo.__MigrationHistory WHERE MigrationId = N'{ThreadPageMigrationId}';");
             db.ExecuteScript(KeywordScript(KeywordPagingId), quotedIdentifierOn: false);
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void KeywordCandidates_KeepAnOlderVisibleMatchAfterAnUnverifiedPlainTextOrSummaryMatch(bool summary)
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                UpgradeThreadPaging(db);
+                UpgradeKeywordPaging(db);
+
+                var now = DateTime.UtcNow;
+                db.Execute($@"
+DECLARE @at datetime = DATEADD(MINUTE, -15, GETUTCDATE());
+DECLARE @false_match nvarchar(10) = N'a' + NCHAR(0x0870) + N'b';
+INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, interaction_type_id, app_class_id, created_utc)
+VALUES (N'keyword-not-retained', 6, 2, 1, 3, DATEADD(SECOND, -2, @at)),
+       (N'keyword-visible', 6, 2, 1, 3, DATEADD(SECOND, -1, @at)),
+       (N'keyword-unverified', 6, 2, 2, 3, @at);
+DECLARE @newest int = SCOPE_IDENTITY();
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 1, 1, 2, COMPRESS(N'ab') FROM dbo.copilot_interactions WHERE graph_interaction_id = N'keyword-visible';
+IF {(summary ? 1 : 0)} = 1
+ INSERT conversation_content.response_summaries (interaction_id, created_utc, outcome, summary, model_deployment)
+ VALUES (@newest, @at, 1, @false_match, N'contoso-summary');
+ELSE
+ INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+ VALUES (@newest, @at, 2, 1, LEN(@false_match), COMPRESS(@false_match));");
+                var ids = ThreadGraphIds(db);
+                var older = ids.Single(i => i.Value == "keyword-visible").Key;
+                Action<ConversationThreadListRequest> scope = r =>
+                {
+                    r.ReasonCode = 0;
+                    r.FromUtc = now.AddMinutes(-20);
+                    r.ToUtc = now;
+                    r.Search = "ab";
+                };
+                var first = ListThreads(db, r => { scope(r); r.MaxScanned = 1; });
+                Assert.AreEqual("keyword-unverified", ids[first.Matches.Single().InteractionId]);
+                Assert.IsTrue(first.Matches.Single().Certain, "SQL finds a plain-text or summary match under CI_AI.");
+                Assert.AreEqual(0, ConversationThreadText.Threads(first, "ab", null).Count, "The portal rejects that candidate.");
+
+                var next = ListThreads(db, r =>
+                {
+                    scope(r);
+                    r.AfterCreatedUtc = first.ResumeAfterCreatedUtc;
+                    r.AfterInteractionId = first.ResumeAfterInteractionId;
+                    r.CaptureVersion = first.CaptureVersion;
+                });
+                Assert.AreEqual(older, ConversationThreadText.Threads(next, "ab", null).Single().Match.InteractionId,
+                    "The predecessor can find the older genuine match when it is on another page.");
+
+                db.ExecuteScript(KeywordScript(CandidatePagingId), quotedIdentifierOn: false);
+                var samePage = ListThreads(db, scope);
+                Assert.AreEqual("keyword-unverified,keyword-visible", MatchIds(ids, samePage.Matches),
+                    "Putting both on one page must not prune the older raw match before the portal can check it.");
+                Assert.AreEqual(older, ConversationThreadText.Threads(samePage, "ab", null).Single().Match.InteractionId);
+                Assert.AreEqual(3, next.Matches.Single().Turn, "Turn numbering includes the prompt without retained content.");
+                Assert.AreEqual(first.Matches.Single().Turn, samePage.Matches.First().Turn);
+                Assert.AreEqual(next.Matches.Single().Turn, samePage.Matches.Last().Turn);
+
+                var args = Args("reason_code", 0, "from_utc", now.AddMinutes(-20), "to_utc", now, "search", "ab",
+                    "candidate_stream", true);
+                var explicitStream = ListThreadsRaw(db, args, "u_service");
+                Assert.AreEqual(0, explicitStream.Number, explicitStream.Message);
+                Assert.AreEqual(2, explicitStream.Tables[1].Rows.Count);
+                Assert.IsNull(explicitStream.Outputs["audit_id"]);
+                args["candidate_stream"] = false;
+                var direct = ListThreadsRaw(db, args, "u_reader");
+                Assert.AreEqual(0, direct.Number, direct.Message);
+                Assert.AreEqual(first.Matches.Single().InteractionId, direct.Tables[1].Rows.Cast<DataRow>().Single()["interaction_id"],
+                    "An explicit direct SQL call still stops at the first SQL-certain match.");
+                Assert.AreEqual(51111, ListThreadsRaw(db, args, "u_writer").Number);
+            }
+        }
+
+        [TestMethod]
+        public void KeywordCandidates_AccountForEveryReturnedBody_AndResumeBeforeTheFirstOverflow()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                UpgradeThreadPaging(db);
+                UpgradeKeywordPaging(db);
+                db.ExecuteScript(KeywordScript(CandidatePagingId), quotedIdentifierOn: false);
+
+                var now = DateTime.UtcNow;
+                db.Execute(@"
+DECLARE @at datetime = DATEADD(MINUTE, -15, GETUTCDATE());
+DECLARE @long nvarchar(max) = N'budgetneedle' + REPLICATE(CAST(N' ' AS nvarchar(max)), 4000000 - LEN(N'budgetneedle'));
+INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, interaction_type_id, app_class_id, created_utc)
+VALUES (N'budget-next', 6, 2, 1, 3, @at),
+       (N'budget-middle', 6, 2, 1, 3, DATEADD(SECOND, 1, @at)),
+       (N'budget-newest', 6, 2, 1, 3, DATEADD(SECOND, 2, @at));
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 1, 1, LEN(N'budgetneedle'),
+       COMPRESS(CASE WHEN graph_interaction_id = N'budget-next' THEN N'budgetneedle' ELSE @long END)
+FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'budget-middle', N'budget-newest');");
+                Action<ConversationThreadListRequest> scope = r =>
+                {
+                    r.ReasonCode = 0;
+                    r.FromUtc = now.AddMinutes(-20);
+                    r.ToUtc = now;
+                    r.Search = "budgetneedle";
+                };
+                var ids = ThreadGraphIds(db);
+                var first = ListThreads(db, scope);
+                Assert.AreEqual("budget-newest,budget-middle", MatchIds(ids, first.Matches));
+                Assert.AreEqual(16000000L, first.Matches.Sum(row => row.BodyText.Length * 2L));
+                Assert.IsTrue(first.MoreAvailable);
+                Assert.AreEqual(2, first.Scanned);
+                Assert.AreEqual(first.Matches.Last().InteractionId, first.ResumeAfterInteractionId);
+
+                var next = ListThreads(db, r =>
+                {
+                    scope(r);
+                    r.AfterCreatedUtc = first.ResumeAfterCreatedUtc;
+                    r.AfterInteractionId = first.ResumeAfterInteractionId;
+                    r.CaptureVersion = first.CaptureVersion;
+                });
+                Assert.AreEqual("budget-next", MatchIds(ids, next.Matches));
+                Assert.IsFalse(next.MoreAvailable);
+                Assert.AreEqual(first.CaptureVersion, next.CaptureVersion);
+            }
         }
 
         [TestMethod]
@@ -42,12 +173,16 @@ FROM dbo.__MigrationHistory WHERE MigrationId = N'{ThreadPageMigrationId}';");
                 const string procedure = "SELECT OBJECT_DEFINITION(OBJECT_ID(N'conversation_content.list_threads'));";
                 const string modifiedDate = "SELECT modify_date FROM sys.procedures WHERE object_id = OBJECT_ID(N'conversation_content.list_threads');";
                 var previous = db.Scalar(procedure);
+                var candidateScript = KeywordScript(CandidatePagingId);
                 using (var connection = new SqlConnection(db.ConnectionString))
                 {
                     connection.Open();
                     var errors = RunLikeSqlcmd(connection, script);
                     Assert.IsTrue(errors.Count > 0, "The script must refuse to apply before its predecessor.");
                     StringAssert.Contains(errors[0], KeywordPagingPredecessorId);
+                    errors = RunLikeSqlcmd(connection, candidateScript);
+                    Assert.IsTrue(errors.Count > 0);
+                    StringAssert.Contains(errors[0], KeywordPagingId);
                     Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The missing-predecessor guard must leave the session usable.");
                 }
                 Assert.AreEqual(previous, db.Scalar(procedure));
@@ -61,9 +196,25 @@ FROM dbo.__MigrationHistory WHERE MigrationId = N'{ThreadPageMigrationId}';");
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
-                Assert.IsFalse(migrator.GetPendingMigrations().Any(), "EF must accept both manual migration stamps.");
+                CollectionAssert.AreEqual(new[] { CandidatePagingId }, migrator.GetPendingMigrations().ToArray());
+
+                string Definition() => ((string)db.Scalar(procedure)).Replace("\r\n", "\n").Trim();
+                var baseline = Definition();
+                db.ExecuteScript(candidateScript, quotedIdentifierOn: false);
+                var updated = Definition();
+                Assert.AreNotEqual(baseline, updated);
+                modified = db.Scalar(modifiedDate);
+                db.ExecuteScript(candidateScript, quotedIdentifierOn: true);
+                Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
+JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingId}' AND p.ContextKey = n.ContextKey
+WHERE n.MigrationId = N'{CandidatePagingId}' AND n.Model = p.Model;"));
+                Assert.IsFalse(migrator.GetPendingMigrations().Any(), "EF must accept all manual migration stamps.");
                 migrator.Update();
                 Assert.AreEqual(modified, db.Scalar(modifiedDate));
+                migrator.Update(KeywordPagingId);
+                Assert.AreEqual(baseline, Definition());
+                migrator.Update(CandidatePagingId);
+                Assert.AreEqual(updated, Definition());
             }
         }
 
@@ -111,6 +262,7 @@ FROM @messages m JOIN dbo.copilot_interactions i ON i.graph_interaction_id = m.r
                 Assert.AreEqual(false, first.Tables[1].Rows[1]["certain"]);
                 Assert.AreEqual(true, first.Outputs["more_available"]);
                 var version = (long)first.Tables[3].Rows[0]["capture_version"];
+                db.ExecuteScript(KeywordScript(CandidatePagingId), quotedIdentifierOn: false);
 
                 // A later capture before the cursor must not hide G's earlier match on this pinned search.
                 db.Execute(@"

@@ -73,7 +73,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         internal static List<ConversationThreadModel> Threads(ConversationThreadListResult result, string search,
             IReadOnlyDictionary<int, string> names, string app = null)
         {
-            // GroupBy keeps each thread's matches in the store's order: newest first, ending at its first certain one.
+            // GroupBy keeps each thread's raw candidates from this page in the store's order: newest first.
             var matches = result.Matches
                 .GroupBy(m => m.SessionId)
                 .ToDictionary(g => g.Key, g => g.ToList());
