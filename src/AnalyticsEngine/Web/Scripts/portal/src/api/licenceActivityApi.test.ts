@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { apiFetch } from './http';
-import { LicenceActivityApiError, downloadExport, fetchOverview, fetchUsers } from './licenceActivityApi';
+import { LicenceActivityApiError, downloadExport, fetchLicenceView, fetchOverview, fetchUsers } from './licenceActivityApi';
 import { loadCatalog } from '../i18n';
 import { setActiveLanguage } from '../i18n/runtime';
 
@@ -57,6 +57,50 @@ describe('licenceActivityApi query building', () => {
     expect(url).toContain('sort=activity');
     expect(url).toContain('direction=desc');
     expect(url).toContain('search=ada');
+  });
+
+  it.each(['', '   '])('omits a blank licence-view search (%j) so the API accepts an unfiltered view', async (search) => {
+    mockedFetch.mockResolvedValue(jsonResponse({ snapshotId: 'view1' }));
+
+    await fetchLicenceView({
+      overviewId: 'ov1',
+      licenceTypeId: null,
+      compareWithId: null,
+      search,
+      hideUnassigned: true,
+      sort: 'people',
+      direction: 'desc',
+      language: 'en',
+    });
+
+    expect(new URL(lastUrl(), window.location.origin).searchParams.has('search')).toBe(false);
+  });
+
+  it('trims a populated licence-view search while preserving the selected comparison and ordering', async () => {
+    mockedFetch.mockResolvedValue(jsonResponse({ snapshotId: 'view1' }));
+
+    await fetchLicenceView({
+      overviewId: 'ov1',
+      licenceTypeId: 1,
+      compareWithId: 2,
+      search: '  Contoso & Co  ',
+      hideUnassigned: false,
+      sort: 'name',
+      direction: 'asc',
+      language: 'es',
+    });
+
+    const query = new URL(lastUrl(), window.location.origin).searchParams;
+    expect(Object.fromEntries(query)).toEqual({
+      overviewId: 'ov1',
+      licenceTypeId: '1',
+      compareWithId: '2',
+      search: 'Contoso & Co',
+      hideUnassigned: 'false',
+      sort: 'name',
+      direction: 'asc',
+      language: 'es',
+    });
   });
 });
 
