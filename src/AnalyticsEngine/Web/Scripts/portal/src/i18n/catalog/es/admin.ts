@@ -566,9 +566,9 @@ const admin: Record<keyof typeof en, string> = {
   'admin.profiling.title': 'Generación de perfiles',
   'admin.profiling.traceLogs.ariaLabel': 'Registros de seguimiento de generación de perfiles',
   'admin.profiling.traceLogs.columnMessage': 'Mensaje',
-  'admin.profiling.traceLogs.columnWhen': 'Cuándo',
+  'admin.profiling.traceLogs.columnWhen': 'Hora de la base de datos',
   'admin.profiling.traceLogs.description':
-    'Salida de seguimiento escrita por los runbooks de generación de perfiles (profiling.TraceLogs), primero la más reciente.',
+    'Salida de seguimiento escrita por los runbooks de generación de perfiles (profiling.TraceLogs), primero la más reciente. Las horas se muestran tal como las registró la base de datos, sin conversión. Azure SQL Database usa UTC; SQL Server y Azure SQL Managed Instance usan su zona horaria configurada.',
   'admin.profiling.traceLogs.loading': 'Cargando…',
   'admin.profiling.traceLogs.loadingTraceLogs': 'Cargando registros de seguimiento...',
   'admin.profiling.traceLogs.next': 'Siguiente',
