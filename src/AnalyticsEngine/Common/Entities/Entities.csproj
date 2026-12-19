@@ -137,6 +137,13 @@
       <DependentUpon>202612182125001_PreserveConversationKeywordCandidates.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612182125001_PreserveConversationKeywordCandidates.manual.sql" />
+    <Compile Update="Migrations\202612190910001_AddTeamsChannelReplayProtection.Designer.cs">
+      <DependentUpon>202612190910001_AddTeamsChannelReplayProtection.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612190910001_AddTeamsChannelReplayProtection.resx">
+      <DependentUpon>202612190910001_AddTeamsChannelReplayProtection.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612190910001_AddTeamsChannelReplayProtection.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>

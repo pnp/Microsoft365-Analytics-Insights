@@ -2,6 +2,7 @@ using Common.Entities;
 using Common.Entities.Entities;
 using Common.Entities.Entities.Teams;
 using Common.Entities.Teams;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
@@ -15,17 +16,20 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
     /// <summary>
     /// A per-save adapter over the existing per-chunk lookup manager. Disabling automatic detection
     /// avoids quadratic EF tracking on large Teams; each existing flush explicitly detects changes.
-    /// Dispose restores the caller's tracking setting, including on failure. No new transaction.
+    /// Dispose restores the caller's tracking setting, including on failure.
     /// </summary>
     public sealed class SqlTeamsPersistenceStore : ITeamsPersistenceStore, IDisposable
     {
         private readonly TeamsAndCallsDBLookupManager _lookup;
         private readonly bool _autoDetectWasEnabled;
         private readonly System.Data.Entity.Core.Objects.ObjectContext _objectContext;
+        private readonly TeamsChannelReplayStore _replay;
+        private readonly Dictionary<string, TeamChannel> _savedChannels = new Dictionary<string, TeamChannel>(StringComparer.Ordinal);
 
         public SqlTeamsPersistenceStore(TeamsAndCallsDBLookupManager lookup)
         {
             _lookup = lookup ?? throw new ArgumentNullException(nameof(lookup));
+            _replay = new TeamsChannelReplayStore(lookup.Database);
             _autoDetectWasEnabled = lookup.Database.Configuration.AutoDetectChangesEnabled;
             _objectContext = ((IObjectContextAdapter)lookup.Database).ObjectContext;
             lookup.Database.Configuration.AutoDetectChangesEnabled = false;
@@ -131,6 +135,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         public async Task<TeamChannel> SaveChannel(ChannelWithReactions channel, TeamDefinition team)
         {
             var existingChannelSQL = await _lookup.GetTeamChannel(channel.Id, channel.DisplayName, team);
+            _savedChannels[channel.Id] = existingChannelSQL;
             if (!existingChannelSQL.IsSavedToDB)
             {
                 _lookup.Database.TeamChannels.Add(existingChannelSQL);
@@ -158,6 +163,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             }
             return existingChannelSQL;
         }
+
+        public Task PrepareChannelActivity(O365Team source, ILogger logger)
+            => _replay.Prepare(source, _savedChannels, logger);
+
+        public Task<ITeamsActivityTransaction> BeginChannelActivity() => _replay.Begin();
 
         public async Task SaveStats(MessageCognitiveStats stats, TeamDefinition team)
         {

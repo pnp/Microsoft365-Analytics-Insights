@@ -115,21 +115,26 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 await store.SaveChannel(channel, dbTeam);
             }
 
+            await store.PrepareChannelActivity(this, logger);
             var channelMessageStats = await this.Channels.GetMessagesStats(logger, cognitiveStatsLoader);
-            foreach (var channelStat in channelMessageStats)
+            using (var transaction = await store.BeginChannelActivity())
             {
-                await store.SaveStats(channelStat, dbTeam);
-            }
-            await store.SaveReactions(AllReactions);
+                foreach (var channelStat in channelMessageStats)
+                {
+                    await store.SaveStats(channelStat, dbTeam);
+                }
+                await store.SaveReactions(AllReactions);
 
-            try
-            {
-                await store.SaveChanges(this, dbTeam);
-            }
-            catch (System.Data.Entity.Infrastructure.DbUpdateException ex)
-            {
-                logger.LogError(ex, $"Got SQL exception saving Team: {ex.Message}. Will try again next cycle.");
-                return null;
+                try
+                {
+                    await store.SaveChanges(this, dbTeam);
+                    transaction?.Commit();
+                }
+                catch (System.Data.Entity.Infrastructure.DbUpdateException ex)
+                {
+                    logger.LogError(ex, $"Got SQL exception saving Team: {ex.Message}. Will try again next cycle.");
+                    return null;
+                }
             }
 
             if (this.PendingChannelDeltaTokenCommits.Count > 0 && deltaTokenStore != null)
@@ -384,15 +389,21 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     // happened, and is stored against "Unknown User" - how Teams itself shows them.
                     var graphUser = await context.UserCache.GetUserOrNullIfNotFound(r.User.User.Id);
 
-                    this.AllReactions.Add(
-                        new UserReaction
-                        {
-                            GraphUser = graphUser,
-                            Reaction = r.ReactionType,
-                            ChannelId = channel.Id,
-                            When = r.CreatedDateTime.Value.DateTime
-                        }
-                    );
+                    var reaction = new UserReaction
+                    {
+                        GraphUser = graphUser,
+                        Reaction = r.ReactionType,
+                        ChannelId = channel.Id,
+                        When = r.CreatedDateTime.Value.DateTime
+                    };
+                    if (channel.HasImportRead)
+                    {
+                        var message = channel.ImportScope.ReactionMessages[r];
+                        reaction.ReplayKey = TeamsChannelReplayKey.Reaction(message.ParentId, message.MessageId,
+                            r.User.User.Id, r.ReactionType, r.CreatedDateTime.Value);
+                        reaction.ReplayCreatedUtc = r.CreatedDateTime.Value.UtcDateTime;
+                    }
+                    this.AllReactions.Add(reaction);
                 }
             }
         }
