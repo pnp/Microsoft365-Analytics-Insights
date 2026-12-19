@@ -200,7 +200,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             _lastRead = channelId;
             _read++;
             if (!completedDelta)
-                _logger.LogWarning("TeamsChannelReadIncomplete: section=channelMessages; teamRef={TeamRef}; no completed delta; scheduling may continue but Graph checkpoint is unchanged. On retry, additive statistics may be counted again.", _teamReference);
+                _logger.LogWarning("TeamsChannelReadIncomplete: section=channelMessages; teamRef={TeamRef}; no completed delta; scheduling may continue but Graph checkpoint is unchanged. SQL checks replayed items on retry.", _teamReference);
         }
 
         /// <summary>

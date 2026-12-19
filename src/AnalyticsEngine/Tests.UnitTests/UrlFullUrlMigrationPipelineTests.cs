@@ -132,7 +132,7 @@ namespace Tests.UnitTests
         // IndexSentEmailRecipientAddresses reuses that snapshot.
         // DeduplicateConversationKeywordPages alters list_threads without changing that snapshot.
         // PreserveConversationKeywordCandidates alters list_threads without changing that snapshot.
-        private const string LatestId = "202612182125001_PreserveConversationKeywordCandidates";
+        private const string LatestId = "202612190910001_AddTeamsChannelReplayProtection";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).
