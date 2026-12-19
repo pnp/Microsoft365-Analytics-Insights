@@ -380,6 +380,7 @@ export function translateHealthComponentDetail(component: ComponentHealthRow, t:
 }
 
 export function translateHealthReasonText(reason: string, t: TFunction): string {
+  if (reason === 'copilotInteractionId.capacityExhausted') return t('health.reason.copilotInteractionIdCapacityExhausted');
   if (reason === 'copilotInteractionId.capacityWarning') return t('health.reason.copilotInteractionIdCapacityWarning');
   if (reason === 'health.reason.teamsChannelContentNeedsRuntimeSecret' || reason === 'health.reason.teamsCallRecordsNeedRuntimeSecret') return t(reason);
   if (reason === enHealth['health.reason.allChecksPassing']) return t('health.reason.allChecksPassing');

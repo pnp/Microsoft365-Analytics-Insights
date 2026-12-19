@@ -21,6 +21,14 @@ namespace Tests.UnitTests
     public partial class ConversationContentMigrationScriptTests
     {
         private const string VisibleKeywordId = "202612190930001_MatchRenderedConversationWords";
+        private const string TeamsReplayPredecessorId = "202612190910001_AddTeamsChannelReplayProtection";
+
+        private static void UpgradeTeamsReplayPredecessor(ScratchDatabase db)
+        {
+            db.Execute(@"CREATE TABLE dbo.teams_channels (id int NOT NULL PRIMARY KEY);
+CREATE TABLE dbo.teams_user_channel_reactions (id int NOT NULL PRIMARY KEY);");
+            db.ExecuteScript(KeywordScript(TeamsReplayPredecessorId), quotedIdentifierOn: false);
+        }
 
         private static ScratchDatabase VisibleKeywordPredecessor()
         {
@@ -32,6 +40,7 @@ namespace Tests.UnitTests
                 UpgradeThreadPaging(db);
                 UpgradeKeywordPaging(db);
                 db.ExecuteScript(KeywordScript(CandidatePagingId), quotedIdentifierOn: false);
+                UpgradeTeamsReplayPredecessor(db);
                 return db;
             }
             catch

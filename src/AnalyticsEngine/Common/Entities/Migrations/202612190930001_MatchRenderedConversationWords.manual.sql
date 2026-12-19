@@ -1,6 +1,6 @@
 /*
 202612190930001_MatchRenderedConversationWords
-Run as dbo/db_owner outside a transaction, after 202612182125001_PreserveConversationKeywordCandidates.manual.sql.
+Run as dbo/db_owner outside a transaction, after 202612190910001_AddTeamsChannelReplayProtection.manual.sql.
 Updates only list_threads; there is no data rewrite, new index or change to the EF model.
 Portal keyword pages also return HTML and JSON originals for rendered-text verification even when the stored
 encoding does not match. They can be empty after verification and still have more to search. Start a fresh
@@ -17,10 +17,10 @@ END;
 GO
 
 IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory
-               WHERE MigrationId = N'202612182125001_PreserveConversationKeywordCandidates'
+               WHERE MigrationId = N'202612190910001_AddTeamsChannelReplayProtection'
                  AND ContextKey = N'Common.Entities.Migrations.Configuration')
 BEGIN
-    RAISERROR(N'MatchRenderedConversationWords: NOT stamped - apply 202612182125001_PreserveConversationKeywordCandidates first.', 16, 1);
+    RAISERROR(N'MatchRenderedConversationWords: NOT stamped - apply 202612190910001_AddTeamsChannelReplayProtection first.', 16, 1);
     SET NOEXEC ON;
 END;
 GO
@@ -579,7 +579,7 @@ IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory
     INSERT dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion)
     SELECT N'202612190930001_MatchRenderedConversationWords', ContextKey, Model, ProductVersion
     FROM dbo.__MigrationHistory
-    WHERE MigrationId = N'202612182125001_PreserveConversationKeywordCandidates'
+    WHERE MigrationId = N'202612190910001_AddTeamsChannelReplayProtection'
       AND ContextKey = N'Common.Entities.Migrations.Configuration';
 GO
 

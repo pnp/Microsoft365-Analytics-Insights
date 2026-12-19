@@ -4,6 +4,7 @@ using Common.Entities.State;
 using DataUtils;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Graph.Models;
+using Microsoft.Identity.Client;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -14,6 +15,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UnitTests.FakeLoaderClasses;
+using WebJob.Office365ActivityImporter.Engine;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
 
@@ -974,7 +976,7 @@ namespace Tests.UnitTests
             var settings = new AppConfig { ImportJobSettings = new Common.Entities.ImportTaskSettings { GraphTeams = true } };
             var sections = new WebJob.Office365ActivityImporter.Engine.Graph.Sections.ProductionGraphImportSectionFactory(
                     AnalyticsLogger.ConsoleOnlyTracer(), settings,
-                    graphAppIndentityOAuthContext: null,
+                    graphAppIndentityOAuthContext: new NoNetworkTeamsAuthContext(),
                     graphClient: StubGraphHandler.Client(graph),
                     sentEmailMailboxSkipList: null,
                     activityReportsImport: (days, client, scope) => Task.FromResult(true),
@@ -987,6 +989,15 @@ namespace Tests.UnitTests
             Assert.IsTrue(graph.Requests.Any(u => u.AbsolutePath.EndsWith("/teams/" + teamA)) && graph.Requests.Any(u => u.AbsolutePath.EndsWith("/teams/" + teamB)),
                 "Both Teams were attempted - isolation means the first failure no longer aborts the rest.");
             Assert.IsFalse(completed, "A crawl in which every Team failed must not be stamped as a completed run.");
+        }
+
+        private sealed class NoNetworkTeamsAuthContext : GraphAppIndentityOAuthContext
+        {
+            public NoNetworkTeamsAuthContext()
+                : base(NullLogger.Instance, Guid.Empty.ToString(), Guid.Empty.ToString(), "synthetic", null, false) { }
+
+            internal override Task<IConfidentialClientApplication> CreateClientApplicationAsync(CancellationToken cancellationToken) =>
+                throw new AssertFailedException("The Teams section must use the stub Graph client, not request an app token.");
         }
 
         #endregion

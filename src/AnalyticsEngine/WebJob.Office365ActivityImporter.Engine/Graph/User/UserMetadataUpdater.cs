@@ -607,7 +607,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 int? usersInDirectory = null;
                 if (rowsToDeactivate.NoLongerInDirectory.Count > 0)
                     usersInDirectory = await CountDirectoryUsersAsync();
-                var verifier = deltaReadCompleted && !userScope.IsFiltered ? _userLoader as IReusedUpnVerifier : null;
+                // A group lookup failure can widen the effective scope, but it must not authorize directory-wide verification.
+                var verifier = deltaReadCompleted && !userScope.IsFiltered && _userScopeProvider?.Filter?.IsNarrowing != true
+                    ? _userLoader as IReusedUpnVerifier
+                    : null;
 
                 // Renamed users keep their row. Users whose identity cannot be matched safely are quarantined: left out of
                 // everything below that depends on who they are, and carried to the next cycle. Nobody else waits for them.

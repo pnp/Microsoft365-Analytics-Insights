@@ -7,6 +7,9 @@ using System.Collections.Generic;
 using System.Data.Entity;
 using Microsoft.Data.SqlClient;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Runtime.Caching;
 using System.Threading;
 using System.Threading.Tasks;
@@ -120,14 +123,21 @@ namespace Web.AnalyticsWeb.Controllers
             ReportScopeSql.WithScope(parameters, CurrentScope);
 
         private readonly ReportScopeResolver _scopes;
+        private readonly Func<bool> _isCognitiveEnabled;
+        private readonly IAnalyticsDbContextFactory _contexts;
+        private readonly ObjectCache _cache;
 
         public ReportsAPIController() : this(ReportScopeResolver.Default)
         {
         }
 
-        internal ReportsAPIController(ReportScopeResolver scopes)
+        internal ReportsAPIController(ReportScopeResolver scopes, Func<bool> isCognitiveEnabled = null,
+            IAnalyticsDbContextFactory contexts = null, ObjectCache cache = null)
         {
             _scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
+            _isCognitiveEnabled = isCognitiveEnabled ?? IsCognitiveEnabled;
+            _contexts = contexts ?? DefaultAnalyticsDbContextFactory.Instance;
+            _cache = cache ?? MemoryCache.Default;
         }
 
         // GET: api/Reports/areas
@@ -244,9 +254,16 @@ namespace Web.AnalyticsWeb.Controllers
                     : $"::top={topAgents}::agent={normalizedAgentName}";
             }
 
-            if (MemoryCache.Default.Get(cacheKey) is ReportAreaData cached)
+            var seePii = PortalAccess.Evaluate(Request, User).SeePii;
+            var cognitiveConfigured = _isCognitiveEnabled();
+            var includePromptBreakdowns = area == "copilot" && cognitiveConfigured && seePii;
+            // Only the privileged cache variant is allowed to contain the phrase and language queries' results.
+            if (area == "copilot")
+                cacheKey += $"::cognitive={cognitiveConfigured}::promptBreakdowns={includePromptBreakdowns}";
+
+            if (_cache.Get(cacheKey) is ReportAreaData cached)
             {
-                return Ok(ForReader(cached));
+                return AreaResponse(cached, seePii);
             }
 
             // Every chart task below inherits this, and every query runner reads it.
@@ -271,14 +288,15 @@ namespace Web.AnalyticsWeb.Controllers
                 FromWeek = firstMonday,
                 // Read once here rather than inside CopilotCharts, so the flag the UI receives and the
                 // decision that actually omitted the charts can never disagree.
-                CognitiveConfigured = IsCognitiveEnabled(),
+                CognitiveConfigured = cognitiveConfigured,
+                PromptBreakdownsWithheld = area == "copilot" && cognitiveConfigured && !seePii,
             };
 
             List<Task<ReportChart>> chartTasks;
             switch (area)
             {
                 case "copilot":
-                    chartTasks = CopilotCharts(firstMonday, weekSpine, model.CognitiveConfigured);
+                    chartTasks = CopilotCharts(firstMonday, weekSpine, cognitiveConfigured, includePromptBreakdowns);
                     break;
                 case "copilot-agents":
                     chartTasks = CopilotAgentCharts(firstMonday, weekSpine, topAgents, normalizedAgentName);
@@ -310,27 +328,33 @@ namespace Web.AnalyticsWeb.Controllers
 
             // Cache even when some charts errored so reloads are instant rather than re-running the
             // heavy scans; the per-chart error is itself the diagnostic.
-            MemoryCache.Default.Set(cacheKey, model, DateTimeOffset.UtcNow.AddSeconds(60));
-            return Ok(ForReader(model));
+            _cache.Set(cacheKey, model, DateTimeOffset.UtcNow.AddSeconds(60));
+            return AreaResponse(model, seePii);
         }
 
         /// <summary>
-        /// The area as this reader may see it. The cache holds it complete and shares it between readers; a reader without
-        /// the portal's See PII permission gets a copy in which no chart that counts the people behind its parts shows a
-        /// part of fewer than <see cref="ReportScopeResolver.MinimumPeopleWithoutSeePii"/> people (#844).
+        /// Applies the existing small-group floor for readers without See PII. Copilot's cache entry is already
+        /// partitioned by access to prompt breakdowns; HTTP caches must not reuse either variant.
         /// </summary>
-        private ReportAreaData ForReader(ReportAreaData model)
+        private IHttpActionResult AreaResponse(ReportAreaData model, bool seePii)
         {
-            return PortalAccess.Evaluate(Request, User).SeePii
+            var visible = seePii
                 ? model
                 : model.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+            if (model.Area != "copilot")
+                return Ok(visible);
+
+            var response = Request.CreateResponse(HttpStatusCode.OK, visible);
+            response.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true, Private = true };
+            return ResponseMessage(response);
         }
 
         #region Per-area chart definitions
 
         // Copilot interactions are dated via the joined audit event's time_stamp (copilot_chats has
         // no date column of its own), mirroring the profiling compile.
-        private static List<Task<ReportChart>> CopilotCharts(DateTime from, List<DateTime> weekSpine, bool cognitiveConfigured)
+        private List<Task<ReportChart>> CopilotCharts(DateTime from, List<DateTime> weekSpine,
+            bool cognitiveConfigured, bool includePromptBreakdowns)
         {
             var join = "FROM dbo.copilot_chats AS c "
                 + SelectCopilotAuditJoin(from, hasAgentFilter: false)
@@ -360,11 +384,11 @@ namespace Web.AnalyticsWeb.Controllers
             var charts = new List<Task<ReportChart>>
             {
                 RunTimeSeriesAsync("copilot-interactions", "Copilot interactions per week",
-                    "Total Microsoft 365 Copilot interactions each week.", "Interactions", "Interactions", interactions, from, weekSpine),
+                    "Total Microsoft 365 Copilot interactions each week.", "Interactions", "Interactions", interactions, from, weekSpine, contexts: _contexts),
                 RunTimeSeriesAsync("copilot-users", "Active Copilot users per week",
-                    "Distinct users with at least one Copilot interaction each week.", "Users", "Active users", users, from, weekSpine),
+                    "Distinct users with at least one Copilot interaction each week.", "Users", "Active users", users, from, weekSpine, contexts: _contexts),
                 RunCategoryAsync("copilot-hosts", "Interactions by app",
-                    "Where Copilot is being used across the window (top apps).", "Interactions", hosts, from),
+                    "Where Copilot is being used across the window (top apps).", "Interactions", hosts, from, contexts: _contexts),
             };
 
             // The prompt-insight charts are driven by Azure AI Language enrichment of the Copilot
@@ -373,7 +397,7 @@ namespace Web.AnalyticsWeb.Controllers
             // ReportAreaData.CognitiveConfigured carries the same decision to the UI, which explains the
             // absence rather than letting three charts silently vanish (issue #312).
             if (cognitiveConfigured)
-                charts.AddRange(CopilotPromptInsightCharts(from, weekSpine));
+                charts.AddRange(CopilotPromptInsightCharts(from, weekSpine, includePromptBreakdowns));
 
             return charts;
         }
@@ -443,32 +467,32 @@ namespace Web.AnalyticsWeb.Controllers
         /// guards. The optimiser's unhinted choice is right at every window, so no hint and no extra
         /// index are shipped.
         /// </remarks>
-        private static List<Task<ReportChart>> CopilotPromptInsightCharts(DateTime from, List<DateTime> weekSpine)
+        private IEnumerable<Task<ReportChart>> CopilotPromptInsightCharts(DateTime from, List<DateTime> weekSpine,
+            bool includePromptBreakdowns)
         {
             const string NoDataWarning =
                 "No cognitive data in this period. This needs the Copilot AI interaction-history import "
                 + "enabled with cognitive enrichment turned on, and at least one import cycle to have run.";
 
-            var phrases = BuildCopilotKeyPhrasesQuery();
-            var sentiment = BuildCopilotSentimentQuery();
-            var languages = BuildCopilotLanguagesQuery();
-
-            return new List<Task<ReportChart>>
-            {
-                RunCategoryAsync("copilot-key-phrases", "Most common prompt phrases",
+            // Gate the whole pair by permission, not by the contents of the ranking or by its window.
+            // An unprivileged request never runs either query and returns no chart-level metadata about them.
+            if (includePromptBreakdowns)
+                yield return RunCategoryAsync("copilot-key-phrases", "Most common prompt phrases",
                     "Key phrases extracted from Copilot prompts by Azure AI Language, sized by how often they appear.",
-                    "Mentions", phrases, from, chartType: "wordcloud", emptyWarning: NoDataWarning, countsPeople: true),
-                CopilotSentimentChartAsync(sentiment, from, weekSpine),
-                RunCategoryAsync("copilot-languages", "Prompt languages",
+                    "Mentions", BuildCopilotKeyPhrasesQuery(), from, chartType: "wordcloud", emptyWarning: NoDataWarning,
+                    countsPeople: true, contexts: _contexts);
+
+            yield return CopilotSentimentChartAsync(BuildCopilotSentimentQuery(), from, weekSpine);
+
+            if (includePromptBreakdowns)
+                yield return RunCategoryAsync("copilot-languages", "Prompt languages",
                     "Languages detected in Copilot prompts across the window.",
-                    "Prompts", languages, from, emptyWarning: NoDataWarning, countsPeople: true),
-            };
+                    "Prompts", BuildCopilotLanguagesQuery(), from, emptyWarning: NoDataWarning, countsPeople: true, contexts: _contexts);
         }
 
         /// <summary>
-        /// Top extracted key phrases in the window, with the distinct people whose prompts each came from - a phrase is text
-        /// taken from what people asked, so a reader without See PII is shown only those five or more people used (#844).
-        /// TOP N in SQL - the link table is large.
+        /// Top extracted key phrases in the window. Only run for readers with See PII: the labels can contain text
+        /// from what people asked (#844). TOP N in SQL - the link table is large.
         /// </summary>
         internal static string BuildCopilotKeyPhrasesQuery(int top = 40)
         {
@@ -908,7 +932,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// </summary>
         private static async Task<ReportChart> RunTimeSeriesAsync(string key, string title, string description,
             string valueLabel, string seriesName, string body, DateTime from, List<DateTime> weekSpine,
-            double? missingValue = 0)
+            double? missingValue = 0, IAnalyticsDbContextFactory contexts = null)
         {
             var chart = new ReportChart
             {
@@ -922,7 +946,7 @@ namespace Web.AnalyticsWeb.Controllers
 
             try
             {
-                var rows = await QueryWeeksAsync(body, from);
+                var rows = await QueryWeeksAsync(body, from, contexts);
                 chart.Series = new List<ReportSeries>
                 {
                     new ReportSeries { Name = seriesName, Points = FillWeeks(weekSpine, rows, missingValue) },
@@ -942,7 +966,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// old, deferred or unsupported-language prompts are never scored - so the chart carries the
         /// <see cref="ReportChart.Coverage"/> the SPA states beside it. Both come from the one query.
         /// </summary>
-        private static async Task<ReportChart> CopilotSentimentChartAsync(string body, DateTime from, List<DateTime> weekSpine)
+        private async Task<ReportChart> CopilotSentimentChartAsync(string body, DateTime from, List<DateTime> weekSpine)
         {
             const string key = "copilot-sentiment";
             var chart = new ReportChart
@@ -960,7 +984,7 @@ namespace Web.AnalyticsWeb.Controllers
             try
             {
                 List<SentimentWeekRow> rows;
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = _contexts.Create())
                 {
                     db.Database.CommandTimeout = QueryTimeoutSecs;
                     rows = await db.Database
@@ -1439,7 +1463,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// </param>
         private static async Task<ReportChart> RunCategoryAsync(string key, string title, string description,
             string valueLabel, string body, DateTime from, string chartType = "bar", string emptyWarning = null,
-            bool countsPeople = false)
+            bool countsPeople = false, IAnalyticsDbContextFactory contexts = null)
         {
             var chart = new ReportChart
             {
@@ -1453,7 +1477,7 @@ namespace Web.AnalyticsWeb.Controllers
 
             try
             {
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = (contexts ?? DefaultAnalyticsDbContextFactory.Instance).Create())
                 {
                     db.Database.CommandTimeout = QueryTimeoutSecs;
                     if (countsPeople)
@@ -1490,9 +1514,9 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>Executes a weekly (WeekStart, Value) query on its own short-timeout context.</summary>
-        private static async Task<List<WeekValueRow>> QueryWeeksAsync(string body, DateTime from)
+        private static async Task<List<WeekValueRow>> QueryWeeksAsync(string body, DateTime from, IAnalyticsDbContextFactory contexts = null)
         {
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = (contexts ?? DefaultAnalyticsDbContextFactory.Instance).Create())
             {
                 db.Database.CommandTimeout = QueryTimeoutSecs;
                 return await db.Database

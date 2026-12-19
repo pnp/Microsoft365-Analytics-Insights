@@ -108,10 +108,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
             if (!channelReadComplete && newDelta != null)
             {
-                // Deliberately leave the stored token untouched when a cap stopped paging. The next
-                // cycle re-reads from the previous token and may double-count additive Teams stats, but
-                // a visible duplicate is safer than silently losing messages or replies.
-                _logger.LogWarning($"Withholding Teams channel delta token for Team '{teamId}', channel '{channel.Id}' because at least one message or reply page hit a paging cap. The next import cycle will re-read from the previous token; additive Teams stats may be double-counted.");
+                // Persist the items we have, but never certify the unread part of the channel.
+                _logger.LogWarning($"Withholding Teams channel delta token for Team '{teamId}', channel '{channel.Id}' because at least one message or reply page hit a paging cap. The next import cycle will re-read from the previous token; SQL checks replayed items.");
                 newDelta = null;
             }
 
@@ -130,6 +128,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
             // Set new msg & reaction data on channel
             channel.CalculateAndSetNewMessagesAndReactions(rootMsgs, countedUpTo, _logger);
+            channel.HasImportRead = rootMessagesResult != null;
+            channel.ReadFromCheckpointUtc = string.IsNullOrWhiteSpace(channelDeltaInfo?.Token) || countedUpTo == null || countedUpTo == DateTime.MinValue
+                ? (DateTime?)null
+                : countedUpTo.Value.ToUniversalTime();
 
             return newDelta;
         }

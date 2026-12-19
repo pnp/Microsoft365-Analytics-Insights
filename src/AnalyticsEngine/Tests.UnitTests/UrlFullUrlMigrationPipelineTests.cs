@@ -131,6 +131,8 @@ namespace Tests.UnitTests
         // RecordInstallLogOffset adds a nullable DateTimeOffset on the mapped install-history entity.
         // IndexSentEmailRecipientAddresses reuses that snapshot.
         // DeduplicateConversationKeywordPages alters list_threads without changing that snapshot.
+        // PreserveConversationKeywordCandidates alters list_threads without changing that snapshot.
+        // AddTeamsChannelReplayProtection adds importer-owned tables outside the EF model.
         // MatchRenderedConversationWords alters list_threads without changing that snapshot.
         private const string LatestId = "202612190930001_MatchRenderedConversationWords";
         private const string IndexName = "IX_urls_full_url";

@@ -364,6 +364,8 @@ namespace Tests.UnitTests
             public async Task SaveOwners(List<Microsoft.Graph.Models.User> owners, TeamDefinition team) { await Stage("owners"); Owners = owners; }
             public async Task SaveMembers(List<BaseUser> members, O365Team team) { await Stage("members"); Members = members; }
             public async Task<TeamChannel> SaveChannel(ChannelWithReactions channel, TeamDefinition team) { await Stage("channel:" + channel.Id); Channels.Add(channel); return new TeamChannel(); }
+            public Task PrepareChannelActivity(O365Team source, ILogger logger) => Task.CompletedTask;
+            public Task<ITeamsActivityTransaction> BeginChannelActivity() => Task.FromResult<ITeamsActivityTransaction>(null);
             public async Task SaveStats(MessageCognitiveStats stats, TeamDefinition team) { await Stage("stats:" + stats.Channel.Id); Stats.Add(stats); }
             public async Task SaveReactions(List<UserReaction> reactions) { await Stage("reactions"); Reactions = reactions; }
             public async Task SaveChanges(O365Team source, TeamDefinition team) { await Stage("commit"); team.HasRefreshToken = source.HasRefreshToken; team.LastRefreshed = source.LastRefreshed; }
