@@ -485,11 +485,14 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        [DataRow(0)]
-        [DataRow(1)]
-        [DataRow(4)]
-        [DataRow(5)]
-        public async Task SmallInvestmentViews_OnlyShowTheScopedSeatCount_OnScreenAndInTheWorkbook(int holders)
+        [DataRow(0, 0, false)]
+        [DataRow(1, 1, true)]
+        [DataRow(4, 2, true)]
+        [DataRow(5, 0, false)]
+        [DataRow(5, 1, true)]
+        [DataRow(5, 5, false)]
+        [DataRow(6, 4, true)]
+        public async Task SmallInvestmentViews_OnlyShowTheScopedSeatCount_OnScreenAndInTheWorkbook(int holders, int analysed, bool suppressed)
         {
             var directory = Directory(); // Six in scope: the manager is outside the filter.
             var source = new FixedDirectory(directory);
@@ -502,16 +505,16 @@ namespace Tests.UnitTests
             var analysis = new CopilotAdoptionAnalysis
             {
                 Summary = new CopilotAdoptionSummary { DataSources = new AdoptionDataSources { AuditAvailable = true } },
-                LicensedUsers = Enumerable.Range(1, holders).Where(id => id != 3)
+                LicensedUsers = Enumerable.Range(1, Math.Min(holders, analysed + 1))
                     .Select(id => new LicensedUserAdoptionRow
                     {
                         UserId = id,
                         UserPrincipalName = $"person{id}@contoso.example",
                         ActiveDays = 7,
-                        SignalSource = id == 2 ? CopilotAdoptionScoring.SignalSourceUsageReport : CopilotAdoptionScoring.SignalSourceAudit,
+                        SignalSource = id > analysed ? CopilotAdoptionScoring.SignalSourceUsageReport : CopilotAdoptionScoring.SignalSourceAudit,
                     })
                     .Concat(new[] { new LicensedUserAdoptionRow { UserId = 100, UserPrincipalName = Boss, ActiveDays = 9 } }).ToList(),
-                LicensedUsersNotAnalysed = holders >= 3 ? new[] { 3 } : Array.Empty<int>(),
+                LicensedUsersNotAnalysed = Enumerable.Range(1, holders).Skip(analysed + 1).ToArray(),
             };
             var name = Guid.NewGuid().ToString("N");
             using (var factsCache = new MemoryCache("investment-small-facts-" + name))
@@ -533,14 +536,15 @@ namespace Tests.UnitTests
 
                 var full = await Summary(withPii); // The same scoped aggregate cache is warm.
                 Assert.AreEqual(holders, (int)full["investment"]["seats"]["holders"]);
+                Assert.AreEqual(analysed, (int)full["evidence"]["analysedHolders"]);
                 var summary = await Summary(reader);
                 var workbook = await reader.ExportWorkbook(language: "es");
                 Assert.AreEqual(HttpStatusCode.OK, workbook.StatusCode);
                 var sheets = CopilotInvestmentWorkbookLanguageTests.Sheets(await workbook.Content.ReadAsByteArrayAsync());
 
-                if (holders > 0 && holders < 5)
+                if (suppressed)
                 {
-                    Assert.AreEqual(true, (bool?)summary["suppressed"], "The directory scope and the balance contributors are not the seat population.");
+                    Assert.AreEqual(true, (bool?)summary["suppressed"], "A small contributing seat population needs a count-only view.");
                     Assert.AreEqual(holders, (int)summary["seatHolders"]);
                     Assert.AreEqual(5, (int)summary["minimumPeople"]);
                     CollectionAssert.AreEquivalent(
@@ -561,7 +565,7 @@ namespace Tests.UnitTests
                 {
                     Assert.IsNull(summary["suppressed"]);
                     Assert.AreEqual(holders, (int)summary["investment"]["seats"]["holders"]);
-                    Assert.IsTrue(sheets.Count > 1, "Zero or five scoped holders keeps the normal workbook.");
+                    Assert.IsTrue(sheets.Count > 1, "A view with no small contributing seat population keeps the normal workbook.");
                 }
 
                 var fullAgain = await Summary(withPii);

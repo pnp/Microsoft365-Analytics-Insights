@@ -124,14 +124,14 @@ namespace Common.Entities.CopilotInvestment
         public List<CopilotInvestmentPersonRow> People { get; set; } = new List<CopilotInvestmentPersonRow>();
 
         /// <summary>
-        /// A count-only view for a reader without See PII when one to four people hold seats. Use the scoped total,
-        /// including holders not analysed or measured in another period, not the size of the directory or the evidence rows.
+        /// A count-only view for a reader without See PII when the scoped seat population or the subset analysed for
+        /// this period is nonempty and below the floor. Report the scoped total, never the size of the analysed subset.
         /// </summary>
         public CopilotInvestmentSuppressedSummary SuppressSmallView(int minimumPeople)
         {
-            var holders = Investment.Seats.Holders;
-            return SmallPopulations.IsSmall(holders, minimumPeople)
-                ? new CopilotInvestmentSuppressedSummary(this, holders, minimumPeople)
+            var seats = Investment.Seats;
+            return SmallPopulations.IsSmall(seats.Holders, minimumPeople) || SmallPopulations.IsSmall(seats.AnalysedHolders, minimumPeople)
+                ? new CopilotInvestmentSuppressedSummary(this, seats.Holders, minimumPeople)
                 : null;
         }
 

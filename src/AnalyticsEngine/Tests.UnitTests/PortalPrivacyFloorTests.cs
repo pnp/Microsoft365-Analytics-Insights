@@ -54,8 +54,8 @@ namespace Tests.UnitTests
             + "can request, which all end today.";
 
         private const string InvestmentSmallPopulationsInLargerViews =
-            "#844: a view of at least five seat holders can still show evidence and value about one to four analysed seat "
-            + "holders, and its reclaim and review-idle actions can show the seat cost of one to four people.";
+            "#844: in a view that meets the seat and analysed-holder floors, the reclaim and review-idle actions can "
+            + "still show the seat cost of one to four people.";
 
         private const string SpendFewConsumers =
             "#844: the tenant-wide pool balances and the per-agent ledger in a tenant with only a few consumers; #866: the Studio "
@@ -390,7 +390,7 @@ namespace Tests.UnitTests
             ["CopilotInvestmentAPIController.Availability"] = NoGroupedFigures(
                 "Whether the adoption evidence, the Copilot Studio import and the credit collection are available."),
             ["CopilotInvestmentAPIController.Summary"] = Floored(
-                    "A view of one to four scoped seat holders shows the seat count alone. Otherwise a copy without the people, "
+                    "A view with one to four scoped or analysed seat holders shows the scoped seat count alone. Otherwise a copy without the people, "
                     + "with groups, contributor populations, quadrants, concentration curves, balances "
                     + "and Studio charge of fewer than 5 people withheld, together with enough others that a total less the parts "
                     + "shown cannot give one back. The tenant's Copilot Studio totals, of the window and of the period before it, "
