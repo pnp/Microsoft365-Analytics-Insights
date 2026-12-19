@@ -174,7 +174,7 @@ namespace Tests.UnitTests
             ["ProfilingStatusAPIController.TraceLogs"] = Admin,
 
             ["ReportsAPIController.Areas"] = Any,
-            ["ReportsAPIController.Copilot"] = Any,                    // drops prompt phrases and languages of fewer than 5 people without See PII; sentiment coverage is a prompt count
+            ["ReportsAPIController.Copilot"] = Any,                    // prompt phrase and language rankings require See PII; sentiment and audit usage remain open
             ["ReportsAPIController.CopilotAgents"] = Any,
             ["ReportsAPIController.Usage"] = Any,
             ["ReportsAPIController.SpoAudit"] = Any,

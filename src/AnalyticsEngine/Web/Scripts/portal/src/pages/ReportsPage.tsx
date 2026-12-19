@@ -655,6 +655,14 @@ function ReportAreaView({
         </MessageBar>
       )}
 
+      {area === 'copilot' && prompts && data.promptBreakdownsWithheld && (
+        <MessageBar intent="info">
+          <MessageBarBody>
+            {t('reports.promptInsights.breakdownsRequireSeePii', { permission: t('access.permission.seePii.name') })}
+          </MessageBarBody>
+        </MessageBar>
+      )}
+
       {data.charts.filter(chart => area !== 'copilot' || PROMPT_CHART_KEYS.has(chart.key) === prompts).map((chart) => {
         const title = chartText(t, chart.key, 'title', chart.title);
         const description = chartText(t, chart.key, 'description', chart.description);

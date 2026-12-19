@@ -208,6 +208,26 @@ describe('ReportsPage', () => {
     expect(mockCategories).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['en', 'Prompt phrase and language charts are not shown. They require the See PII permission.'],
+    ['es', 'No se muestran los gráficos de frases e idiomas de las solicitudes. Requieren el permiso Ver PII.'],
+  ] as const)('explains withheld prompt charts in %s without hiding other insights', async (language, notice) => {
+    await loadCatalog(language);
+    mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true, copilotInteractionHistory: true });
+    mockArea.mockResolvedValue({
+      ...areaData,
+      promptBreakdownsWithheld: true,
+      charts: [baseChart({ key: 'copilot-sentiment', type: 'timeseries' })],
+    });
+    renderReport('/insights/reports/copilot-prompts', language);
+
+    expect(await screen.findByText(notice)).toBeVisible();
+    expect(screen.queryByText(translateStatic(language, 'reports.chart.copilot-key-phrases.title'))).not.toBeInTheDocument();
+    expect(screen.queryByText(translateStatic(language, 'reports.chart.copilot-languages.title'))).not.toBeInTheDocument();
+    expect(screen.getByText(translateStatic(language, 'reports.chart.copilot-sentiment.title'))).toBeVisible();
+    expect(await screen.findByText(translateStatic(language, 'promptCategories.title'))).toBeVisible();
+  });
+
   it('explains the prompt-sentiment line and how much of the period it covers, under that chart only', async () => {
     mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true, copilotInteractionHistory: true });
     mockArea.mockResolvedValue({
@@ -220,6 +240,7 @@ describe('ReportsPage', () => {
     renderReport('/insights/reports/copilot-prompts');
 
     expect(await screen.findByText(/^Scored prompts: 250 of 1,000 imported prompts in this period \(25%\)\./)).toBeVisible();
+    expect(screen.queryByText(/They require the See PII permission/)).not.toBeInTheDocument();
     expect(screen.getAllByText('How to read this chart')).toHaveLength(1);
     expect(screen.getByText(/It is not satisfaction or prompt quality/)).toBeVisible();
   });

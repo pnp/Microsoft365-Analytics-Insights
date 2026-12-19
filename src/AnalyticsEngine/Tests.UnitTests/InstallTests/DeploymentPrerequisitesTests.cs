@@ -89,6 +89,14 @@ namespace Tests.UnitTests.InstallTests
             }
         }
 
+        [TestMethod]
+        public void PortalRoleGuidance_DescribesAccessToCopilotPromptRankings()
+        {
+            var roles = DeploymentPrerequisites.Build(MinimalConfig()).Requirements.Single(r => r.Id == "app-portal-roles");
+            StringAssert.Contains(roles.Name, "Portal.SeePII");
+            StringAssert.Contains(roles.AdminAction, "the Copilot prompt phrase and language rankings do");
+        }
+
         [DataTestMethod]
         [DataRow(nameof(ImportTaskSettings.GraphUsersMetadata), "Directory.Read.All|Organization.Read.All|User.Read.All")]
         [DataRow(nameof(ImportTaskSettings.GraphUsageReports), "Reports.Read.All")]

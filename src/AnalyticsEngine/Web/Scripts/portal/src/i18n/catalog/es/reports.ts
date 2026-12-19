@@ -77,6 +77,7 @@ const reports: Record<keyof typeof en, string> = {
   'reports.callsInfo.teamsExplorerLink': 'Explorador de Teams',
   'reports.clampedWindow': 'Se muestran los últimos {current} meses en lugar de {selected}. Este informe lee un registro por persona y día, por lo que no se puede generar una ventana más larga a tiempo en un inquilino grande.',
   'reports.promptInsights.notConfigured': 'Los datos de solicitudes (frases comunes, sentimiento semanal e idioma de las solicitudes) no se muestran porque Azure AI Language no está configurado. Esos tres gráficos se crean a partir del enriquecimiento cognitivo del historial de solicitudes de Copilot, así que sin él siempre estarían vacíos. Añada un punto de conexión y una clave de Cognitive Services en el instalador y vuelva a ejecutar la importación del historial de interacciones de Copilot para habilitarlos.',
+  'reports.promptInsights.breakdownsRequireSeePii': 'No se muestran los gráficos de frases e idiomas de las solicitudes. Requieren el permiso {permission}.',
   'reports.chart.sqlTitle': 'SQL de este gráfico',
   'reports.chart.loadError': 'No se ha podido cargar este gráfico: {error}',
   'reports.chart.noData': 'Sin datos para este periodo.',

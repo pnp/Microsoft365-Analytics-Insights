@@ -469,6 +469,10 @@ namespace Web.AnalyticsWeb.Models
         [JsonProperty("cognitiveConfigured")]
         public bool CognitiveConfigured { get; set; }
 
+        /// <summary>Permission, not the presence or size of any phrase or language group, withheld both charts.</summary>
+        [JsonProperty("promptBreakdownsWithheld", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool PromptBreakdownsWithheld { get; set; }
+
         /// <summary>
         /// This area for a reader who does not hold the portal's See PII permission (#844): every chart that counts the
         /// people behind its parts held to <paramref name="minimumPeople"/> (see <see cref="ReportChart.WithoutSmallGroups"/>).
