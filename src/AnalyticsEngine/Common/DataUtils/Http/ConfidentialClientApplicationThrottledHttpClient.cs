@@ -29,7 +29,8 @@ namespace DataUtils.Http
         private readonly Func<CancellationToken, Task<AccessToken>> _getAccessToken;
         private AccessToken auth;
         public ConfidentialClientApplicationHttpHandler(ImportAppIndentityOAuthContext appIndentity)
-            : this(appIndentity.GetAccessToken, new HttpClientHandler()) { }
+            // Section composition must not dereference the identity before a request needs a token.
+            : this(cancellationToken => appIndentity.GetAccessToken(cancellationToken), new HttpClientHandler()) { }
 
         public ConfidentialClientApplicationHttpHandler(Func<CancellationToken, Task<AccessToken>> getAccessToken, HttpMessageHandler transport)
             : base(transport)
