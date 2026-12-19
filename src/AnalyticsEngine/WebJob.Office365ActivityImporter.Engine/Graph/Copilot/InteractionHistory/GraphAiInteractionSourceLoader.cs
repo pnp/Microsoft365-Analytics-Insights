@@ -41,8 +41,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>
         /// Safety cap on pages fetched for one user in one cycle. A single very heavy user must not be able
-        /// to consume the whole import cycle; hitting the cap is reported as a truncated (not failed) load
-        /// so the remainder resumes next cycle rather than being skipped.
+        /// to consume the whole import cycle. A capped load can resume only if the pages read so far
+        /// are consistent with the requested oldest-first order.
         /// </summary>
         internal const int MaxPagesPerUser = 50;
 
@@ -188,6 +188,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 page++;
                 if (page > MaxPagesPerUser)
                 {
+                    if (!HasAscendingTimestamps(all))
+                    {
+                        const string error = "Graph returned undated or out-of-order interactions in a page-capped window; cannot safely resume.";
+                        _logger.LogWarning("Copilot interaction history: " + error + " The user's watermark is unchanged.");
+                        return new AiInteractionLoadResult { Error = error };
+                    }
+
                     // One pathological user must not be able to consume the whole cycle. Report what we
                     // have as truncated so the caller advances the watermark only as far as it actually
                     // read, and picks the rest up next cycle.
@@ -289,6 +296,24 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             return new AiInteractionLoadResult { Interactions = all };
         }
 
+        private static bool HasAscendingTimestamps(IEnumerable<AiInteraction> interactions)
+        {
+            // Check in wire order, across page boundaries. Sorting would hide evidence that the capped
+            // prefix cannot be trusted for a time-based watermark.
+            var previousUtc = DateTime.MinValue;
+            foreach (var interaction in interactions)
+            {
+                var timestamp = interaction?.CreatedDateTime;
+                if (!timestamp.HasValue)
+                    return false;
+                var utc = InteractionStatsExtractor.ToUtc(timestamp.Value);
+                if (utc < previousUtc)
+                    return false;
+                previousUtc = utc;
+            }
+            return true;
+        }
+
         /// <summary>
         /// Prefer the Entra object id, falling back to UPN. Both are accepted by Graph, but the object id is
         /// stable across renames and avoids escaping problems with unusual UPNs.
@@ -317,6 +342,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// commonly return newest-first, in which case a truncated first-run backfill would read the newest
         /// N interactions, push the watermark to almost-now, and permanently skip every older unread
         /// interaction in the window - silent data loss that looks like a clean resume.
+        /// Checking the order of the pages already read detects violations, but cannot prove the order
+        /// of pages Graph has not returned yet.
         /// </para>
         /// </remarks>
         internal static string BuildInteractionsUrl(string userKey, DateTime fromUtc, DateTime toUtc)
