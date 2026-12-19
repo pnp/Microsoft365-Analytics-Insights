@@ -19,6 +19,7 @@ namespace Tests.UnitTests
         private const string KeywordPagingId = "202612181930001_DeduplicateConversationKeywordPages";
         private const string KeywordPagingPredecessorId = "202612181900001_IndexSentEmailRecipientAddresses";
         private const string CandidatePagingId = "202612182125001_PreserveConversationKeywordCandidates";
+        private const string RepairCheckpointId = "202612190940001_CheckpointCopilotTurnRepair";
 
         private static string KeywordScript(string id) =>
             File.ReadAllText(Path.Combine(Path.GetDirectoryName(FindThreadsScriptPath()), id + ".manual.sql"));
@@ -174,6 +175,7 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                 const string modifiedDate = "SELECT modify_date FROM sys.procedures WHERE object_id = OBJECT_ID(N'conversation_content.list_threads');";
                 var previous = db.Scalar(procedure);
                 var candidateScript = KeywordScript(CandidatePagingId);
+                var visibleScript = KeywordScript(VisibleKeywordId);
                 using (var connection = new SqlConnection(db.ConnectionString))
                 {
                     connection.Open();
@@ -183,6 +185,9 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                     errors = RunLikeSqlcmd(connection, candidateScript);
                     Assert.IsTrue(errors.Count > 0);
                     StringAssert.Contains(errors[0], KeywordPagingId);
+                    errors = RunLikeSqlcmd(connection, visibleScript);
+                    Assert.IsTrue(errors.Count > 0);
+                    StringAssert.Contains(errors[0], TeamsReplayPredecessorId);
                     Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The missing-predecessor guard must leave the session usable.");
                 }
                 Assert.AreEqual(previous, db.Scalar(procedure));
@@ -196,7 +201,8 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
-                CollectionAssert.AreEqual(new[] { CandidatePagingId }, migrator.GetPendingMigrations().ToArray());
+                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId },
+                    migrator.GetPendingMigrations().ToArray());
 
                 string Definition() => ((string)db.Scalar(procedure)).Replace("\r\n", "\n").Trim();
                 var baseline = Definition();
@@ -205,12 +211,27 @@ WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
                 Assert.AreNotEqual(baseline, updated);
                 modified = db.Scalar(modifiedDate);
                 db.ExecuteScript(candidateScript, quotedIdentifierOn: true);
+                Assert.AreEqual(modified, db.Scalar(modifiedDate));
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{CandidatePagingId}' AND n.Model = p.Model;"));
+                UpgradeTeamsReplayPredecessor(db);
+                db.ExecuteScript(visibleScript, quotedIdentifierOn: false);
+                var visible = Definition();
+                Assert.AreNotEqual(updated, visible);
+                modified = db.Scalar(modifiedDate);
+                db.ExecuteScript(visibleScript, quotedIdentifierOn: true);
+                Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
+JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{TeamsReplayPredecessorId}' AND p.ContextKey = n.ContextKey
+WHERE n.MigrationId = N'{VisibleKeywordId}' AND n.Model = p.Model;"));
+                db.ExecuteScript(KeywordScript(RepairCheckpointId), quotedIdentifierOn: false);
                 Assert.IsFalse(migrator.GetPendingMigrations().Any(), "EF must accept all manual migration stamps.");
                 migrator.Update();
                 Assert.AreEqual(modified, db.Scalar(modifiedDate));
+                migrator.Update(TeamsReplayPredecessorId);
+                Assert.AreEqual(updated, Definition());
+                migrator.Update(VisibleKeywordId);
+                Assert.AreEqual(visible, Definition());
                 migrator.Update(KeywordPagingId);
                 Assert.AreEqual(baseline, Definition());
                 migrator.Update(CandidatePagingId);

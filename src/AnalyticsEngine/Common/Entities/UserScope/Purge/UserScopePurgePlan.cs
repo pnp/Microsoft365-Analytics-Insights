@@ -444,6 +444,7 @@ namespace Common.Entities.UserScope.Purge
 
                 Delete(UserScopePurgePhases.Teams, "team_owners", "id", ByUser("owner_id"), "owner_id"),
                 Delete(UserScopePurgePhases.Teams, "team_membership_log", "id", ByUser("user_id"), "user_id"),
+                // The reaction's replay marker is deleted by FK cascade in the same statement.
                 Delete(UserScopePurgePhases.Teams, "teams_user_channel_reactions", "id", ByUser("user_id"), "user_id"),
 
                 Delete(usage, "teams_user_activity_log", "id", ByUser("user_id"), "user_id"),

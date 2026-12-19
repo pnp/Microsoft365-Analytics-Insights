@@ -132,6 +132,8 @@ namespace Tests.UnitTests
         // IndexSentEmailRecipientAddresses reuses that snapshot.
         // DeduplicateConversationKeywordPages alters list_threads without changing that snapshot.
         // PreserveConversationKeywordCandidates alters list_threads without changing that snapshot.
+        // AddTeamsChannelReplayProtection adds importer-owned tables outside the EF model.
+        // MatchRenderedConversationWords alters list_threads without changing that snapshot.
         // CheckpointCopilotTurnRepair adds an unmapped repair checkpoint table and reuses that snapshot.
         private const string LatestId = "202612190940001_CheckpointCopilotTurnRepair";
         private const string IndexName = "IX_urls_full_url";

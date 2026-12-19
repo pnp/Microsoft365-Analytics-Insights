@@ -9,7 +9,7 @@ namespace Tests.UnitTests
     public class CheckpointCopilotTurnRepairMigrationScriptTests
     {
         private const string MigrationId = "202612190940001_CheckpointCopilotTurnRepair";
-        private const string PredecessorId = "202612182125001_PreserveConversationKeywordCandidates";
+        private const string PredecessorId = "202612190930001_MatchRenderedConversationWords";
         private const string ContextKey = "Common.Entities.Migrations.Configuration";
 
         [TestMethod]

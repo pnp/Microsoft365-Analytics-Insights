@@ -21,12 +21,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
     /// Extracted so the crawl logic does not depend on a storage technology directly
     /// and can be tested without one. See issue #377.
     ///
-    /// A token's <see cref="TeamChannelDeltaTokenInfo.LastUpdated"/> is also the channel's counting watermark: messages and
-    /// reactions created before it are already in the channel's statistics. Losing a token is not fatal - the next read falls
-    /// back to a full channel read - but it loses that watermark too, so the channel's history is counted again. That is why a
-    /// token Graph rejects is not removed: it is replaced once a full read's new token is committed. Writing a token that Graph
-    /// didn't hand back for a completed read, on the other hand, would mean missed messages, which is why the crawl only ever
-    /// writes a token Graph actually handed back.
+    /// A token's <see cref="TeamChannelDeltaTokenInfo.LastUpdated"/> is also the read's counting watermark. SQL saves
+    /// the legacy watermark when it establishes replay protection, and records new items with their facts independently
+    /// of this store. A rejected token is replaced only after a completed full read has been saved; an incomplete read
+    /// never advances the token.
     /// </summary>
     public interface ITeamChannelDeltaTokenStore
     {

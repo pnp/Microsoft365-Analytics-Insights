@@ -57,6 +57,38 @@ DELETE FROM dbo.copilot_interactions;");
         }
 
         [TestMethod]
+        public async Task IdentityHeadroom_ReportsLastAllocationWhenTheNextInsertOverflows()
+        {
+            using (var db = ScratchDatabase.Create("IdentityHealth"))
+            using (var connection = db.OpenWithin(10))
+            {
+                db.Execute(@"CREATE TABLE dbo.copilot_interactions (id int IDENTITY(1,1) PRIMARY KEY);
+CREATE USER ContosoRuntimeReader WITHOUT LOGIN;
+ALTER ROLE db_datareader ADD MEMBER ContosoRuntimeReader;
+INSERT dbo.copilot_interactions DEFAULT VALUES;
+DBCC CHECKIDENT('dbo.copilot_interactions', RESEED, 2147483646) WITH NO_INFOMSGS;
+INSERT dbo.copilot_interactions DEFAULT VALUES;");
+
+                var error = await Assert.ThrowsExactlyAsync<SqlException>(
+                    () => ExecuteAsync(connection, "INSERT dbo.copilot_interactions DEFAULT VALUES;"));
+                Assert.AreEqual(8115, error.Number);
+
+                await ExecuteAsync(connection, "EXECUTE AS USER = 'ContosoRuntimeReader';");
+                try
+                {
+                    var result = await new SqlHealthDataSource(new BorrowedConnectionFactory(connection)).ProbeDatabaseAsync();
+
+                    Assert.IsTrue(result.Reachable, result.Error);
+                    Assert.AreEqual(int.MaxValue, result.CopilotInteractionIdentity);
+                }
+                finally
+                {
+                    await ExecuteAsync(connection, "REVERT;");
+                }
+            }
+        }
+
+        [TestMethod]
         public async Task IdentityHeadroom_IsUnknownForMissingHiddenOrIncompatibleIdentity()
         {
             using (var db = ScratchDatabase.Create("IdentityHealth"))

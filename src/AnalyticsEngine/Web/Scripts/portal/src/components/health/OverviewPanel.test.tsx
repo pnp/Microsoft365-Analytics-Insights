@@ -32,6 +32,15 @@ it('localises the warning and percentage for Spanish readers', async () => {
 });
 
 it.each([
+  ['en', /New Copilot interactions cannot be saved/],
+  ['es', /No se pueden guardar nuevas interacciones de Copilot/],
+] as const)('explains confirmed identity exhaustion in %s', async (language, message) => {
+  await loadCatalog(language);
+  renderWithProvider(overview(100, ['copilotInteractionId.capacityExhausted']), { language });
+  expect(screen.getByText(message)).toBeVisible();
+});
+
+it.each([
   ['en', /App-only Team metadata can still import with a certificate/, /ingestion and the webhook subscription check need a runtime client secret/, /^Channel messages need/, /^Call records need/],
   ['es', /Los metadatos de los equipos se pueden seguir importando con un certificado/, /la comprobación de la suscripción del webhook requieren un secreto de cliente/, /^Los mensajes de canal requieren/, /^Los registros de llamadas requieren/],
 ] as const)('explains the Teams workload restrictions in %s and keeps the table notes compact', async (language, metadata, calls, channelNote, callsNote) => {

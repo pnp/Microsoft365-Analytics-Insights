@@ -1,6 +1,6 @@
 /*
 202612190940001_CheckpointCopilotTurnRepair
-Run as dbo/db_owner outside a transaction, after 202612182125001_PreserveConversationKeywordCandidates.manual.sql.
+Run as dbo/db_owner outside a transaction, after 202612190930001_MatchRenderedConversationWords.manual.sql.
 Creates an empty checkpoint table. Does not scan, rewrite or index either Copilot table.
 */
 SET NOCOUNT ON;
@@ -12,10 +12,10 @@ END;
 GO
 
 IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory
-               WHERE MigrationId = N'202612182125001_PreserveConversationKeywordCandidates'
+               WHERE MigrationId = N'202612190930001_MatchRenderedConversationWords'
                  AND ContextKey = N'Common.Entities.Migrations.Configuration')
 BEGIN
-    RAISERROR(N'CheckpointCopilotTurnRepair: NOT stamped - apply 202612182125001_PreserveConversationKeywordCandidates first.', 16, 1);
+    RAISERROR(N'CheckpointCopilotTurnRepair: NOT stamped - apply 202612190930001_MatchRenderedConversationWords first.', 16, 1);
     SET NOEXEC ON;
 END;
 GO
@@ -47,7 +47,7 @@ BEGIN
     INSERT dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion)
     SELECT N'202612190940001_CheckpointCopilotTurnRepair', ContextKey, Model, ProductVersion
     FROM dbo.__MigrationHistory
-    WHERE MigrationId = N'202612182125001_PreserveConversationKeywordCandidates'
+    WHERE MigrationId = N'202612190930001_MatchRenderedConversationWords'
       AND ContextKey = N'Common.Entities.Migrations.Configuration';
 END;
 GO

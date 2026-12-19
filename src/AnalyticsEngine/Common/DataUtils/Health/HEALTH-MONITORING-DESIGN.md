@@ -161,8 +161,9 @@ Beyond the telemetry primitive, this work now also ships the **Phase-2 surfacing
   (rolled up by the pure, unit-tested `DataUtils.Health.HealthRollup`) via the cheap `summary` endpoint, which
   deliberately **skips the heavy SQL row-count/freshness scans**. It checks database reachability with
   `SELECT 1` and uses `IDENT_CURRENT` on `dbo.copilot_interactions` to show how much of the positive `int`
-  ID range is used. At 75% the Overview warns and marks the overall status at least Degraded. Deleting
-  retained rows does not reclaim IDs. This metadata-only probe uses existing table access, needs no
+  ID range is used. At 75% the Overview warns and marks the overall status at least Degraded. At the
+  last allocatable ID it reports Unhealthy: SQL rejects new interaction inserts. Deleting retained
+  rows does not reclaim IDs. This metadata-only probe uses existing table access, needs no
   additional SQL grant, and shows an unknown measurement if the metadata is unavailable or not the
   expected positive `int` identity. It is a Health page warning, not an Azure Monitor alert rule.
   The heavy Data section runs on its own tab with a short per-query `CommandTimeout`, its two big

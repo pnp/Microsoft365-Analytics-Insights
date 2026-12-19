@@ -1,6 +1,8 @@
 using Common.Entities;
 using Common.Entities.Entities;
 using Common.Entities.Entities.Teams;
+using Common.Entities.UserScope;
+using Common.Entities.UserScope.Purge;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -18,6 +20,7 @@ using System.Data.Entity.Migrations;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
+using Tests.UnitTests.FakeLoaderClasses;
 using WebJob.Office365ActivityImporter.Engine.Entities;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
@@ -46,6 +49,10 @@ namespace Tests.UnitTests
             {
                 TargetDatabase = new DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
             }).Update();
+            _database.Execute(@"
+CREATE USER contoso_runtime WITHOUT LOGIN;
+ALTER ROLE db_datareader ADD MEMBER contoso_runtime;
+ALTER ROLE db_datawriter ADD MEMBER contoso_runtime;");
         }
 
         [ClassCleanup]
@@ -188,20 +195,289 @@ namespace Tests.UnitTests
             }
         }
 
+        [TestMethod]
+        public async Task InterruptedRead_AndThenLostCheckpoint_OnlyAddUnseenMessagesAndReactions()
+        {
+            const string teamId = "contoso-replay";
+            const string channelId = "channel-replay";
+            var tokens = new InMemoryTeamChannelDeltaTokenStore();
+            var time = LastWeekNextDay;
+            var thread = Message("thread-a", time, Reaction(time));
+            var first = new ScriptedChannel(info => Read(new List<ChatMessage> { thread }, "incomplete"));
+            first.Replies["thread-a"] = new List<ChatMessage> { Message("reply", time, Reaction(time)) };
+            first.IncompleteReplies.Add("thread-a");
+
+            CollectionAssert.AreEqual(new[] { "thread-a", "reply" }, await CrawlAndSave(teamId, channelId, first, tokens));
+            Assert.IsNull(await tokens.GetDeltaToken(teamId, channelId), "Replies still had a continuation.");
+
+            var complete = new ScriptedChannel(info => Read(new List<ChatMessage>
+            {
+                Message("thread-a", time, Reaction(time), Reaction(time.AddMinutes(1))),
+                Message("thread-b", time, Reaction(time)),
+            }, "complete"));
+            complete.Replies["thread-a"] = new List<ChatMessage> { Message("reply", time, Reaction(time)) };
+            complete.Replies["thread-b"] = new List<ChatMessage> { Message("reply", time, Reaction(time)) };
+            var afterInterruption = await CrawlAndSave(teamId, channelId, complete, tokens);
+            Assert.AreEqual("complete", (await tokens.GetDeltaToken(teamId, channelId)).Token);
+
+            await tokens.RemoveDeltaToken(teamId, channelId);
+            var afterLoss = await CrawlAndSave(teamId, channelId, complete, tokens);
+            var saved = await Totals(channelId);
+            Assert.AreEqual((4, 5), (saved.Chats, saved.Reactions),
+                "Reactions on different messages (even same actor, time and type), and a later reaction on an old message, must count.");
+            CollectionAssert.AreEqual(new[] { "thread-b", "reply" }, afterInterruption);
+            Assert.AreEqual(0, afterLoss.Count, "No previously analysed text should be submitted again after token loss.");
+        }
+
+        [TestMethod]
+        public async Task CheckpointWriteFailsAfterSqlCommit_RetryKeepsFactsAndAddsLateItems()
+        {
+            const string teamId = "contoso-checkpoint-failure";
+            const string channelId = "channel-checkpoint-failure";
+            var tokens = new FailingCheckpointStore();
+            var current = LastWeekNextDay;
+            var message = Message("committed", current, Reaction(current));
+            await tokens.SetDeltaToken(teamId, channelId, new TeamChannelDeltaTokenInfo
+            {
+                Token = "before",
+                LastUpdated = LastWeek.UtcDateTime
+            });
+            tokens.FailWrites = true;
+
+            var first = new ScriptedChannel(info => Read(new List<ChatMessage> { message }, "unwritten"));
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => CrawlAndSave(teamId, channelId, first, tokens));
+            var committed = await Totals(channelId);
+            Assert.AreEqual((1, 1), (committed.Chats, committed.Reactions), "The injected error occurs after SQL commits.");
+            Assert.AreEqual("before", (await tokens.GetDeltaToken(teamId, channelId)).Token);
+
+            tokens.FailWrites = false;
+            var retry = new ScriptedChannel(info =>
+            {
+                Assert.AreEqual("before", info.Token);
+                return Read(new List<ChatMessage> { Message("unseen", current, Reaction(current)), message }, "after");
+            });
+            var analysed = await CrawlAndSave(teamId, channelId, retry, tokens);
+            var saved = await Totals(channelId);
+            Assert.AreEqual((2, 2), (saved.Chats, saved.Reactions));
+            CollectionAssert.AreEqual(new[] { "unseen" }, analysed);
+            Assert.AreEqual("after", (await tokens.GetDeltaToken(teamId, channelId)).Token);
+        }
+
+        [DataTestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task Upgrade_LegacyCheckpointIsKeptOnlyWhenKnown_ButDoesNotBlockNewItems(bool legacyCheckpointAvailable)
+        {
+            var teamId = "contoso-upgrade-" + legacyCheckpointAvailable;
+            var channelId = "channel-upgrade-" + legacyCheckpointAvailable;
+            var tokens = new InMemoryTeamChannelDeltaTokenStore();
+            var old = Message("legacy", LastWeek);
+            var current = Message("post-upgrade", LastWeek.AddMinutes(2), Reaction(LastWeek.AddMinutes(2)));
+
+            // Model an old writer by seeding aggregate facts without a replay boundary or per-item keys.
+            using (var db = NewContext())
+                await db.Database.ExecuteSqlCommandAsync(@"
+INSERT dbo.teams (graph_id, [name], discovered, has_refresh_token)
+VALUES (@team, N'Contoso', '20260101', 1);
+INSERT dbo.teams_channels (graph_id, [name], team_id) VALUES (@channel, N'General', CONVERT(int, SCOPE_IDENTITY()));
+INSERT dbo.teams_channel_stats_log (chats_count, [date], channel_id)
+VALUES (1, @date, CONVERT(int, SCOPE_IDENTITY()));",
+                    new SqlParameter("@team", teamId), new SqlParameter("@channel", channelId), new SqlParameter("@date", LastWeek.Date));
+            if (legacyCheckpointAvailable)
+            {
+                await tokens.SetDeltaToken(teamId, channelId, new TeamChannelDeltaTokenInfo
+                {
+                    Token = "legacy",
+                    LastUpdated = LastWeek.AddMinutes(1).UtcDateTime
+                });
+            }
+
+            var history = new ScriptedChannel(info => Read(new List<ChatMessage> { old, current }, "protected"));
+            var log = new FakeLoaderClasses.RecordingLogger();
+            var first = await CrawlAndSave(teamId, channelId, history, tokens, logger: log);
+            Assert.AreEqual(!legacyCheckpointAvailable, log.Entries.Any(e => e.Message.Contains("TeamsChannelReplayLegacyHistoryUnverified")));
+            CollectionAssert.AreEqual(legacyCheckpointAvailable ? new[] { "post-upgrade" } : new[] { "legacy", "post-upgrade" }, first);
+
+            await tokens.RemoveDeltaToken(teamId, channelId);
+            var complete = new ScriptedChannel(info => Read(new List<ChatMessage>
+                { old, current, Message("late", LastWeek.AddMinutes(2)) }, "after-loss"));
+            CollectionAssert.AreEqual(new[] { "late" }, await CrawlAndSave(teamId, channelId, complete, tokens));
+            var totals = await Totals(channelId);
+            Assert.AreEqual(legacyCheckpointAvailable ? 3 : 4, totals.Chats,
+                "Where no legacy checkpoint survived, keep the known aggregate and don't invent which historical item it represents.");
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task SqlFactWriteFails_RollsBackReplayClaimsAndKeepsCheckpointUnchanged(bool failMarkerWrite)
+        {
+            var teamId = failMarkerWrite ? "contoso-marker-rollback" : "contoso-replay-rollback";
+            var channelId = failMarkerWrite ? "channel-marker-rollback" : "channel-replay-rollback";
+            var tokens = new InMemoryTeamChannelDeltaTokenStore();
+            var graph = new ScriptedChannel(info => Read(new List<ChatMessage>
+                { Message("retry-after-sql", LastWeek, Reaction(LastWeek)) }, "saved"));
+
+            var table = failMarkerWrite ? "teams_channel_reaction_import_items" : "teams_user_channel_reactions";
+            _database.Execute($@"
+CREATE TRIGGER dbo.test_reject_replay_reaction ON dbo.{table} AFTER INSERT AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM inserted AS i INNER JOIN dbo.teams_channels AS c ON c.id = i.channel_id
+               WHERE c.graph_id = N'{channelId}')
+        THROW 51000, 'Synthetic SQL activity failure.', 1;
+END;");
+            try
+            {
+                if (failMarkerWrite)
+                {
+                    var failure = await Assert.ThrowsExceptionAsync<SqlException>(() => CrawlAndSave(teamId, channelId, graph, tokens));
+                    Assert.AreEqual(51000, failure.Number, "The new marker insert fails after EF wrote the facts.");
+                }
+                else
+                {
+                    await CrawlAndSave(teamId, channelId, graph, tokens, expectSaved: false);
+                }
+                var failed = await Totals(channelId);
+                Assert.AreEqual((0, 0), (failed.Chats, failed.Reactions));
+                Assert.IsNull(await tokens.GetDeltaToken(teamId, channelId));
+            }
+            finally
+            {
+                _database.Execute("DROP TRIGGER dbo.test_reject_replay_reaction;");
+            }
+
+            CollectionAssert.AreEqual(new[] { "retry-after-sql" }, await CrawlAndSave(teamId, channelId, graph, tokens));
+            var saved = await Totals(channelId);
+            Assert.AreEqual((1, 1), (saved.Chats, saved.Reactions));
+            Assert.AreEqual("saved", (await tokens.GetDeltaToken(teamId, channelId)).Token);
+        }
+
+        [TestMethod]
+        public async Task AnotherSaveCommitsWhileAnalysisRuns_StaleAggregateDoesNotAdvanceCheckpoint()
+        {
+            const string teamId = "contoso-overlapping-save";
+            const string channelId = "channel-overlapping-save";
+            var tokens = new InMemoryTeamChannelDeltaTokenStore();
+            // Both writers must meet the same existing SQL channel, not race to create its metadata.
+            await CrawlAndSave(teamId, channelId, new ScriptedChannel(info => Read(new List<ChatMessage>(), "empty")), tokens);
+            await tokens.RemoveDeltaToken(teamId, channelId);
+            var otherTokens = new InMemoryTeamChannelDeltaTokenStore();
+            var shared = Message("shared", LastWeek, Reaction(LastWeek));
+            var newItem = Message("remaining", LastWeek, Reaction(LastWeek));
+            var first = new ScriptedChannel(info => Read(new List<ChatMessage> { shared, newItem }, "first"));
+            var prepared = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var inFlight = CrawlAndSave(teamId, channelId, first, tokens, beforeAnalysis: async () =>
+            {
+                prepared.SetResult(true);
+                await resume.Task;
+            });
+
+            try
+            {
+                if (await Task.WhenAny(prepared.Task, inFlight) == inFlight) await inFlight;
+                await CrawlAndSave(teamId, channelId, new ScriptedChannel(info =>
+                    Read(new List<ChatMessage> { Message("shared", LastWeek, Reaction(LastWeek)) }, "other")), otherTokens);
+            }
+            finally
+            {
+                resume.SetResult(true);
+            }
+            var error = await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => inFlight);
+            StringAssert.Contains(error.Message, "replay items changed during analysis");
+            Assert.IsNull(await tokens.GetDeltaToken(teamId, channelId));
+            var beforeRetry = await Totals(channelId);
+            Assert.AreEqual((1, 1), (beforeRetry.Chats, beforeRetry.Reactions));
+
+            CollectionAssert.AreEqual(new[] { "remaining" }, await CrawlAndSave(teamId, channelId, first, tokens));
+            var afterRetry = await Totals(channelId);
+            Assert.AreEqual((2, 2), (afterRetry.Chats, afterRetry.Reactions));
+        }
+
+        private const string PilotId = "00000000-0000-0000-0000-000000000000";
+        private const string OutsiderId = "00000000-0000-0000-0000-000000000001";
+        private const string UnresolvedId = "00000000-0000-0000-0000-000000000002";
+        private const string PilotUpn = "teams-pilot@contoso.example";
+        private const string OutsiderUpn = "teams-outsider@contoso.example";
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ReactionPurge_ErasesOnlyTheOwnersMarkers_AndScopedReplayDoesNotRestoreThem(bool useDbaProcedure)
+        {
+            var teamId = "contoso-purge-" + Guid.NewGuid().ToString("N");
+            var channelId = teamId + "-channel";
+            var tokens = new InMemoryTeamChannelDeltaTokenStore();
+            var graph = new ScriptedChannel(_ => Read(new List<ChatMessage>
+            {
+                Message("purge-thread", LastWeek, Reaction(LastWeek), Reaction(LastWeek, OutsiderId), Reaction(LastWeek, UnresolvedId))
+            }, "purge-token"));
+
+            await CrawlAndSave(teamId, channelId, graph, tokens);
+            var before = await Totals(channelId);
+            Assert.AreEqual((1, 2), (before.Chats, before.Reactions),
+                "Two resolvable users' actions count; an unresolved actor leaves no fact or marker.");
+            var pilotKey = TeamsChannelReplayKey.Reaction(null, "purge-thread", PilotId, "like", LastWeek);
+            var outsiderKey = TeamsChannelReplayKey.Reaction(null, "purge-thread", OutsiderId, "like", LastWeek);
+            string CountMarkers(string key = null) => $@"
+SELECT COUNT(*) FROM dbo.teams_channel_reaction_import_items m
+JOIN dbo.teams_channels c ON c.id=m.channel_id WHERE c.graph_id=N'{channelId}'
+{(key == null ? "" : $"AND m.item_key = 0x{key}")};";
+            Assert.AreEqual(2, _database.Scalar(CountMarkers()));
+            Assert.AreEqual(1, _database.Scalar(CountMarkers(outsiderKey)));
+            var outsider = (int)_database.Scalar($"SELECT id FROM dbo.users WHERE user_name = '{OutsiderUpn}';");
+            if (useDbaProcedure)
+            {
+                _database.ExecuteScript(ResourceProxy.CreateOrUpdateClean_Data_By_User_StoredProc, quotedIdentifierOn: true);
+                _database.Execute($"EXEC dbo.CleanDataByUser @UserId = {outsider};");
+            }
+            else
+            {
+                var step = UserScopePurgePlan.Steps.Single(s => s.Table == "teams_user_channel_reactions");
+                _database.Execute($@"CREATE TABLE #purge_candidates (user_id int NOT NULL PRIMARY KEY);
+INSERT #purge_candidates VALUES ({outsider});
+DECLARE @window int = 20000, @batch int = 4000;
+{UserScopePurgeEngine.BuildWindowSql(step, "int", hasAfter: false)}");
+            }
+
+            Assert.AreEqual(0, _database.Scalar(CountMarkers(outsiderKey)), "Purging the reaction erases its digest.");
+            Assert.AreEqual(1, _database.Scalar(CountMarkers(pilotKey)), "Another user's replay marker remains.");
+            var afterPurge = await Totals(channelId);
+            Assert.AreEqual((1, 1), (afterPurge.Chats, afterPurge.Reactions));
+            Assert.AreEqual(before.ChatsByDay[LastWeek.Date], afterPurge.ChatsByDay[LastWeek.Date]);
+
+            await tokens.RemoveDeltaToken(teamId, channelId);
+            var pilotScope = TestUserScopes.OfMembers((PilotId, PilotUpn, PilotUpn));
+            Assert.AreEqual(0, (await CrawlAndSave(teamId, channelId, graph, tokens, scope: pilotScope)).Count,
+                "The independent message marker also survived purge.");
+            Assert.AreEqual(1, (await Totals(channelId)).Reactions, "Full replay while out of scope restores nothing.");
+            Assert.AreEqual(0, _database.Scalar(CountMarkers(outsiderKey)));
+
+            await tokens.RemoveDeltaToken(teamId, channelId);
+            await CrawlAndSave(teamId, channelId, graph, tokens);
+            var afterReinclusion = await Totals(channelId);
+            Assert.AreEqual((1, 2), (afterReinclusion.Chats, afterReinclusion.Reactions),
+                "An eligible full read after re-inclusion may import the erased reaction as a new fact.");
+            await tokens.RemoveDeltaToken(teamId, channelId);
+            await CrawlAndSave(teamId, channelId, graph, tokens);
+            Assert.AreEqual(2, (await Totals(channelId)).Reactions, "The new fact is protected on subsequent retries.");
+        }
+
         private static ChatMessage Message(string id, DateTimeOffset created, params ChatMessageReaction[] reactions) => new ChatMessage
         {
             Id = id,
             CreatedDateTime = created,
+            From = new ChatMessageFromIdentitySet { User = new Identity { Id = PilotId } },
             Body = new ItemBody { Content = "Synthetic message text", ContentType = BodyType.Text },
             Replies = new List<ChatMessage>(),
             Reactions = reactions.ToList(),
         };
 
-        private static ChatMessageReaction Reaction(DateTimeOffset created) => new ChatMessageReaction
+        private static ChatMessageReaction Reaction(DateTimeOffset created, string actorId = PilotId) => new ChatMessageReaction
         {
             ReactionType = "like",
             CreatedDateTime = created,
-            User = new ChatMessageReactionIdentitySet { User = new Identity { Id = "00000000-0000-0000-0000-000000000000" } },
+            User = new ChatMessageReactionIdentitySet { User = new Identity { Id = actorId } },
         };
 
         private static ChannelRootMessagesPageResult Read(List<ChatMessage> messages, string token) => new ChannelRootMessagesPageResult
@@ -213,7 +489,9 @@ namespace Tests.UnitTests
 
         /// <summary>One cycle of the crawl for one channel, as <c>O365Team.LoadTeamFull</c> and the Teams importer run it.</summary>
         /// <returns>The messages whose text was handed to Azure AI Language.</returns>
-        private static async Task<List<string>> CrawlAndSave(string teamId, string channelId, IChannelMessagesPageReader graph, ITeamChannelDeltaTokenStore tokens)
+        private static async Task<List<string>> CrawlAndSave(string teamId, string channelId, IChannelMessagesPageReader graph,
+            ITeamChannelDeltaTokenStore tokens, bool expectSaved = true, ILogger logger = null, Func<Task> beforeAnalysis = null,
+            UserImportScope scope = null)
         {
             var channel = new ChannelWithReactions { Id = channelId, DisplayName = "Contoso Καλημέρα" };
             var team = new O365Team { Id = teamId, DisplayName = "Contoso", HasRefreshToken = true, Channels = new List<ChannelWithReactions> { channel } };
@@ -221,15 +499,29 @@ namespace Tests.UnitTests
             var source = new ChannelReadThroughLoader(graph, tokens);
             await new TeamsChannelCrawler(source).PopulateNewMessagesAndReactions(team.Channels, team.Id, team.PendingChannelDeltaTokenCommits);
 
-            // Nobody Graph can find, so each reaction is stored against "Unknown User", as for a deleted person.
-            var noUsers = new TeamsLoadContext(TeamsCrawlTests.StubGraphHandler.Client(new TeamsCrawlTests.StubGraphHandler()));
-            await team.ProcessAllReactionsFromMessages(noUsers, channel);
+            var users = new StubGraphHandler()
+                .Json("/users/" + PilotId, JsonConvert.SerializeObject(new { id = PilotId, userPrincipalName = PilotUpn }))
+                .Json("/users/" + OutsiderId, JsonConvert.SerializeObject(new { id = OutsiderId, userPrincipalName = OutsiderUpn }));
+            var context = new TeamsLoadContext(StubGraphHandler.Client(users)) { UserScope = scope ?? UserImportScope.Unfiltered };
+            ChannelMessageScopeRules.RestrictToUserScope(channel, context.UserScope);
+            await team.ProcessAllReactionsFromMessages(context, channel);
 
-            var cognitive = new AnalysedMessages();
+            var cognitive = new AnalysedMessages(beforeAnalysis);
             using (var db = NewContext())
-            using (var store = new SqlTeamsPersistenceStore(new TeamsAndCallsDBLookupManager(db)))
             {
-                Assert.IsNotNull(await team.SaveToSQL(store, cognitive, tokens, NullLogger.Instance));
+                await db.Database.Connection.OpenAsync();
+                try
+                {
+                    await db.Database.ExecuteSqlCommandAsync(TransactionalBehavior.DoNotEnsureTransaction, "EXECUTE AS USER = N'contoso_runtime';");
+                    using (var store = new SqlTeamsPersistenceStore(new TeamsAndCallsDBLookupManager(db)))
+                    {
+                        Assert.AreEqual(expectSaved, await team.SaveToSQL(store, cognitive, tokens, logger ?? NullLogger.Instance) != null);
+                    }
+                }
+                finally
+                {
+                    await db.Database.ExecuteSqlCommandAsync(TransactionalBehavior.DoNotEnsureTransaction, "REVERT;");
+                }
             }
             return cognitive.MessageIds;
         }
@@ -252,6 +544,7 @@ namespace Tests.UnitTests
             public ScriptedChannel(Func<TeamChannelDeltaTokenInfo, ChannelRootMessagesPageResult> root) { _root = root; }
 
             public Dictionary<string, List<ChatMessage>> Replies { get; } = new Dictionary<string, List<ChatMessage>>(StringComparer.Ordinal);
+            public HashSet<string> IncompleteReplies { get; } = new HashSet<string>(StringComparer.Ordinal);
 
             public Task<ChannelRootMessagesPageResult> LoadRootMessages(string teamId, string channelId, TeamChannelDeltaTokenInfo channelDeltaInfo)
                 => Task.FromResult(_root(channelDeltaInfo));
@@ -260,8 +553,20 @@ namespace Tests.UnitTests
                 => Task.FromResult(new ChannelRepliesPageResult
                 {
                     Replies = Replies.TryGetValue(messageId, out var replies) ? replies.ToList() : new List<ChatMessage>(),
-                    Completed = true,
+                    Completed = !IncompleteReplies.Contains(messageId),
                 });
+        }
+
+        private sealed class FailingCheckpointStore : ITeamChannelDeltaTokenStore
+        {
+            private readonly InMemoryTeamChannelDeltaTokenStore _inner = new InMemoryTeamChannelDeltaTokenStore();
+            public bool FailWrites { get; set; }
+
+            public Task<TeamChannelDeltaTokenInfo> GetDeltaToken(string teamId, string channelId) => _inner.GetDeltaToken(teamId, channelId);
+            public Task RemoveDeltaToken(string teamId, string channelId) => _inner.RemoveDeltaToken(teamId, channelId);
+            public Task SetDeltaToken(string teamId, string channelId, TeamChannelDeltaTokenInfo info) => FailWrites
+                ? throw new InvalidOperationException("Synthetic state write failure.")
+                : _inner.SetDeltaToken(teamId, channelId, info);
         }
 
         private sealed class ChannelReadThroughLoader : IChannelMessagesSourceLoader
@@ -280,18 +585,21 @@ namespace Tests.UnitTests
         /// <summary>Daily counts as the real loader makes them, recording each message it would send to Azure AI Language.</summary>
         private sealed class AnalysedMessages : ITeamsCognitiveStatsLoader
         {
+            private readonly Func<Task> _beforeAnalysis;
+            public AnalysedMessages(Func<Task> beforeAnalysis) => _beforeAnalysis = beforeAnalysis;
             public List<string> MessageIds { get; } = new List<string>();
 
-            public Task<List<MessageCognitiveStats>> LoadStats(ChannelWithReactions channel, ILogger logger)
+            public async Task<List<MessageCognitiveStats>> LoadStats(ChannelWithReactions channel, ILogger logger)
             {
+                if (_beforeAnalysis != null) await _beforeAnalysis();
                 MessageIds.AddRange(channel.Messages.Select(m => m.Id));
-                return Task.FromResult(channel.Messages.GetUniqueDates()
+                return channel.Messages.GetUniqueDates()
                     .Select(day =>
                     {
                         var messages = channel.Messages.GetByDate(day).Count;
                         return new MessageCognitiveStats(channel, day) { ChatsCount = messages, ScoredMessagesCount = messages, Sentiment = 0.5 };
                     })
-                    .ToList());
+                    .ToList();
             }
         }
 

@@ -39,6 +39,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         /// <summary>Set by the read when Graph rejected the stored delta token and the channel was read in full instead.</summary>
         public bool DeltaTokenWasReset { get; internal set; }
 
+        internal ChannelMessageScope ImportScope { get; private set; }
+        internal bool HasImportRead { get; set; }
+        internal DateTime? ReadFromCheckpointUtc { get; set; }
+
         /// <summary>
         /// Sort through messages found and decide what's new since last delta. Set on this object.
         /// The selection rule itself lives in <see cref="ChannelMessageScopeRules"/> so it can be
@@ -59,6 +63,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
             this.Messages = scope.NewMessages;
             this.Reactions = scope.NewReactions;
+            ImportScope = scope;
         }
     }
 }

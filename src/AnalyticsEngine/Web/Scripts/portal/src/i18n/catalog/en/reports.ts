@@ -75,6 +75,7 @@ export const reports = {
   'reports.callsInfo.teamsExplorerLink': 'Teams Explorer',
   'reports.clampedWindow': 'Showing the last {current} months rather than {selected}. This report reads one record per person per day, so a longer window cannot be built in time on a large tenant.',
   'reports.promptInsights.notConfigured': 'Prompt insights (common prompt phrases, weekly prompt sentiment and prompt language) are not shown because Azure AI Language is not configured. Those three charts are built from cognitive enrichment of Copilot prompt history, so without it they would always be empty. Add a Cognitive Services endpoint and key in the installer, then re-run the Copilot interaction history import, to enable them.',
+  'reports.promptInsights.breakdownsRequireSeePii': 'Prompt phrase and language charts are not shown. They require the {permission} permission.',
   'reports.chart.sqlTitle': 'SQL behind this chart',
   'reports.chart.loadError': "Couldn't load this chart: {error}",
   'reports.chart.noData': 'No data for this period.',

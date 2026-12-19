@@ -10,5 +10,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Entities
         public string Reaction { get; set; } = string.Empty;
         public string ChannelId { get; set; } = string.Empty;
         public DateTime When { get; set; } = DateTime.MinValue;
+        internal string ReplayKey { get; set; }
+        internal DateTime ReplayCreatedUtc { get; set; }
     }
 }

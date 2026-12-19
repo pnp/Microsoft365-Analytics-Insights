@@ -320,6 +320,7 @@ namespace Web.AnalyticsWeb.Models.Health
                 NowUtc = summary.LoadedAtUtc,
                 DataError = dataError,
                 CopilotInteractionIdCapacityWarning = summary.CopilotInteractionIdUsedPercent >= CopilotInteractionIdWarningPercent,
+                CopilotInteractionIdCapacityExhausted = dbProbe?.Reachable == true && dbProbe.CopilotInteractionIdentity == int.MaxValue,
                 SchemaUpToDate = cfg.SchemaUpToDate,
                 PendingMigrationCount = cfg.PendingMigrations?.Count ?? 0,
                 SqlCapacityExceptions24h = exceptions.SqlCapacityExceptions24h,
