@@ -9,6 +9,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -72,9 +73,33 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(false)]
-        [DataRow(true)]
-        public async Task Import_APageWithoutItsValueCollection_PreservesTheWatermark_AndFailsTheRunOnlyIfAllReadsFailed(bool withSuccessfulUser)
+        [DataRow("ordered", true, false)]
+        [DataRow("older", true, true)]
+        [DataRow("undated", true, true)]
+        [DataRow("older", false, false)]
+        public async Task APageCappedWindow_CanOnlyResumeFromDatedInteractionsInOrder(string secondPage, bool hasMore, bool failed)
+        {
+            var handler = CappedWindow(secondPage, hasMore);
+            var result = await Load(handler);
+
+            Assert.AreEqual(GraphAiInteractionSourceLoader.MaxPagesPerUser, handler.Requests);
+            Assert.AreEqual(hasMore && !failed, result.Truncated);
+            Assert.AreEqual(!hasMore, result.IsCompleteSuccess);
+            Assert.AreEqual(failed ? 0 : handler.Requests, result.Interactions.Count,
+                "A failed window returns no partial interactions; a complete window does not depend on ordering.");
+            if (failed)
+            {
+                Assert.AreEqual(UnorderedWindowError, result.Error);
+                Assert.IsFalse(result.Error.Contains(PromptText) || result.Error.Contains("graph.microsoft.com"));
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(true, true)]
+        public async Task Import_AnIncompleteWindow_PreservesTheWatermark_AndFailsTheRunOnlyIfAllReadsFailed(
+            bool withSuccessfulUser, bool cappedOutOfOrder)
         {
             var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
             if (connection == null || new SqlConnectionStringBuilder(connection).DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
@@ -103,7 +128,8 @@ namespace Tests.UnitTests
                     successfulUserId = successfulUser.ID;
                 }
 
-                var handler = new ScriptedHandler(PageOne(), "{\"@odata.nextLink\":null}");
+                var handler = cappedOutOfOrder ? CappedWindow("older", hasMore: true)
+                    : new ScriptedHandler(PageOne(), "{\"@odata.nextLink\":null}");
                 var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(),
                     new AppConfig { CopilotInteractionHistoryMaxUsersPerCycle = pilot.Count },
                     new ReadAccessGranted(NewLoader(handler), successfulUpn), NullInteractionCognitiveEnricher.Instance,
@@ -114,12 +140,12 @@ namespace Tests.UnitTests
                 var run = await importer.ImportAsync();
                 runId = run.ID;
 
-                Assert.AreEqual(2, handler.Requests, "The user was read, and both pages were asked for.");
+                Assert.AreEqual(cappedOutOfOrder ? GraphAiInteractionSourceLoader.MaxPagesPerUser : 2, handler.Requests);
                 using (var db = new AnalyticsEntitiesContext())
                 {
                     var watermark = await db.CopilotInteractionUserWatermarks.SingleAsync(w => w.UserId == userId);
                     Assert.IsNull(watermark.LastInteractionUtc, "The watermark must not move past interactions that were never read.");
-                    Assert.AreEqual("Graph returned page 2 without its 'value' collection.", watermark.LastError);
+                    Assert.AreEqual(cappedOutOfOrder ? UnorderedWindowError : "Graph returned page 2 without its 'value' collection.", watermark.LastError);
                     Assert.AreEqual(0, await db.Database.SqlQuery<int>("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE user_id=@id",
                         new SqlParameter("@id", userId)).SingleAsync(), "Page 1's interaction must not be saved either.");
                     if (withSuccessfulUser)
@@ -166,9 +192,23 @@ namespace Tests.UnitTests
             => "{\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=page-2\"," +
                "\"value\":[" + Interaction("1") + "]}";
 
-        private static string Interaction(string id)
+        private const string UnorderedWindowError = "Graph returned undated or out-of-order interactions in a page-capped window; cannot safely resume.";
+
+        private static ScriptedHandler CappedWindow(string secondPage, bool hasMore)
+            => new ScriptedHandler(Enumerable.Range(1, GraphAiInteractionSourceLoader.MaxPagesPerUser).Select(page =>
+            {
+                var next = page < GraphAiInteractionSourceLoader.MaxPagesPerUser || hasMore
+                    ? "\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=page-" + (page + 1) + "\","
+                    : "";
+                var timestamp = page != 2 ? "2026-10-01T10:00:00Z" :
+                    secondPage == "older" ? "2026-10-01T09:00:00Z" : secondPage == "undated" ? null : "2026-10-01T10:00:00Z";
+                return "{" + next + "\"value\":[" + Interaction(page.ToString(), timestamp) + "]}";
+            }).ToArray());
+
+        private static string Interaction(string id, string timestamp = "2026-10-01T10:00:00Z")
             => "{\"id\":\"" + id + "\",\"sessionId\":\"session-1\",\"requestId\":\"request-" + id + "\",\"interactionType\":\"userPrompt\"," +
-               "\"createdDateTime\":\"2026-10-01T10:00:00Z\",\"body\":{\"contentType\":\"text\",\"content\":\"" + PromptText + "\"}}";
+               "\"createdDateTime\":" + (timestamp == null ? "null" : "\"" + timestamp + "\"") +
+               ",\"body\":{\"contentType\":\"text\",\"content\":\"" + PromptText + "\"}}";
 
         /// <summary>The real loader, minus the token-based permission probe this test has no token for.</summary>
         private sealed class ReadAccessGranted : IAiInteractionSourceLoader
