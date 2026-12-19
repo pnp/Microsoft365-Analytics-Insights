@@ -27,6 +27,7 @@ const health: Record<keyof typeof en, string> = {
   'health.time.never': 'nunca',
   'health.reason.allChecksPassing': 'Todas las comprobaciones se superan.',
   'health.reason.copilotInteractionIdCapacityWarning': 'Las interacciones de Copilot se acercan al límite de identificadores en la base de datos. Póngase en contacto con el administrador de la base de datos antes de que se detenga la importación de interacciones. Eliminar interacciones antiguas no libera identificadores.',
+  'health.reason.copilotInteractionIdCapacityExhausted': 'La base de datos ha agotado los identificadores de interacciones de Copilot. No se pueden guardar nuevas interacciones de Copilot. Eliminar las antiguas no libera identificadores. Póngase en contacto con el administrador de la base de datos.',
   'health.reason.databaseReachableOpenDataTab': 'Base de datos accesible (abra la pestaña Datos para ver los recuentos).',
   'health.reason.databaseQueryFailed': 'Error en la consulta de base de datos: {error}',
   'health.reason.approximateCountsUnavailable': 'Recuentos aproximados no disponibles: {error}',
