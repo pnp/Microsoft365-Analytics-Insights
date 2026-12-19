@@ -2,6 +2,7 @@
 using Common.Entities.Config;
 using Common.Entities.State;
 using Common.Entities.UserOrgs;
+using Common.Entities.UserScope;
 using DataUtils;
 using Microsoft.ApplicationInsights;
 using Microsoft.ApplicationInsights.Channel;
@@ -357,12 +358,14 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(false, false, false)]
-        [DataRow(true, false, false)]
-        [DataRow(false, true, false)]
-        [DataRow(false, false, true)]
-        public async Task ReusedName_WithoutSource_WithoutFreshEvidence_NeverOverwritesOldObject(bool disabledOld, bool incompleteRead, bool filtered)
+        [DataRow(false, false, null)]
+        [DataRow(true, false, null)]
+        [DataRow(false, true, null)]
+        [DataRow(false, false, "resolved")]
+        [DataRow(false, false, "unavailable")]
+        public async Task ReusedName_WithoutSource_WithoutFreshEvidence_NeverOverwritesOldObject(bool disabledOld, bool incompleteRead, string filterState)
         {
+            var hasConfiguredFilter = filterState != null;
             var name = "blocked-" + Guid.NewGuid().ToString("N") + "@contoso.com";
             var oldId = Guid.NewGuid().ToString();
             var newId = Guid.NewGuid().ToString();
@@ -379,12 +382,20 @@ namespace Tests.UnitTests
             await loader.DeltaValueProvider.SetDeltaToken("synthetic-delta");
             loader.DeltaUsersOverride = new List<GraphUser> { Graph(newId, name) };
             var calls = 0;
-            loader.ReusedUpnVerification = (current, previous) => { calls++; return Task.FromResult(filtered); };
+            loader.ReusedUpnVerification = (current, previous) => { calls++; return Task.FromResult(hasConfiguredFilter); };
             var updater = new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), new AppConfig(), loader);
-            if (filtered)
+            if (filterState == "unavailable")
+            {
+                var directory = new FakeGroupDirectoryReader { FailWith = new InvalidOperationException("Synthetic group lookup failure.") };
+                var scope = new UserImportScopeProvider(new UserGroupsFilterModel("Contoso pilot"),
+                    new GroupMembershipResolver(directory, null), null);
+                Assert.IsFalse((await scope.GetScopeAsync()).IsFiltered, "The existing membership fallback is unfiltered.");
+                updater.WithUserScope(scope, lastRunStore: null);
+            }
+            else if (hasConfiguredFilter)
                 updater.WithUserScope(TestUserScopes.Provider(TestUserScopes.OfMembers((newId, name, name))), lastRunStore: null);
             Assert.AreEqual(!incompleteRead, await updater.InsertAndUpdateDatabaseFromExternalUsers());
-            Assert.AreEqual(incompleteRead || filtered ? 0 : 1, calls);
+            Assert.AreEqual(incompleteRead || hasConfiguredFilter ? 0 : 1, calls, "A configured filter must not authorize directory-wide verification.");
             using (var db = new AnalyticsEntitiesContext())
             {
                 var old = await db.users.SingleAsync(u => u.ID == oldRow);
