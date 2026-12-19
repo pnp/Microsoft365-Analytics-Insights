@@ -25,8 +25,6 @@ namespace Tests.UnitTests
 
         private static void UpgradeTeamsReplayPredecessor(ScratchDatabase db)
         {
-            db.Execute(@"CREATE TABLE dbo.teams_channels (id int NOT NULL PRIMARY KEY);
-CREATE TABLE dbo.teams_user_channel_reactions (id int NOT NULL PRIMARY KEY);");
             db.ExecuteScript(KeywordScript(TeamsReplayPredecessorId), quotedIdentifierOn: false);
         }
 
@@ -40,6 +38,8 @@ CREATE TABLE dbo.teams_user_channel_reactions (id int NOT NULL PRIMARY KEY);");
                 UpgradeThreadPaging(db);
                 UpgradeKeywordPaging(db);
                 db.ExecuteScript(KeywordScript(CandidatePagingId), quotedIdentifierOn: false);
+                db.Execute(@"CREATE TABLE dbo.teams_channels (id int NOT NULL PRIMARY KEY);
+CREATE TABLE dbo.teams_user_channel_reactions (id int NOT NULL PRIMARY KEY);");
                 UpgradeTeamsReplayPredecessor(db);
                 return db;
             }
