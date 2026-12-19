@@ -549,7 +549,7 @@ schema can prevent:
 | `dbo`, the Azure SQL server admin, the Microsoft Entra admin and, on SQL Server or Azure SQL Managed Instance, members of the `sysadmin` server role | Read the tables directly: a DENY doesn't apply to the database owner, and permissions can't be denied to `sysadmin` members. |
 | On SQL Server or Azure SQL Managed Instance, `securityadmin` server-role members and logins granted `CONTROL SERVER` | Raise their own rights to the equivalent of `sysadmin`, and then read the tables. Microsoft says to treat both as equivalent to `sysadmin` ([server-level roles](https://learn.microsoft.com/sql/relational-databases/security/authentication-access/server-level-roles)). |
 | `db_owner` and `db_securityadmin` members | Lift the table DENY or change reader-role membership. |
-| `db_ddladmin` members, **including the App Service managed identity this installer creates** | Create or alter a procedure inside the schema, or truncate historical audit records. Issue #962 proposes narrowing that identity's rights. |
+| `db_ddladmin` members | Change objects in the protected schema and invalidate historic access records. Do not grant this role to the App Service's managed identity. |
 
 Where this matters, enable [Azure SQL auditing](https://learn.microsoft.com/azure/azure-sql/database/auditing-overview).
 It records administrators' activity, including schema and permission changes, outside the database.
@@ -557,6 +557,10 @@ It records administrators' activity, including schema and permission changes, ou
   still reads only through the governed procedures, but the database can't enforce anything against that login. A less
   privileged login that replaces it needs `conversation_content_service` unless it's a `db_owner` member, and the
   table above says what its other roles would let it do.
+* With Microsoft Entra authentication, the App Service identity's staging grants are `CREATE TABLE` and
+  `ALTER ON SCHEMA::dbo`. The installer removes the verified identity's direct `db_ddladmin` membership. For a
+  schema-only upgrade, rerun deployment or ask the database administrator to make the equivalent coordinated grant
+  change. Review any separately assigned administrative roles as well: the installer does not remove inherited grants.
 * The installer's "additional database users" are made `db_owner`. For people who report from the database but
   must not see content, grant `db_datareader` instead.
 

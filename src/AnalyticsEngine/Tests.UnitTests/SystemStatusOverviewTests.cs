@@ -181,9 +181,8 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// On an Entra-only server the web app signs in as its managed identity, which the installer makes only
-        /// db_datareader, db_datawriter and db_ddladmin. The row counts were read from a DMV that needs VIEW DATABASE
-        /// STATE, so they failed on every such deployment. Read here as a database user holding db_datareader alone.
+        /// The managed identity is not granted VIEW DATABASE STATE, which the old DMV needed.
+        /// Read here as a database user holding db_datareader alone.
         /// </summary>
         [TestMethod]
         public async Task RowCounts_NeedOnlyTheReadPermissionTheWebAppIsGiven()

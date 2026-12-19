@@ -369,16 +369,60 @@ namespace App.ControlPanel.Engine.Entities
     public static class SqlContainedUserScript
     {
         /// <summary>
-        /// Roles granted to the App Service identity.
-        /// <c>db_ddladmin</c> is required, not belt-and-braces: the importers create and drop real
-        /// <c>dbo</c> staging tables at runtime (see <c>InsertBatch</c>), and a DEBUG build can run EF
-        /// migrations on start-up.
+        /// Roles granted to the App Service identity. Its runtime DDL is separate and limited to
+        /// <c>dbo</c>, where the importers create and drop real staging tables.
         /// <c>conversation_content_service</c> lets the importer store Copilot conversation content and run
         /// its expiry, and lets the portal call the audited read procedure. The procedures check this role, not
         /// <c>db_datawriter</c>, so that a reporting login with write access cannot reach the content.
         /// </summary>
         public static readonly IReadOnlyList<string> AppServiceRoles =
-            new[] { "db_datareader", "db_datawriter", "db_ddladmin", ConversationContentServiceRole };
+            new[] { "db_datareader", "db_datawriter", ConversationContentServiceRole };
+
+        internal const string AppServiceDdlGrants = "CREATE TABLE + ALTER ON SCHEMA::dbo";
+
+        internal static string CreateAppServiceUserAndGrantPermissions(string principalName, Guid? applicationId, Guid objectId)
+        {
+            var userSql = applicationId.HasValue
+                ? CreateUserAndGrantRoles(principalName, applicationId.Value, AppServiceRoles)
+                : CreateUserFromExternalProviderAndGrantRoles(principalName, AppServiceRoles);
+            var literalName = QuoteLiteral(principalName);
+            // Only the verified client SID or the object SID written by older installers can be repaired.
+            var identityGuard = applicationId.HasValue
+                ? $"IF EXISTS (SELECT 1 FROM sys.database_principals WHERE [name] = N'{literalName}' " +
+                    $"AND ([type] <> 'E' OR [sid] IS NULL OR [sid] NOT IN ({ToSqlSid(applicationId.Value)}, {ToSqlSid(objectId)})))"
+                : $"IF DATABASE_PRINCIPAL_ID(N'{literalName}') IS NOT NULL";
+            return $@"SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+{identityGuard}
+    THROW 51000, 'Existing SQL user is not verified as the App Service identity. Confirm the identity and its application (client) ID before retrying.', 1;
+{userSql}
+{AppServiceStagingPermissionSql(principalName)}
+COMMIT TRANSACTION;";
+        }
+
+        internal static string AppServiceStagingPermissionSql(string principalName)
+        {
+            var user = QuoteIdentifier(principalName);
+            var name = QuoteLiteral(principalName);
+            return $@"GRANT CREATE TABLE TO {user};
+GRANT ALTER ON SCHEMA::[dbo] TO {user};
+IF EXISTS (SELECT 1 FROM sys.database_role_members
+    WHERE role_principal_id = DATABASE_PRINCIPAL_ID(N'db_ddladmin')
+        AND member_principal_id = DATABASE_PRINCIPAL_ID(N'{name}'))
+    ALTER ROLE [db_ddladmin] DROP MEMBER {user};";
+        }
+
+        internal const string InspectAppServiceDdlGrantsSql = @"
+SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.database_role_members
+    WHERE role_principal_id = DATABASE_PRINCIPAL_ID(N'db_ddladmin') AND member_principal_id = p.principal_id)
+    THEN -1
+    WHEN EXISTS (SELECT 1 FROM sys.database_permissions
+        WHERE grantee_principal_id = p.principal_id AND class = 0 AND permission_name = N'CREATE TABLE' AND state IN ('G', 'W'))
+    AND EXISTS (SELECT 1 FROM sys.database_permissions
+        WHERE grantee_principal_id = p.principal_id AND class = 3 AND major_id = SCHEMA_ID(N'dbo')
+        AND permission_name = N'ALTER' AND state IN ('G', 'W'))
+    THEN 1 ELSE 0 END
+FROM sys.database_principals p WHERE p.name = @appServiceName AND p.type = 'E';";
 
         /// <summary>The database role the conversation-content procedures accept as the solution itself.</summary>
         public const string ConversationContentServiceRole = "conversation_content_service";

@@ -329,7 +329,10 @@ namespace Tests.UnitTests.InstallTests
                 "resource-health", "resource-private-network", "resource-private-dns", "resource-automation", "resource-hybrid-worker" })
                 Assert.IsTrue(report.Requirements.Any(r => r.Id == id), id);
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-private-dns").AdminAction, "disabled");
-            StringAssert.Contains(report.Requirements.Single(r => r.Id == "sql-runtime").Identity, "App Service");
+            var sqlRuntime = report.Requirements.Single(r => r.Id == "sql-runtime");
+            StringAssert.Contains(sqlRuntime.Identity, "App Service");
+            StringAssert.Contains(sqlRuntime.Name, "CREATE TABLE + ALTER ON SCHEMA::dbo");
+            Assert.IsFalse(sqlRuntime.Name.Contains("db_ddladmin"), "The old DDL role is not a runtime prerequisite.");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "automation-sql").Identity, "Automation");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "sql-additional-users").Purpose, "db_owner, not read-only");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-sql").AdminAction, "S2");
