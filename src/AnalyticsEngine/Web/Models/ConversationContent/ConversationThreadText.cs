@@ -13,9 +13,9 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     /// around the match.
     /// </summary>
     /// <remarks>
-    /// <c>list_threads</c> searches the stored originals. Its candidates, including those SQL calls certain, are checked
-    /// against the text a reader sees (<see cref="ConversationContentRendering.ToPlainText"/>). Markup and legacy collation
-    /// weights can otherwise create matches where the words don't appear. This cannot recover candidates SQL did not return.
+    /// <c>list_threads</c> supplies stored-text matches and, on upgraded databases, bounded batches of HTML and JSON
+    /// originals even when the stored encoding does not match. Every candidate, including those SQL calls certain, is
+    /// checked against the text a reader sees (<see cref="ConversationContentRendering.ToPlainText"/>).
     /// </remarks>
     internal static class ConversationThreadText
     {
@@ -98,7 +98,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                         summaryOnly ? candidate.SummaryText : body ?? string.Empty, -1, 0);
                     if (candidate.PreviewOmitted && !summaryOnly) match.ClippedEnd = true;
                 }
-                threads.Add(Thread(row, match, names, app));
+                threads.Add(Thread(row, match, names, app, searching: search != null));
             }
             return threads;
         }
@@ -122,7 +122,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         };
 
         private static ConversationThreadModel Thread(ConversationThreadRow row, ConversationMatchModel match,
-            IReadOnlyDictionary<int, string> names, string app)
+            IReadOnlyDictionary<int, string> names, string app, bool searching)
         {
             string upn = null;
             if (names != null && row.UserId.HasValue && names.TryGetValue(row.UserId.Value, out var name)) upn = name;
@@ -140,21 +140,25 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                 MessageCount = row.MessageCount,
                 PromptCount = row.PromptCount,
                 EarlierNotKept = row.EarlierNotKept,
-                Opening = Opening(row),
+                Opening = Opening(row, searching),
                 Match = match,
             };
         }
 
-        internal static ConversationOpeningModel Opening(ConversationThreadRow row)
+        internal static ConversationOpeningModel Opening(ConversationThreadRow row, bool searching = false)
         {
             var opening = new ConversationOpeningModel
             {
                 InteractionId = row.PreviewInteractionId,
                 Kind = row.PreviewKind.HasValue ? ConversationWireNames.Kind(row.PreviewKind.Value) : null,
             };
-            var text = row.PreviewText != null && row.PreviewFormat.HasValue
-                ? ConversationContentRendering.ToPlainText(row.PreviewFormat.Value, row.PreviewText)
-                : null;
+            string text = null;
+            if (row.PreviewText != null && row.PreviewFormat.HasValue)
+            {
+                text = searching
+                    ? ConversationContentRendering.ToPlainTextForSearch(row.PreviewFormat.Value, row.PreviewText)
+                    : ConversationContentRendering.ToPlainText(row.PreviewFormat.Value, row.PreviewText);
+            }
             if (!string.IsNullOrWhiteSpace(text))
             {
                 opening.Text = Line(text, OpeningLength, out var clipped);
@@ -310,7 +314,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         {
             if (row.InBody && row.BodyText != null && row.BodyFormat.HasValue)
             {
-                var body = ConversationContentRendering.ToPlainText(row.BodyFormat.Value, row.BodyText);
+                var body = ConversationContentRendering.ToPlainTextForSearch(row.BodyFormat.Value, row.BodyText);
                 var index = Find(body, search, out var length);
                 if (index >= 0) return Snippet(Match(row, FoundInMessage), body, index, length);
             }

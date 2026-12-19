@@ -144,6 +144,13 @@
       <DependentUpon>202612190910001_AddTeamsChannelReplayProtection.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612190910001_AddTeamsChannelReplayProtection.manual.sql" />
+    <Compile Update="Migrations\202612190930001_MatchRenderedConversationWords.Designer.cs">
+      <DependentUpon>202612190930001_MatchRenderedConversationWords.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612190930001_MatchRenderedConversationWords.resx">
+      <DependentUpon>202612190930001_MatchRenderedConversationWords.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612190930001_MatchRenderedConversationWords.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>
