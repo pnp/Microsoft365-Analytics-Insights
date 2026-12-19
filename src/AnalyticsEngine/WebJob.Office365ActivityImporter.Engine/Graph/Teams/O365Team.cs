@@ -385,9 +385,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             {
                 if (r.User?.User?.Id != null && r.CreatedDateTime.HasValue)
                 {
-                    // Null when Entra ID can't find the person (deleted, or from another tenant): the reaction still
-                    // happened, and is stored against "Unknown User" - how Teams itself shows them.
                     var graphUser = await context.UserCache.GetUserOrNullIfNotFound(r.User.User.Id);
+                    // Do not retain a digest tied to a source actor if we cannot link the fact to an erasable user.
+                    if (channel.HasImportRead && string.IsNullOrWhiteSpace(graphUser?.UserPrincipalName)) continue;
 
                     var reaction = new UserReaction
                     {

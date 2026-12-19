@@ -25,6 +25,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         private readonly System.Data.Entity.Core.Objects.ObjectContext _objectContext;
         private readonly TeamsChannelReplayStore _replay;
         private readonly Dictionary<string, TeamChannel> _savedChannels = new Dictionary<string, TeamChannel>(StringComparer.Ordinal);
+        private readonly List<(TeamsUserReaction Fact, string Key)> _reactionClaims = new List<(TeamsUserReaction, string)>();
 
         public SqlTeamsPersistenceStore(TeamsAndCallsDBLookupManager lookup)
         {
@@ -226,7 +227,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     ? await _lookup.GetOrCreateUser(r.GraphUser.UserPrincipalName, false)
                     : await _lookup.GetOrCreateUnknownUser(false);
                 var channel = await _lookup.GetTeamChannel(r.ChannelId);
-                _lookup.Database.TeamsUserReactions.Add(new TeamsUserReaction { Reaction = reaction, User = user, Channel = channel, Date = r.When });
+                var fact = new TeamsUserReaction { Reaction = reaction, User = user, Channel = channel, Date = r.When };
+                _lookup.Database.TeamsUserReactions.Add(fact);
+                if (r.ReplayKey != null) _reactionClaims.Add((fact, r.ReplayKey));
             }
         }
 
@@ -241,6 +244,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             }
             _lookup.Database.ChangeTracker.DetectChanges();
             await _lookup.Database.SaveChangesAsync();
+            await _replay.ClaimReactions(_reactionClaims);
         }
 
         /// <summary>

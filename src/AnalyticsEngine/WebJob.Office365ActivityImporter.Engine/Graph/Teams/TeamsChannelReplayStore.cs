@@ -1,4 +1,5 @@
 using Common.Entities;
+using Common.Entities.Entities.Teams;
 using Common.Entities.Teams;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
@@ -74,23 +75,58 @@ LEFT JOIN dbo.teams_channel_import_boundaries AS b ON b.channel_id = c.id;",
                         channelReactions.Add(reaction);
                 }
 
+                var reactionKeys = new HashSet<string>(channelReactions.Select(r => r.ReplayKey), StringComparer.Ordinal);
                 foreach (var batch in Batches(candidates.ToList()))
                 {
                     var seen = await _db.Database.SqlQuery<byte[]>(@"
 SELECT i.item_key
-FROM OPENJSON(@keys) AS k
+FROM OPENJSON(@messageKeys) AS k
 INNER LOOP JOIN dbo.teams_channel_import_items AS i
+  ON i.channel_id = @channel AND i.item_key = CONVERT(binary(32), k.value, 2)
+UNION ALL
+SELECT i.item_key
+FROM OPENJSON(@reactionKeys) AS k
+INNER LOOP JOIN dbo.teams_channel_reaction_import_items AS i
   ON i.channel_id = @channel AND i.item_key = CONVERT(binary(32), k.value, 2);",
-                        ChannelParam(channelId), KeyParam(batch)).ToListAsync();
+                        ChannelParam(channelId),
+                        KeyParam("@messageKeys", batch.Where(key => !reactionKeys.Contains(key))),
+                        KeyParam("@reactionKeys", batch.Where(reactionKeys.Contains))).ToListAsync();
                     foreach (var key in seen) candidates.Remove(TeamsChannelReplayKey.ToHex(key));
                 }
 
                 channel.Messages = messages.Where(m => candidates.Contains(m.Key)).Select(m => m.Item).ToList();
                 foreach (var reaction in channelReactions)
                     if (!candidates.Contains(reaction.ReplayKey)) discardedReactions.Add(reaction);
-                _prepared.Add(new PreparedChannel(channelId, floor, candidates.ToList()));
+                _prepared.Add(new PreparedChannel(channelId, floor, messages.Where(m => candidates.Contains(m.Key)).Select(m => m.Key).ToList()));
             }
             team.AllReactions.RemoveAll(discardedReactions.Contains);
+        }
+
+        internal async Task ClaimReactions(List<(TeamsUserReaction Fact, string Key)> claims)
+        {
+            if (claims.Count == 0) return;
+            if (_db.Database.CurrentTransaction == null)
+                throw new InvalidOperationException("Teams reaction replay claims require the fact transaction.");
+
+            // Claim after EF assigns fact IDs, under the same channel locks. An overlapping claim fails the
+            // unique key and rolls back both fact writes and message claims, before publishing the checkpoint.
+            for (var start = 0; start < claims.Count; start += KeyBatchSize)
+            {
+                var batch = claims.Skip(start).Take(KeyBatchSize).Select(item => new
+                {
+                    fact = item.Fact.ID,
+                    key = item.Key
+                });
+                var inserted = await _db.Database.SqlQuery<int>(@"
+INSERT dbo.teams_channel_reaction_import_items (channel_id, item_key, reaction_fact_id)
+SELECT r.channel_id, CONVERT(binary(32), k.item_key, 2), r.id
+FROM OPENJSON(@keys) WITH (fact_id int '$.fact', item_key varchar(64) '$.key') AS k
+INNER LOOP JOIN dbo.teams_user_channel_reactions AS r ON r.id = k.fact_id;
+SELECT @@ROWCOUNT;",
+                    new SqlParameter("@keys", SqlDbType.NVarChar, -1) { Value = JsonConvert.SerializeObject(batch) }).SingleAsync();
+                if (inserted != Math.Min(KeyBatchSize, claims.Count - start))
+                    throw new InvalidOperationException("Teams reaction replay claims did not match the persisted facts.");
+            }
         }
 
         public async Task<ITeamsActivityTransaction> Begin()
@@ -129,7 +165,7 @@ WHERE NOT EXISTS (
     WHERE i.channel_id = @channel AND i.item_key = CONVERT(binary(32), k.value, 2)
 );
 SELECT @@ROWCOUNT;",
-                            ChannelParam(channel.Id), KeyParam(batch)).SingleAsync();
+                            ChannelParam(channel.Id), KeyParam("@keys", batch)).SingleAsync();
                         if (saved != batch.Count)
                             throw new InvalidOperationException("Teams channel replay items changed during analysis. Retry the channel read.");
                     }
@@ -146,7 +182,8 @@ SELECT @@ROWCOUNT;",
 
         private static SqlParameter ChannelParam(int id) => new SqlParameter("@channel", id);
         private static SqlParameter FloorParam(DateTime? utc) => new SqlParameter("@floor", SqlDbType.DateTime2) { Scale = 7, Value = (object)utc ?? DBNull.Value };
-        private static SqlParameter KeyParam(List<string> keys) => new SqlParameter("@keys", SqlDbType.NVarChar, -1) { Value = JsonConvert.SerializeObject(keys) };
+        private static SqlParameter KeyParam(string parameter, IEnumerable<string> keys)
+            => new SqlParameter(parameter, SqlDbType.NVarChar, -1) { Value = JsonConvert.SerializeObject(keys) };
 
         private static IEnumerable<List<string>> Batches(List<string> keys)
         {

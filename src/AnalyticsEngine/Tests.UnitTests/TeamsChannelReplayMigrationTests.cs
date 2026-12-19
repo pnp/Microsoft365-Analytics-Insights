@@ -39,6 +39,7 @@ INSERT dbo.teams_channel_stats_log (chats_count, [date], channel_id) VALUES (2, 
                 db.ExecuteScript(script, quotedIdentifierOn: false);
                 Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.teams_channel_import_boundaries;"));
                 Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.teams_channel_import_items;"));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.teams_channel_reaction_import_items;"));
                 db.Execute(@"
 INSERT dbo.teams_channel_import_boundaries (channel_id)
 SELECT id FROM dbo.teams_channels WHERE graph_id = N'contoso-channel';
@@ -51,7 +52,7 @@ SELECT channel_id, CONVERT(binary(32), 1) FROM dbo.teams_channel_import_boundari
                     (byte[])db.Scalar($"SELECT Model FROM dbo.__MigrationHistory WHERE MigrationId = N'{Migration.Id}';"));
 
                 migrator.Update(PredecessorId);
-                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM sys.tables WHERE name IN (N'teams_channel_import_boundaries', N'teams_channel_import_items');"));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM sys.tables WHERE name IN (N'teams_channel_import_boundaries', N'teams_channel_import_items', N'teams_channel_reaction_import_items');"));
                 Assert.AreEqual(2, db.Scalar("SELECT chats_count FROM dbo.teams_channel_stats_log;"));
             }
         }
@@ -78,7 +79,7 @@ CREATE TABLE dbo.__MigrationHistory (MigrationId nvarchar(150) NOT NULL, Context
                     }
                 }
                 StringAssert.Contains(errors.Single().Message, "NOT stamped - run " + PredecessorId + " first");
-                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM sys.tables WHERE name IN (N'teams_channel_import_boundaries', N'teams_channel_import_items');"));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM sys.tables WHERE name IN (N'teams_channel_import_boundaries', N'teams_channel_import_items', N'teams_channel_reaction_import_items');"));
                 Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"));
             }
         }

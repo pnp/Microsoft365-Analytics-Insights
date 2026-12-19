@@ -39,10 +39,25 @@ BEGIN
             REFERENCES dbo.teams_channel_import_boundaries(channel_id) ON DELETE CASCADE
     );
 END;
+
+IF OBJECT_ID(N'dbo.teams_channel_reaction_import_items', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.teams_channel_reaction_import_items
+    (
+        channel_id int NOT NULL,
+        item_key binary(32) NOT NULL,
+        reaction_fact_id int NOT NULL,
+        CONSTRAINT PK_teams_channel_reaction_import_items PRIMARY KEY (channel_id, item_key),
+        CONSTRAINT UQ_teams_channel_reaction_import_items_fact UNIQUE (reaction_fact_id),
+        CONSTRAINT FK_teams_channel_reaction_import_items_fact FOREIGN KEY (reaction_fact_id)
+            REFERENCES dbo.teams_user_channel_reactions(id) ON DELETE CASCADE
+    );
+END;
 GO
 
 IF COL_LENGTH(N'dbo.teams_channel_import_boundaries', N'legacy_counted_through_utc') IS NULL
    OR COL_LENGTH(N'dbo.teams_channel_import_items', N'item_key') IS NULL
+   OR COL_LENGTH(N'dbo.teams_channel_reaction_import_items', N'reaction_fact_id') IS NULL
 BEGIN
     RAISERROR(N'AddTeamsChannelReplayProtection: NOT stamped - the replay table schema was not created.', 16, 1);
 END
