@@ -25,6 +25,7 @@ export const health = {
   'health.time.never': 'never',
   'health.reason.allChecksPassing': 'All checks passing.',
   'health.reason.copilotInteractionIdCapacityWarning': 'Copilot interactions are approaching their database ID limit. Contact your database administrator before interaction imports stop. Deleting older interactions does not free up IDs.',
+  'health.reason.copilotInteractionIdCapacityExhausted': 'The database has run out of Copilot interaction IDs. New Copilot interactions cannot be saved. Deleting older interactions does not free up IDs. Contact your database administrator.',
   'health.reason.databaseReachableOpenDataTab': 'Database reachable (open the Data tab for counts).',
   'health.reason.databaseQueryFailed': 'Database query failed: {error}',
   'health.reason.approximateCountsUnavailable': 'Approximate counts unavailable: {error}',

@@ -589,7 +589,7 @@ namespace Tests.UnitTests
         [DataRow(1, 0, false)]
         [DataRow(1610612735, 749, false)]
         [DataRow(1610612736, 750, true)]
-        [DataRow(int.MaxValue, 1000, true)]
+        [DataRow(int.MaxValue - 1, 999, true)]
         public async Task Overview_ShowsIdentityHeadroomAndWarnsAt75Percent(int identity, int tenthsOfPercent, bool warns)
         {
             var source = new FakeHealthDataSource { ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = identity } };
@@ -598,6 +598,21 @@ namespace Tests.UnitTests
             Assert.AreEqual(tenthsOfPercent / 10m, summary.CopilotInteractionIdUsedPercent);
             Assert.AreEqual(warns, summary.OverallReasons.Contains("copilotInteractionId.capacityWarning"));
             Assert.AreEqual(0, source.CountsCallCount, "The Overview must never scan interaction rows for identity headroom.");
+        }
+
+        [TestMethod]
+        public async Task Overview_ReportsExhaustedInteractionIdentityAsUnhealthy()
+        {
+            var source = new FakeHealthDataSource
+            {
+                ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = int.MaxValue }
+            };
+            var summary = await Build(source, new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
+
+            Assert.AreEqual(100m, summary.CopilotInteractionIdUsedPercent);
+            Assert.AreEqual(HealthStatusNames.Unhealthy, summary.OverallStatus);
+            CollectionAssert.Contains(summary.OverallReasons, "copilotInteractionId.capacityExhausted");
+            CollectionAssert.DoesNotContain(summary.OverallReasons, "copilotInteractionId.capacityWarning");
         }
 
         [TestMethod]
