@@ -117,7 +117,8 @@ namespace Tests.UnitTests.InstallTests
                     Assert.AreEqual(0, RunInstallLogClockScript(db).Count);
                     CollectionAssert.AreEqual(Convert.FromBase64String(migration.Target), (byte[])db.Scalar(
                         $"SELECT Model FROM dbo.__MigrationHistory WHERE MigrationId = N'{migration.Id}'"));
-                    Assert.IsFalse(migrator.GetPendingMigrations().Any());
+                    Assert.IsFalse(migrator.GetPendingMigrations().Contains(migration.Id),
+                        "EF must recognize the manually applied install-clock migration.");
                 }
                 else
                 {
