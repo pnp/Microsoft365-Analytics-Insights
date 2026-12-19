@@ -772,7 +772,12 @@ namespace Common.Entities.CopilotAdoption
             }
 
             // --- Concentration ---------------------------------------------------------------
-            if (summary.Concentration.Count > 0)
+            if (summary.ConcentrationWithheld == true)
+            {
+                sheet.AddBlankRow();
+                sheet.AddRow(XlsxCell.Wrapped("Usage concentration withheld to protect small groups."));
+            }
+            else if (summary.Concentration.Count > 0)
             {
                 sheet.AddBlankRow();
                 sheet.AddRow(XlsxCell.Wrapped(

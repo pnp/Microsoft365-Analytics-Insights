@@ -500,6 +500,7 @@ const copilotAdoption: Record<keyof typeof en, string> = {
 
   'copilotAdoption.page.bottomRightFrequentButShallowThoseUsersNeedRicher': 'Abajo a la derecha es frecuente pero superficial: esos usuarios necesitan escenarios más ricos. Arriba a la izquierda es profundo pero ocasional: esos usuarios necesitan un motivo para volver mañana.',
   'copilotAdoption.page.howConcentratedUsage': 'Concentración del uso',
+  'copilotAdoption.page.concentrationWithheld': 'Este desglose se oculta para proteger a los grupos pequeños.',
   'copilotAdoption.page.shareAllCopilotActivityCohortActiveLicensedUsersHeaviest': 'Participación de toda la actividad Copilot por cohorte de usuarios con licencia activos, primero los de mayor actividad.',
   'copilotAdoption.page.howConcentratedUsage2': 'Concentración del uso',
   'copilotAdoption.page.activeLicensedUsersRankedInteractionCountCutCohortsShowing': 'Usuarios activos con licencia clasificados por número de interacciones y divididos en cohortes, mostrando qué proporción de toda la actividad representa cada uno.',

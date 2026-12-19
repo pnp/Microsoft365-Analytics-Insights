@@ -2085,7 +2085,7 @@ function AnalystTab({
         </Card>
       )}
 
-      {summary.concentration.length > 0 && (
+      {(summary.concentrationWithheld || summary.concentration.length > 0) && (
         <Card>
           <div className={styles.cardHead}>
             <div>
@@ -2103,7 +2103,9 @@ function AnalystTab({
             />
           </div>
           <div className={styles.cardBody}>
-            <ConcentrationBar bands={summary.concentration} />
+            {summary.concentrationWithheld
+              ? <Text size={200} className={styles.muted}>{t('copilotAdoption.page.concentrationWithheld')}</Text>
+              : <ConcentrationBar bands={summary.concentration} />}
           </div>
         </Card>
       )}

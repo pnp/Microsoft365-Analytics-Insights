@@ -499,6 +499,7 @@ export const copilotAdoption = {
 
   'copilotAdoption.page.bottomRightFrequentButShallowThoseUsersNeedRicher': 'Bottom-right is frequent but shallow - those users need richer scenarios. Top-left is deep but occasional - those users need a reason to come back tomorrow.',
   'copilotAdoption.page.howConcentratedUsage': 'How concentrated usage is',
+  'copilotAdoption.page.concentrationWithheld': 'This breakdown is hidden to protect small groups.',
   'copilotAdoption.page.shareAllCopilotActivityCohortActiveLicensedUsersHeaviest': 'Share of all Copilot activity by cohort of active licensed users, heaviest first.',
   'copilotAdoption.page.howConcentratedUsage2': 'How concentrated usage is',
   'copilotAdoption.page.activeLicensedUsersRankedInteractionCountCutCohortsShowing': 'Active licensed users ranked by interaction count and cut into cohorts, showing what share of all activity each accounts for.',
