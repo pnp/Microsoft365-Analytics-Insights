@@ -89,13 +89,36 @@ the reference to the project that actually needs it rather than relaxing the rul
 * `STATSAPISECRET` and `STATSAPIURL` go to the Office 365 importer's *Configure packages* step, which
   writes them into that importer's `App.Release.config` for the usage-stats upload. No other package's
   release config takes a secret.
-* `PFX_BASE64` and `PFX_KEY` go to *Sign and verify installer*, which runs in release builds only.
+* `PFX_BASE64` and `PFX_KEY` go to *Sign and verify installer with PFX*, which runs only for
+  the installer in signed builds using the existing PFX provider.
+* When Artifact Signing is selected, the signing credentials and profile settings go only to
+  *Sign installer with Azure Artifact Signing*. The expected publisher subject goes only to
+  *Verify publicly trusted installer signature*.
 
 No other step sees a secret: not the MSBuild step that runs the portal's `npm ci` and build, not
 AITracker's `npm ci`, and not the other third-party actions. `ci` and `pr` still pass
 `secrets: inherit`, but a secret that the workflow never names reaches no step. Put a new
-secret-backed value in the `env` of the step that consumes it, never in workflow- or job-level `env`,
+secret-backed value in the `env` or action inputs of the step that consumes it, never in workflow- or job-level `env`,
 where every step and every npm lifecycle script would get it.
+
+### Opting in to public installer signing
+
+Signed release builds use the existing PFX when `INSTALLER_SIGNING_PROVIDER` is unset or `pfx`.
+Ordinary on-demand packages remain unsigned. Before setting the repository variable to
+`artifact-signing`, complete [Artifact Signing identity validation](https://learn.microsoft.com/azure/artifact-signing/quickstart),
+create a **Public Trust** certificate profile, and grant the CI app the
+**Artifact Signing Certificate Profile Signer** role on that profile. Configure these repository secrets:
+
+* `SIGNING_AZURE_TENANT_ID`, `SIGNING_AZURE_CLIENT_ID` and `SIGNING_AZURE_CLIENT_SECRET`: the CI app identity and credential.
+* `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT_NAME` and `SIGNING_CERT_PROFILE_NAME`: the account's signing endpoint and profile.
+* `SIGNING_PUBLISHER_SUBJECT`: the full signing certificate subject as returned by Windows, not its rotating thumbprint.
+
+The selected provider signs only `AnalyticsInstaller.exe`. With Artifact Signing selected, a failed
+signing attempt or an invalid, wrong-publisher or untimestamped signature blocks packaging; it
+does not fall back to the PFX. Before relying on it for stable releases, download an authorized
+testing build and run `signtool verify /pa /v /tw AnalyticsInstaller.exe` on a clean Windows machine.
+Verify the publisher and test downloads on both default and managed Windows. A trusted signature
+does not guarantee that SmartScreen or an organization's application-control policy will allow it.
 
 ## SPFx package
 

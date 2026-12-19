@@ -1,10 +1,23 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][string]$ExpectedThumbprint
+    [Parameter(Mandatory, ParameterSetName = 'Pfx')][string]$ExpectedThumbprint,
+    [Parameter(Mandatory, ParameterSetName = 'PublicTrust')]
+    [ValidateNotNullOrWhiteSpace()][string]$ExpectedPublisherSubject
 )
 $ErrorActionPreference = 'Stop'
 $signature = Get-AuthenticodeSignature -LiteralPath $Path
+$publicTrust = $PSCmdlet.ParameterSetName -eq 'PublicTrust'
+if ($publicTrust) {
+    if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+        -not $signature.TimeStamperCertificate) {
+        throw 'Installer must have a trusted embedded Authenticode signature and timestamp.'
+    }
+    if ($signature.SignerCertificate.Subject -ne $ExpectedPublisherSubject) {
+        throw 'Installer signing certificate does not match the expected publisher.'
+    }
+    $ExpectedThumbprint = $signature.SignerCertificate.Thumbprint
+}
 if (-not $signature.SignerCertificate -or
     $signature.SignerCertificate.Thumbprint -ne $ExpectedThumbprint -or
     $signature.Status -eq 'HashMismatch') {
@@ -35,6 +48,13 @@ try {
     $cms.CheckSignature($true)
     if ($cms.SignerInfos.Count -ne 1 -or $cms.SignerInfos[0].Certificate.Thumbprint -ne $ExpectedThumbprint) {
         throw 'Installer signature does not match the supplied signing certificate.'
+    }
+    if ($publicTrust) {
+        $signer = $cms.SignerInfos[0]
+        if ($signer.DigestAlgorithm.Value -ne '2.16.840.1.101.3.4.2.1' -or
+            '1.3.6.1.4.1.311.3.3.1' -notin $signer.UnsignedAttributes.Oid.Value) {
+            throw 'Installer signature must use SHA-256 with an RFC 3161 timestamp.'
+        }
     }
 }
 finally {
