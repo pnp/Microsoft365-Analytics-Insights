@@ -133,6 +133,48 @@ namespace Tests.UnitTests
             Assert.AreEqual(("Contoso Finance", (Guid?)Finance), (await StoredValues(url))["ContosoDepartment"]);
         }
 
+        [DataRow("clear", "", false, "", false)]
+        [DataRow("retag", "3;#Contoso Νομικό", true, "Contoso Νομικό", true)]
+        [DataRow("legacy", "2;#Contoso Finance", false, "Contoso Finance", false)]
+        [DataRow("absent", null, false, "Contoso Finance", false)]
+        [TestMethod]
+        public async Task TaxonomyField_MultipleUpdatesInOneChunk_UsesTheLatestExplicitObservation(
+            string scenario, string rawValue, bool hasLegalTerm, string expectedLabel, bool expectsLegalTerm)
+        {
+            const string field = "ContosoDepartment";
+            var url = await NewUrl("taxonomy-chunk-" + scenario);
+            var old = Update(url, Props(field, "2;#Contoso Finance|" + Finance), Term(field, Finance, "Contoso Finance"));
+            if (!string.IsNullOrEmpty(rawValue))
+                rawValue += "|" + (hasLegalTerm ? Legal : Finance);
+            var newer = Update(url, rawValue == null ? Props() : Props(field, rawValue),
+                hasLegalTerm ? Term(field, Legal, "Contoso Νομικό") : null);
+            old.AppInsightsTimestamp = new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc);
+            newer.AppInsightsTimestamp = old.AppInsightsTimestamp.AddMinutes(1);
+
+            await Manager().SaveAll(new[] { old, newer });
+
+            Guid? expectedTerm = expectedLabel.Length == 0 ? (Guid?)null : expectsLegalTerm ? Legal : Finance;
+            Assert.AreEqual((expectedLabel, expectedTerm), (await StoredValues(url))[field]);
+        }
+
+        [TestMethod]
+        public async Task TaxonomyField_ClearThenLegacyRawValueInOneChunk_DoesNotKeepTheStoredTerm()
+        {
+            const string field = "ContosoDepartment";
+            var url = await NewUrl("taxonomy-chunk-clear-then-raw");
+            var manager = Manager();
+            await manager.SaveAll(new[] { Update(url, Props(), Term(field, Finance, "Contoso Finance")) });
+            RefreshWindowPasses(url);
+            var clear = Update(url, Props(field, string.Empty));
+            var legacyRaw = "3;#Contoso Legal|" + Legal;
+            var raw = Update(url, Props(field, legacyRaw));
+            raw.AppInsightsTimestamp = clear.AppInsightsTimestamp.AddMinutes(1);
+
+            await manager.SaveAll(new[] { clear, raw });
+
+            Assert.AreEqual((legacyRaw, (Guid?)null), (await StoredValues(url))[field]);
+        }
+
         /// <summary>
         /// Automatic change detection is off while a chunk is saved, and changes are detected once before each page's
         /// save. A value changed in place is saved only because of that, so this reads one back.
