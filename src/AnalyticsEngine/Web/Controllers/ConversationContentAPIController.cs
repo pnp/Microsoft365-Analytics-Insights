@@ -271,8 +271,8 @@ namespace Web.AnalyticsWeb.Controllers
                 ConversationThreadListResult result;
                 try
                 {
-                    // Keep the default reason code (0): list_threads uses this legacy portal call shape to
-                    // stream raw candidates for verification rather than applying the direct SQL keyword de-duplication.
+                    // Keep the portal call shape (reason 0, no explicit candidate mode): list_threads sends raw
+                    // keyword candidates and, on upgraded databases, structured originals for rendering.
                     result = await source.ListThreadsAsync(new ConversationThreadListRequest
                     {
                         FromUtc = fromUtc,
@@ -310,7 +310,8 @@ namespace Web.AnalyticsWeb.Controllers
                 var threads = ConversationThreadText.Threads(result, search, names, app);
                 var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
                     readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead, captureGapsChecked: checkCaptureGaps);
-                // SQL can exhaust the raw candidates without finding words that are only visible after rendering.
+                // An exhausted candidate stream still does not prove absence: older databases use raw matches only,
+                // and the plain-text and summary SQL filters are not identical to visible-text verification.
                 var state = ConversationContentCoverage.ResultState(threads.Count, coverage,
                     readComplete: search == null && afterCreatedUtc == null && !result.MoreAvailable);
                 return Reply(HttpStatusCode.OK, new ConversationThreadsModel

@@ -131,8 +131,8 @@ namespace Tests.UnitTests
         // RecordInstallLogOffset adds a nullable DateTimeOffset on the mapped install-history entity.
         // IndexSentEmailRecipientAddresses reuses that snapshot.
         // DeduplicateConversationKeywordPages alters list_threads without changing that snapshot.
-        // PreserveConversationKeywordCandidates alters list_threads without changing that snapshot.
-        private const string LatestId = "202612182125001_PreserveConversationKeywordCandidates";
+        // MatchRenderedConversationWords alters list_threads without changing that snapshot.
+        private const string LatestId = "202612190930001_MatchRenderedConversationWords";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).
