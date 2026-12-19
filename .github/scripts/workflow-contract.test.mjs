@@ -34,6 +34,24 @@ test('the real workflows keep PRs lightweight and gate stable publication', () =
   assert.deepEqual(contractProblems(real()), []);
 });
 
+test('optional public signing is confined to the installer and verified before packaging, without PFX fallback', () => {
+  const { workflows } = real();
+  const { steps } = jobs(workflows['build-packages.yml']).build_dotnet;
+  const select = steps.find(step => step.id === 'signing');
+  const artifact = steps.find(step => step.uses?.startsWith('Azure/artifact-signing-action@'));
+  const pfx = steps.find(step => step.env.PFX_BASE64);
+  const verify = steps.find(step => step.env.SIGNING_PUBLISHER_SUBJECT);
+  const archive = steps.find(step => step.run.includes('Build-ReleasePackage.ps1'));
+  assert.equal(jobs(workflows['pr.yml']).packages.inputs.sign_installer, undefined);
+  assert.equal(select.condition, "inputs.sign_installer && matrix.project.package == 'ControlPanelApp'");
+  assert.equal(pfx.condition, "steps.signing.outputs.provider == 'pfx'");
+  assert.equal(artifact.condition, "steps.signing.outputs.provider == 'artifact-signing'");
+  assert.equal(verify.condition, artifact.condition);
+  assert.equal(artifact.with.files, '${{ runner.temp }}\\ControlPanelApp\\AnalyticsInstaller.exe');
+  assert.ok(!artifact.with['files-folder'] && !artifact.with['files-catalog']);
+  assert.ok(steps.indexOf(artifact) < steps.indexOf(verify) && steps.indexOf(verify) < steps.indexOf(archive));
+});
+
 test('workflows are found by either extension GitHub reads', t => {
   const dir = mkdtempSync(join(tmpdir(), 'contoso-workflows-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
