@@ -462,7 +462,7 @@ namespace Tests.UnitTests.InstallTests
         [TestMethod]
         public void DurableManifestCheckpointPreservesOperatorInputsAndUnicodeAndDoesNotClaimSuccess()
         {
-            var directory = Path.Combine(Environment.CurrentDirectory, "network-provenance-test-" + Guid.NewGuid().ToString("N"));
+            var directory = Path.Combine(Path.GetTempPath(), "network-provenance-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             try
             {
