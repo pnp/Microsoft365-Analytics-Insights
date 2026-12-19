@@ -12,7 +12,7 @@ namespace Common.Entities.SpoWebActivity
     /// already handles the three things that silently ruin an exported list - a UTF-8 BOM so Excel
     /// renders non-Latin page titles and city names instead of mojibake, neutralised formula injection
     /// for values that come from the customer's own site (a page literally titled <c>=cmd</c> is a
-    /// valid SharePoint page), and invariant number and date formatting.
+    /// valid SharePoint page), and invariant formatting by default.
     /// </remarks>
     public static class WebActivityExports
     {

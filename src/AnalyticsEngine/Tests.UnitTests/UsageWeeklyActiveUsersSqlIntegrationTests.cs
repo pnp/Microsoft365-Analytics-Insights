@@ -17,6 +17,7 @@ using System.Data;
 using System.Data.Entity.Migrations;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Tests.UnitTests.FakeLoaderClasses;
@@ -43,11 +44,8 @@ namespace Tests.UnitTests
     [TestCategory("SqlIntegration")]
     public class UsageWeeklyActiveUsersSqlIntegrationTests
     {
-        private static string _database;
+        private static ScratchDatabase _database;
         private static string _connectionString;
-
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
 
         /// <summary>Every day imported; one person active on Monday only, one on Friday only, one on Sunday (and the days between).</summary>
         private static readonly DateTime CompleteWeek = new DateTime(2026, 3, 2);
@@ -68,11 +66,8 @@ namespace Tests.UnitTests
         {
             Assert.AreEqual(DayOfWeek.Monday, CompleteWeek.DayOfWeek, "Weeks must start on Mondays to match the week spine.");
 
-            _database = "UsageWeeklyActive_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _database = ScratchDatabase.Create("UsageWeeklyActive");
+            _connectionString = _database.ConnectionString;
 
             // The full migration chain, so the query runs against the schema - and IX_date - customers actually get.
             new DbMigrator(new Configuration
@@ -84,14 +79,7 @@ namespace Tests.UnitTests
         }
 
         [ClassCleanup]
-        public static void DropDatabase()
-        {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
-        }
+        public static void DropDatabase() => _database?.Dispose();
 
         private static void Seed()
         {
@@ -203,6 +191,63 @@ namespace Tests.UnitTests
             Assert.AreEqual(0d, week.Value);
             Assert.AreEqual(0, week.ImportedDays);
             Assert.IsFalse(week.Incomplete);
+        }
+
+        [DataTestMethod]
+        [DataRow(0, HttpStatusCode.PartialContent, "{\"value\":[]}")]
+        [DataRow(1, HttpStatusCode.OK, "{\"value\":[],\"@odata.nextLink\":\"\"}")]
+        [DataRow(2, HttpStatusCode.OK, "{\"value\":[{}],\"value\":[]}")]
+        public async Task ARowlessVivaDayOnlyCompletesTheWeekAfterAValidDownload(int weekOffset, HttpStatusCode status, string body)
+        {
+            var monday = DateTime.SpecifyKind(CompleteWeek.AddDays(-147 - weekOffset * 14), DateTimeKind.Utc);
+            var wednesday = monday.AddDays(2);
+            var clock = new FixedClock(monday.AddDays(10));
+            var coverage = new UsageReportCoverageStore(new InMemoryKeyValueStore(), true);
+            const string reportPath = "/beta/reports/getYammerActivityUserDetail(date=";
+            var wednesdayPath = reportPath + wednesday.ToString("yyyy-MM-dd") + ")";
+            const string nextPath = "/beta/reports/emptySyntheticContinuation";
+            var row = new { userPrincipalName = "monday.only@contoso.com", lastActivityDate = monday.ToString("yyyy-MM-dd"), postedCount = 1 };
+            var graph = new FakeGraphDirectoryHandler()
+                .On(reportPath, FakeGraphDirectoryHandler.Page(null, row))
+                .On(wednesdayPath, "{}", HttpStatusCode.NotFound)
+                .On(nextPath, FakeGraphDirectoryHandler.Page(null));
+            using (var client = new ManualGraphCallClient(graph, NullLogger.Instance))
+            {
+                var importer = new GraphImporter(AnalyticsLogger.ConsoleOnlyTracer(), null, null, null,
+                    new Common.Entities.Config.AppConfig { ForceUsageReportsImport = true }, null, null, null,
+                    clock, new InMemoryReportCompletionStore());
+                Task Import() => importer.CreateDailyReports(10, client, null, new ConcurrentLookupDbIdsCache(), null,
+                    coverage, new ConnectionStringAnalyticsDbContextFactory(_connectionString)).Single(r => r.Name == "Yammer user activity").Run();
+
+                async Task CheckWeek(string expectedOutcome, bool incomplete)
+                {
+                    var outcomes = (await coverage.ReadWeeklyChartOutcomesAsync(monday, monday.AddDays(6)))["yammer"];
+                    Assert.AreEqual(expectedOutcome, outcomes[wednesday], "The outcome describes this source and date only.");
+                    var week = Run("dbo.yammer_user_activity_log", outcomes: outcomes, from: monday, through: monday)[monday];
+                    Assert.AreEqual(6, week.ImportedDays, "No synthetic SQL fact should be written for a rowless day.");
+                    Assert.AreEqual(1d, week.Value, "Observations on the other days are unchanged.");
+                    Assert.AreEqual(incomplete, week.Incomplete);
+                }
+
+                await Import();
+                await CheckWeek(UsageReportCoverageStore.Partial, incomplete: true);
+
+                var validFirstPage = FakeGraphDirectoryHandler.Page("https://graph.microsoft.com" + nextPath);
+                graph.On(wednesdayPath, validFirstPage);
+                await Import();
+                await CheckWeek(UsageReportCoverageStore.Empty, incomplete: false);
+
+                graph.On(nextPath, body, status);
+                var failed = false;
+                try { await Import(); }
+                catch (Exception ex) when (ex is GraphCollectionEnvelopeException || ex is HttpRequestException) { failed = true; }
+                await CheckWeek(UsageReportCoverageStore.Partial, incomplete: true);
+                Assert.IsTrue(failed, "An invalid continuation must fail the report and let it retry.");
+
+                graph.On(nextPath, FakeGraphDirectoryHandler.Page(null));
+                await Import();
+                await CheckWeek(UsageReportCoverageStore.Empty, incomplete: false);
+            }
         }
 
         [TestMethod]
@@ -675,18 +720,6 @@ namespace Tests.UnitTests
                     };
                 });
             return weeks;
-        }
-
-        private static void Execute(string connectionString, string sql)
-        {
-            using (var connection = new SqlConnection(connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = sql;
-                command.CommandTimeout = 0;
-                command.ExecuteNonQuery();
-            }
         }
 
         private sealed class Week

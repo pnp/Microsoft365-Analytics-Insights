@@ -88,6 +88,76 @@
       <DependentUpon>202612161500001_ExplainConversationAppMatches.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612161500001_ExplainConversationAppMatches.manual.sql" />
+    <Compile Update="Migrations\202612180900001_AddTeamsScoredMessageCount.Designer.cs">
+      <DependentUpon>202612180900001_AddTeamsScoredMessageCount.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612180900001_AddTeamsScoredMessageCount.resx">
+      <DependentUpon>202612180900001_AddTeamsScoredMessageCount.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612180900001_AddTeamsScoredMessageCount.manual.sql" />
+    <Compile Update="Migrations\202612181000001_BoundConversationCaptureGapStatus.Designer.cs">
+      <DependentUpon>202612181000001_BoundConversationCaptureGapStatus.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181000001_BoundConversationCaptureGapStatus.resx">
+      <DependentUpon>202612181000001_BoundConversationCaptureGapStatus.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181000001_BoundConversationCaptureGapStatus.manual.sql" />
+    <Compile Update="Migrations\202612181430001_PinConversationThreadPages.Designer.cs">
+      <DependentUpon>202612181430001_PinConversationThreadPages.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181430001_PinConversationThreadPages.resx">
+      <DependentUpon>202612181430001_PinConversationThreadPages.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181430001_PinConversationThreadPages.manual.sql" />
+    <Compile Update="Migrations\202612181720001_RecordInstallLogOffset.Designer.cs">
+      <DependentUpon>202612181720001_RecordInstallLogOffset.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181720001_RecordInstallLogOffset.resx">
+      <DependentUpon>202612181720001_RecordInstallLogOffset.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181720001_RecordInstallLogOffset.manual.sql" />
+    <Compile Update="Migrations\202612181900001_IndexSentEmailRecipientAddresses.Designer.cs">
+      <DependentUpon>202612181900001_IndexSentEmailRecipientAddresses.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181900001_IndexSentEmailRecipientAddresses.resx">
+      <DependentUpon>202612181900001_IndexSentEmailRecipientAddresses.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181900001_IndexSentEmailRecipientAddresses.manual.sql" />
+    <Compile Update="Migrations\202612181930001_DeduplicateConversationKeywordPages.Designer.cs">
+      <DependentUpon>202612181930001_DeduplicateConversationKeywordPages.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612181930001_DeduplicateConversationKeywordPages.resx">
+      <DependentUpon>202612181930001_DeduplicateConversationKeywordPages.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612181930001_DeduplicateConversationKeywordPages.manual.sql" />
+    <Compile Update="Migrations\202612182125001_PreserveConversationKeywordCandidates.Designer.cs">
+      <DependentUpon>202612182125001_PreserveConversationKeywordCandidates.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612182125001_PreserveConversationKeywordCandidates.resx">
+      <DependentUpon>202612182125001_PreserveConversationKeywordCandidates.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612182125001_PreserveConversationKeywordCandidates.manual.sql" />
+    <Compile Update="Migrations\202612190910001_AddTeamsChannelReplayProtection.Designer.cs">
+      <DependentUpon>202612190910001_AddTeamsChannelReplayProtection.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612190910001_AddTeamsChannelReplayProtection.resx">
+      <DependentUpon>202612190910001_AddTeamsChannelReplayProtection.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612190910001_AddTeamsChannelReplayProtection.manual.sql" />
+    <Compile Update="Migrations\202612190930001_MatchRenderedConversationWords.Designer.cs">
+      <DependentUpon>202612190930001_MatchRenderedConversationWords.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612190930001_MatchRenderedConversationWords.resx">
+      <DependentUpon>202612190930001_MatchRenderedConversationWords.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612190930001_MatchRenderedConversationWords.manual.sql" />
+    <Compile Update="Migrations\202612190940001_CheckpointCopilotTurnRepair.Designer.cs">
+      <DependentUpon>202612190940001_CheckpointCopilotTurnRepair.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612190940001_CheckpointCopilotTurnRepair.resx">
+      <DependentUpon>202612190940001_CheckpointCopilotTurnRepair.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612190940001_CheckpointCopilotTurnRepair.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>
@@ -139,6 +209,8 @@
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\copilotSpend.ts" LogicalName="Common.Entities.PortalCatalog.es.copilotSpend.ts" />
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\en\licenceActivity.ts" LogicalName="Common.Entities.PortalCatalog.en.licenceActivity.ts" />
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\licenceActivity.ts" LogicalName="Common.Entities.PortalCatalog.es.licenceActivity.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\en\activityAnalysis.ts" LogicalName="Common.Entities.PortalCatalog.en.activityAnalysis.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\activityAnalysis.ts" LogicalName="Common.Entities.PortalCatalog.es.activityAnalysis.ts" />
   </ItemGroup>
   <ItemGroup>
     <Compile Update="Migrations\202610080900001_AddPromptCategories.Designer.cs">

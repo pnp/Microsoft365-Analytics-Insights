@@ -14,6 +14,9 @@ export const copilotInvestment = {
   'copilotInvestment.page.range': '{from} to {to} \u00b7 {days} days',
   'copilotInvestment.page.generated': 'Generated {when}',
   'copilotInvestment.page.filtered': 'Narrowed by the filters above',
+  'copilotInvestment.suppressed.title': 'Figures hidden',
+  'copilotInvestment.suppressed.body':
+    'Only the seat-holder count is shown. With fewer than {minimum} seat holders in this view, the other figures could single out individuals.',
 
   'copilotInvestment.period.ariaLabel': 'Reporting period',
   'copilotInvestment.period.last7': 'Last 7 days',
@@ -26,6 +29,7 @@ export const copilotInvestment = {
     'Download the summary, value model, organisation view, credit sources, assumptions and method as an Excel workbook, with the people sheet.',
   'copilotInvestment.controls.excelReadyNoPii':
     'Download every aggregate figure, the assumptions and the method as an Excel workbook. Named people are left out: that needs See PII.',
+  'copilotInvestment.controls.excelSuppressed': 'Download the seat-holder count and the reason the other figures are hidden.',
   'copilotInvestment.controls.excelLoading': 'Available once the report has loaded.',
   'copilotInvestment.controls.print': 'Print this tab, or save it as a PDF.',
   'copilotInvestment.controls.whatIf': 'What-if',

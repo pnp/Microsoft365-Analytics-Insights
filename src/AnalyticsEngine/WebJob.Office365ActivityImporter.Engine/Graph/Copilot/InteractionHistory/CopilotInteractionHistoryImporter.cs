@@ -270,6 +270,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     if (take > 0) { chunk.AddRange(due.GetRange(i, take)); i += take; }
                     carried = await ProcessUserChunkAsync(chunk, runLog);
                 }
+
+                // A partial failure keeps the normal cadence. If every attempt failed, don't advance it.
+                if (runLog.UsersScanned > 0 && runLog.UsersFailed == runLog.UsersScanned)
+                {
+                    runLog.Error = "Copilot interaction history failed for every user attempted; will retry next cycle.";
+                    _logger.LogWarning(runLog.Error);
+                }
             }
             catch (Exception ex)
             {
@@ -1502,9 +1509,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         // CopilotInteractionHistoryEmptyUserBackOffHours (72h by default). Counting a transient
                         // Graph failure towards it means a brief 5xx or throttling blip - which hits every user
                         // in the cycle, not one - parks the entire active pilot group for three days, which is
-                        // the opposite of "retried in full next cycle". A user that fails every cycle simply
-                        // gets retried daily; the per-cycle ceiling and least-recently-run ordering already
-                        // bound what that can cost.
+                        // the opposite of retrying at the next opportunity. A single consistently failing user
+                        // follows the normal cadence; the per-cycle ceiling and least-recently-run ordering
+                        // already bound what retries can cost.
                         runLog.UsersFailed++;
                         watermark.LastError = Truncate(result.Error, 500);
                         continue;

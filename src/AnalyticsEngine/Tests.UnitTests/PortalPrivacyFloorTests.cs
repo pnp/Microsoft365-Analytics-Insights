@@ -53,9 +53,9 @@ namespace Tests.UnitTests
             "#844 (S3-3): the withholding holds within one response, not across the 7-, 28-, 90- and 180-day windows a reader "
             + "can request, which all end today.";
 
-        private const string InvestmentSmallViews =
-            "#844: a view of one to four analysed seat holders still shows evidence and value figures, and the reclaim and "
-            + "review-idle actions show the seat cost of one to four people.";
+        private const string InvestmentSmallPopulationsInLargerViews =
+            "#844: a view of at least five seat holders can still show evidence and value about one to four analysed seat "
+            + "holders, and its reclaim and review-idle actions can show the seat cost of one to four people.";
 
         private const string SpendFewConsumers =
             "#844: the tenant-wide pool balances and the per-agent ledger in a tenant with only a few consumers; #866: the Studio "
@@ -89,6 +89,15 @@ namespace Tests.UnitTests
                 .Refusing("userFilter, licences, ranges",
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.ThePeopleFilter_NeedsSeePii)),
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.LicenceAndActivityFilters_NeedSeePii))),
+
+            ["ActivityAnalysisAPIController.Export"] = Floored(
+                    "Exports the same floored aggregate report as the screen, with no named-person rows, licence populations or range maxima; "
+                    + "a suppressed report has only its scope and counts, never activity figures.")
+                .By(typeof(ActivityAnalysisEvaluation), nameof(ActivityAnalysisEvaluation.BuildReport))
+                .By(typeof(ActivityAnalysisWorkbook), nameof(ActivityAnalysisWorkbook.Build))
+                .ProvenBy(Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_WithoutSeePii_FoldsGroupsAndSuppressesSmallPopulations)))
+                .Refusing("userFilter, licences, ranges",
+                    Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_RefusesEveryNarrowingWithoutSeePii))),
 
             ["AgentCostsAPIController.Availability"] = NoGroupedFigures(
                 "Whether the agent-cost imports are switched on, when they last ran, their last errors and which dimensions hold data."),
@@ -272,9 +281,11 @@ namespace Tests.UnitTests
                     + "table and chart, the departments' manager figures) are withheld, smallest first, until the total less "
                     + "the rows shown can no longer give back 1-4 people. Cowork audit and readiness figures, including "
                     + "tiers, department subgroups and legacy activity-volume estimates, are withheld together when a "
-                    + "cohort or complement would be smaller than five.")
+                    + "cohort or complement would be smaller than five. The meeting comparison also protects both cohort "
+                    + "sizes and their assessed-seat complement, plus the contributing and complementary people for each metric.")
                 .By(typeof(CopilotAdoptionService), nameof(CopilotAdoptionService.FinaliseSummary))
                 .By(typeof(CopilotAdoptionSummary), nameof(CopilotAdoptionSummary.WithoutIndividualData))
+                .By(typeof(CopilotMeetingWorkload), nameof(CopilotMeetingWorkload.WithoutSmallGroups))
                 .By(typeof(LicenceTypeClassification), nameof(LicenceTypeClassification.WithoutSmallSeatIdleCounts))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdSmallestListedGroups))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdCoworkOpportunity))
@@ -282,6 +293,7 @@ namespace Tests.UnitTests
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.CandidateCountsWithoutComplements))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.ManagerDepartmentsWithoutComplements))
                 .ProvenBy(
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionMeetingWorkload_UsesSeePiiOnACopyOfTheCachedSummary)),
                     Test<CopilotAdoptionCoworkTests>(nameof(CopilotAdoptionCoworkTests.NewAdoption_WithoutSeePii_WithholdsSmallCohortsAndComplements_OnACopy)),
                     Test<CopilotAdoptionCoworkTests>(nameof(CopilotAdoptionCoworkTests.CoworkAuditFigures_WithholdSmallCohortsAndComplementsTogether)),
                     Test<CopilotAdoptionCoworkTests>(nameof(CopilotAdoptionCoworkTests.CoworkReadiness_WithholdsDepartmentSubgroupsEvenWhenEveryTenantTierIsSafe)),
@@ -344,9 +356,10 @@ namespace Tests.UnitTests
                     + "department, country and accountability tables, the side-by-side table, the email domains, the habit "
                     + "table's candidate counts, the candidate chart and the department manager table among them: a withheld "
                     + "group is left out of every sheet the screen leaves it out of, a withheld cell is blank, never 0, and each "
-                    + "sheet says why.")
+                    + "sheet says why. The meeting workflow uses the same cohort, observation and metric floors as the summary.")
                 .By(typeof(CopilotAdoptionService), nameof(CopilotAdoptionService.FinaliseSummary))
                 .By(typeof(CopilotAdoptionWorkbook), nameof(CopilotAdoptionWorkbook.Build))
+                .By(typeof(CopilotMeetingWorkload), nameof(CopilotMeetingWorkload.WithoutSmallGroups))
                 .By(typeof(LicenceTypeClassification), nameof(LicenceTypeClassification.WithoutSmallSeatIdleCounts))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdSmallestListedGroups))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.WithholdCoworkOpportunity))
@@ -354,6 +367,7 @@ namespace Tests.UnitTests
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.CandidateCountsWithoutComplements))
                 .By(typeof(CopilotAdoptionSmallGroups), nameof(CopilotAdoptionSmallGroups.ManagerDepartmentsWithoutComplements))
                 .ProvenBy(
+                    Test<CopilotAdoptionWorkbookTests>(nameof(CopilotAdoptionWorkbookTests.MeetingWorkflowSheet_UsesTheSameRedactionAsTheSummary)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionWorkbook_WithoutSeePii_NamesNobody_AndWithItStillDoes)),
                     Test<CopilotAdoptionWorkbookTests>(nameof(CopilotAdoptionWorkbookTests.SnapshotFacts_WriteTheSectionsTheGlobalFilterWithholdsBlank_NeverZero)),
                     Test<CopilotAdoptionWorkbookTests>(nameof(CopilotAdoptionWorkbookTests.LicenceClassification_WithoutSeePii_SaysWhyASmallSeatsIdleCountIsNotShown_NeverZero)),
@@ -376,14 +390,17 @@ namespace Tests.UnitTests
             ["CopilotInvestmentAPIController.Availability"] = NoGroupedFigures(
                 "Whether the adoption evidence, the Copilot Studio import and the credit collection are available."),
             ["CopilotInvestmentAPIController.Summary"] = Floored(
-                    "A copy without the people, with every group, contributor population, quadrant, concentration curve, balance "
+                    "A view of one to four scoped seat holders shows the seat count alone. Otherwise a copy without the people, "
+                    + "with groups, contributor populations, quadrants, concentration curves, balances "
                     + "and Studio charge of fewer than 5 people withheld, together with enough others that a total less the parts "
                     + "shown cannot give one back. The tenant's Copilot Studio totals, of the window and of the period before it, "
                     + "keep only the ledger lines the Agent costs floor shows.")
                 .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.WithoutIndividualData))
+                .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.SuppressSmallView))
                 .By(typeof(CopilotInvestmentWithholding), nameof(CopilotInvestmentWithholding.Apply))
                 .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
                 .ProvenBy(
+                    Test<CopilotSpendServiceTests>(nameof(CopilotSpendServiceTests.SmallInvestmentViews_OnlyShowTheScopedSeatCount_OnScreenAndInTheWorkbook)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.CopilotSpendAndInvestment_ReadTheLedgerUnderTheSameFloor_AsTheAgentCostsPage)),
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.TheStudioTotals_KeepTheLinesTheFloorShows_InTheWindowAndThePeriodBefore_ForAReaderWithoutSeePii)),
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.TheCombinedRowOfSmallGroups_ShowsNoFigures_WhenItIsMadeOfFewerPeopleThanTheMinimum)),
@@ -391,7 +408,7 @@ namespace Tests.UnitTests
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.UnmatchedBalancesAndStudioCharges_OfOneToFourAccounts_AreWithheldFromAReaderWithoutSeePii)))
                 .Refusing("userFilter, dimension=manager",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
-                .WithKnownGap(InvestmentSmallViews)
+                .WithKnownGap(InvestmentSmallPopulationsInLargerViews)
                 .WithKnownGap(CreditWindows),
             ["CopilotInvestmentAPIController.Trend"] = Floored(
                     "Balance readings on sample dates; a reading of fewer than 5 consuming people is withheld from a copy.")
@@ -401,17 +418,21 @@ namespace Tests.UnitTests
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
                 .WithKnownGap(CreditWindows),
             ["CopilotInvestmentAPIController.ExportWorkbook"] = Floored(
-                    "The summary's withheld copy without the people sheet; a withheld figure is written as its reason, never as a number.")
+                    "The summary's withheld copy without the people sheet; a small view writes only the seat count and reason. "
+                    + "Other withheld figures are written as their reason, never as numbers.")
                 .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.WithoutIndividualData))
+                .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.SuppressSmallView))
                 .By(typeof(CopilotInvestmentWorkbook), nameof(CopilotInvestmentWorkbook.Build))
+                .By(typeof(CopilotInvestmentWorkbook), nameof(CopilotInvestmentWorkbook.BuildSuppressed))
                 .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
                 .ProvenBy(
+                    Test<CopilotSpendServiceTests>(nameof(CopilotSpendServiceTests.SmallInvestmentViews_OnlyShowTheScopedSeatCount_OnScreenAndInTheWorkbook)),
                     Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.CopilotSpendAndInvestment_ReadTheLedgerUnderTheSameFloor_AsTheAgentCostsPage)),
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.TheWorkbookWithoutSeePii_SaysWhyWhereThePageWithholds_AndCarriesNoWithheldFigure)),
                     Test<CopilotInvestmentWorkbookLanguageTests>(nameof(CopilotInvestmentWorkbookLanguageTests.ACombinedRowOfTooFewPeople_IsWrittenAsItsReasonAlone_InEitherLanguage)))
                 .Refusing("userFilter, dimension=manager",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
-                .WithKnownGap(InvestmentSmallViews)
+                .WithKnownGap(InvestmentSmallPopulationsInLargerViews)
                 .WithKnownGap(CreditWindows),
 
             ["CopilotSpendAPIController.Summary"] = Floored(
@@ -546,14 +567,12 @@ namespace Tests.UnitTests
             ["ReportsAPIController.Areas"] = NoGroupedFigures(
                 "Which report areas are switched on."),
             ["ReportsAPIController.Copilot"] = Floored(
-                    "Prompt key phrases and languages used by fewer than 5 people are left out of a copy; the other charts are "
-                    + "weekly totals over the reader's whole scope and interactions per Microsoft app. The prompt-sentiment chart's "
-                    + "coverage is a count of prompts over the same scope (how many were scored, out of how many), not of people.")
-                .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
-                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
+                    "Neither the prompt key phrases nor the detected languages are queried or returned without See PII, "
+                    + "regardless of group size, window, or cache history. The permission notice does not depend on report data. "
+                    + "The other charts still cover the reader's whole scope; sentiment coverage counts prompts, not people.")
+                .By(typeof(ReportsAPIController), nameof(ReportsAPIController.Copilot))
                 .ProvenBy(
-                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsPhrasesLanguagesAndDepartmentGridsToFivePeople_OnACopy)),
-                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.PromptPhrasesAndLanguages_CountTheDistinctPeopleBehindEach)),
+                    Test<GlobalFilterSqlTests>(nameof(GlobalFilterSqlTests.CopilotPromptBreakdowns_RequireSeePii_RegardlessOfPopulationWindowOrCacheOrder)),
                     ScopeIsNeverAHandful())
                 .WithKnownGap("Judgement call 1 (#872): weekly interactions, active users, the sentiment mean and the sentiment "
                     + "chart's scored-of-total prompt counts are whole-scope totals with no people count; when the imported "
@@ -594,7 +613,7 @@ namespace Tests.UnitTests
                     + "other charts count people per Microsoft app, platform or number of apps used.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
-                .ProvenBy(Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsPhrasesLanguagesAndDepartmentGridsToFivePeople_OnACopy)))
+                .ProvenBy(Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy)))
                 .WithKnownGap("#866: a withheld cell is not protected against the app's tenant total on the popularity chart "
                     + "(complementary withholding, #844 S4)."),
 

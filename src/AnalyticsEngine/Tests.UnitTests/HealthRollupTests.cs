@@ -110,6 +110,18 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void InteractionIdCapacityWarning_DegradesOtherwiseHealthyStatus()
+        {
+            var input = HealthyInput();
+            input.CopilotInteractionIdCapacityWarning = true;
+
+            var status = HealthRollup.Evaluate(input, out var reasons);
+
+            Assert.AreEqual(HealthStatus.Degraded, status);
+            CollectionAssert.Contains(reasons, "copilotInteractionId.capacityWarning");
+        }
+
+        [TestMethod]
         public void WebhookMissing_OnlyMattersWhenCallsEnabled()
         {
             var offInput = HealthyInput();

@@ -60,6 +60,7 @@ import OpportunitiesPanel from '../components/copilotAdoption/OpportunitiesPanel
 import HabitStrip from '../components/copilotAdoption/HabitStrip';
 import IntensityScatter from '../components/copilotAdoption/IntensityScatter';
 import ActionPlan from '../components/copilotAdoption/ActionPlan';
+import MeetingWorkload from '../components/copilotAdoption/MeetingWorkload';
 import AgentsPanel from '../components/copilotAdoption/AgentsPanel';
 import UnlicensedPanel from '../components/copilotAdoption/UnlicensedPanel';
 import ResourceTypesPanel from '../components/copilotAdoption/ResourceTypesPanel';
@@ -1456,6 +1457,9 @@ function ExecutiveTab({
         blurb={t('copilotAdoption.page.executive.enablementBlurb')}
       />
 
+      <MeetingWorkload evidence={summary.meetingWorkload}
+        onCoach={onDrillToAction && !o.usesExplicitDates ? () => onDrillToAction('coach') : undefined} />
+
       <Card>
         <div className={styles.cardHead}>
           <div>
@@ -1785,6 +1789,9 @@ function AnalystTab({
           <ActionPlan actions={summary.actionPlan} options={o} onSelect={onDrillToAction} />
         </div>
       </Card>
+
+      <MeetingWorkload evidence={summary.meetingWorkload} showProfile
+        onCoach={onDrillToAction && !o.usesExplicitDates ? () => onDrillToAction('coach') : undefined} />
 
       <Card>
         <div className={styles.cardHead}>
@@ -2944,7 +2951,9 @@ function buildTimeSavedKpis(
             { users: formatCount(licence.cohortUsers) },
           ),
       tone: 'opportunity',
-      modelledBadge: t('copilotAdoption.page.kpi.modelledBadge'),
+      modelledBadge: t(licence.partialData
+        ? 'copilotAdoptionTimeSaved.licence.partialBadge'
+        : 'copilotAdoption.page.kpi.modelledBadge'),
       action: onOpenTab
         ? { label: t('copilotAdoption.page.kpi.licenceTimeSaved.open'), onClick: () => onOpenTab('opportunities') }
         : undefined,
@@ -2954,7 +2963,8 @@ function buildTimeSavedKpis(
             ? t('copilotAdoption.page.kpi.licenceTimeSaved.whatAllCapped', { users: formatCount(licence.cohortUsers) })
             : t('copilotAdoption.page.kpi.licenceTimeSaved.whatAll')
           : t('copilotAdoption.page.kpi.licenceTimeSaved.what'),
-        how: t('copilotAdoption.page.kpi.licenceTimeSaved.how'),
+        how: t('copilotAdoption.page.kpi.licenceTimeSaved.how')
+          + (licence.partialData ? ' ' + t('copilotAdoptionTimeSaved.licence.assumption.partialData') : ''),
         formula: t('copilotAdoption.page.kpi.licenceTimeSaved.formula', {
           meeting: minutes(assumptions.meetingMinutes),
           email: minutes(assumptions.emailMinutes),

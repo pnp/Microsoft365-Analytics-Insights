@@ -2163,15 +2163,17 @@ namespace Common.Entities.CopilotAdoption
             IReadOnlyCollection<LicenceOpportunityRow> candidates,
             CopilotAdoptionOptions options = null,
             bool candidatesCapped = false,
-            LicenceEstimateCohort cohort = LicenceEstimateCohort.Recommended)
+            LicenceEstimateCohort cohort = LicenceEstimateCohort.Recommended,
+            bool workloadCoverageComplete = true)
         {
             var o = options ?? CopilotAdoptionOptions.Default;
 
-            if (candidates == null || candidates.Any(row => row.WorkloadUnavailableReason != null
-                || !row.TeamsMeetings.HasValue || !row.EmailsSent.HasValue || !row.EmailsRead.HasValue || !row.FilesViewedOrEdited.HasValue))
+            if (candidates == null)
             {
                 return new LicenceValueEstimate { CandidatesCapped = candidatesCapped };
             }
+            var partialData = !workloadCoverageComplete || candidates.Any(row => row.WorkloadUnavailableReason != null
+                || !row.TeamsMeetings.HasValue || !row.EmailsSent.HasValue || !row.EmailsRead.HasValue || !row.FilesViewedOrEdited.HasValue);
 
             // Both the opportunity query and the Cowork readiness query reduce Graph's daily reports to a
             // per-active-day average (CopilotAdoptionSql.RoundedPerDay), so the same working-days multiplier
@@ -2181,12 +2183,16 @@ namespace Common.Entities.CopilotAdoption
             double meetings = 0, mail = 0, documents = 0;
             foreach (var row in candidates)
             {
-                meetings += row.TeamsMeetings.Value * workingDaysPerMonth;
-                mail += (row.EmailsSent.Value + row.EmailsRead.Value) * workingDaysPerMonth;
-                documents += row.FilesViewedOrEdited.Value * workingDaysPerMonth;
+                meetings += (row.TeamsMeetings ?? 0) * workingDaysPerMonth;
+                mail += ((row.EmailsSent ?? 0) + (row.EmailsRead ?? 0)) * workingDaysPerMonth;
+                documents += (row.FilesViewedOrEdited ?? 0) * workingDaysPerMonth;
             }
 
-            return ModelLicenceValue(candidates.Count, meetings, mail, documents, o, candidatesCapped, cohort);
+            // Unknown inputs contribute no activity, but a wholly unobserved cohort is not a measured zero.
+            if (partialData && meetings <= 0 && mail <= 0 && documents <= 0)
+                return new LicenceValueEstimate { CandidatesCapped = candidatesCapped };
+
+            return ModelLicenceValue(candidates.Count, meetings, mail, documents, o, candidatesCapped, cohort, partialData);
         }
 
         /// <summary>
@@ -2219,10 +2225,11 @@ namespace Common.Entities.CopilotAdoption
             double documentsPerMonth,
             CopilotAdoptionOptions options = null,
             bool candidatesCapped = false,
-            LicenceEstimateCohort cohort = LicenceEstimateCohort.Recommended)
+            LicenceEstimateCohort cohort = LicenceEstimateCohort.Recommended,
+            bool partialData = false)
         {
             var o = options ?? CopilotAdoptionOptions.Default;
-            var licenceEstimate = new LicenceValueEstimate { CandidatesCapped = candidatesCapped, WorkloadAssessed = true };
+            var licenceEstimate = new LicenceValueEstimate { CandidatesCapped = candidatesCapped, WorkloadAssessed = true, PartialData = partialData };
 
             if (cohortUsers <= 0)
             {
@@ -2272,6 +2279,9 @@ namespace Common.Entities.CopilotAdoption
                 "Candidates already using Copilot Chat without a licence may be realising part of this "
                 + "already, so for them a licence adds less than shown.");
 
+            if (partialData)
+                licenceEstimate.Assumptions.Add(PartialLicenceEstimateAssumption);
+
             if (candidatesCapped)
             {
                 licenceEstimate.Assumptions.Add(
@@ -2295,6 +2305,11 @@ namespace Common.Entities.CopilotAdoption
 
             return licenceEstimate;
         }
+
+        public const string PartialLicenceEstimateAssumption =
+            "Partial-data estimate: uses only available activity. Missing workloads and days are not filled in, "
+            + "and people without observed activity contribute no hours. Monthly figures use the observed "
+            + "per-active-day averages, so this is not a complete forecast.";
 
         /// <summary>
         /// The licence estimate's high-end hours split into meetings, email and documents, in that order.

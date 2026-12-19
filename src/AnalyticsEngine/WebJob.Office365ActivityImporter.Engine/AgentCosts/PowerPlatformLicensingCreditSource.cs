@@ -370,8 +370,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         /// </summary>
         private async Task<JObject> GetJsonAsync(string url, string what)
         {
-            using (var response = await _httpClient.ExecuteHttpCallWithThrottleRetries(
-                () => _httpClient.GetAsync(url), url, isReplayableIdempotentGet: true))
+            using (var response = await _httpClient.GetAsyncWithThrottleRetries(url, _logger))
             {
                 // 204 No Content is a documented response and simply means there is nothing to report.
                 if (response.StatusCode == HttpStatusCode.NoContent)

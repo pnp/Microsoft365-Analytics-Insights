@@ -3,6 +3,7 @@ import { apiFetch } from './http';
 import {
   ActivityAnalysisApiError,
   MAX_BUSY_RETRIES,
+  downloadActivityAnalysisExport,
   fetchActivityAnalysisAvailability,
   fetchActivityAnalysisPeople,
   fetchActivityAnalysisReport,
@@ -10,11 +11,16 @@ import {
   reportParams,
   serializeRanges,
 } from './activityAnalysisApi';
+import { saveBlob } from './download';
 import { loadCatalog } from '../i18n';
 import { setActiveLanguage } from '../i18n/runtime';
 import type { ActivityAnalysisQuery } from '../types/activityAnalysis';
 
 vi.mock('./http', () => ({ apiFetch: vi.fn() }));
+vi.mock('./download', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./download')>(),
+  saveBlob: vi.fn(),
+}));
 
 const mockedFetch = vi.mocked(apiFetch);
 
@@ -35,6 +41,7 @@ const BASE_QUERY: ActivityAnalysisQuery = {
 
 beforeEach(() => {
   mockedFetch.mockReset();
+  vi.mocked(saveBlob).mockClear();
   setActiveLanguage('en');
 });
 
@@ -123,6 +130,73 @@ describe('activityAnalysisApi query building', () => {
     await fetchActivityAnalysisPeople({ ...BASE_QUERY, department: 'Καλημέρα κόσμε', top: 25 });
     expect(lastUrl().pathname).toBe('/api/ActivityAnalysis/people');
     expect(lastUrl().searchParams.get('department')).toBe('Καλημέρα κόσμε');
+  });
+});
+
+describe('activityAnalysisApi Excel export', () => {
+  it('sends the report filters and language through apiFetch and saves the attachment', async () => {
+    const controller = new AbortController();
+    const query: ActivityAnalysisQuery = {
+      ...BASE_QUERY,
+      userFilter: '[{"d":"department","v":["Sales"]}]',
+      licences: [7, 9],
+      ranges: [{ metric: 'teams.calls', min: 5, max: null }],
+    };
+    mockedFetch.mockResolvedValue(new Response('synthetic workbook', {
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': 'attachment; filename="activity-analysis.xlsx"',
+      },
+    }));
+
+    await downloadActivityAnalysisExport(query, 'es', controller.signal);
+
+    const url = lastUrl();
+    expect(url.pathname).toBe('/api/ActivityAnalysis/export');
+    expect(url.searchParams.get('from')).toBe(query.from);
+    expect(url.searchParams.get('to')).toBe(query.to);
+    expect(url.searchParams.get('metrics')).toBe(query.metrics.join(','));
+    expect(url.searchParams.get('userFilter')).toBe(query.userFilter);
+    expect(url.searchParams.get('licences')).toBe('7,9');
+    expect(url.searchParams.get('ranges')).toBe('teams.calls:5:');
+    expect(url.searchParams.get('language')).toBe('es');
+    expect(mockedFetch.mock.calls[0][1]?.signal).toBe(controller.signal);
+    expect(saveBlob).toHaveBeenCalledOnce();
+    expect(vi.mocked(saveBlob).mock.calls[0][0].size).toBeGreaterThan(0);
+    expect(vi.mocked(saveBlob).mock.calls[0][1]).toBe('activity-analysis.xlsx');
+  });
+
+  it('translates a failed export instead of saving an error body as a workbook', async () => {
+    await loadCatalog('es');
+    setActiveLanguage('es');
+    mockedFetch.mockResolvedValue(jsonResponse({ message: 'Server English.' }, 500));
+
+    await expect(downloadActivityAnalysisExport(BASE_QUERY, 'es')).rejects.toMatchObject({
+      message: 'No se ha podido descargar la exportación a Excel (500).',
+      status: 500,
+    });
+    expect(saveBlob).not.toHaveBeenCalled();
+  });
+
+  it('uses a translated filename when the attachment header is missing', async () => {
+    await loadCatalog('es');
+    setActiveLanguage('es');
+    mockedFetch.mockResolvedValue(new Response('synthetic workbook'));
+
+    await downloadActivityAnalysisExport(BASE_QUERY, 'es');
+
+    expect(vi.mocked(saveBlob).mock.calls[0][1]).toBe('analisis-actividad-2025-10-06-2026-09-28.xlsx');
+  });
+
+  it('does not save a download after its page scope has been cancelled', async () => {
+    const controller = new AbortController();
+    mockedFetch.mockImplementation(async () => {
+      controller.abort();
+      return new Response('synthetic workbook');
+    });
+
+    await expect(downloadActivityAnalysisExport(BASE_QUERY, 'en', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(saveBlob).not.toHaveBeenCalled();
   });
 });
 

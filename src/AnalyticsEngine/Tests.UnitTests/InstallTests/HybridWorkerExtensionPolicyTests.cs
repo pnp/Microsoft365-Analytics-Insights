@@ -243,13 +243,87 @@ namespace Tests.UnitTests.InstallTests
         [TestMethod]
         public async Task HealthyWorker_ReRun_SendsNoChangesToTheVm()
         {
+            var logger = new CapturingLogger();
             var arm = new FakeArm { Extension = ExtensionJson("HybridWorkerExtension", "Succeeded") };
-            var task = new TestableHybridWorkerGroupTask(arm, new CapturingLogger());
+            var task = new TestableHybridWorkerGroupTask(arm, logger);
 
             Assert.IsTrue(await task.EnsureHybridWorkerExtensionInstalled(VM_ID, OUR_URL, GROUP, workerWasRegistered: true));
 
             CollectionAssert.AreEqual(new string[0], arm.Changes, "A healthy worker must not be removed, cleaned up or restarted");
+            Assert.AreEqual(1, arm.InstanceViewReads, "The extension's provisioning state does not establish that the VM is running");
+            Assert.IsFalse(logger.Lines.Any(l => l.Level >= LogLevel.Warning));
             Assert.AreEqual(0, task.ImdsCalls, "Nothing needs a restart, so there's no need to ask where the installer runs");
+        }
+
+        [TestMethod]
+        [DataRow("stopped")]
+        [DataRow("deallocated")]
+        public async Task HealthyRegisteredWorker_WhenVmIsOff_ReportsManualStartWithoutChangingIt(string powerState)
+        {
+            var logger = new CapturingLogger();
+            var arm = new FakeArm { Extension = ExtensionJson("HybridWorkerExtension", "Succeeded"), PowerState = powerState };
+            var task = new TestableHybridWorkerGroupTask(arm, logger);
+
+            var ready = await task.EnsureHybridWorkerExtensionInstalled(VM_ID, OUR_URL, GROUP, workerWasRegistered: true);
+
+            Assert.AreEqual(0, arm.Changes.Count, "The installer must not start, restart or repair this VM");
+            var summary = logger.Lines.Where(l => l.Level >= LogLevel.Warning).Select(l => l.Message).ToList();
+            Assert.AreEqual(1, summary.Count, "A stopped worker needs one actionable install-summary entry");
+            StringAssert.Contains(summary[0], $"Hybrid Worker VM '{VM_NAME}' is in '{powerState}' state");
+            StringAssert.Contains(summary[0], "cannot run Automation runbooks");
+            StringAssert.Contains(summary[0], "Start the VM in the Azure portal");
+            Assert.IsFalse(ready);
+        }
+
+        [TestMethod]
+        [DataRow(null)]
+        [DataRow("starting")]
+        public async Task HealthyRegisteredWorker_WithoutAKnownOffState_IsNotFlaggedOrChanged(string powerState)
+        {
+            var logger = new CapturingLogger();
+            var arm = new FakeArm { Extension = ExtensionJson("HybridWorkerExtension", "Succeeded"), PowerState = powerState };
+            var task = new TestableHybridWorkerGroupTask(arm, logger);
+
+            Assert.IsTrue(await task.EnsureHybridWorkerExtensionInstalled(VM_ID, OUR_URL, GROUP, workerWasRegistered: true));
+
+            Assert.AreEqual(1, arm.InstanceViewReads, "The diagnostic must not wait for the VM to boot");
+            Assert.AreEqual(0, arm.Changes.Count);
+            Assert.IsFalse(logger.Lines.Any(l => l.Level >= LogLevel.Warning));
+        }
+
+        [TestMethod]
+        public async Task HealthyRegisteredWorker_WhenInstanceViewIsForbidden_ReportsUnreadableStateWithoutChangingIt()
+        {
+            var logger = new CapturingLogger();
+            var arm = new FakeArm { Extension = ExtensionJson("HybridWorkerExtension", "Succeeded"), InstanceViewStatus = HttpStatusCode.Forbidden };
+            var task = new TestableHybridWorkerGroupTask(arm, logger);
+
+            Assert.IsTrue(await task.EnsureHybridWorkerExtensionInstalled(VM_ID, OUR_URL, GROUP, workerWasRegistered: true));
+
+            Assert.AreEqual(0, arm.Changes.Count);
+            var summary = logger.Lines.Where(l => l.Level >= LogLevel.Warning).ToList();
+            Assert.AreEqual(1, summary.Count);
+            Assert.AreEqual(LogLevel.Warning, summary[0].Level);
+            StringAssert.Contains(summary[0].Message, $"Could not read Hybrid Worker VM '{VM_NAME}' power state");
+            StringAssert.Contains(summary[0].Message, "HTTP 403");
+            Assert.IsFalse(summary[0].Message.Contains("Start the VM"));
+        }
+
+        [TestMethod]
+        public async Task HealthyRegisteredWorker_WhenPowerStateReadIsCancelled_PropagatesCancellationWithoutChangingIt()
+        {
+            using (var stop = new CancellationTokenSource())
+            {
+                var logger = new CapturingLogger();
+                var arm = new FakeArm { Extension = ExtensionJson("HybridWorkerExtension", "Succeeded"), OnInstanceView = stop.Cancel };
+                var task = new TestableHybridWorkerGroupTask(arm, logger) { CancellationToken = stop.Token };
+
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    task.EnsureHybridWorkerExtensionInstalled(VM_ID, OUR_URL, GROUP, workerWasRegistered: true));
+
+                Assert.AreEqual(0, arm.Changes.Count);
+                Assert.IsFalse(logger.Lines.Any(l => l.Level >= LogLevel.Warning));
+            }
         }
 
         [TestMethod]
@@ -356,11 +430,15 @@ namespace Tests.UnitTests.InstallTests
         }
 
         /// <summary>
-        /// Azure Resource Manager for one running VM: answers reads, and records every request that would change it.
+        /// Azure Resource Manager for one VM: answers reads, and records every request that would change it.
         /// </summary>
         sealed class FakeArm : HttpMessageHandler
         {
             public JObject Extension { get; set; }
+            public string PowerState { get; set; } = "running";
+            public HttpStatusCode InstanceViewStatus { get; set; } = HttpStatusCode.OK;
+            public Action OnInstanceView { get; set; }
+            public int InstanceViewReads { get; private set; }
             public List<string> Changes { get; } = new List<string>();
             public JObject LastBody { get; private set; }
 
@@ -387,7 +465,20 @@ namespace Tests.UnitTests.InstallTests
                     }
                     if (rest.Equals("instanceView", StringComparison.OrdinalIgnoreCase))
                     {
-                        return Json(HttpStatusCode.OK, "{\"statuses\":[{\"code\":\"ProvisioningState/succeeded\"},{\"code\":\"PowerState/running\"}]}");
+                        InstanceViewReads++;
+                        OnInstanceView?.Invoke();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (InstanceViewStatus != HttpStatusCode.OK)
+                        {
+                            return Json(InstanceViewStatus, "{\"error\":{\"code\":\"AuthorizationFailed\",\"message\":\"Synthetic: instance view denied\"}}");
+                        }
+
+                        var statuses = new JArray(new JObject { ["code"] = "ProvisioningState/succeeded" });
+                        if (PowerState != null)
+                        {
+                            statuses.Add(new JObject { ["code"] = "PowerState/" + PowerState });
+                        }
+                        return Json(HttpStatusCode.OK, new JObject { ["statuses"] = statuses }.ToString());
                     }
                     if (rest.StartsWith("extensions/", StringComparison.OrdinalIgnoreCase) && Extension != null)
                     {

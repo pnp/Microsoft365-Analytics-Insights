@@ -31,6 +31,7 @@ namespace Common.Entities.CopilotCosts
                 case "identityUnavailable":
                 case "throttled":
                 case "sourceUnavailable":
+                case "schemaMismatch":
                 case "invalidResponse":
                 case "invalidPage":
                 case "storageUnavailable":

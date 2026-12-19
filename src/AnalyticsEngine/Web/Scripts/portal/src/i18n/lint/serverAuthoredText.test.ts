@@ -1013,6 +1013,7 @@ const TIME_SAVED_ASSUMPTION_SPECS: TimeSavedAssumptionSpec[] = [
       chatUsers: [],
       // The cap the list reached - rendered only when it did.
       capped: ['maxCandidates'],
+      partialData: [],
       lowerBound: ['conservativePercent'],
       potential: [],
       notMeasured: [],

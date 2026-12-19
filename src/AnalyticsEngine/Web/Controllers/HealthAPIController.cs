@@ -43,7 +43,7 @@ namespace Web.AnalyticsWeb.Controllers
 
         // GET: api/Health  (and api/Health/summary)
         // Lightweight overview: the overall traffic-light + per-section grid. Skips the heavy SQL scans
-        // (only probes DB reachability), so opening the Health page stays cheap on a big tenant.
+        // (only probes DB reachability and identity metadata), so the page stays cheap on a big tenant.
         [HttpGet]
         [Route("")]
         [Route("summary")]

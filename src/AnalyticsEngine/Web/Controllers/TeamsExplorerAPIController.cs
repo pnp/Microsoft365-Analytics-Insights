@@ -279,7 +279,8 @@ namespace Web.AnalyticsWeb.Controllers
             string section,
             int days = TeamsExplorerQuery.DefaultWindowDays,
             string groupBy = TeamsExplorerQuery.DefaultGrouping,
-            int top = TeamsExplorerQuery.MaximumTop)
+            int top = TeamsExplorerQuery.MaximumTop,
+            string excelLocale = null)
         {
             if (!TeamsExplorerExports.IsKnownSection(section))
             {
@@ -305,6 +306,7 @@ namespace Web.AnalyticsWeb.Controllers
             var query = await BuildQueryAsync(days, groupBy, top).ConfigureAwait(false);
             if (foldsGroups) query = query.WithEveryRow();
             if (floorsList) query = query.WithListProbe();
+            var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
             byte[] csv;
             string failedQuery;
             TeamsExplorerQueryInfo failedInfo;
@@ -314,7 +316,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var people = await _store.GetPeopleAsync(query).ConfigureAwait(false);
                     failedQuery = FailedQuery(people, "people-dormant", out failedInfo);
-                    csv = CsvSerialiser.ToBytes(people.Dormant, TeamsExplorerExports.PersonColumns());
+                    csv = CsvSerialiser.ToBytes(people.Dormant, TeamsExplorerExports.PersonColumns(), excelCulture);
                     break;
                 }
 
@@ -326,7 +328,7 @@ namespace Web.AnalyticsWeb.Controllers
                     if (floorsList)
                         collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
                             .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
-                    csv = CsvSerialiser.ToBytes(collaboration.Teams, TeamsExplorerExports.TeamColumns());
+                    csv = CsvSerialiser.ToBytes(collaboration.Teams, TeamsExplorerExports.TeamColumns(), excelCulture);
                     break;
                 }
 
@@ -337,7 +339,7 @@ namespace Web.AnalyticsWeb.Controllers
                     if (floorsList)
                         collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
                             .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
-                    csv = CsvSerialiser.ToBytes(collaboration.Channels, TeamsExplorerExports.ChannelColumns());
+                    csv = CsvSerialiser.ToBytes(collaboration.Channels, TeamsExplorerExports.ChannelColumns(), excelCulture);
                     break;
                 }
 
@@ -351,7 +353,8 @@ namespace Web.AnalyticsWeb.Controllers
                             .WithFirstGroups(TeamsExplorerQuery.NormaliseTop(top));
                     csv = CsvSerialiser.ToBytes(
                         adoption.Breakdown,
-                        TeamsExplorerExports.DemographicColumns(query.GroupBy));
+                        TeamsExplorerExports.DemographicColumns(query.GroupBy),
+                        excelCulture);
                     break;
                 }
 
@@ -359,7 +362,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var people = await _store.GetPeopleAsync(query).ConfigureAwait(false);
                     failedQuery = FailedQuery(people, "people-champions", out failedInfo);
-                    csv = CsvSerialiser.ToBytes(people.Champions, TeamsExplorerExports.PersonColumns());
+                    csv = CsvSerialiser.ToBytes(people.Champions, TeamsExplorerExports.PersonColumns(), excelCulture);
                     break;
                 }
             }
@@ -376,7 +379,8 @@ namespace Web.AnalyticsWeb.Controllers
 
             // A file narrowed by the administrator's global filter says so in its name: it outlives the page.
             return CsvResponse(csv, CsvSerialiser.FileName(
-                TeamsExplorerExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty),
+                TeamsExplorerExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty)
+                    + (excelCulture == null ? string.Empty : "-excel"),
                 DateTime.UtcNow));
         }
 

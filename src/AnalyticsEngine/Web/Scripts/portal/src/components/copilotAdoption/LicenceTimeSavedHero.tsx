@@ -322,8 +322,13 @@ export default function LicenceTimeSavedHero({
       }
       caption={t('copilotAdoptionTimeSaved.licence.hero.caption')}
       notice={
-        everyone || headline.candidatesCapped ? (
+        everyone || headline.candidatesCapped || headline.partialData ? (
           <div className={styles.notices}>
+            {headline.partialData && (
+              <MessageBar intent="warning">
+                <MessageBarBody>{t('copilotAdoptionTimeSaved.licence.assumption.partialData')}</MessageBarBody>
+              </MessageBar>
+            )}
             {everyone && (
               <MessageBar intent="info">
                 <MessageBarBody>

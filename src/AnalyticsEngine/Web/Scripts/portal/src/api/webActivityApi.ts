@@ -2,6 +2,7 @@ import { translateActive } from '../i18n/runtime';
 import type { TranslationKey } from '../i18n/catalog';
 import { apiFetch } from './http';
 import { filenameFromResponse, saveBlob } from './download';
+import { reportCsvQuery, type ReportCsvExportOptions } from './reportCsvExport';
 import type {
   WebActivityAvailability,
   WebActivityExportSection,
@@ -86,15 +87,14 @@ export function fetchWebActivityTechnology(days: number, signal?: AbortSignal): 
 export async function downloadWebActivityExport(
   section: WebActivityExportSection,
   days: number,
-  top = 500,
-  signal?: AbortSignal,
+  options: ReportCsvExportOptions = {},
 ): Promise<void> {
-  const qs = new URLSearchParams({ days: String(days), top: String(top) });
+  const qs = reportCsvQuery({ days: String(days) }, options);
 
   const response = await apiFetch(`${baseUrl()}/export/${section}?${qs}`, {
     method: 'GET',
     headers: { Accept: 'text/csv' },
-    signal,
+    signal: options.signal,
   });
 
   if (!response.ok) {

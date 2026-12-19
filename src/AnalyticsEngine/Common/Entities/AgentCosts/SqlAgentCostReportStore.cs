@@ -30,11 +30,20 @@ namespace Common.Entities.AgentCosts
 
         internal const int MaxFeatureOptions = 200;
 
+        private const int CommandTimeoutSeconds = 90;
+
         private readonly IAnalyticsDbContextFactory _dbContextFactory;
 
         public SqlAgentCostReportStore(IAnalyticsDbContextFactory dbContextFactory = null)
         {
             _dbContextFactory = dbContextFactory ?? DefaultAnalyticsDbContextFactory.Instance;
+        }
+
+        private AnalyticsEntitiesContext CreateReportContext()
+        {
+            var db = _dbContextFactory.Create();
+            db.Database.CommandTimeout = CommandTimeoutSeconds;
+            return db;
         }
 
         public async Task<AgentCostAvailability> GetAvailabilityAsync(bool copilotStudioCreditsEnabled, bool azureCostsEnabled)
@@ -45,7 +54,7 @@ namespace Common.Entities.AgentCosts
                 AzureCostsEnabled = azureCostsEnabled,
             };
 
-            using (var db = _dbContextFactory.Create())
+            using (var db = CreateReportContext())
             {
                 result.HasCopilotStudioCreditData = await db.CopilotStudioCreditDaily.AnyAsync();
                 result.HasAzureCostData = await db.AzureCostDaily.AnyAsync();
@@ -245,7 +254,7 @@ namespace Common.Entities.AgentCosts
         {
             var summary = new AgentCostSummary { MinPeoplePerSlice = query.MinPeoplePerSlice };
 
-            using (var db = _dbContextFactory.Create())
+            using (var db = CreateReportContext())
             using (db.Database.BeginTransaction(System.Data.IsolationLevel.Serializable))
             {
                 var credits = Filter(db.CopilotStudioCreditDaily, query);
@@ -350,7 +359,7 @@ namespace Common.Entities.AgentCosts
 
         public async Task<List<AgentCostDailyPoint>> GetDailyTrendAsync(AgentCostQuery query)
         {
-            using (var db = _dbContextFactory.Create())
+            using (var db = CreateReportContext())
             {
                 var rows = await Filter(db.CopilotStudioCreditDaily, query)
                     .GroupBy(r => r.UsageDate)
@@ -383,7 +392,7 @@ namespace Common.Entities.AgentCosts
 
             top = top <= 0 ? 20 : Math.Min(top, 200);
 
-            using (var db = _dbContextFactory.Create())
+            using (var db = CreateReportContext())
             {
                 var keyed = Keyed(Filter(db.CopilotStudioCreditDaily, query), dimension, out var named);
 
@@ -464,7 +473,7 @@ namespace Common.Entities.AgentCosts
             var page = Math.Max(1, query.Page);
             var pageSize = query.PageSize <= 0 ? 50 : Math.Min(query.PageSize, MaxPageSize);
 
-            using (var db = _dbContextFactory.Create())
+            using (var db = CreateReportContext())
             {
                 var filtered = Filter(db.CopilotStudioCreditDaily, query);
 
@@ -554,7 +563,7 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
 
             top = top <= 0 ? 20 : Math.Min(top, 200);
 
-            using (var db = _dbContextFactory.Create())
+            using (var db = CreateReportContext())
             using (db.Database.BeginTransaction(System.Data.IsolationLevel.Serializable))
             {
                 if (await HasAmbiguousAzureScopesAsync(db, query)) throw new AzureCostScopeConflictException();
@@ -626,7 +635,7 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
 
         public async Task<AgentCostFilterOptions> GetFilterOptionsAsync(AgentCostQuery query)
         {
-            using (var db = _dbContextFactory.Create())
+            using (var db = CreateReportContext())
             {
                 // Deliberately NOT narrowed by the dimension filters themselves - only by the date window.
                 // Otherwise selecting an agent would remove every other agent from the picker, and the user
@@ -754,9 +763,9 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
         {
             if (!query.MinPeoplePerSlice.HasValue) return slices;
             var min = query.MinPeoplePerSlice.Value;
-            var small = SmallSlicesOfTheWindowsMonths(ledger, query, min);
-            return slices.Where(r => r.DistinctUsers >= min
-                || (r.DistinctUsers == null && !small.Any(s => s.UsageDate.Year == r.UsageDate.Year && s.UsageDate.Month == r.UsageDate.Month)));
+            return WithSmallMonth(slices, ledger, query, min)
+                .Where(r => r.Slice.DistinctUsers >= min || (r.Slice.DistinctUsers == null && !r.HasSmallMonth))
+                .Select(r => r.Slice);
         }
 
         /// <summary>
@@ -768,21 +777,37 @@ WHERE usage_date >= @p0 AND usage_date <= @p1", query.FromUtc, query.ToUtc).ToLi
         {
             if (!query.MinPeoplePerSlice.HasValue) return false;
             var min = query.MinPeoplePerSlice.Value;
-            var small = SmallSlicesOfTheWindowsMonths(db.CopilotStudioCreditDaily, query, min);
-            return await Narrowed(db.CopilotStudioCreditDaily, query).AnyAsync(r => r.DistinctUsers < min
-                || (r.DistinctUsers == null && small.Any(s => s.UsageDate.Year == r.UsageDate.Year && s.UsageDate.Month == r.UsageDate.Month)));
+            var ledger = db.CopilotStudioCreditDaily;
+            return await WithSmallMonth(Narrowed(ledger, query), ledger, query, min)
+                .AnyAsync(r => r.Slice.DistinctUsers < min || (r.Slice.DistinctUsers == null && r.HasSmallMonth));
         }
 
         /// <summary>
-        /// The slices of fewer than <paramref name="min"/> people in every calendar month the window touches, whole months
-        /// even where the window takes part of one: a range seek on the (usage_date, dimension_hash) index.
+        /// Find the distinct months with small slices over a seekable date range on the whole ledger, as in
+        /// <see cref="CopilotStudioLedgerFloor.LinesCte"/>. Join the compact month set in the same statement rather than
+        /// running a correlated month lookup on the ledger for every slice.
         /// </summary>
-        private static IQueryable<CopilotStudioCreditDaily> SmallSlicesOfTheWindowsMonths(IQueryable<CopilotStudioCreditDaily> ledger,
-            AgentCostQuery query, int min)
+        private static IQueryable<SliceWithSmallMonth> WithSmallMonth(IQueryable<CopilotStudioCreditDaily> slices,
+            IQueryable<CopilotStudioCreditDaily> ledger, AgentCostQuery query, int min)
         {
             var from = CopilotStudioLedgerFloor.MonthStart(query.FromUtc);
             var toExclusive = CopilotStudioLedgerFloor.MonthStart(query.ToUtc).AddMonths(1);
-            return ledger.Where(s => s.UsageDate >= from && s.UsageDate < toExclusive && s.DistinctUsers < min);
+            var smallMonths = ledger
+                .Where(s => s.UsageDate >= from && s.UsageDate < toExclusive && s.DistinctUsers < min)
+                .Select(s => new { Year = (int?)s.UsageDate.Year, Month = s.UsageDate.Month })
+                .Distinct();
+
+            return from slice in slices
+                   join month in smallMonths
+                       on new { Year = (int?)slice.UsageDate.Year, Month = slice.UsageDate.Month } equals month into months
+                   from month in months.DefaultIfEmpty()
+                   select new SliceWithSmallMonth { Slice = slice, HasSmallMonth = month.Year.HasValue };
+        }
+
+        private sealed class SliceWithSmallMonth
+        {
+            public CopilotStudioCreditDaily Slice { get; set; }
+            public bool HasSmallMonth { get; set; }
         }
 
         /// <summary>

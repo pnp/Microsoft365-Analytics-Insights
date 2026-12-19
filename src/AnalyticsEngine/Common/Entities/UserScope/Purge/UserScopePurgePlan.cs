@@ -42,11 +42,12 @@ namespace Common.Entities.UserScope.Purge
     /// </summary>
     public sealed class UserScopePurgeLookup
     {
-        internal UserScopePurgeLookup(string column, string table, IReadOnlyList<string> references)
+        internal UserScopePurgeLookup(string column, string table, IReadOnlyList<string> references, int? keyRangeBatchSize = null)
         {
             Column = column;
             Table = table;
             References = references;
+            KeyRangeBatchSize = keyRangeBatchSize;
         }
 
         /// <summary>The step's column holding the lookup's <c>id</c>.</summary>
@@ -60,6 +61,12 @@ namespace Common.Entities.UserScope.Purge
         /// a test checks this against <c>sys.foreign_keys</c>.
         /// </summary>
         public IReadOnlyList<string> References { get; }
+
+        /// <summary>
+        /// When set, every reference is seekable and the prune holds the matching key ranges until commit.
+        /// The smaller batch keeps those locks and the recipient deletes bounded.
+        /// </summary>
+        internal int? KeyRangeBatchSize { get; }
     }
 
     /// <summary>
@@ -416,14 +423,17 @@ namespace Common.Entities.UserScope.Purge
                 Delete(UserScopePurgePhases.PageComments, "page_comments", "id", ByUser("user_id"), "user_id"),
                 Delete(UserScopePurgePhases.PageComments, "page_likes", "id", ByUser("user_id"), "user_id"),
 
-                // Sent email: the recipients hang off the email. Recipient addresses are the sender's activity, so an address
-                // stays while anyone's email still refers to it.
-                Delete(UserScopePurgePhases.SentEmails, "sent_email_recipients", "id", BySentEmail("sent_email_id"), "sent_email_id"),
-                Delete(UserScopePurgePhases.SentEmails, "sent_emails", "id", ByUser("user_id"), "user_id", "from_address_id"),
+                // Prune only addresses released by this batch, while preserving both sender and recipient references.
+                DeleteReleasing(UserScopePurgePhases.SentEmails, "sent_email_recipients", "id", BySentEmail("sent_email_id"),
+                    new UserScopePurgeLookup("recipient_address_id", "email_addresses",
+                        new[] { "sent_emails.from_address_id", "sent_email_recipients.recipient_address_id" }, keyRangeBatchSize: 1000),
+                    "sent_email_id"),
+                // A late recipient must not disappear by cascade without going through the address cleanup.
+                Delete(UserScopePurgePhases.SentEmails, "sent_emails", "id", ByUser("user_id") +
+                    " AND NOT EXISTS (SELECT 1 FROM dbo.sent_email_recipients x WITH (HOLDLOCK, FORCESEEK) WHERE x.sent_email_id = t.id)",
+                    "user_id", "from_address_id"),
                 // Then the person's own addresses - their mail and user principal name - once no email refers to them.
-                // Found from the people rather than by walking the addresses: nothing indexes recipient_address_id, so each
-                // window's check that no email is addressed to them reads sent_email_recipients once, and walking the
-                // whole address table would read it once per window of addresses instead.
+                // Find these from the people rather than walking the whole address table.
                 new UserScopePurgeStep(UserScopePurgePhases.SentEmails, "email_addresses", "user_id", UserScopePurgeStepKind.DeleteByCandidate,
                     "INNER LOOP JOIN dbo.users u ON u.id = c.user_id " +
                     "CROSS APPLY (VALUES (CONVERT(nvarchar(900), u.mail)), (CONVERT(nvarchar(900), u.user_name))) n(address) " +
@@ -434,6 +444,7 @@ namespace Common.Entities.UserScope.Purge
 
                 Delete(UserScopePurgePhases.Teams, "team_owners", "id", ByUser("owner_id"), "owner_id"),
                 Delete(UserScopePurgePhases.Teams, "team_membership_log", "id", ByUser("user_id"), "user_id"),
+                // The reaction's replay marker is deleted by FK cascade in the same statement.
                 Delete(UserScopePurgePhases.Teams, "teams_user_channel_reactions", "id", ByUser("user_id"), "user_id"),
 
                 Delete(usage, "teams_user_activity_log", "id", ByUser("user_id"), "user_id"),

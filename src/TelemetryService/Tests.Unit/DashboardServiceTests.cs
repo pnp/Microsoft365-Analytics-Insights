@@ -487,4 +487,25 @@ public class DashboardServiceCachingTests
         Assert.AreEqual(1.5m, client.TotalSpaceMB);
         Assert.AreEqual(2, client.TableCount);
     }
+
+    [TestMethod]
+    public async Task Dashboard_IgnoresInvalidStoredTableFiguresWithoutDroppingTheClient()
+    {
+        var store = new FakeTelemetryStore();
+        store.Seed(TestData.Client("legacy", DateTime.UtcNow).WithTables(
+            (null, "valid", 15L, 0.75m),
+            ("dbo", "invalid_size", 1L, decimal.MaxValue),
+            ("dbo", "invalid_rows", long.MaxValue, 1m)));
+        var service = Build(store, TimeSpan.Zero);
+
+        var stats = await service.GetStatsAsync();
+        var client = (await service.GetClientsAsync()).Single();
+
+        Assert.AreEqual(15L, stats.TotalRows);
+        Assert.AreEqual(0.75m, stats.TotalSpaceMB);
+        Assert.AreEqual("valid", stats.TableTotals.Single().TableName);
+        Assert.AreEqual(15L, client.Rows);
+        Assert.AreEqual(0.75m, client.TotalSpaceMB);
+        Assert.AreEqual(1, client.TableCount);
+    }
 }

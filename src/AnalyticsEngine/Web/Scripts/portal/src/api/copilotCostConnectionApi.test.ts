@@ -34,3 +34,8 @@ it('distinguishes an unreadable response from an unsafe paging link', async () =
   vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify({ status: 'invalidPage' }), { status: 503 }));
   await expect(changeCostConnection('probe', 'csrf')).rejects.toThrow(/unexpected or repeated link/);
 });
+
+it('reports a Graph path rejection without asking the operator to reconnect', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify({ status: 'schemaMismatch' }), { status: 503 }));
+  await expect(changeCostConnection('probe', 'csrf')).rejects.toThrow(/did not recognise the requested cost API path/);
+});

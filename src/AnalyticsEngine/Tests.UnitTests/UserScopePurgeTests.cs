@@ -476,6 +476,101 @@ INSERT INTO dbo.outlook_user_activity_log (user_id, [date], email_send_count, em
             }
         }
 
+        [TestMethod]
+        public async Task Purge_PrunesOnlyAddressesReleasedByItsSentEmailRecipientDeletes()
+        {
+            var seed = await SeedAsync();
+            try
+            {
+                await ExecuteAsync($@"
+DECLARE @now datetime = SYSUTCDATETIME();
+DECLARE @onlyRecipient int, @retainedRecipient int, @retainedSender int;
+INSERT INTO dbo.email_addresses (address) VALUES (N'{seed.Token}-only@contoso.local'); SET @onlyRecipient = SCOPE_IDENTITY();
+INSERT INTO dbo.email_addresses (address) VALUES (N'{seed.Token}-retained-recipient@contoso.local'); SET @retainedRecipient = SCOPE_IDENTITY();
+INSERT INTO dbo.email_addresses (address) VALUES (N'{seed.Token}-retained-sender@contoso.local'); SET @retainedSender = SCOPE_IDENTITY();
+INSERT INTO dbo.email_addresses (address) VALUES (N'{seed.Token}-legacy-orphan@contoso.local');
+INSERT INTO dbo.sent_emails (sent_date, graph_message_id, from_address_id, user_id)
+VALUES (@now, N'{seed.Token}-outsider-second', {seed.OutsiderAddress}, {seed.Outsider}),
+       (@now, N'{seed.Token}-pilot-second', @retainedSender, {seed.Pilot});
+INSERT INTO dbo.sent_email_recipients (sent_email_id, recipient_address_id)
+VALUES ({seed.OutsiderMail}, @onlyRecipient), ({seed.OutsiderMail}, @retainedSender),
+       ({seed.OutsiderMail}, @retainedRecipient), ({seed.PilotMail}, @retainedRecipient),
+       ((SELECT id FROM dbo.sent_emails WHERE graph_message_id = N'{seed.Token}-outsider-second'), @onlyRecipient);");
+
+                var jobId = await StartJobWithCandidatesAsync(seed.Outsider);
+                var engine = NewEngine();
+                engine.BatchSizeOverride = 1;
+                Assert.AreEqual(UserScopePurgeRunOutcome.Completed, await engine.RunAsync(jobId, null));
+
+                const string addressCount = "SELECT COUNT(*) FROM dbo.email_addresses WHERE address = @address";
+                Assert.AreEqual(0, await CountAsync(addressCount, ("@address", seed.Token + "-only@contoso.local")),
+                    "The last deleted recipient edge releases the address.");
+                Assert.AreEqual(1, await CountAsync(addressCount, ("@address", seed.Token + "-retained-recipient@contoso.local")),
+                    "An address still used by a retained recipient stays.");
+                Assert.AreEqual(1, await CountAsync(addressCount, ("@address", seed.Token + "-retained-sender@contoso.local")),
+                    "An address still used by a retained sender stays.");
+                Assert.AreEqual(1, await CountAsync(addressCount, ("@address", seed.Token + "-legacy-orphan@contoso.local")),
+                    "An unrelated legacy orphan stays.");
+                Assert.AreEqual(2, await CountAsync("SELECT COUNT(*) FROM dbo.sent_email_recipients WHERE sent_email_id = @id",
+                    ("@id", seed.PilotMail)), "The retained message keeps both its recipients.");
+                Assert.AreEqual(2L, (await State.GetAsync(jobId)).RowsAffected["email_addresses"],
+                    "Count both the released recipient address and the existing cleanup of the outsider's own address.");
+            }
+            finally
+            {
+                await CleanupAsync(seed);
+                await ExecuteAsync($"DELETE FROM dbo.email_addresses WHERE address LIKE N'{seed.Token}-%@contoso.local';");
+            }
+        }
+
+        [TestMethod]
+        public async Task Purge_DoesNotCascadeLateRecipientEdgesOutsideTheAddressCleanup()
+        {
+            var seed = await SeedAsync();
+            var address = seed.Token + "-late-recipient@contoso.local";
+            try
+            {
+                var jobId = await StartJobWithCandidatesAsync(seed.Outsider);
+                var engine = NewEngine();
+                var lateMail = 0;
+                engine.AfterWindow = async (step, window) =>
+                {
+                    if (UserScopePurgePlan.Steps[step - 1].Table != "sent_emails" || lateMail != 0)
+                        return;
+
+                    // A mailbox transaction lands after the recipient step; both of its rows would otherwise cascade away.
+                    lateMail = (int)await ScalarAsync(@"
+SET NOCOUNT ON;
+BEGIN TRANSACTION;
+INSERT INTO dbo.email_addresses (address) VALUES (@address);
+DECLARE @recipient int = SCOPE_IDENTITY();
+INSERT INTO dbo.sent_emails (sent_date, graph_message_id, from_address_id, user_id)
+VALUES (SYSUTCDATETIME(), @message, @sender, @user);
+DECLARE @mail int = SCOPE_IDENTITY();
+INSERT INTO dbo.sent_email_recipients (sent_email_id, recipient_address_id) VALUES (@mail, @recipient);
+COMMIT TRANSACTION;
+SELECT @mail;", ("@address", address), ("@message", seed.Token + "-late"), ("@sender", seed.OutsiderAddress),
+                        ("@user", seed.Outsider));
+                };
+                Assert.AreEqual(UserScopePurgeRunOutcome.Completed, await engine.RunAsync(jobId, null));
+                Assert.AreNotEqual(0, lateMail, "The concurrent mailbox save ran after recipient cleanup.");
+                Assert.AreEqual(1, (await State.GetAsync(jobId)).UsersSkipped);
+                Assert.AreEqual(1, await CountAsync("SELECT COUNT(*) FROM dbo.sent_email_recipients WHERE sent_email_id = @id",
+                    ("@id", lateMail)), "The late message and its recipient must stay for a new purge.");
+
+                var retryId = await StartJobWithCandidatesAsync(seed.Outsider);
+                Assert.AreEqual(UserScopePurgeRunOutcome.Completed, await NewEngine().RunAsync(retryId, null));
+                Assert.AreEqual(1, (await State.GetAsync(retryId)).UsersDeleted);
+                Assert.AreEqual(0, await CountAsync("SELECT COUNT(*) FROM dbo.email_addresses WHERE address = @address",
+                    ("@address", address)), "The next purge removes the late edge and its now-unused address.");
+            }
+            finally
+            {
+                await CleanupAsync(seed);
+                await ExecuteAsync($"DELETE FROM dbo.email_addresses WHERE address = N'{address}';");
+            }
+        }
+
         /// <summary>
         /// A purge interrupted by the host shutting down starts again from the beginning, with a fresh list of who to
         /// remove, and finishes: every step removes whatever still matches, so what the first run did is simply found done.
@@ -1429,7 +1524,7 @@ IF OBJECT_ID(N'dbo.teams_addons_user_installed_log', N'U') IS NOT NULL DROP TABL
                 .GroupBy(s => s.Lookup.Table, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.SelectMany(s => s.Lookup.References).ToList(), StringComparer.OrdinalIgnoreCase);
             var addresses = UserScopePurgePlan.Steps.Single(s => s.Table == "email_addresses");
-            CollectionAssert.AreEquivalent(new[] { "keywords", "search_terms" }, checkedReferences.Keys.ToList());
+            CollectionAssert.AreEquivalent(new[] { "keywords", "search_terms", "email_addresses" }, checkedReferences.Keys.ToList());
 
             var problems = new List<string>();
             foreach (var (child, column, parent) in await ForeignKeysAsync(new[] { "keywords", "search_terms", "email_addresses" }))
@@ -1440,9 +1535,9 @@ IF OBJECT_ID(N'dbo.teams_addons_user_installed_log', N'U') IS NOT NULL DROP TABL
                     if (!addresses.Match.Contains($"FROM dbo.{child} x WITH (READCOMMITTEDLOCK) WHERE x.{column} = t.id"))
                         problems.Add($"{reference} is not checked before an email address is deleted");
                 }
-                else if (!checkedReferences[parent].Contains(reference, StringComparer.OrdinalIgnoreCase))
+                if (!checkedReferences[parent].Contains(reference, StringComparer.OrdinalIgnoreCase))
                 {
-                    problems.Add($"{reference} is not checked before a {parent} row is deleted");
+                    problems.Add($"{reference} is not checked in the releasing delete for {parent}");
                 }
             }
             Assert.AreEqual(0, problems.Count, string.Join(Environment.NewLine, problems));

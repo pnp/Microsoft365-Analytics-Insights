@@ -16,7 +16,6 @@ import {
   Tooltip,
 } from '@fluentui/react-components';
 import {
-  ArrowDownload16Regular,
   ArrowClockwise16Regular,
   Clock20Regular,
   PeopleList20Regular,
@@ -29,6 +28,7 @@ import {
   opportunitiesExportUrl,
   type AdoptionFailure,
 } from '../../api/copilotAdoptionApi';
+import ReportCsvExportButton from '../shared/ReportCsvExportButton';
 import type {
   AdoptionFilterOptions,
   AdoptionGuidanceLink,
@@ -379,10 +379,8 @@ export default function OpportunitiesPanel({
     setFilters((f) => ({ ...f, sortBy, sortDesc }));
   };
 
-  const exportUrl = useMemo(
-    () => opportunitiesExportUrl(windowDays, filters, seatLicenceTypeIds, ...(dateRange ? [dateRange] as const : [])),
-    [windowDays, filters, seatLicenceTypeIds],
-  );
+  const exportUrl = (excelLocale?: string) =>
+    opportunitiesExportUrl(windowDays, filters, seatLicenceTypeIds, dateRange, excelLocale);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
@@ -468,9 +466,7 @@ export default function OpportunitiesPanel({
         >
           {t('copilotAdoptionUsers.common.refresh')}
         </Button>
-        <Button size="small" icon={<ArrowDownload16Regular />} as="a" href={exportUrl}>
-          {t('copilotAdoptionUsers.common.exportCsv')}
-        </Button>
+        <ReportCsvExportButton appearance="secondary" label={t('copilotAdoptionUsers.common.exportCsv')} exportUrl={exportUrl} />
       </div>
 
       <PrintedFilters

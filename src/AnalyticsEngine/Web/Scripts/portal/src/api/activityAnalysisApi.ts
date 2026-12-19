@@ -1,6 +1,8 @@
 import { translateActive } from '../i18n/runtime';
 import type { TranslationKey } from '../i18n/catalog';
+import type { Language } from '../i18n/languages';
 import { apiFetch } from './http';
+import { filenameFromResponse, saveBlob } from './download';
 import type {
   ActivityAnalysisAvailability,
   ActivityAnalysisPeople,
@@ -73,6 +75,7 @@ type FailureKeys = { failed: TranslationKey };
 const AVAILABILITY_KEYS: FailureKeys = { failed: 'activityAnalysis.error.availabilityFailed' };
 const REPORT_KEYS: FailureKeys = { failed: 'activityAnalysis.error.reportFailed' };
 const PEOPLE_KEYS: FailureKeys = { failed: 'activityAnalysis.error.peopleFailed' };
+const EXPORT_KEYS: FailureKeys = { failed: 'activityAnalysis.error.exportFailed' };
 
 function kindForStatus(status: number): ActivityAnalysisErrorKind {
   switch (status) {
@@ -238,4 +241,19 @@ export function fetchActivityAnalysisReport(query: ActivityAnalysisQuery, signal
  */
 export function fetchActivityAnalysisPeople(query: ActivityAnalysisPeopleQuery, signal?: AbortSignal): Promise<ActivityAnalysisPeople> {
   return getJson<ActivityAnalysisPeople>(`/people?${queryString(peopleParams(query))}`, PEOPLE_KEYS, signal);
+}
+
+/** Downloads the report's filtered aggregates, with the same access checks as the report itself. */
+export async function downloadActivityAnalysisExport(query: ActivityAnalysisQuery, language: Language, signal?: AbortSignal): Promise<void> {
+  const params = reportParams(query);
+  params.set('language', language);
+  const response = await apiFetch(`${baseUrl()}/export?${queryString(params)}`, {
+    method: 'GET',
+    headers: { Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    signal,
+  });
+  if (!response.ok) throw await errorFor(response, EXPORT_KEYS);
+  const blob = await response.blob();
+  signal?.throwIfAborted();
+  saveBlob(blob, filenameFromResponse(response) ?? translateActive('activityAnalysis.export.fileName', { from: query.from, to: query.to }));
 }

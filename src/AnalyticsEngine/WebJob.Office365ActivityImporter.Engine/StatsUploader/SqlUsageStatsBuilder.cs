@@ -6,6 +6,8 @@ using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Data.Entity.Core.Metadata.Edm;
+using System.Data.Entity.Infrastructure;
 using System.Linq;
 using System.Threading.Tasks;
 using UsageReporting;
@@ -41,12 +43,12 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
         /// </summary>
         public override async Task<BaseSolutionInstallConfig> GetLastAppliedSolutionConfig()
         {
-            var latestConfig = await _db.ConfigStates.LatestSavedFirst().Take(1).ToListAsync();
-            if (latestConfig.Count == 1 && !string.IsNullOrEmpty(latestConfig[0].ConfigJson))
+            var latestConfig = await _db.ConfigStates.LatestSavedFirst().Select(c => c.ConfigJson).FirstOrDefaultAsync();
+            if (!string.IsNullOrEmpty(latestConfig))
             {
                 try
                 {
-                    return JsonConvert.DeserializeObject<BaseSolutionInstallConfig>(latestConfig[0].ConfigJson);
+                    return JsonConvert.DeserializeObject<BaseSolutionInstallConfig>(latestConfig);
                 }
                 catch (JsonReaderException)
                 {
@@ -165,16 +167,23 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
 
         private async Task<List<AnonUsageStatsModel.TableStat>> GetStatsFromSql()
         {
+            // Match the compiled store model by ordinal schema/table spelling, not SQL's collation.
+            var store = ((IObjectContextAdapter)_db).ObjectContext.MetadataWorkspace;
+            var productTables = new HashSet<(string Schema, string Table)>(store
+                .GetItems<EntityContainer>(DataSpace.SSpace)
+                .SelectMany(c => c.BaseEntitySets.OfType<EntitySet>())
+                .Where(e => string.IsNullOrEmpty(e.DefiningQuery))
+                .Select(e => (e.Schema, e.Table ?? e.Name)));
+
             // Metadata-only (sys.*) so this stays cheap on a large tenant - no scan of customer data.
             // Row counts come from the heap/clustered index only (index_id 0 or 1) via the CROSS APPLY, while
-            // size sums every allocation unit. Grouping on schema+table alone means a table can never be split
-            // into several output rows just because it gained an extra (e.g. filtered) index.
+            // size comes from allocation units. Group by object ID to keep each table's figures separate.
             var sql = @"
-SELECT 
+SELECT
     s.name AS SchemaName,
     t.name AS TableName,
     MAX(tableRows.[Rows]) AS [Rows],
-    CAST(ROUND(((SUM(a.total_pages) * 8) / 1024.00), 2) AS NUMERIC(36, 2)) AS TotalSpaceMB
+    SUM(a.total_pages) / 128 AS WholeSpaceMB
 FROM 
     sys.tables t
 INNER JOIN      
@@ -189,13 +198,33 @@ CROSS APPLY
     (SELECT SUM(pRows.rows) FROM sys.partitions pRows WHERE pRows.object_id = t.object_id AND pRows.index_id IN (0, 1)) AS tableRows([Rows])
 WHERE 
     t.is_ms_shipped = 0
-GROUP BY 
-    s.name, t.name
-ORDER BY 
-    TotalSpaceMB DESC, t.name
+GROUP BY
+    t.object_id, s.name, t.name
 ";
 
-            return await _db.Database.SqlQuery<AnonUsageStatsModel.TableStat>(sql).ToListAsync();
+            var tables = await _db.Database.SqlQuery<SqlTableVolume>(sql).ToListAsync();
+            return tables
+                .Where(t => productTables.Contains((t.SchemaName, t.TableName)))
+                .Select(t => new AnonUsageStatsModel.TableStat
+                {
+                    SchemaName = t.SchemaName,
+                    TableName = t.TableName,
+                    Rows = AnonStatsPrivacy.Bucket(t.Rows) ?? 0,
+                    TotalSpaceMB = AnonStatsPrivacy.Bucket(t.WholeSpaceMB) ?? 0,
+                })
+                // Sort the values actually sent, so ordering doesn't reveal differences within a bucket.
+                .OrderByDescending(t => t.TotalSpaceMB)
+                .ThenBy(t => t.SchemaName, StringComparer.Ordinal)
+                .ThenBy(t => t.TableName, StringComparer.Ordinal)
+                .ToList();
+        }
+
+        private sealed class SqlTableVolume
+        {
+            public string SchemaName { get; set; }
+            public string TableName { get; set; }
+            public long Rows { get; set; }
+            public long WholeSpaceMB { get; set; }
         }
 
         public override async Task SaveUsageStatsModelToDatabase(AnonUsageStatsModel latestStats)

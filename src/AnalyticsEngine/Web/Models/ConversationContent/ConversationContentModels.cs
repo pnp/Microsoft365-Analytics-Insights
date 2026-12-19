@@ -144,6 +144,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         internal const string Expired = "expired";
         internal const string CaptureFailures = "captureFailures";
         internal const string SummaryGaps = "summaryGaps";
+        internal const string CaptureGapsNotRechecked = "captureGapsNotRechecked";
+        internal const string CaptureGapsLowerBound = "captureGapsLowerBound";
         internal const string PendingImport = "pendingImport";
         /// <summary>Asked about one person, who has no read record: outside the import's scope, purged, or not reached.</summary>
         internal const string PersonNotRead = "personNotRead";
@@ -191,7 +193,8 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         /// record is intersected with <paramref name="status"/>'s. One without a record - a failed read is passed as an
         /// empty status - leaves the person unread. Null when there was no second read.</param>
         internal static ConversationCoverageModel Evaluate(ConversationContentStatus status, DateTime fromUtc, DateTime toUtc, DateTime nowUtc,
-            bool forPerson = false, DateTime? readRetainedFromUtc = null, ConversationContentStatus personStatusAfterRead = null)
+            bool forPerson = false, DateTime? readRetainedFromUtc = null, ConversationContentStatus personStatusAfterRead = null,
+            bool captureGapsChecked = true)
         {
             if (status == null || !status.Installed) return NotCoveredAtAll(ConversationCoverageReasons.NotInstalled);
             if (!status.CallerIsService) return NotCoveredAtAll(ConversationCoverageReasons.ServiceRoleMissing);
@@ -216,6 +219,15 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
                 ? Window(fromUtc, end, status.SummariesSinceUtc.Value, retainedFrom, read, status.PeriodSummaryGapItems,
                     ConversationCoverageReasons.BeforeSummaries, ConversationCoverageReasons.SummaryGaps, summaryReasons)
                 : Off(ConversationCoverageReasons.SummariesOff, summaryReasons);
+
+            if ((!captureGapsChecked || status.PeriodGapItemsLowerBound)
+                && (text != ConversationCoverageStates.NotCovered || summaries != ConversationCoverageStates.NotCovered))
+            {
+                if (text == ConversationCoverageStates.Covered) text = ConversationCoverageStates.Partial;
+                if (summaries == ConversationCoverageStates.Covered) summaries = ConversationCoverageStates.Partial;
+                textReasons.Add(captureGapsChecked ? ConversationCoverageReasons.CaptureGapsLowerBound
+                    : ConversationCoverageReasons.CaptureGapsNotRechecked);
+            }
 
             return new ConversationCoverageModel
             {
@@ -379,6 +391,29 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         internal static string Format(DateTime createdUtc, int interactionId) =>
             createdUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "." + interactionId.ToString(CultureInfo.InvariantCulture);
+
+        internal static string FormatList(DateTime createdUtc, int interactionId, long? captureVersion) =>
+            Format(createdUtc, interactionId) + (captureVersion.HasValue
+                ? "." + captureVersion.Value.ToString(CultureInfo.InvariantCulture)
+                : string.Empty);
+
+        internal static bool TryParseList(string cursor, out DateTime? createdUtc, out int? interactionId, out long? captureVersion)
+        {
+            createdUtc = null;
+            interactionId = null;
+            captureVersion = null;
+            if (string.IsNullOrWhiteSpace(cursor)) return true;
+            cursor = cursor.Trim();
+            if (cursor.Length > 52) return false;
+            var separator = cursor.LastIndexOf('.');
+            if (separator <= 0 || cursor.IndexOf('.') == separator)
+                return TryParse(cursor, out createdUtc, out interactionId);
+            if (!long.TryParse(cursor.Substring(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var version)
+                || !TryParse(cursor.Substring(0, separator), out createdUtc, out interactionId))
+                return false;
+            captureVersion = version;
+            return true;
+        }
 
         internal static bool TryParse(string cursor, out DateTime? createdUtc, out int? interactionId)
         {

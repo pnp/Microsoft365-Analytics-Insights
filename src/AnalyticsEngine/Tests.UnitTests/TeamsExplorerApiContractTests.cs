@@ -12,7 +12,9 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Reflection;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace Tests.UnitTests
@@ -209,6 +211,55 @@ namespace Tests.UnitTests
                     "The dormant list's own query succeeded; the champions failing is not this file's problem.");
                 Assert.AreEqual("text/csv", response.Content.Headers.ContentType.MediaType);
                 Assert.IsNotNull(response.Content.Headers.ContentDisposition);
+            }
+        }
+
+        [TestMethod]
+        public async Task Export_ExcelLocaleIsExplicit_AndDefaultBytesRemainInvariant()
+        {
+            var store = new ExportStore();
+            store.Adoption.Breakdown.Add(new TeamsDemographicRow
+            {
+                Name = "Καλημέρα; Contoso", KnownUsers = 10, ActiveUsers = 7,
+                ReachPct = 70, MessagesPerActiveUser = 2.5, MeetingsPerActiveUser = 1.25,
+            });
+            store.Adoption.Breakdown.Add(new TeamsDemographicRow
+            {
+                Name = "=1+1, \"Contoso\"\r\nDemo", KnownUsers = 10, ActiveUsers = 5, ReachPct = 50,
+            });
+
+            const string path = "api/TeamsExplorer/export/adoption";
+            var standard = Encoding.UTF8.GetBytes(
+                "\uFEFFDepartment,Known users,Active users,Reach (%),Messages per active user,Meetings per active user\r\n"
+                + "Καλημέρα; Contoso,10,7,70,2.5,1.25\r\n"
+                + "\"'=1+1, \"\"Contoso\"\"\r\nDemo\",10,5,50,0,0\r\n");
+            var spanish = Encoding.UTF8.GetBytes(
+                "\uFEFFDepartment;Known users;Active users;Reach (%);Messages per active user;Meetings per active user\r\n"
+                + "\"Καλημέρα; Contoso\";10;7;70;2,5;1,25\r\n"
+                + "\"'=1+1, \"\"Contoso\"\"\r\nDemo\";10;5;50;0;0\r\n");
+
+            using (var host = ExportHost(store))
+            using (var request = new HttpRequestMessage(HttpMethod.Get, path))
+            {
+                request.Headers.AcceptLanguage.ParseAdd("es-ES");
+                using (var response = await host.Client.SendAsync(request))
+                {
+                    response.EnsureSuccessStatusCode();
+                    Assert.AreEqual("text/csv", response.Content.Headers.ContentType.MediaType);
+                    Assert.AreEqual("utf-8", response.Content.Headers.ContentType.CharSet);
+                    StringAssert.StartsWith(response.Content.Headers.ContentDisposition.FileName, "teams-adoption-breakdown-");
+                    CollectionAssert.AreEqual(standard, await response.Content.ReadAsByteArrayAsync());
+                }
+
+                foreach (var (locale, expected) in new[] { ("es-ES", spanish), ("en-GB", standard), ("unsupported", standard) })
+                {
+                    using (var response = await host.Client.GetAsync(path + "?excelLocale=" + locale))
+                    {
+                        response.EnsureSuccessStatusCode();
+                        Assert.AreEqual(locale != "unsupported", response.Content.Headers.ContentDisposition.FileName.Contains("-excel-"), locale);
+                        CollectionAssert.AreEqual(expected, await response.Content.ReadAsByteArrayAsync(), locale);
+                    }
+                }
             }
         }
 

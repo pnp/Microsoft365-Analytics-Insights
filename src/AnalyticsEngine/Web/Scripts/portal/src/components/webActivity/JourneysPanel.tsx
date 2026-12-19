@@ -1,5 +1,4 @@
 import {
-  Button,
   Table,
   TableBody,
   TableCell,
@@ -8,7 +7,8 @@ import {
   TableRow,
   Text,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular, ArrowRight16Regular } from '@fluentui/react-icons';
+import { ArrowRight16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import SankeyChart from '../charts/SankeyChart';
 import PageTable from './PageTable';
@@ -51,10 +51,10 @@ export default function JourneysPanel({
 }: {
   data: WebActivityJourneys;
   clickTrackingAvailable: boolean;
-  onExportEntry: () => void;
-  onExportExit: () => void;
-  onExportTransitions: () => void;
-  onExportFlows: () => void;
+  onExportEntry: ExportReportCsv;
+  onExportExit: ExportReportCsv;
+  onExportTransitions: ExportReportCsv;
+  onExportFlows: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useWebActivityStyles();
@@ -82,11 +82,9 @@ export default function JourneysPanel({
   const clicks = floored(data.withheldClickedElements, data.clickedElements.length, {
     empty: clickTrackingAvailable ? t('webActivity.journeys.clicks.emptyThisPeriod') : t('webActivity.journeys.clicks.emptyEver'),
   });
-  const exportButton = (exportable: boolean, onClick: () => void) =>
+  const exportButton = (exportable: boolean, onExport: ExportReportCsv) =>
     exportable ? (
-      <Button appearance="subtle" size="small" icon={<ArrowDownload16Regular />} onClick={onClick} disabled={exporting}>
-        {t('webActivity.common.export')}
-      </Button>
+      <ReportCsvExportButton label={t('webActivity.common.export')} onExport={onExport} disabled={exporting} />
     ) : undefined;
 
   const items: KpiDefinition[] = [

@@ -117,12 +117,14 @@ namespace Tests.UnitTests
 
         internal sealed class Handler : HttpMessageHandler
         {
-            private readonly Func<HttpRequestMessage, JObject> _read;
-            public Handler(Func<HttpRequestMessage, JObject> read) { _read = read; }
+            private readonly Func<HttpRequestMessage, HttpResponseMessage> _read;
+            public Handler(Func<HttpRequestMessage, JObject> read)
+                : this(request => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(read(request).ToString()) }) { }
+            public Handler(Func<HttpRequestMessage, HttpResponseMessage> read) { _read = read; }
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
             {
                 Assert.AreEqual(HttpMethod.Get, request.Method);
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(_read(request).ToString()) });
+                return Task.FromResult(_read(request));
             }
         }
     }
@@ -589,6 +591,63 @@ INSERT dbo.__MigrationHistory VALUES('202610221500003_UniqueOnlineMeetingIds','S
                 Assert.AreEqual(2, Sql("SELECT COUNT(*) FROM dbo.copilot_cost_context;"));
                 Assert.IsNull((await connection.ReadAsync(Ct)).CollectionHealth.FailureCode);
                 Assert.IsNotNull((await connection.ReadAsync(Ct)).CollectionHealth.LastSuccessfulRead);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("Resource not found for the segment 'contoso'.", "schemaMismatch", 1)]
+        [DataRow("The value for this user is invalid.", "sourceFailure", 2)]
+        public async Task BrokenSchemaStopsTheSliceWithoutTreatingOtherBadRequestsAsGlobal(
+            string message, string outcome, int requests)
+        {
+            var documents = new Documents();
+            await documents.WriteAsync("connection", CostConnectionEncoding.Serialize(new CostConnectionState
+            { AccountId = "synthetic-reader", Cache = Convert.ToBase64String(new byte[] { 1 }), Status = "connected" }), null, Ct);
+            var connection = new CostConnectionService(documents, new Identity(), "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002", "https://contoso.example/copilot-cost/callback",
+                _ => Task.FromResult(new Common.Entities.State.AgentCostTokenProtection(
+                    "synthetic-runtime-credential", null, CostTokenCacheProtection.Purpose)),
+                publicationFence: _store);
+            var userReads = 0;
+            using (var http = new HttpClient(new CopilotCostCollectorTests.Handler(request =>
+            {
+                var path = request.RequestUri.AbsolutePath;
+                if (path.StartsWith("/beta/copilot/costManagement/userBalances/", StringComparison.Ordinal))
+                {
+                    userReads++;
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    {
+                        Content = new StringContent(new JObject
+                        {
+                            ["error"] = new JObject { ["code"] = "BadRequest", ["message"] = message }
+                        }.ToString())
+                    };
+                }
+                var body = path == "/v1.0/users"
+                    ? new JObject { ["value"] = new JArray(new JObject { ["id"] = User1 }, new JObject { ["id"] = User2 }) }
+                    : JObject.Parse(path.EndsWith("/getTenantCreditBalance", StringComparison.Ordinal)
+                        ? "{'billingMethodBalances':[]}" : "{'value':[]}");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body.ToString()) };
+            })))
+            {
+                var collector = new CostCollector(_store, connection, http, _ => Task.FromResult("synthetic-directory-token"));
+                for (var i = 0; i < 3; i++) await collector.RunSliceAsync(Ct);
+                var result = await CostCollectorRuntime.RunIfEnabledAsync(true, "synthetic-storage", collector.RunSliceAsync, Ct);
+                Assert.AreEqual(outcome, result);
+                Assert.AreEqual(requests, userReads);
+                var status = await _store.ReadStatusAsync(Ct);
+                Assert.AreEqual(0L, status.Observed);
+                Assert.AreEqual(2L, status.Pending + status.Retrying);
+                var health = await connection.ReadAsync(Ct);
+                Assert.AreEqual(outcome, health.CollectionHealth.FailureCode);
+                Assert.AreEqual("connected", health.Status, "A failed request is not a reason to ask the admin to reconnect.");
+                if (outcome == "schemaMismatch")
+                {
+                    Assert.AreEqual(outcome, status.LastOutcome);
+                    Assert.AreEqual(2L, status.Pending, "A run-level failure must not consume a per-user attempt.");
+                    Assert.AreEqual("idle", await collector.RunSliceAsync(Ct), "The same run must back off.");
+                    Assert.AreEqual(requests, userReads);
+                }
             }
         }
 

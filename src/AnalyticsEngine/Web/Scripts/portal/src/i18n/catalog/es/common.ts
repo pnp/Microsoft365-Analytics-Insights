@@ -14,6 +14,9 @@ const common: Record<keyof typeof en, string> = {
   'common.action.close': 'Cerrar',
   'common.action.copyToClipboard': 'Copiar al portapapeles',
   'common.action.export': 'Exportar',
+  'common.csv.exportOptions': 'Opciones de exportación CSV',
+  'common.csv.exportOptionsFor': 'Opciones de exportación CSV: {label}',
+  'common.csv.exportExcel': 'CSV para Excel',
   'common.action.print': 'Imprimir',
   'common.action.refresh': 'Actualizar',
   'common.action.retry': 'Reintentar',
@@ -80,7 +83,7 @@ const common: Record<keyof typeof en, string> = {
   // Sem\u00e1foro de sentimiento
   'common.sentiment.notScored': 'Sin puntuaci\u00f3n para este periodo. {note}',
   'common.sentiment.detail': 'Sentimiento {score} ({band}). {note}',
-  'common.sentiment.scaleNote': 'El sentimiento va de 0 (negativo) a 1 (positivo), ponderado por recuento de mensajes, y 0,5 es neutro. No es un porcentaje de mensajes positivos.',
+  'common.sentiment.scaleNote': 'El sentimiento va de 0 (negativo) a 1 (positivo), ponderado por el número de mensajes puntuados, y 0,5 es neutro. No es un porcentaje de mensajes positivos.',
   'common.sentiment.band.negative': 'negativo',
   'common.sentiment.band.leaningNegative': 'tendencia negativa',
   'common.sentiment.band.neutral': 'neutro',

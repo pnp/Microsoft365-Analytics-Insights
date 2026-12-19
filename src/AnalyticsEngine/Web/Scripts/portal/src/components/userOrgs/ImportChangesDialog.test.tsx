@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProvider } from '../../test/renderWithProvider';
@@ -206,8 +206,14 @@ describe('ImportChangesDialog', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
-  it('downloads every change as a CSV worded in the reader\u2019s language', async () => {
+  it.each([
+    ['en', false, 'Download all changes (CSV)', 'CSV export options', 'CSV for Excel', 'User,Before,After,Change', ',', 'Added', 'Cleared'],
+    ['en', true, 'Download all changes (CSV)', 'CSV export options', 'CSV for Excel', 'User,Before,After,Change', ',', 'Added', 'Cleared'],
+    ['es', false, 'Descargar todos los cambios (CSV)', 'Opciones de exportación CSV', 'CSV para Excel', 'Usuario,Antes,Después,Cambio', ',', 'Añadido', 'Borrado'],
+    ['es', true, 'Descargar todos los cambios (CSV)', 'Opciones de exportación CSV', 'CSV para Excel', 'Usuario;Antes;Después;Cambio', ';', 'Añadido', 'Borrado'],
+  ] as const)('downloads every change as CSV in %s, Excel mode: %s', async (language, excel, label, options, excelLabel, header, separator, added, cleared) => {
     let captured: Blob | undefined;
+    let filename: string | undefined;
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn() });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
@@ -215,21 +221,41 @@ describe('ImportChangesDialog', () => {
       return 'blob:csv';
     });
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download;
+    });
     fetchImportChanges
       .mockResolvedValueOnce(page())
-      .mockResolvedValueOnce(page({ items: [{ upn: '=cmd@contoso.com', before: null, after: 'X', kind: 'added' }], continuation: 'p2' }))
+      .mockResolvedValueOnce(page({ items: [{ upn: 'synthetic@contoso.example', before: null, after: '=2+2;Καλημέρα, "Contoso"', kind: 'added' }], continuation: 'p2' }))
       .mockResolvedValueOnce(page({ items: [page().items[2]], continuation: null }));
-    await loadCatalog('es');
-    renderWithProvider(<ImportChangesDialog job={job()} onDismiss={vi.fn()} />, { language: 'es' });
+    await loadCatalog(language);
+    renderWithProvider(<ImportChangesDialog job={job()} onDismiss={vi.fn()} />, { language });
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Descargar todos los cambios (CSV)' }));
+    if (excel) {
+      // Tabster's focus discovery needs layout dimensions, which jsdom does not supply.
+      const viewport = vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 880));
+      const layout = vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.parentElement;
+      });
+      onTestFinished(() => {
+        viewport.mockRestore();
+        layout.mockRestore();
+      });
+      const user = userEvent.setup();
+      (await screen.findByRole('button', { name: options })).focus();
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(screen.getByRole('menuitem', { name: excelLabel })).toHaveFocus());
+      await user.keyboard('{Enter}');
+    } else {
+      await userEvent.click(await screen.findByRole('button', { name: label }));
+    }
 
     await waitFor(() => expect(captured).toBeDefined());
-    const csv = await captured!.text();
-    expect(csv).toContain('Usuario,Antes,Despu\u00e9s,Cambio\r\n');
-    expect(csv).toContain("'=cmd@contoso.com,,X,A\u00f1adido");
-    expect(csv).toContain('megan@contoso.com,CC-300,,Borrado');
+    const expected = `\uFEFF${header}\r\n` +
+      ['synthetic@contoso.example', '', '"\'=2+2;Καλημέρα, ""Contoso"""', added].join(separator) + '\r\n' +
+      ['megan@contoso.com', 'CC-300', '', cleared].join(separator) + '\r\n';
+    expect(Array.from(new Uint8Array(await captured!.arrayBuffer()))).toEqual(Array.from(new TextEncoder().encode(expected)));
+    expect(filename).toBe(`cost-centres-changes-42${excel ? '-excel' : ''}.csv`);
     expect(fetchImportChanges).toHaveBeenNthCalledWith(2, 42, { continuation: null, pageSize: 1000 }, expect.anything());
     expect(fetchImportChanges).toHaveBeenNthCalledWith(3, 42, { continuation: 'p2', pageSize: 1000 }, expect.anything());
   });

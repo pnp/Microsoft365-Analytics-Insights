@@ -2,6 +2,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -45,10 +46,15 @@ namespace Common.Entities.ConversationContent
         /// <summary>The card element that holds a Copilot answer's text, without its markdown links.</summary>
         public const string MessageTextBlockId = "MessageTextField";
 
-        private static readonly Regex AttachmentMarker = new Regex(
+        private const string AttachmentMarkerPattern =
             @"<attachment\b[^>]*?\bid\s*=\s*""([^""]*)""[^>]*?(?:/>|>\s*</attachment\s*>)" +
-            @"|&lt;attachment\b(?:(?!&gt;).)*?\bid\s*=\s*(?:&quot;|"")((?:(?!&quot;|"").)*)(?:&quot;|"")(?:(?!&gt;).)*?(?:/&gt;|&gt;\s*&lt;/attachment\s*&gt;)",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline);
+            @"|&lt;attachment\b(?:(?!&gt;).)*?\bid\s*=\s*(?:&quot;|"")((?:(?!&quot;|"").)*)(?:&quot;|"")(?:(?!&gt;).)*?(?:/&gt;|&gt;\s*&lt;/attachment\s*&gt;)";
+        private const RegexOptions AttachmentMarkerOptions =
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline;
+        private static readonly TimeSpan SearchRegexTimeout = TimeSpan.FromMilliseconds(100);
+        private static readonly TimeSpan SearchBodyRegexBudget = TimeSpan.FromMilliseconds(250);
+        private static readonly Regex AttachmentMarker = new Regex(AttachmentMarkerPattern, AttachmentMarkerOptions);
+        private static readonly Regex SearchAttachmentMarker = new Regex(AttachmentMarkerPattern, AttachmentMarkerOptions, SearchRegexTimeout);
 
         /// <summary>
         /// The original of one message: the body itself when it holds no attachment marker and no attachment has inline
@@ -111,7 +117,23 @@ namespace Common.Entities.ConversationContent
         /// typed. Inline attachments no marker names are added at the end, so no stored text is hidden. Null when the
         /// original cannot be read.
         /// </summary>
-        public static string ToPlainText(ConversationContentFormat format, string original)
+        public static string ToPlainText(ConversationContentFormat format, string original) => ToPlainText(format, original, null);
+
+        /// <summary>Use the same rendering for search, without letting pathological markup block a candidate page.</summary>
+        public static string ToPlainTextForSearch(ConversationContentFormat format, string original)
+        {
+            try
+            {
+                return ToPlainText(format, original, format == ConversationContentFormat.Text ? null : Stopwatch.StartNew());
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // The exception contains the original. Do not log it or mark this as a verified match.
+                return null;
+            }
+        }
+
+        private static string ToPlainText(ConversationContentFormat format, string original, Stopwatch search)
         {
             if (original == null) return null;
             switch (format)
@@ -121,7 +143,7 @@ namespace Common.Entities.ConversationContent
                     // the blank ends change. Text derived from HTML is normalised in full.
                     return TrimEnds(NormaliseLineEndings(original));
                 case ConversationContentFormat.Html:
-                    return Normalise(HtmlToText(original));
+                    return Normalise(HtmlToText(original, search));
                 case ConversationContentFormat.Envelope:
                     var envelope = Parse(original) as JObject;
                     if (envelope == null) return null;
@@ -141,7 +163,7 @@ namespace Common.Entities.ConversationContent
                     var references = new HashSet<string>(
                         (envelope["references"] as JArray ?? new JArray()).Select(Str).Where(id => id != null), StringComparer.Ordinal);
                     var used = new HashSet<string>(StringComparer.Ordinal);
-                    var result = new StringBuilder(ReplaceMarkers(Str(body?["content"]) ?? string.Empty, html, texts, used, references));
+                    var result = new StringBuilder(ReplaceMarkers(Str(body?["content"]) ?? string.Empty, html, texts, used, references, search));
                     foreach (var extra in order.Where(id => !used.Contains(id)).Select(id => texts[id]).Concat(unnamed))
                     {
                         if (string.IsNullOrWhiteSpace(extra)) continue;
@@ -172,28 +194,43 @@ namespace Common.Entities.ConversationContent
         }
 
         /// <summary>HTML as readable text: block ends become line breaks, tags are dropped and entities decoded.</summary>
-        internal static string HtmlToText(string html)
+        internal static string HtmlToText(string html) => HtmlToText(html, null);
+
+        private static string HtmlToText(string html, Stopwatch search)
         {
             if (string.IsNullOrEmpty(html)) return string.Empty;
             var text = Regex.Replace(html, @"<(script|style)\b[^>]*>.*?</\1\s*>", " ",
-                RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
-            text = Regex.Replace(text, @"<br\s*/?>", "\n", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant, RegexTimeout(search));
+            text = Regex.Replace(text, @"<br\s*/?>", "\n", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout(search));
             text = Regex.Replace(text, @"</(p|div|li|tr|h[1-6]|blockquote|pre|table|ul|ol)\s*>", "\n",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            text = Regex.Replace(text, @"<li\b[^>]*>", "- ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            text = Regex.Replace(text, @"<[^>]*>", string.Empty);
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout(search));
+            text = Regex.Replace(text, @"<li\b[^>]*>", "- ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout(search));
+            text = Regex.Replace(text, @"<[^>]*>", string.Empty, RegexOptions.None, RegexTimeout(search));
             return WebUtility.HtmlDecode(text);
         }
 
+        private static TimeSpan RegexTimeout(Stopwatch search)
+        {
+            CheckSearchBudget(search);
+            return search == null ? Regex.InfiniteMatchTimeout : SearchRegexTimeout;
+        }
+
+        private static void CheckSearchBudget(Stopwatch search)
+        {
+            if (search != null && search.Elapsed >= SearchBodyRegexBudget) throw new RegexMatchTimeoutException();
+        }
+
         private static string ReplaceMarkers(string content, bool html, IDictionary<string, string> texts, ISet<string> used,
-            ISet<string> references)
+            ISet<string> references, Stopwatch search)
         {
             var result = new StringBuilder(content.Length);
             var at = 0;
             var dropped = false;
-            foreach (Match marker in AttachmentMarker.Matches(content))
+            CheckSearchBudget(search);
+            foreach (Match marker in (search == null ? AttachmentMarker : SearchAttachmentMarker).Matches(content))
             {
-                AppendSegment(result, content.Substring(at, marker.Index - at), html, dropped);
+                CheckSearchBudget(search);
+                AppendSegment(result, content.Substring(at, marker.Index - at), html, dropped, search);
                 var id = marker.Groups[1].Success ? marker.Groups[1].Value : WebUtility.HtmlDecode(marker.Groups[2].Value);
                 dropped = false;
                 if (texts.TryGetValue(id, out var text))
@@ -210,20 +247,20 @@ namespace Common.Entities.ConversationContent
                     // No attachment of this message has that id, so it is text the person typed, not a marker, and it is kept
                     // as literal text. In an HTML body a raw marker is decoded but not stripped as markup, so it reads as the
                     // escaped form does.
-                    result.Append(!html ? marker.Value : marker.Groups[1].Success ? WebUtility.HtmlDecode(marker.Value) : HtmlToText(marker.Value));
+                    result.Append(!html ? marker.Value : marker.Groups[1].Success ? WebUtility.HtmlDecode(marker.Value) : HtmlToText(marker.Value, search));
                 }
                 at = marker.Index + marker.Length;
             }
-            AppendSegment(result, content.Substring(at), html, dropped);
+            AppendSegment(result, content.Substring(at), html, dropped, search);
             return result.ToString();
         }
 
         /// <summary>Appends body text; a marker dropped from between two spaces leaves one space, not two.</summary>
-        private static void AppendSegment(StringBuilder result, string segment, bool html, bool afterDroppedMarker)
+        private static void AppendSegment(StringBuilder result, string segment, bool html, bool afterDroppedMarker, Stopwatch search)
         {
             if (html)
             {
-                result.Append(HtmlToText(segment));
+                result.Append(HtmlToText(segment, search));
                 return;
             }
             if (afterDroppedMarker && segment.Length > 0 && segment[0] == ' ' && result.Length > 0 && result[result.Length - 1] == ' ')

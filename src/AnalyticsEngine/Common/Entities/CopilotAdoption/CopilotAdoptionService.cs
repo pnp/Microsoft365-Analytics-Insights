@@ -611,7 +611,16 @@ namespace Common.Entities.CopilotAdoption
             CopilotAdoptionFailure scoringFailure = null;
             try
             {
+                var meeting = await ReadMeetingWorkloadAsync(analysis, coverageRead, windowStart.Date, settled,
+                    cancellationToken).ConfigureAwait(false);
                 await ApplyWorkloadCoverageAsync(analysis, coverageRead, windowStart.Date, settled, cancellationToken).ConfigureAwait(false);
+                // A concurrent refresh/purge or a mismatch with stored rows invalidates the observations.
+                if (meeting.Status == CopilotMeetingWorkload.Available && !meeting.IsCertified(summary.DataSources.WorkloadCoverage))
+                {
+                    meeting.Status = CopilotMeetingWorkload.TeamsUnverified;
+                    meeting.Rows = null;
+                }
+                analysis.MeetingWorkload = meeting;
                 FinaliseSummary(analysis);
             }
             catch (Exception ex)
@@ -2201,6 +2210,7 @@ namespace Common.Entities.CopilotAdoption
             // tenant scored 50,000 deep could never report adoption above 25%, however healthy it
             // really was, and the funnel would open with a 75% drop that is pure measurement artefact.
             summary.ScoredUsers = users.Count;
+            summary.MeetingWorkload = CopilotMeetingWorkload.Build(analysis.MeetingWorkload, users);
             var denominator = summary.ScoredUsers;
             var reportSourcedUsers = users
                 .Where(IsUsageReportSourced)
@@ -2398,9 +2408,8 @@ namespace Common.Entities.CopilotAdoption
 
             // The licence estimate: what Microsoft 365 Copilot could give back to the people recommended
             // for a seat - the figure a licence purchase is justified with, and the only place the Copilot
-            // minutes are applied. Modelled only when the Microsoft 365 usage reports supplied the volumes
-            // it multiplies: without them every candidate has zero meetings, emails and documents, and
-            // "0 hours" would read as a finding about the candidates rather than as a missing import. The
+            // minutes are applied. Partial coverage still supports a labelled model of available activity,
+            // without filling gaps. With no activity to model, "0 hours" would misstate a missing import. The
             // candidate cap is kept either way: it is a fact about the list, not about the figure, and this
             // estimate is where the portal reads it - without it a tenant with no usage reports, and every
             // filtered view of it, said nothing about the cap, and a view whose candidates all ranked below
@@ -2411,9 +2420,8 @@ namespace Common.Entities.CopilotAdoption
                 LicenceEstimateCohort kind = LicenceEstimateCohort.Recommended)
             {
                 if (!cap.HasValue) return null;
-                return volumesObserved
-                    ? CopilotAdoptionScoring.EstimateLicenceValue(cohort, _options, cap.Value, kind)
-                    : new LicenceValueEstimate { CandidatesCapped = cap.Value };
+                return CopilotAdoptionScoring.EstimateLicenceValue(cohort, _options, cap.Value, kind,
+                    workloadCoverageComplete: volumesObserved);
             }
             summary.LicenceOpportunityEstimate = LicenceEstimate(recommended);
 
@@ -4005,6 +4013,43 @@ namespace Common.Entities.CopilotAdoption
         #endregion
 
         #region Query plumbing
+
+        private async Task<MeetingWorkloadSnapshot> ReadMeetingWorkloadAsync(CopilotAdoptionAnalysis analysis,
+            UsageReportCoverageStore.PublicationRead coverageRead, DateTime from, DateTime through, CancellationToken token)
+        {
+            var snapshot = new MeetingWorkloadSnapshot(from, through);
+            var summary = analysis.Summary;
+            if (snapshot.Days <= 0) snapshot.Status = CopilotMeetingWorkload.NoSettledDays;
+            else if (analysis.LicensedUsersCapped) snapshot.Status = CopilotMeetingWorkload.PopulationCapped;
+            else if (summary.LicensedUsers != analysis.LicensedUsers.Count || summary.WarningDetails.Any(detail =>
+                detail.Key == CopilotAdoptionWarningKeys.CouldNotLoad
+                && detail.Values.TryGetValue("query", out var query)
+                && (Equals(query, CopilotAdoptionQueries.SeatAssignments) || Equals(query, CopilotAdoptionQueries.LicensedUserDetail))))
+                snapshot.Status = CopilotMeetingWorkload.PopulationUnknown;
+            else
+            {
+                var outcomes = coverageRead.InitialOutcomes()["teams"];
+                if (outcomes.Count != snapshot.Days || outcomes.Values.Any(outcome =>
+                    outcome != UsageReportCoverageStore.Complete && outcome != UsageReportCoverageStore.Empty))
+                    snapshot.Status = CopilotMeetingWorkload.TeamsUnverified;
+                else
+                {
+                    // This is a separate SQL read inside the Teams certificate's before/after bracket.
+                    // It is repeated on a stage retry rather than recertifying previously cached rows.
+                    snapshot.Rows = analysis.LicensedUsers.Count == 0 ? new List<MeetingWorkloadRow>() : await SafeAsync(
+                        () => QueryAsync<MeetingWorkloadRow>(CopilotMeetingWorkloadSql.Select, token,
+                            new SqlParameter("@from", from),
+                            new SqlParameter("@toExclusive", through.AddDays(1)),
+                            new SqlParameter("@attendedMinimum", snapshot.AttendedMinimum),
+                            new SqlParameter("@organisedMinimum", snapshot.OrganisedMinimum)),
+                        CopilotAdoptionSteps.Scoring, CopilotAdoptionQueries.MeetingWorkload, summary.Warnings,
+                        summary.WarningDetails, "meeting workload evidence", token).ConfigureAwait(false);
+                    snapshot.Status = snapshot.Rows == null ? CopilotMeetingWorkload.QueryFailed : CopilotMeetingWorkload.Available;
+                    if (snapshot.Rows == null) summary.MarkFiguresIncomplete("meeting workload evidence");
+                }
+            }
+            return snapshot;
+        }
 
         private async Task ApplyWorkloadCoverageAsync(CopilotAdoptionAnalysis analysis, UsageReportCoverageStore.PublicationRead coverageRead,
             DateTime from, DateTime through, CancellationToken token)

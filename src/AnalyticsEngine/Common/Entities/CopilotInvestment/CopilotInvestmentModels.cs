@@ -124,6 +124,18 @@ namespace Common.Entities.CopilotInvestment
         public List<CopilotInvestmentPersonRow> People { get; set; } = new List<CopilotInvestmentPersonRow>();
 
         /// <summary>
+        /// A count-only view for a reader without See PII when one to four people hold seats. Use the scoped total,
+        /// including holders not analysed or measured in another period, not the size of the directory or the evidence rows.
+        /// </summary>
+        public CopilotInvestmentSuppressedSummary SuppressSmallView(int minimumPeople)
+        {
+            var holders = Investment.Seats.Holders;
+            return SmallPopulations.IsSmall(holders, minimumPeople)
+                ? new CopilotInvestmentSuppressedSummary(this, holders, minimumPeople)
+                : null;
+        }
+
+        /// <summary>
         /// A copy without anything that names or isolates a person, for a reader without See PII: no people, no grouping that
         /// names one, and no figure that one to four people are behind, or that a figure shown beside it would give back
         /// (<see cref="CopilotInvestmentWithholding"/>). The cached summary is never edited.
@@ -193,6 +205,38 @@ namespace Common.Entities.CopilotInvestment
             copy.GlobalFilterDescription = globalFilterDescription;
             return copy;
         }
+    }
+
+    /// <summary>Whole-view withholding: the seat-holder count and period, without any other report figures.</summary>
+    public sealed class CopilotInvestmentSuppressedSummary
+    {
+        internal CopilotInvestmentSuppressedSummary(CopilotInvestmentSummary summary, int seatHolders, int minimumPeople)
+        {
+            SeatHolders = seatHolders;
+            MinimumPeople = minimumPeople;
+            GeneratedUtc = summary.GeneratedUtc;
+            FromUtc = summary.FromUtc;
+            ToUtc = summary.ToUtc;
+            WindowDays = summary.WindowDays;
+            Filtered = summary.Filtered;
+        }
+
+        [JsonProperty("suppressed")]
+        public bool Suppressed => true;
+        [JsonProperty("seatHolders")]
+        public int SeatHolders { get; }
+        [JsonProperty("minimumPeople")]
+        public int MinimumPeople { get; }
+        [JsonProperty("generatedUtc")]
+        public DateTime GeneratedUtc { get; }
+        [JsonProperty("fromUtc")]
+        public DateTime FromUtc { get; }
+        [JsonProperty("toUtc")]
+        public DateTime ToUtc { get; }
+        [JsonProperty("windowDays")]
+        public int WindowDays { get; }
+        [JsonProperty("filtered")]
+        public bool Filtered { get; }
     }
 
     /// <summary>The org dimensions a breakdown may use, and which of them name people.</summary>

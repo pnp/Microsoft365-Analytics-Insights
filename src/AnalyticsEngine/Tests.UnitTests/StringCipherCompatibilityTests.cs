@@ -581,7 +581,7 @@ namespace Tests.UnitTests
 
         static void InScratchDirectory(Action<string> test)
         {
-            var directory = Path.Combine(Environment.CurrentDirectory, "contoso-v1-backup-" + Guid.NewGuid().ToString("N"));
+            var directory = Path.Combine(Path.GetTempPath(), "contoso-v1-backup-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             try
             {

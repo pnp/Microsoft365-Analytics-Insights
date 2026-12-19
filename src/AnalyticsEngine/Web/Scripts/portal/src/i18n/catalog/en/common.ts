@@ -17,6 +17,9 @@ export const common = {
   'common.action.close': 'Close',
   'common.action.copyToClipboard': 'Copy to clipboard',
   'common.action.export': 'Export',
+  'common.csv.exportOptions': 'CSV export options',
+  'common.csv.exportOptionsFor': 'CSV export options: {label}',
+  'common.csv.exportExcel': 'CSV for Excel',
   'common.action.print': 'Print',
   'common.action.refresh': 'Refresh',
   'common.action.retry': 'Retry',
@@ -84,7 +87,7 @@ export const common = {
   // Sentiment traffic light
   'common.sentiment.notScored': 'Not scored for this period. {note}',
   'common.sentiment.detail': 'Sentiment {score} ({band}). {note}',
-  'common.sentiment.scaleNote': 'Sentiment runs 0 (negative) to 1 (positive), weighted by message count, and 0.5 is neutral. It is not a percentage of positive messages.',
+  'common.sentiment.scaleNote': 'Sentiment runs 0 (negative) to 1 (positive), weighted by the number of scored messages, and 0.5 is neutral. It is not a percentage of positive messages.',
   'common.sentiment.band.negative': 'negative',
   'common.sentiment.band.leaningNegative': 'leaning negative',
   'common.sentiment.band.neutral': 'neutral',

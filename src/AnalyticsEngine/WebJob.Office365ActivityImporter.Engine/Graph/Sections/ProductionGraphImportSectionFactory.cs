@@ -62,6 +62,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         private readonly IClock _clock;
         private readonly IImportLastRunStore _lastRunStore;
         private readonly ActivityReportsImport _activityReportsImport;
+        private readonly Func<ManualGraphCallClient, Task<bool>> _importUserMetadata;
         private readonly IUserImportScopeProvider _userScopeProvider;
         private readonly CancellationToken _shutdownToken;
 
@@ -111,7 +112,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         internal ProductionGraphImportSectionFactory(AnalyticsLogger logger, AppConfig settings, GraphAppIndentityOAuthContext graphAppIndentityOAuthContext,
             GraphServiceClient graphClient, ISentEmailMailboxSkipList sentEmailMailboxSkipList, ActivityReportsImport activityReportsImport,
             IAnalyticsDbContextFactory dbContextFactory, IClock clock, IImportLastRunStore lastRunStore, IUserImportScopeProvider userScopeProvider,
-            CancellationToken shutdownToken)
+            CancellationToken shutdownToken, Func<ManualGraphCallClient, Task<bool>> importUserMetadata = null)
         {
             // Deliberately no null guards on logger/settings: GraphImporter's own constructor never had them,
             // and adding them here would move the failure from an NRE inside the import to an
@@ -132,6 +133,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
             // applied everywhere expects. Production passes the web job's process-lifetime provider.
             _userScopeProvider = userScopeProvider ?? UserImportScopeProvider.Unfiltered();
             _shutdownToken = shutdownToken;
+            _importUserMetadata = importUserMetadata ?? ImportUserMetadata;
+        }
+
+        private Task<bool> ImportUserMetadata(ManualGraphCallClient httpClient)
+        {
+            var userUpdater = new UserMetadataUpdater(_logger, _settings, _graphAppIndentityOAuthContext.Creds, httpClient,
+                clock: _clock, userScopeProvider: _userScopeProvider, lastRunStore: _lastRunStore, shutdownToken: _shutdownToken);
+            return userUpdater.InsertAndUpdateDatabaseFromExternalUsers();
         }
 
         /// <summary>
@@ -161,16 +170,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                     GraphUsersMetadataLastImportedKey,
                     _settings.GraphMetadataImportIntervalHours,
                     s => s.GraphUsersMetadata,
-                    async () =>
-                    {
-                        // Update Graph users first. Only people in the UserGroupsFilter scope are written.
-                        var userUpdater = new UserMetadataUpdater(_logger, _settings, _graphAppIndentityOAuthContext.Creds, httpClient,
-                            clock: _clock, userScopeProvider: _userScopeProvider, lastRunStore: _lastRunStore, shutdownToken: _shutdownToken);
-
-                        // An incomplete metadata read or unavailable app-only licence inventory leaves the
-                        // section unstamped and due next cycle, without stopping the following sections.
-                        return await userUpdater.InsertAndUpdateDatabaseFromExternalUsers();
-                    }),
+                    () => _importUserMetadata(httpClient)).WithRetryableFailures(UserMetadataFailurePolicy.RetryReason),
 
                 // Refreshed daily by default. Microsoft publishes these reports roughly 48 hours behind,
                 // so polling more often costs a full re-download and re-process of every licensed user
@@ -259,11 +259,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                 // one costs a Graph call per in-scope user, so running it every cycle would be expensive
                 // even for a modest pilot group. Defaults to daily.
                 //
-                // Reports success itself rather than throwing. ImportAsync returns null when it declined to
-                // run (no UserGroupsFilter, or the app registration has no AiEnterpriseInteraction.Read.All
-                // consent) and sets Error on the run log when it caught one. Reporting those as success
-                // would stamp the daily gate on a cycle that imported nothing, so enabling the feature
-                // before admin consent is granted would silently do nothing for another 24 hours.
+                // ImportAsync returns null if the runtime app lacks consent, and reports run failures (including
+                // every attempted user failing) on the run log. Neither advances the cadence stamp.
                 DelegateGraphImportSection.Gated(
                     "Copilot interaction history import",
                     "Skipping Copilot interaction history import",

@@ -1,4 +1,5 @@
 using Common.Entities;
+using Common.Entities.State;
 using Common.Entities.ActivityReports;
 using Common.Entities.Config;
 using Common.Entities.UserScope;
@@ -141,14 +142,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         /// importer. An interval of 0 disables the gate (runs every cycle); <c>ForceGraphMetadataImport</c>
         /// bypasses it for one run. Store failures are fail-open (the section still runs).
         ///
-        /// The section reports success itself instead of throwing. Returning false records the section as not
-        /// done, so the cadence gate lets it retry next cycle, without an exception unwinding out of the pass
-        /// that is running it (<see cref="GetAndSaveAllGraphData"/>, <see cref="GetAndSaveNonDeferredGraphData"/>
-        /// or <see cref="GetAndSaveDeferredGraphData"/>) and skipping the sections that come after it.
+        /// A false return or an explicitly retryable exception records the section as not done without
+        /// unwinding the pass. The success stamp and failure back-off are independent.
         /// </summary>
-        private async Task RunGraphSectionIfDueAsync(string key, int intervalHours, string sectionName, Func<Task<bool>> sectionWork, StageSlot slot,
-            bool backOffAfterFailure = false)
+        private async Task RunGraphSectionIfDueAsync(IGraphImportSection section, StageSlot slot)
         {
+            var key = section.CadenceKey;
+            var intervalHours = section.IntervalHours;
+            var sectionName = section.Name;
             var force = _settings.ForceGraphMetadataImport;
             var lastRun = await _lastRunStore.GetLastRunUtc(key);
 
@@ -161,18 +162,20 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 return;
             }
 
-            // Due by the cadence gate, but a section that has just failed waits out its back-off: an outage that stops every Team
-            // loading would otherwise re-run the whole crawl, and fail every Team again, on every 10-minute cycle.
-            var failureStore = backOffAfterFailure ? _lastRunStore as IImportFailureStore : null;
+            var backOffAfterFailure = section is IFailureBackoffSection backoffSection && backoffSection.BacksOffAfterFailure;
+            var retryReason = (section as IRetryableFailureSection)?.RetryReason;
+            var failureStore = backOffAfterFailure || retryReason != null ? _lastRunStore as IImportFailureStore : null;
+            // A disabled success cadence still waits an hour after an isolated exception, not after a normal false result.
+            var backoffInterval = retryReason != null ? Math.Max(1, intervalHours) : intervalHours;
             if (failureStore != null && !force)
             {
                 var failures = await failureStore.GetFailureState(key);
-                if (!ImportFailureBackoff.IsOver(failures, intervalHours, _clock.UtcNow))
+                if (!ImportFailureBackoff.IsOver(failures, backoffInterval, _clock.UtcNow))
                 {
-                    var retryAfter = failures.LastFailureUtc + ImportFailureBackoff.DelayAfter(failures.ConsecutiveFailures, intervalHours);
+                    var retryAfter = failures.LastFailureUtc + ImportFailureBackoff.DelayAfter(failures.ConsecutiveFailures, backoffInterval);
                     _logger.LogInformation($"Skipping {sectionName}: backing off after {failures.ConsecutiveFailures} failed attempt(s) in a row, the last at {failures.LastFailureUtc:u} UTC. " +
-                        $"Next attempt after {retryAfter:u} UTC. Set ForceGraphMetadataImport=true, or delete the '{key}' and '{key}:FailedAttempts' rows " +
-                        $"(partition '{Common.Entities.State.StatePartitions.ImportSchedule}') from the '{Common.Entities.State.StateStore.TableName}' table, to override.");
+                        $"Next attempt after {retryAfter:u} UTC. Set ForceGraphMetadataImport=true, or delete the '{key}' and '{ImportScheduleKeys.FailedAttempts(key)}' rows " +
+                        $"(partition '{StatePartitions.ImportSchedule}') from the '{StateStore.TableName}' table, to override.");
                     return;
                 }
             }
@@ -189,10 +192,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
             // for a failure too (JobTimer's finished event is only sent on success).
             var stage = StageTracker.Process.Begin(_logger, sectionName, slot);
             bool succeeded;
+            Exception retryableFailure = null;
+            string reason = null;
             try
             {
                 _shutdownToken.ThrowIfCancellationRequested();
-                succeeded = await sectionWork();
+                succeeded = await section.RunAsync();
                 _shutdownToken.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (_shutdownToken.IsCancellationRequested)
@@ -202,39 +207,49 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
             }
             catch (Exception ex)
             {
-                stage.Failed(ex);
-                if (failureStore != null)
+                reason = ex is OperationCanceledException ? null : retryReason?.Invoke(ex);
+                if (reason == null)
                 {
-                    await RecordFailedAttemptAsync(failureStore, key, intervalHours, sectionName);
+                    stage.Failed(ex);
+                    if (backOffAfterFailure && failureStore != null)
+                    {
+                        await RecordFailedAttemptAsync(failureStore, key, backoffInterval, sectionName);
+                    }
+                    throw;
                 }
-                throw;
+
+                if (_shutdownToken.IsCancellationRequested)
+                {
+                    stage.Skipped("HostShutdown");
+                    _shutdownToken.ThrowIfCancellationRequested();
+                }
+
+                retryableFailure = ex;
+                succeeded = false;
             }
 
-            // Only claim the section finished when it actually did; otherwise a permanently failing section
-            // would emit a healthy "finished" event on every cycle.
-            if (succeeded)
+            if (!succeeded)
             {
-                stage.Succeeded();
-                timer.TrackFinishedEventAndStopTimer(AnalyticsLogger.AnalyticsEvent.FinishedSectionImport);
-            }
-            else
-            {
-                stage.Failed(reason: "DidNotComplete");
-                _logger.LogWarning($"{sectionName} did not complete successfully; it will be retried on the next cycle.");
-                if (failureStore != null)
+                stage.Failed(retryableFailure, reason ?? "DidNotComplete");
+                if (retryableFailure == null || failureStore == null)
                 {
-                    await RecordFailedAttemptAsync(failureStore, key, intervalHours, sectionName);
+                    _logger.LogWarning($"{sectionName} did not complete successfully; it will be retried on the next cycle.");
                 }
+                if (failureStore != null && (backOffAfterFailure || retryableFailure != null))
+                {
+                    await RecordFailedAttemptAsync(failureStore, key, backoffInterval, sectionName);
+                }
+                return;
             }
+
+            stage.Succeeded();
+            timer.TrackFinishedEventAndStopTimer(AnalyticsLogger.AnalyticsEvent.FinishedSectionImport);
 
             // The portal also uses this stamp as last completed, even when cadence gating is disabled.
-            if (succeeded)
+            await _lastRunStore.SetLastRunUtc(key, _clock.UtcNow);
+            if (failureStore != null)
             {
-                await _lastRunStore.SetLastRunUtc(key, _clock.UtcNow);
-                if (failureStore != null)
-                {
-                    await failureStore.ClearFailureState(key);
-                }
+                await failureStore.ClearFailureState(key);
             }
         }
 
@@ -294,11 +309,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         /// <see cref="GetAndSaveNonDeferredGraphData"/> in its import cycle and starts
         /// <see cref="GetAndSaveDeferredGraphData"/> in the background (issue #706).
         ///
-        /// A section that returns false is recorded as not done and the following sections still run. A
-        /// section that <b>throws</b> unwinds out of here and the sections after it, deferred ones included, are
-        /// skipped for this cycle - that is the long-standing behaviour and is left unchanged: adding per-section
-        /// exception isolation would silently convert a hard failure into a logged warning, which is a behavioural
-        /// change and belongs in its own issue.
+        /// A section that returns false or throws an explicitly retryable failure leaves the following sections
+        /// runnable. Other exceptions and cancellation still unwind and skip subsequent sections in this call.
         /// </summary>
         public async Task GetAndSaveAllGraphData(AppConfig settings)
         {
@@ -353,8 +365,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 var slot = deferredPass ? StageSlot.Background : StageSlot.Cycle;
                 if (section.CadenceKey != null)
                 {
-                    var backsOff = section is IFailureBackoffSection backoffSection && backoffSection.BacksOffAfterFailure;
-                    await RunGraphSectionIfDueAsync(section.CadenceKey, section.IntervalHours, section.Name, section.RunAsync, slot, backsOff);
+                    await RunGraphSectionIfDueAsync(section, slot);
                 }
                 else
                 {

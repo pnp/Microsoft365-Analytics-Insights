@@ -169,7 +169,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
             if (allowPublicAccess)
             {
                 _sqlServerFirewallConfigTask = new SqlServerFirewallConfigTask(TaskConfig.GetConfigForName(FIREWALL_RULE_NAME), logger, Location, config.KeyVaultName,
-                    config.AppServiceWebAppName, () => !_sqlServerTask.ServerAlreadyExisted);
+                    config.AppServiceWebAppName, () => !_sqlServerTask.ServerAlreadyExisted,
+                    deploysMaintenanceRunbooks: config.SolutionConfig.ImportTaskSettings.GraphUsageReports);
                 this.AddTask(_sqlServerTask, _sqlServerFirewallConfigTask, _sqlDatabaseTask);
             }
             else

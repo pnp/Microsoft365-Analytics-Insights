@@ -2,7 +2,6 @@ import {
   makeStyles,
   tokens,
   Text,
-  Button,
   Badge,
   Table,
   TableHeader,
@@ -13,7 +12,7 @@ import {
   MessageBar,
   MessageBarBody,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import { KpiGrid } from '../shared/KpiGrid';
 import type { KpiDefinition } from '../shared/KpiGrid';
 import CategoryBarChart from '../charts/CategoryBarChart';
@@ -64,8 +63,8 @@ export default function CollaborationPanel({
   analyticsAvailable: boolean;
   /** Teams with a delegated token. Zero means channel content can never appear. */
   authorisedTeams: number;
-  onExportTeams: () => void;
-  onExportChannels: () => void;
+  onExportTeams: ExportReportCsv;
+  onExportChannels: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useStyles();
@@ -214,15 +213,11 @@ export default function CollaborationPanel({
           note={teamsNote}
         >
           <div className={styles.exportRow}>
-            <Button
-              appearance="subtle"
-              size="small"
-              icon={<ArrowDownload16Regular />}
-              onClick={onExportTeams}
+            <ReportCsvExportButton
+              label={t('teamsExplorer.action.exportCsv')}
+              onExport={onExportTeams}
               disabled={exporting}
-            >
-              {t('teamsExplorer.action.exportCsv')}
-            </Button>
+            />
           </div>
           <div className={shared.tableWrap}>
             <Table size="small" aria-label={t('teamsExplorer.collaboration.teamLeaderboard.aria')}>
@@ -284,15 +279,11 @@ export default function CollaborationPanel({
           note={channelsNote}
         >
           <div className={styles.exportRow}>
-            <Button
-              appearance="subtle"
-              size="small"
-              icon={<ArrowDownload16Regular />}
-              onClick={onExportChannels}
+            <ReportCsvExportButton
+              label={t('teamsExplorer.action.exportCsv')}
+              onExport={onExportChannels}
               disabled={exporting}
-            >
-              {t('teamsExplorer.action.exportCsv')}
-            </Button>
+            />
           </div>
           <div className={shared.tableWrap}>
             <Table size="small" aria-label={t('teamsExplorer.collaboration.channelLeaderboard.aria')}>

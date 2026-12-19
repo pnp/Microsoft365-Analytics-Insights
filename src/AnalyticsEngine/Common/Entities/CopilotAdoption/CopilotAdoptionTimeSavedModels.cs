@@ -42,6 +42,10 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("cohortUsers")]
         public int CohortUsers { get; set; }
 
+        /// <summary>Uses available activity without filling missing workloads, days or people's activity.</summary>
+        [JsonProperty("partialData")]
+        public bool PartialData { get; set; }
+
         #region Observed inputs
 
         /// <summary>Meetings a month across the cohort, from the usage reports. Observed, not modelled.</summary>

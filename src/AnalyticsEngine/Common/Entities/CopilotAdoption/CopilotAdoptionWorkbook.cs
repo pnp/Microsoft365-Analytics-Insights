@@ -110,6 +110,7 @@ namespace Common.Entities.CopilotAdoption
                 WriteAgentGrowthSheet(workbook, summary);
                 WriteUnlicensedSheet(workbook, summary);
                 WriteActionPlanSheet(workbook, summary);
+                WriteMeetingWorkloadSheet(workbook, summary.MeetingWorkload);
                 // The per-person sheets are given their people from the analysis, and every figure from the reader's summary
                 // above: the cached one has not been floored for a reader without See PII (#844), so no sheet may read it.
                 if (includeIndividualData) WriteLicensedUsersSheet(workbook, summary, analysis.LicensedUsers);
@@ -297,7 +298,7 @@ namespace Common.Entities.CopilotAdoption
                     + $"{coverage.VerifiedDays} of {coverage.ExpectedDays} days verified; "
                     + $"{coverage.EmptyDays} successfully empty days. "
                     + (coverage.IsComplete ? "Tenant-wide settled imports verified."
-                        : "Missing values are unknown, not zero. Positive observations are partial; workload-fit scores and prospective hours are withheld. "
+                        : "Missing values are unknown, not zero. Workload-fit scores and Cowork forecasts are withheld; licence estimates can use available activity with a partial-data caveat. "
                           + $"Reason: {coverage.Reason}. Legacy cadence stamps cannot establish this coverage."));
             }
             AddMeta(sheet, "User metadata", YesNo(summary.DataSources.UserMetadataAvailable),
@@ -1868,6 +1869,65 @@ namespace Common.Entities.CopilotAdoption
 
         #region Action plan and user lists
 
+        private static void WriteMeetingWorkloadSheet(XlsxWriter workbook, CopilotMeetingWorkload evidence)
+        {
+            if (evidence == null) return;
+            var sheet = workbook.AddSheet("Meeting workflow");
+            sheet.SetColumnWidths(45, 28, 28);
+            sheet.AddTitle("Meeting workflow");
+            if (evidence.Status != CopilotMeetingWorkload.NoSettledDays)
+                sheet.AddRow("Settled comparison window (UTC, inclusive)", XlsxCell.Date(evidence.FromUtc), XlsxCell.Date(evidence.ThroughUtc));
+            if (evidence.Status == CopilotMeetingWorkload.Available || evidence.Status == CopilotMeetingWorkload.NoQualifiers)
+                sheet.AddRow("Minimum occurrences over this window", $"{evidence.OrganisedMinimum} organised", $"{evidence.AttendedMinimum} attended");
+            switch (evidence.Status)
+            {
+                case CopilotMeetingWorkload.NoSettledDays:
+                    sheet.AddRow(XlsxCell.Wrapped("The selected period has no settled days to compare.")); return;
+                case CopilotMeetingWorkload.TeamsUnverified:
+                    sheet.AddRow(XlsxCell.Wrapped("The Teams daily report is missing or not verified for every day in this window.")); return;
+                case CopilotMeetingWorkload.PopulationCapped:
+                    sheet.AddRow(XlsxCell.Wrapped("The seat-holder analysis reached its cap. No comparison is published for this subset.")); return;
+                case CopilotMeetingWorkload.PopulationUnknown:
+                    sheet.AddRow(XlsxCell.Wrapped("The assessed seat-holder population could not be verified.")); return;
+                case CopilotMeetingWorkload.QueryFailed:
+                    sheet.AddRow(XlsxCell.Wrapped("Meeting workflow evidence could not be loaded.")); return;
+                case CopilotMeetingWorkload.Withheld:
+                    sheet.AddRow(XlsxCell.Wrapped("Figures are withheld to protect small groups.")); return;
+                case CopilotMeetingWorkload.NoQualifiers:
+                    sheet.AddRow(XlsxCell.Wrapped("No assessed seat holders reached either recorded workload threshold.")); return;
+            }
+            if (evidence.Cohorts == null) return;
+
+            sheet.AddRow(XlsxCell.Wrapped("A seat holder who meets both thresholds counts only as an organiser. Teams daily report occurrences "
+                + "are not unique meetings; attended and organised occurrences can overlap."));
+            sheet.AddRow(XlsxCell.Wrapped("Retained meeting context is a lower bound on people with an observed interaction, not verified recap or "
+                + "summarisation. No retained context does not show non-use. The comparison uses the Adoption report's seat-holder "
+                + "population and is not proof of licence entitlement on an interaction date."));
+            sheet.AddRow(XlsxCell.Wrapped("Audio, video and screen-share are separate Teams activity durations and may overlap. "
+                + "They are not unique meeting time or hours saved. Blank profile cells mean no positive value was retained or the figure was withheld."));
+            sheet.AddBlankRow();
+            sheet.AddHeaderRow("Measure", "Frequent organisers", "Other frequent attendees");
+            var organisers = evidence.Cohorts.Single(cohort => cohort.Kind == CopilotMeetingWorkload.Organisers);
+            var attendees = evidence.Cohorts.Single(cohort => cohort.Kind == CopilotMeetingWorkload.Attendees);
+            object Observed(CopilotMeetingWorkloadCohort cohort) => cohort.ObservationWithheld ? "Withheld"
+                : cohort.People == 0 ? null
+                : cohort.ObservedPeople.HasValue ? (object)cohort.ObservedPeople.Value : "No retained evidence";
+            object LowerBound(CopilotMeetingWorkloadCohort cohort) => cohort.ObservedPeople.HasValue
+                ? (object)XlsxCell.Percent((double)cohort.ObservedPeople.Value / cohort.People) : null;
+            sheet.AddRow("Assessed seat holders", organisers.People, attendees.People);
+            sheet.AddRow("People with retained meeting context", Observed(organisers), Observed(attendees));
+            sheet.AddRow("Observed share of people (lower bound)", LowerBound(organisers), LowerBound(attendees));
+            sheet.AddRow("Ad-hoc occurrences attended", organisers.Profile["adHocAttended"], attendees.Profile["adHocAttended"]);
+            sheet.AddRow("Ad-hoc occurrences organised", organisers.Profile["adHocOrganised"], attendees.Profile["adHocOrganised"]);
+            sheet.AddRow("Scheduled one-time occurrences attended", organisers.Profile["oneTimeAttended"], attendees.Profile["oneTimeAttended"]);
+            sheet.AddRow("Scheduled one-time occurrences organised", organisers.Profile["oneTimeOrganised"], attendees.Profile["oneTimeOrganised"]);
+            sheet.AddRow("Scheduled recurring occurrences attended", organisers.Profile["recurringAttended"], attendees.Profile["recurringAttended"]);
+            sheet.AddRow("Scheduled recurring occurrences organised", organisers.Profile["recurringOrganised"], attendees.Profile["recurringOrganised"]);
+            sheet.AddRow("Audio activity (seconds)", organisers.Profile["audioSeconds"], attendees.Profile["audioSeconds"]);
+            sheet.AddRow("Video activity (seconds)", organisers.Profile["videoSeconds"], attendees.Profile["videoSeconds"]);
+            sheet.AddRow("Screen-share activity (seconds)", organisers.Profile["screenShareSeconds"], attendees.Profile["screenShareSeconds"]);
+        }
+
         private static void WriteActionPlanSheet(XlsxWriter workbook, CopilotAdoptionSummary summary)
         {
             if (summary.ActionPlan.Count == 0) return;
@@ -2559,7 +2619,8 @@ namespace Common.Entities.CopilotAdoption
                 estimate.AddressableDocuments,
                 model,
                 estimate.CandidatesCapped,
-                cohort);
+                cohort,
+                estimate.PartialData);
         }
 
         private static void AddEstimateRow(XlsxSheet sheet, string measure, double first, double second, string notes)

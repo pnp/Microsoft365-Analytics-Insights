@@ -74,6 +74,8 @@ export interface HealthSummary {
   appInsightsConfigured: boolean;
   overallStatus: HealthStatusName;
   overallReasons: string[];
+  /** Percent of the positive Copilot interaction ID range reached; null when unknown. */
+  copilotInteractionIdUsedPercent: number | null;
   sections: SectionStatus[];
 }
 

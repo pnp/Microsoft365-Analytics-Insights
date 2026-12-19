@@ -4,6 +4,7 @@ using Common.Entities.LookupCaches;
 using Common.Entities.Teams;
 using DataUtils;
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace Common.Entities
@@ -180,6 +181,14 @@ namespace Common.Entities
         {
             return await _userCache.GetOrCreateNewResource(userPrincipalName, new User { UserPrincipalName = userPrincipalName }, addNewToContextAndSave);
         }
+
+        public const int MemberLookupWindow = UserCache.MemberLookupWindow;
+
+        public Task<IReadOnlyDictionary<string, User>> ReadExistingMemberUsers(IEnumerable<string> names)
+            => _userCache.ReadExistingMemberUsers(names);
+
+        public bool TryUseMemberUser(string name, IReadOnlyDictionary<string, User> existing, out User user)
+            => _userCache.TryUseMemberUser(name, existing, out user);
 
         public async Task<User> GetOrCreateUnknownUser(bool addNewToContextAndSave)
         {

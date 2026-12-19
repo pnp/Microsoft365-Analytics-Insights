@@ -37,6 +37,8 @@ export const COVERAGE_REASON_KEYS: ReadonlyMap<string, TranslationKey> = new Map
   ['expired', 'conversationContent.coverage.expired'],
   ['captureFailures', 'conversationContent.coverage.captureFailures'],
   ['summaryGaps', 'conversationContent.coverage.summaryGaps'],
+  ['captureGapsNotRechecked', 'conversationContent.coverage.captureGapsNotRechecked'],
+  ['captureGapsLowerBound', 'conversationContent.coverage.captureGapsLowerBound'],
   ['pendingImport', 'conversationContent.coverage.pendingImport'],
   ['personNotRead', 'conversationContent.coverage.personNotRead'],
   ['beforeRead', 'conversationContent.coverage.beforeRead'],
@@ -116,9 +118,9 @@ export function normaliseSearch(value: string): string {
 export type ConversationMessageKind = 'prompt' | 'response';
 
 /**
- * `content`: threads came back. `noActivity`: nothing in the period at all. `noMatches`: activity, but nothing holds
- * the search text. `unavailable`: content is not kept for the period. Only a first page that is also the last says
- * `noActivity` or `noMatches`; an empty page with more to read proves nothing about the period.
+ * `content`: threads came back. `noActivity`: an unfiltered read found nothing in a covered period.
+ * `unavailable`: the read could not establish absence, including when a keyword search found no candidates.
+ * Older servers can return `noMatches`; treat it as a search that found nothing, not proof of absence.
  */
 export type ConversationResultState = 'content' | 'noActivity' | 'noMatches' | 'unavailable';
 

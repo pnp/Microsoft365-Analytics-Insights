@@ -27,6 +27,7 @@ import {
   formatNumber,
   parseApiDate,
   plural,
+  useI18n,
   useT,
   type TFunction,
   type TranslationKey,
@@ -702,7 +703,7 @@ function PreviewTable({
       )}
 
       {preview.unusableRowCount > 0 && (
-        <UnusableRowsDownload preview={preview} orgType={orgType} t={t} />
+        <UnusableRowsDownload preview={preview} orgType={orgType} />
       )}
     </div>
   );
@@ -711,12 +712,11 @@ function PreviewTable({
 function UnusableRowsDownload({
   preview,
   orgType,
-  t,
 }: {
   preview: UserOrgCsvPreview;
   orgType: UserOrgType;
-  t: TFunction;
 }) {
+  const { language, t } = useI18n();
   const truncated = preview.unusableRows.length < preview.unusableRowCount;
 
   const download = () => {
@@ -729,6 +729,7 @@ function UnusableRowsDownload({
         reasonHeader: t('userOrgs.csv.unusable.column.reason'),
       },
       (code) => rowProblemMessage(code, code, t),
+      language === 'es' ? ';' : ',',
     );
     downloadCsv(csv, unusableRowsFileName(preview.fileName, t('userOrgs.csv.unusable.defaultFileName')));
   };

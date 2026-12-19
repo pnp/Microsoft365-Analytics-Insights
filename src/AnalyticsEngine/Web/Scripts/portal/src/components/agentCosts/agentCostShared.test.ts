@@ -145,10 +145,28 @@ describe('detailRowsToCsv', () => {
   });
 
   it('exports harness labels in the CSV header language, not the current portal language', () => {
-    const csv = detailRowsToCsv([row({ harness: 'NotAssessed' })], (key) =>
-      key === 'agentCosts.harness.noFeatureReported' ? 'Sin característica notificada' : key);
+    const csv = detailRowsToCsv([row({ harness: 'NotAssessed' })], 'es-ES');
 
     expect(csv).toContain('No feature reported');
     expect(csv).not.toContain('Sin característica notificada');
+  });
+
+  it.each([
+    [undefined, ',', '12.5', "'-0.125", '"\'=2+2;Καλημέρα, ""Contoso"""'],
+    ['en-GB', ',', '12.5', '-0.125', '"\'=2+2;Καλημέρα, ""Contoso"""'],
+    ['es-ES', ';', '12,5', '-0,125', '"\'=2+2;Καλημέρα, ""Contoso"""'],
+  ])('preserves the standard CSV and writes signed Excel numbers without changing tenant text (%s)', (locale, separator, billed, nonBilled, agent) => {
+    const csv = detailRowsToCsv([row({
+      agentName: '=2+2;Καλημέρα, "Contoso"',
+      harness: 'NotAssessed',
+      featureName: '+Contoso',
+      nonBilledCredits: -0.125,
+    })], locale);
+    expect(csv).toBe([
+      ['Usage date', 'Agent', 'Agent ID', 'Environment', 'Environment ID', 'Harness', 'Billing feature',
+        'Billed credits', 'Non-billed credits', 'Distinct users'].join(separator),
+      ['2026-09-03', agent, 'agent-1', 'Contoso Production', 'env-1', 'No feature reported',
+        "'+Contoso", billed, nonBilled, '4'].join(separator),
+    ].join('\r\n'));
   });
 });

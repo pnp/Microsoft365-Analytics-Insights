@@ -103,6 +103,7 @@ export const admin = {
   'admin.costConnection.directoryUnavailable': 'The app could not sign in to read the user list. Ask an Entra administrator to check its secret or certificate and the Microsoft Graph application permission User.Read.All with admin consent.',
   'admin.costConnection.throttled': 'Microsoft requested a longer retry delay. The current slice was deferred; retry later.',
   'admin.costConnection.sourceUnavailable': 'The source is unavailable. No zero consumption was inferred. Retry later.',
+  'admin.costConnection.schemaMismatch': 'Microsoft Graph did not recognise the requested cost API path. Check for a product update or report the problem. Reconnecting will not fix this request.',
   'admin.costConnection.invalidResponse': 'Microsoft Graph returned data that this version of the app could not read safely: the response may be missing required fields, have an unexpected format or be too large. This does not mean your balance is zero, and it does not by itself prove a permissions problem. Run or resume the data check once more. If it repeats, note the last step shown below and report it to the app maintainer; the preview API response may need investigation. Do not post raw responses or account details in a public issue.',
   'admin.costConnection.invalidPage': 'Microsoft Graph returned an unexpected or repeated link to the next page of results. The app stopped rather than following an unsafe link or counting incomplete data. Retry the data check; if it repeats, report the last step to the app maintainer without sharing raw responses.',
   'admin.costConnection.pageLimit': 'The check reached its safety limit for the number of pages it can read. It has not checked everything. Report the last step to the app maintainer before starting over.',
@@ -437,6 +438,7 @@ export const admin = {
   'admin.serviceConfiguration.webhook.active': 'Active',
   'admin.serviceConfiguration.webhook.callRecordsPermission': 'CallRecords.Read.All',
   'admin.serviceConfiguration.webhook.couldNotCheck': "Couldn't check",
+  'admin.serviceConfiguration.webhook.runtimeSecretRequired': 'Client secret required',
   'admin.serviceConfiguration.webhook.detail.subscriptionsUnreadable':
     "Microsoft Graph answered without a readable list of subscriptions, so the webhook couldn't be checked. Reload the page to try again.",
   'admin.serviceConfiguration.webhook.detail.webAppUrlMissing': "WebAppURL is not configured, so the webhook subscription URL can't be determined.",
@@ -557,9 +559,9 @@ export const admin = {
   'admin.profiling.title': 'Profiling',
   'admin.profiling.traceLogs.ariaLabel': 'Profiling trace logs',
   'admin.profiling.traceLogs.columnMessage': 'Message',
-  'admin.profiling.traceLogs.columnWhen': 'When',
+  'admin.profiling.traceLogs.columnWhen': 'Database time',
   'admin.profiling.traceLogs.description':
-    'Trace output written by the profiling runbooks (profiling.TraceLogs), newest first.',
+    'Trace output written by the profiling runbooks (profiling.TraceLogs), newest first. Times are shown as recorded by the database, without conversion. Azure SQL Database uses UTC; SQL Server and Azure SQL Managed Instance use their configured time zone.',
   'admin.profiling.traceLogs.loading': 'Loading…',
   'admin.profiling.traceLogs.loadingTraceLogs': 'Loading trace logs...',
   'admin.profiling.traceLogs.next': 'Next',
@@ -573,6 +575,8 @@ export const admin = {
   'admin.profiling.traceLogs.title': 'Trace logs',
 
   // Install log.
+  'admin.installLog.appliedLegacy': '{date} (installer time; zone not recorded)',
+  'admin.installLog.appliedUtc': '{date} UTC',
   'admin.installLog.ariaLabel': 'Install log',
   'admin.installLog.close': 'Close',
   'admin.installLog.columnApplied': 'Applied',
@@ -693,7 +697,7 @@ export const admin = {
   'admin.userScope.purge.intro':
     'The purge removes analytics data for every database user who is outside the resolved scope. It never touches people inside the scope or tenant-wide aggregates.',
   'admin.userScope.purge.deleteList':
-    'Deletes their audit-log events and Copilot details; web sessions, page views, clicks and searches; page comments and likes; sent-email records; Teams ownership, membership and reactions; Microsoft 365, Copilot and Cowork usage rows and the weekly activity profiles compiled from them; Copilot interaction-history statistics, and any full prompts, responses and response summaries kept for them; licence assignments, Copilot Studio per-user credits, Copilot credit history (preview) readings and Copilot reclaim exclusions; anything a retired feature left about them in a table an upgrade kept; the search text, Copilot prompt phrases and own email addresses that nothing else uses any more; then their user record.',
+    'Deletes their audit-log events and Copilot details; web sessions, page views, clicks and searches; page comments and likes; sent-email records and recipient addresses that those deletions leave unused; Teams ownership, membership and reactions; Microsoft 365, Copilot and Cowork usage rows and the weekly activity profiles compiled from them; Copilot interaction-history statistics, and any full prompts, responses and response summaries kept for them; licence assignments, Copilot Studio per-user credits, Copilot credit history (preview) readings and Copilot reclaim exclusions; anything a retired feature left about them in a table an upgrade kept; the search text, Copilot prompt phrases and own email addresses that nothing else uses any more; then their user record.',
   'admin.userScope.purge.anonymiseList':
     'Anonymises instead of deleting where other people depend on them: Teams calls show the anonymous Unknown User and lose their feedback; calls with nobody in scope left are deleted; Power App and flow shares stay without the recipient; replies to their page comments and Viva Engage messages stay without the link to them; people they managed stay without a manager.',
   'admin.userScope.purge.keptList':

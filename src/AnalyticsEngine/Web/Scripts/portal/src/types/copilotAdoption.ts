@@ -634,6 +634,25 @@ export interface AdoptionProgress {
   steps: AdoptionProgressStep[];
 }
 
+export type MeetingProfileMetric = 'adHocAttended' | 'adHocOrganised' | 'oneTimeAttended' | 'oneTimeOrganised'
+  | 'recurringAttended' | 'recurringOrganised' | 'audioSeconds' | 'videoSeconds' | 'screenShareSeconds';
+
+export interface MeetingWorkloadEvidence {
+  status: 'available' | 'noSettledDays' | 'teamsUnverified' | 'populationCapped' | 'populationUnknown'
+    | 'queryFailed' | 'withheld' | 'noQualifiers';
+  fromUtc: string;
+  throughUtc: string;
+  attendedMinimum: number;
+  organisedMinimum: number;
+  cohorts?: {
+    kind: 'organisers' | 'attendees';
+    people: number;
+    observedPeople?: number | null;
+    observationWithheld: boolean;
+    profile: Partial<Record<MeetingProfileMetric, number | null>>;
+  }[] | null;
+}
+
 /**
  * The executive view.
  *
@@ -641,6 +660,7 @@ export interface AdoptionProgress {
  * fixture or a server that predates them still type-checks.
  */
 export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures> {
+  meetingWorkload?: MeetingWorkloadEvidence | null;
   diagnostics?: {
     generationId?: string;
     runId?: string | null;
@@ -1251,6 +1271,8 @@ export interface CoworkObservedUsage {
 export interface LicenceValueEstimate {
   isModelled: boolean;
   cohortUsers: number;
+  /** Available activity only; missing workloads, days and people's activity are not filled in. */
+  partialData?: boolean;
   /** Meetings a month across the cohort. Observed. */
   addressableMeetings: number;
   /** Emails sent and read a month across the cohort. Observed. */

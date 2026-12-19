@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "3017006612670132831"
+      "templateHash": "17837322147699678561"
     }
   },
   "parameters": {
@@ -68,6 +68,41 @@
       "defaultValue": true,
       "metadata": {
         "description": "Load App Service Authentication's first-party modules (WEBSITE_LOAD_FIRST_PARTY_AUTH), which validate tokens with MISE v2. App Service only accepts the setting on a subscription it has enabled for first-party authentication, so set this to false anywhere else."
+      }
+    },
+    "enablePlatformDiagnostics": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Send selected Key Vault, Cosmos DB and App Service audit logs to the telemetry workspace."
+      }
+    },
+    "historyAlertActionGroupId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Resource ID of an existing, approved Azure Monitor action group. Required when creating either History alert."
+      }
+    },
+    "historyDataUsageThresholdGiB": {
+      "type": "int",
+      "defaultValue": 0,
+      "minValue": 0,
+      "maxValue": 2147483647,
+      "metadata": {
+        "description": "History container data usage budget in GiB. Zero does not create the metric alert."
+      }
+    },
+    "historyPartitionStatisticsMode": {
+      "type": "string",
+      "defaultValue": "Off",
+      "allowedValues": [
+        "Off",
+        "Collect",
+        "Alert"
+      ],
+      "metadata": {
+        "description": "Off: no partition statistics. Collect: send statistics to the telemetry workspace. Alert: also create the log alert once the table is queryable."
       }
     },
     "telemetrySecret": {
@@ -136,6 +171,18 @@
           "loadFirstPartyAuth": {
             "value": "[parameters('loadFirstPartyAuth')]"
           },
+          "enablePlatformDiagnostics": {
+            "value": "[parameters('enablePlatformDiagnostics')]"
+          },
+          "historyAlertActionGroupId": {
+            "value": "[parameters('historyAlertActionGroupId')]"
+          },
+          "historyDataUsageThresholdGiB": {
+            "value": "[parameters('historyDataUsageThresholdGiB')]"
+          },
+          "historyPartitionStatisticsMode": {
+            "value": "[parameters('historyPartitionStatisticsMode')]"
+          },
           "telemetrySecret": {
             "value": "[parameters('telemetrySecret')]"
           },
@@ -150,7 +197,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "2554462964036226854"
+              "templateHash": "10071038445631206797"
             }
           },
           "parameters": {
@@ -185,6 +232,29 @@
                 "description": "Load App Service Authentication's first-party modules (WEBSITE_LOAD_FIRST_PARTY_AUTH), which validate tokens with MISE v2. App Service only accepts the setting on a subscription it has enabled for first-party authentication, so set this to false anywhere else."
               }
             },
+            "enablePlatformDiagnostics": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "historyAlertActionGroupId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "historyDataUsageThresholdGiB": {
+              "type": "int",
+              "defaultValue": 0,
+              "minValue": 0,
+              "maxValue": 2147483647
+            },
+            "historyPartitionStatisticsMode": {
+              "type": "string",
+              "defaultValue": "Off",
+              "allowedValues": [
+                "Off",
+                "Collect",
+                "Alert"
+              ]
+            },
             "telemetrySecret": {
               "type": "securestring"
             },
@@ -208,6 +278,7 @@
             "keyVaultName": "[take(format('kv{0}{1}', variables('compactPrefix'), variables('suffix')), 24)]",
             "telemetrySecretName": "telemetry-upload-signing-key",
             "logAnalyticsName": "[take(format('log-{0}-{1}', parameters('namePrefix'), variables('suffix')), 63)]",
+            "diagnosticSettingName": "telemetry-platform-audit",
             "appInsightsName": "[take(format('appi-{0}-{1}', parameters('namePrefix'), variables('suffix')), 260)]",
             "cosmosPrivateDnsZoneName": "privatelink.documents.azure.com",
             "keyVaultPrivateDnsZoneName": "privatelink.vaultcore.azure.net",
@@ -812,6 +883,188 @@
                 "[resourceId('Microsoft.Network/privateEndpoints/privateDnsZoneGroups', format('pep-{0}', variables('keyVaultName')), 'default')]",
                 "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.Web/sites', parameters('webAppName')), variables('keyVaultSecretsUserRoleDefinitionId')))]",
                 "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('keyVaultName'), variables('telemetrySecretName'))]",
+                "[resourceId('Microsoft.Web/sites', parameters('webAppName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enablePlatformDiagnostics')]",
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+              "name": "[variables('diagnosticSettingName')]",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
+                "logs": [
+                  {
+                    "category": "AuditEvent",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enablePlatformDiagnostics')]",
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+              "name": "[variables('diagnosticSettingName')]",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
+                "logs": [
+                  {
+                    "category": "ControlPlaneRequests",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]"
+              ]
+            },
+            {
+              "condition": "[greater(parameters('historyDataUsageThresholdGiB'), 0)]",
+              "type": "Microsoft.Insights/metricAlerts",
+              "apiVersion": "2018-03-01",
+              "name": "telemetry-history-data-usage",
+              "location": "global",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "description": "History container data usage exceeded the configured storage budget.",
+                "enabled": true,
+                "autoMitigate": true,
+                "severity": 3,
+                "scopes": [
+                  "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]"
+                ],
+                "evaluationFrequency": "PT15M",
+                "windowSize": "PT30M",
+                "criteria": {
+                  "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+                  "allOf": [
+                    {
+                      "name": "HistoryDataUsage",
+                      "criterionType": "StaticThresholdCriterion",
+                      "metricNamespace": "Microsoft.DocumentDB/databaseAccounts",
+                      "metricName": "DataUsageV2",
+                      "skipMetricValidation": false,
+                      "dimensions": [
+                        {
+                          "name": "DatabaseName",
+                          "operator": "Include",
+                          "values": [
+                            "[variables('cosmosDatabaseName')]"
+                          ]
+                        },
+                        {
+                          "name": "CollectionName",
+                          "operator": "Include",
+                          "values": [
+                            "[variables('historyContainerName')]"
+                          ]
+                        }
+                      ],
+                      "operator": "GreaterThan",
+                      "threshold": "[mul(parameters('historyDataUsageThresholdGiB'), 1073741824)]",
+                      "timeAggregation": "Maximum"
+                    }
+                  ]
+                },
+                "actions": [
+                  {
+                    "actionGroupId": "[parameters('historyAlertActionGroupId')]"
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers', variables('cosmosAccountName'), variables('cosmosDatabaseName'), variables('historyContainerName'))]"
+              ]
+            },
+            {
+              "condition": "[not(equals(parameters('historyPartitionStatisticsMode'), 'Off'))]",
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+              "name": "telemetry-history-partition-statistics",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
+                "logAnalyticsDestinationType": "Dedicated",
+                "logs": [
+                  {
+                    "category": "PartitionKeyStatistics",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]"
+              ]
+            },
+            {
+              "condition": "[equals(parameters('historyPartitionStatisticsMode'), 'Alert')]",
+              "type": "Microsoft.Insights/scheduledQueryRules",
+              "apiVersion": "2023-12-01",
+              "name": "telemetry-history-largest-reported-partition",
+              "location": "[parameters('location')]",
+              "kind": "LogAlert",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "description": "A reported logical partition in History exceeded 70% of the default 20 GiB limit. This alert does not identify the partition.",
+                "enabled": true,
+                "autoMitigate": true,
+                "severity": 2,
+                "scopes": [
+                  "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]"
+                ],
+                "evaluationFrequency": "PT1H",
+                "windowSize": "PT1H",
+                "skipQueryValidation": false,
+                "criteria": {
+                  "allOf": [
+                    {
+                      "query": "[join(createArray('CDBPartitionKeyStatistics', format('| where _ResourceId =~ \"{0}\"', resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))), format('| where DatabaseName == \"{0}\" and CollectionName == \"{1}\"', variables('cosmosDatabaseName'), variables('historyContainerName')), '| summarize arg_max(SizeKb, TimeGenerated)', '| where isnotnull(SizeKb)', '| project TimeGenerated, SizeKb'), '\n')]",
+                      "metricMeasureColumn": "SizeKb",
+                      "timeAggregation": "Maximum",
+                      "operator": "GreaterThan",
+                      "threshold": "[mul(mul(14, 1024), 1024)]"
+                    }
+                  ]
+                },
+                "actions": {
+                  "actionGroups": [
+                    "[parameters('historyAlertActionGroupId')]"
+                  ]
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName'))]",
+                "[extensionResourceId(resourceId('Microsoft.DocumentDB/databaseAccounts', variables('cosmosAccountName')), 'Microsoft.Insights/diagnosticSettings', 'telemetry-history-partition-statistics')]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]"
+              ]
+            },
+            {
+              "condition": "[parameters('enablePlatformDiagnostics')]",
+              "type": "Microsoft.Insights/diagnosticSettings",
+              "apiVersion": "2021-05-01-preview",
+              "scope": "[resourceId('Microsoft.Web/sites', parameters('webAppName'))]",
+              "name": "[variables('diagnosticSettingName')]",
+              "properties": {
+                "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
+                "logs": [
+                  {
+                    "category": "AppServiceAuditLogs",
+                    "enabled": true
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.OperationalInsights/workspaces', variables('logAnalyticsName'))]",
                 "[resourceId('Microsoft.Web/sites', parameters('webAppName'))]"
               ]
             }

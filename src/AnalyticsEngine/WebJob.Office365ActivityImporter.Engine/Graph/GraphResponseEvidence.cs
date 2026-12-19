@@ -15,7 +15,7 @@ using System.Web;
 
 namespace WebJob.Office365ActivityImporter.Engine.Graph
 {
-    /// <summary>Opt in only on calls whose direct response guides subscription, identity or licence decisions.</summary>
+    /// <summary>Validates responses used as evidence for subscription, identity, licence or usage-report decisions.</summary>
     internal static class GraphResponseEvidence
     {
         private sealed class DirectResponseOption : IRequestOption
@@ -55,6 +55,53 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 }
             }
             finally { stream.Position = 0; } // Kiota still decodes the original body and all its fields.
+        }
+
+        internal static void CheckDailyReportPage(HttpResponseMessage response, Uri requestUri, string body, int pageNumber)
+        {
+            if (response.StatusCode != HttpStatusCode.OK || !requestUri.Equals(response.RequestMessage?.RequestUri))
+                throw new HttpRequestException($"Graph report page {pageNumber} did not return HTTP 200 from the requested endpoint (received HTTP {(int)response.StatusCode}).");
+
+            try
+            {
+                using (var document = JsonDocument.Parse(body))
+                {
+                    if (document.RootElement.ValueKind != JsonValueKind.Object)
+                        throw new GraphPageWithoutValueException(pageNumber);
+
+                    // The report's DTO defaults must not hide an ambiguous value array or turn a malformed
+                    // next link into the end of the report. Graph omits the link on a true terminal page.
+                    var sawValue = false;
+                    var sawNextLink = false;
+                    foreach (var member in document.RootElement.EnumerateObject())
+                    {
+                        if (string.Equals(member.Name, "value", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (sawValue || !member.NameEquals("value")) throw new GraphCollectionEnvelopeException();
+                            if (member.Value.ValueKind != JsonValueKind.Array) throw new GraphPageWithoutValueException(pageNumber);
+                            sawValue = true;
+                        }
+                        else if (string.Equals(member.Name, "@odata.nextLink", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (sawNextLink || !member.NameEquals("@odata.nextLink") || member.Value.ValueKind != JsonValueKind.String
+                                || !Uri.TryCreate(member.Value.GetString(), UriKind.Absolute, out var next)
+                                || next.Scheme != Uri.UriSchemeHttps || next.UserInfo.Length != 0 || next.Fragment.Length != 0
+                                || !string.Equals(next.Authority, requestUri.Authority, StringComparison.OrdinalIgnoreCase))
+                                throw new GraphCollectionEnvelopeException();
+                            sawNextLink = true;
+                        }
+                        else if (string.Equals(member.Name, "error", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new GraphCollectionEnvelopeException();
+                        }
+                    }
+                    if (!sawValue) throw new GraphPageWithoutValueException(pageNumber);
+                }
+            }
+            catch (JsonException)
+            {
+                throw new GraphPageWithoutValueException(pageNumber);
+            }
         }
 
         internal static void CheckSkuHolderContinuation(Uri uri, string filter, int pageSize)

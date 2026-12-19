@@ -270,13 +270,8 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task GraphImporter_SectionThrows_UnwindsAndSkipsTheSectionsAfterIt()
         {
-            // Documents CURRENT behaviour rather than the behaviour #376 proposed. GraphImporter has never
-            // isolated a throwing section - ProgramTasks treats only an HTTP 403 as a refused pass -
-            // and adding isolation here would quietly downgrade a hard failure to a logged warning. That is a
-            // behavioural change and belongs in its own issue; this test pins today's contract so the change
-            // cannot happen by accident.
             var throwing = FakeGraphImportSection.Gated("Throwing section", FirstSectionCadence, 24);
-            throwing.FailWith = new InvalidOperationException("section blew up");
+            throwing.FailWith = new DeltaTokenUnavailableException("synthetic checkpoint outage", null);
             var later = FakeGraphImportSection.Gated("Later section", SecondSectionCadence, 24);
 
             var store = new RecordingImportLastRunStore();
@@ -287,7 +282,7 @@ namespace Tests.UnitTests
             Console.SetOut(console);
             try
             {
-                await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => importer.GetAndSaveAllGraphData(GatingSettings()));
+                await Assert.ThrowsExceptionAsync<DeltaTokenUnavailableException>(() => importer.GetAndSaveAllGraphData(GatingSettings()));
             }
             finally
             {
@@ -295,10 +290,55 @@ namespace Tests.UnitTests
             }
 
             Assert.AreEqual(1, throwing.RunCount);
-            Assert.AreEqual(0, later.RunCount, "The exception unwinds out of the loop, so later sections are skipped this cycle.");
+            Assert.AreEqual(0, later.RunCount, "The exception remains fatal outside the user metadata section.");
             Assert.AreEqual(0, store.Writes.Count, "A section that threw must not be recorded as having run.");
             Assert.IsFalse(console.ToString().Contains("New event '" + nameof(AnalyticsLogger.AnalyticsEvent.FinishedSectionImport) + "'"),
                 "A section that threw must not report itself as successfully finished.");
+        }
+
+        [DataTestMethod]
+        [DataRow(24)]
+        [DataRow(0)]
+        public async Task GraphImporter_UserCheckpointUnavailable_ContinuesTheMainPass_AndRecoversAfterBackoff(int intervalHours)
+        {
+            var settings = GatingSettings();
+            settings.GraphMetadataImportIntervalHours = intervalHours;
+            var clock = new FixedClock(Now);
+            var store = new InMemoryImportLastRunStore();
+            var key = ProductionGraphImportSectionFactory.GraphUsersMetadataLastImportedKey;
+            var previousSuccess = Now.AddDays(-2);
+            await store.SetLastRunUtc(key, previousSuccess);
+            var attempts = 0;
+            var production = GraphImportSectionCompositionTests.MetadataFactory(settings, store, clock, () =>
+            {
+                if (++attempts == 1) throw new DeltaTokenUnavailableException("synthetic checkpoint outage", null);
+                return Task.FromResult(true);
+            });
+            settings.ImportJobSettings.GraphUsersMetadata = true;
+            var metadata = production.CreateSections(settings).Single(section => section.CadenceKey == key);
+            var later = FakeGraphImportSection.Ungated("Later section");
+            var importer = BuildImporter(settings, store, clock, metadata, later);
+
+            var output = await CaptureConsole(() => importer.GetAndSaveNonDeferredGraphData(settings));
+            Assert.AreEqual(1, later.RunCount);
+            Assert.AreEqual(previousSuccess, await store.GetLastRunUtc(key), "An isolated failure must not change the last successful refresh.");
+            Assert.AreEqual(1, (await store.GetFailureState(key)).ConsecutiveFailures);
+            StringAssert.Contains(output, "New event 'ImportStage'; 'Stage=User metadata refresh;Slot=Cycle;Outcome=Failed;");
+            StringAssert.Contains(output, "Reason=DeltaCheckpointUnavailable");
+            StringAssert.Contains(output, "ImportBackoff: section=User metadata refresh");
+            Assert.IsFalse(output.Contains("context=User metadata refresh:"), "The failed attempt must not report a finished-section event.");
+
+            clock.Advance(TimeSpan.FromMinutes(10));
+            await importer.GetAndSaveNonDeferredGraphData(settings);
+            Assert.AreEqual(1, attempts);
+            Assert.AreEqual(2, later.RunCount, "A waiting metadata retry does not gate other workloads.");
+
+            clock.Advance(TimeSpan.FromMinutes(50));
+            await importer.GetAndSaveNonDeferredGraphData(settings);
+            Assert.AreEqual(2, attempts);
+            Assert.AreEqual(3, later.RunCount);
+            Assert.AreEqual(clock.UtcNow, await store.GetLastRunUtc(key));
+            Assert.IsNull(await store.GetFailureState(key), "Success clears the failed attempts.");
         }
 
         [DataTestMethod]

@@ -251,6 +251,7 @@ BEGIN
         -------------------------------------------------
         DELETE FROM dbo.team_owners                  WHERE owner_id = @UserId;
         DELETE FROM dbo.team_membership_log          WHERE user_id = @UserId;
+        -- The reaction replay markers (where installed) are deleted by FK cascade with the reactions.
         DELETE FROM dbo.teams_user_channel_reactions WHERE user_id = @UserId;
 
         -------------------------------------------------

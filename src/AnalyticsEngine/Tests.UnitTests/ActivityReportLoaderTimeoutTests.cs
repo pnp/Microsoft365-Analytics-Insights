@@ -104,6 +104,27 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task ActivityReportWebLoader_StalledRetryIsAnIncompleteDownload()
+        {
+            var clock = NewClock();
+            var handler = new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9");
+            using (var httpClient = NewAutoClient(handler, clock, retryBudgetSeconds: 10))
+            {
+                var loader = new ActivityReportWebLoader(httpClient, AnalyticsLogger.ConsoleOnlyTracer(), Guid.Empty.ToString());
+                var call = loader.Load(new ActivityReportInfo { ContentUri = new Uri("https://contoso.example/audit/content") });
+
+                Assert.AreEqual(TimeSpan.FromSeconds(9), clock.Elapsed);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                Assert.IsTrue(handler.RetryToken.IsCancellationRequested);
+
+                var result = await call;
+                Assert.IsFalse(result.DownloadComplete, "A budget expiration must not checkpoint a missing audit blob.");
+                Assert.AreEqual(1, loader.ReportDownloadErrorCount);
+                Assert.AreEqual(2, handler.Requests.Count);
+            }
+        }
+
+        [TestMethod]
         public async Task ActivityReportWebLoader_GatewayTimeoutThenOk_RetriesAndKeepsEmptySuccessDistinctFromFailure()
         {
             var clock = NewClock();
@@ -246,7 +267,7 @@ namespace Tests.UnitTests
         public async Task ActivityReportWebLoader_TraceEmail_WritesOnlyTheRecordsThatContainIt()
         {
             // --traceAuditEmail used to be ignored: with a trace directory set, every raw record was written to disk.
-            var traceDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audit-trace-" + Guid.NewGuid().ToString("N"));
+            var traceDirectory = Path.Combine(Path.GetTempPath(), "audit-trace-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(traceDirectory);
             var originalDirectory = AuditTraceConfig.TraceDirectory;
             var originalEmail = AuditTraceConfig.TraceEmail;

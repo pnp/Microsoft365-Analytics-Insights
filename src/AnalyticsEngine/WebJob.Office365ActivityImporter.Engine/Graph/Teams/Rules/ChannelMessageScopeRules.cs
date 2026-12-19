@@ -42,7 +42,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 {
                     if (ReactionInScope(newSince, r))
                     {
-                        scope.NewReactions.Add(r);
+                        scope.AddReaction(r, null, rootMsg.Id);
                     }
                 }
 
@@ -52,12 +52,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     if (MessageInScope(newSince, reply))
                     {
                         scope.NewMessages.Add(reply);
+                        scope.ReplyParents[reply] = rootMsg.Id;
                     }
                     foreach (var r in reply.Reactions)
                     {
                         if (ReactionInScope(newSince, r))
                         {
-                            scope.NewReactions.Add(r);
+                            scope.AddReaction(r, rootMsg.Id, reply.Id);
                         }
                     }
                 }
@@ -119,6 +120,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
         /// <summary>New reactions, from both root messages and replies.</summary>
         public List<ChatMessageReaction> NewReactions { get; } = new List<ChatMessageReaction>();
+
+        internal Dictionary<ChatMessage, string> ReplyParents { get; } = new Dictionary<ChatMessage, string>();
+        internal Dictionary<ChatMessageReaction, (string ParentId, string MessageId)> ReactionMessages { get; } =
+            new Dictionary<ChatMessageReaction, (string, string)>();
+
+        internal void AddReaction(ChatMessageReaction reaction, string parentId, string messageId)
+        {
+            NewReactions.Add(reaction);
+            ReactionMessages[reaction] = (parentId, messageId);
+        }
 
         /// <summary>
         /// Total replies walked, in or out of scope. Counted because the original code counted it;

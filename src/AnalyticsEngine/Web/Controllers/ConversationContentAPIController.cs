@@ -235,7 +235,7 @@ namespace Web.AnalyticsWeb.Controllers
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.RequestInvalidCode, ConversationContentErrors.RequestInvalidMessage);
                 }
 
-                if (!ConversationCursor.TryParse(body.Cursor, out var afterCreatedUtc, out var afterInteractionId))
+                if (!ConversationCursor.TryParseList(body.Cursor, out var afterCreatedUtc, out var afterInteractionId, out var captureVersion))
                 {
                     return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode, ConversationContentErrors.CursorInvalidMessage);
                 }
@@ -251,7 +251,10 @@ namespace Web.AnalyticsWeb.Controllers
                 int? userId = null;
                 if (person != null) userId = await source.FindUserIdAsync(person, cancellationToken);
 
-                var status = await ReadStatusAsync(fromUtc, toUtc, cancellationToken, source, userId);
+                // A dateless status read still checks the current SQL role, policy and person's read record.
+                var checkCaptureGaps = !afterCreatedUtc.HasValue;
+                var status = await ReadStatusAsync(checkCaptureGaps ? (DateTime?)fromUtc : null,
+                    checkCaptureGaps ? (DateTime?)toUtc : null, cancellationToken, source, userId);
                 if (!status.Installed)
                 {
                     return Refuse(HttpStatusCode.PreconditionFailed, ConversationContentErrors.NotInstalledCode, ConversationContentErrors.NotInstalledMessage);
@@ -268,6 +271,8 @@ namespace Web.AnalyticsWeb.Controllers
                 ConversationThreadListResult result;
                 try
                 {
+                    // Keep the portal call shape (reason 0, no explicit candidate mode): list_threads sends raw
+                    // keyword candidates and, on upgraded databases, structured originals for rendering.
                     result = await source.ListThreadsAsync(new ConversationThreadListRequest
                     {
                         FromUtc = fromUtc,
@@ -278,11 +283,19 @@ namespace Web.AnalyticsWeb.Controllers
                         MaxThreads = ThreadsPageSize,
                         AfterCreatedUtc = afterCreatedUtc,
                         AfterInteractionId = afterInteractionId,
+                        CaptureVersion = captureVersion,
                     }, cancellationToken);
                 }
                 catch (Exception ex) when (ConversationContentStore.SqlErrorNumber(ex) == ConversationContentStore.ProcedureMissing)
                 {
                     return ThreadsNotInstalled("threads", ex);
+                }
+                catch (Exception ex) when (captureVersion.HasValue && ConversationContentStore.SqlErrorNumber(ex) is int number
+                    && (number == ConversationContentStore.ThreadCursorRefused
+                        || number == ConversationContentStore.TooManyProcedureArguments
+                        || number == ConversationContentStore.UnknownProcedureParameter))
+                {
+                    return Refuse(HttpStatusCode.BadRequest, ConversationContentErrors.CursorInvalidCode, ConversationContentErrors.CursorInvalidMessage);
                 }
 
                 // As for a read: the person's coverage rests only on what their read records before and after both vouch for.
@@ -296,10 +309,11 @@ namespace Web.AnalyticsWeb.Controllers
                     : null;
                 var threads = ConversationThreadText.Threads(result, search, names, app);
                 var coverage = ConversationContentCoverage.Evaluate(status, fromUtc, toUtc, _utcNow(), forPerson: userId.HasValue,
-                    readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead);
+                    readRetainedFromUtc: result.RetainedFromUtc, personStatusAfterRead: personStatusAfterRead, captureGapsChecked: checkCaptureGaps);
+                // An exhausted candidate stream still does not prove absence: older databases use raw matches only,
+                // and the plain-text and summary SQL filters are not identical to visible-text verification.
                 var state = ConversationContentCoverage.ResultState(threads.Count, coverage,
-                    readComplete: afterCreatedUtc == null && !result.MoreAvailable);
-                if (search != null && state == ConversationResultStates.NoActivity) state = ConversationResultStates.NoMatches;
+                    readComplete: search == null && afterCreatedUtc == null && !result.MoreAvailable);
                 return Reply(HttpStatusCode.OK, new ConversationThreadsModel
                 {
                     AuditId = result.AuditId,
@@ -309,7 +323,7 @@ namespace Web.AnalyticsWeb.Controllers
                     Coverage = coverage,
                     MoreAvailable = result.MoreAvailable,
                     NextCursor = result.MoreAvailable && result.ResumeAfterCreatedUtc.HasValue && result.ResumeAfterInteractionId.HasValue
-                        ? ConversationCursor.Format(result.ResumeAfterCreatedUtc.Value, result.ResumeAfterInteractionId.Value)
+                        ? ConversationCursor.FormatList(result.ResumeAfterCreatedUtc.Value, result.ResumeAfterInteractionId.Value, result.CaptureVersion)
                         : null,
                     Scanned = result.Scanned,
                     Threads = threads,
@@ -421,8 +435,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>
         /// The person's status again, once their page has been read. Only their read record is used from it, so it passes
-        /// no dates: the procedure then skips the two gap sums the first status read already gave, and still checks the
-        /// caller's roles and returns the person's read record. A read that fails vouches for nothing: it is logged,
+        /// no dates: the procedure then skips the two gap sums but still checks the caller's roles and returns the
+        /// person's read record. A read that fails vouches for nothing: it is logged,
         /// and the person's read record is taken as absent rather than failing a page that was already read.
         /// A role refusal is logged too: unlike the first status read, nothing here turns it into an answer the caller sees.
         /// </summary>

@@ -4,6 +4,7 @@ using Common.Entities.State;
 using DataUtils;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Graph.Models;
+using Microsoft.Identity.Client;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -14,6 +15,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UnitTests.FakeLoaderClasses;
+using WebJob.Office365ActivityImporter.Engine;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
 
@@ -397,6 +399,42 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, pendingTokens.Count,
                 "A paused root-message iterator must not queue a channel delta token even if one is present.");
             Assert.AreEqual("previous-delta", (await store.GetDeltaToken("team-1", channel.Id))?.Token);
+        }
+
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        public async Task ChannelPaging_RootsAtCap_RequireAnExhaustedTerminalPage(bool extraItem, bool continuation)
+        {
+            const int limit = TeamsCrawlPagingPolicy.MaxMessagesPerChannel;
+            var deltaUrl = DeltaLink("completed");
+            var prefix = string.Join(",", Enumerable.Range(1, limit - 1).Select(i => "{\"id\":\"root-" + i + "\"}"));
+            var lastPage = "{\"value\":[{\"id\":\"last-root\"}"
+                + (extraItem ? ",{\"id\":\"unread-root\"}" : "") + "]"
+                + (continuation ? ",\"@odata.nextLink\":\"" + deltaUrl.Replace("$deltatoken=completed", "$skiptoken=unread") + "\""
+                    : ",\"@odata.deltaLink\":\"" + deltaUrl + "\"") + "}";
+            var handler = new StubGraphHandler().Route("/messages/delta", request =>
+            {
+                if (request.RequestUri.Query == "?$skiptoken=last-page")
+                    return StubGraphHandler.Response(HttpStatusCode.OK, lastPage);
+
+                Assert.AreEqual("?$deltatoken=previous", request.RequestUri.Query, "Do not follow a continuation beyond the cap.");
+                return StubGraphHandler.Response(HttpStatusCode.OK, "{\"value\":[" + prefix + "],\"@odata.nextLink\":\""
+                    + deltaUrl.Replace("$deltatoken=completed", "$skiptoken=last-page") + "\"}");
+            });
+            var reader = new GraphChannelMessagesPageReader(StubGraphHandler.Client(handler));
+
+            var result = await reader.LoadRootMessages("team-1", "channel-1", new TeamChannelDeltaTokenInfo { Token = "previous" });
+
+            Assert.AreEqual(2, handler.Requests.Count);
+            Assert.AreEqual(limit, result.Messages.Count, "Page completion must not raise the item cap.");
+            Assert.AreEqual("last-root", result.Messages.Last().Id);
+            Assert.AreEqual(!extraItem && !continuation, result.Completed);
+            if (result.Completed)
+                Assert.AreEqual(deltaUrl, result.Deltalink);
+            else
+                Assert.IsTrue(string.IsNullOrEmpty(result.Deltalink), "A partial read must not expose a delta link.");
         }
 
         /// <summary>
@@ -938,7 +976,7 @@ namespace Tests.UnitTests
             var settings = new AppConfig { ImportJobSettings = new Common.Entities.ImportTaskSettings { GraphTeams = true } };
             var sections = new WebJob.Office365ActivityImporter.Engine.Graph.Sections.ProductionGraphImportSectionFactory(
                     AnalyticsLogger.ConsoleOnlyTracer(), settings,
-                    graphAppIndentityOAuthContext: null,
+                    graphAppIndentityOAuthContext: new NoNetworkTeamsAuthContext(),
                     graphClient: StubGraphHandler.Client(graph),
                     sentEmailMailboxSkipList: null,
                     activityReportsImport: (days, client, scope) => Task.FromResult(true),
@@ -951,6 +989,15 @@ namespace Tests.UnitTests
             Assert.IsTrue(graph.Requests.Any(u => u.AbsolutePath.EndsWith("/teams/" + teamA)) && graph.Requests.Any(u => u.AbsolutePath.EndsWith("/teams/" + teamB)),
                 "Both Teams were attempted - isolation means the first failure no longer aborts the rest.");
             Assert.IsFalse(completed, "A crawl in which every Team failed must not be stamped as a completed run.");
+        }
+
+        private sealed class NoNetworkTeamsAuthContext : GraphAppIndentityOAuthContext
+        {
+            public NoNetworkTeamsAuthContext()
+                : base(NullLogger.Instance, Guid.Empty.ToString(), Guid.Empty.ToString(), "synthetic", null, false) { }
+
+            internal override Task<IConfidentialClientApplication> CreateClientApplicationAsync(CancellationToken cancellationToken) =>
+                throw new AssertFailedException("The Teams section must use the stub Graph client, not request an app token.");
         }
 
         #endregion

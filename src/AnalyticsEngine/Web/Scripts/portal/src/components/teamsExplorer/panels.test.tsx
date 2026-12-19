@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect } from 'vitest';
 import { screen } from '@testing-library/react';
 import { loadCatalog } from '../../i18n';
 import { renderWithProvider } from '../../test/renderWithProvider';
@@ -182,12 +182,12 @@ describe('ConversationsPanel', () => {
     expect(screen.queryByText('assembly line')).not.toBeInTheDocument();
   });
 
-  it('distinguishes "configured but nothing scored yet" from "not configured"', () => {
+  it('explains why a configured report can have no usable sentiment', () => {
     renderWithProvider(
       <ConversationsPanel data={conversations({ scoredChannelDays: 0, sentimentByTeam: [] })} />,
     );
 
-    expect(screen.getByText(/no channel day in this period carries a score yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Older data without a count of scored messages is excluded/)).toBeInTheDocument();
   });
 
   it('always states the sentiment scale next to a sentiment figure', () => {
@@ -290,6 +290,26 @@ const meetings = (over: Partial<TeamsMeetings> = {}): TeamsMeetings => ({
 });
 
 describe('MeetingsPanel', () => {
+  beforeAll(async () => { await loadCatalog('es'); });
+
+  it.each([
+    ['en', 'Average sessions per call', 'Calls by session count', '0 or 1'],
+    ['es', 'Sesiones medias por llamada', 'Llamadas por número de sesiones', '0 o 1'],
+  ] as const)('reports recorded sessions, not headcounts, in %s', (language, averageLabel, chartLabel, smallestBucket) => {
+    renderWithProvider(
+      <MeetingsPanel
+        data={meetings({ sizeDistribution: [{ key: '1', label: '1 (no one joined)', count: 6, sharePct: 100 }] })}
+        callsAvailable
+        showPii
+      />,
+      { language },
+    );
+
+    expect(screen.getByText(averageLabel)).toBeInTheDocument();
+    expect(screen.getByText(chartLabel)).toBeInTheDocument();
+    expect(screen.getByText(smallestBucket)).toBeInTheDocument();
+  });
+
   it('says the distributions are withheld when too few people attended, and that a small week is left blank', () => {
     renderWithProvider(
       <MeetingsPanel

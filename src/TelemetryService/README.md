@@ -27,6 +27,11 @@ installations (the AnalyticsEngine importer in
 - Exposes an Entra-protected read API + React dashboard that surfaces
   aggregate stats across all reporting installations.
 
+New importer reports include table metrics only for tables mapped by the product's
+data model. Row counts and allocated sizes are bucketed; allocations below 1 MiB
+are reported as zero. Treat dashboard totals as estimates: they can mix bucketed
+values with older reports that included unbucketed volumes and custom tables.
+
 ## Projects
 
 | Project | What it is |
@@ -130,14 +135,16 @@ installations (the AnalyticsEngine importer in
 
 The upload endpoint has to stay anonymous (importers have no Entra identity),
 and the signing secret is public (see the auth model above), so these limits
-are what bound the cost of a request. All three are in
-[`UploadLimits`](Web.Server/Startup/UploadLimits.cs) and
-[`UploadSignature`](Web.Server/Auth/UploadSignature.cs).
+are what bound the cost of a request. See
+[`UploadLimits`](Web.Server/Startup/UploadLimits.cs),
+[`UploadSignature`](Web.Server/Auth/UploadSignature.cs), and
+[`TelemetryReportLimits`](Web.Server/TelemetryReportLimits.cs).
 
 | Limit | Value | What a caller over it gets |
 | --- | --- | --- |
 | Signature shape | Exactly what importers send: `$2a$04$` followed by 53 characters of bcrypt salt and hash (60 in all). Checked **before** BCrypt runs. | `401`, and a warning in the log that names the expected shape (never the value). |
 | Request body | 1 MiB (`UploadLimits.MaxRequestBodyBytes`). | `413`. |
+| Client ID and table metrics | A 32-digit hexadecimal ID, or a 64-digit hexadecimal legacy ID. Up to 1,024 tables; each has a name, 0 to 1 trillion rows and 0 to 1 billion MiB allocated. Older reports without a table schema are still accepted. | `400`; nothing is stored. |
 | Requests per IP address | 30 an hour (fixed window), configurable with `MaxUploadsPerAddressPerHour`. Every request counts, accepted or not. IPv6 addresses are counted per `/64`. | `429` with `Retry-After`. |
 
 - **Why the signature shape is checked first.** A bcrypt hash names its own
@@ -162,6 +169,11 @@ are what bound the cost of a request. All three are in
   reaches a quarter of the limit. The limit also keeps every stored document
   well inside Cosmos DB's 2 MB item size. Before it, ASP.NET Core's default of
   about 30 MB applied.
+- **Why validate table metrics.** The ranges allow for large installations
+  while preventing invalid or overflowing totals. Dashboard reads skip
+  invalid table entries in older stored reports and ignore oversized table
+  lists, without discarding the other metrics or rewriting the reports.
+  Row totals saturate at the API's 64-bit limit rather than wrapping.
 - **Why 30 an hour.** An importer uploads at most once a day after a successful
   upload, and on its next import cycle after a failed one, so even several
   installs sharing one outbound address stay far below it. A refused importer
@@ -308,6 +320,8 @@ Configuration drift between these deployed resources and `infra/TelemetryService
 detected weekly by [`.github/workflows/infra-drift.yml`](../../.github/workflows/infra-drift.yml),
 which runs a read-only `az deployment group what-if` and deploys nothing. See
 [`infra/TelemetryService/drift/README.md`](../../infra/TelemetryService/drift/README.md).
+Maintainers can opt into [History storage alerts](../../infra/TelemetryService/drift/README.md#optional-cosmos-history-storage-alerts)
+for container data usage and the largest reported logical partition.
 
 ## Configuration
 
@@ -326,7 +340,7 @@ which runs a read-only `az deployment group what-if` and deploys nothing. See
 | `CosmosDb:ContainerNameHistory` | yes | Container for the append-only history (partition key `/AnonClientId`). |
 | `CosmosDb:ContainerNameAnnotations` | optional | Container for maintainer annotations (partition key `/id`). Defaults to `annotations`. Must not be the current container, whose documents every upload replaces. |
 | `AZURE_TENANT_ID` | optional | Set when your default Azure tenant differs from the Cosmos account's home tenant. |
-| `MaxDashboardItems` | optional | Cap on the number of client records the dashboard endpoints will pull in one request. Defaults to `5000`. |
+| `MaxDashboardItems` | optional | Cap on the number of client records the dashboard endpoints will pull in one request. Defaults to `5000`. When there are more clients, Cosmos selects the first records by anonymous client ID, not by upload time. Totals cover only that subset; the client list still displays it newest first. |
 | `DashboardCacheSeconds` | optional | How long the dashboard endpoints cache the Cosmos read for. Defaults to `60`. Set to `0` to disable caching (useful for local debugging). |
 | `MaxUploadsPerAddressPerHour` | optional | How many uploads one IP address may send in an hour — see [Upload limits](#upload-limits). Defaults to `30`; zero, negative or unreadable values also mean `30`, so the limit cannot be switched off by mistake. |
 

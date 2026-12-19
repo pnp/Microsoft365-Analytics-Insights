@@ -59,6 +59,8 @@ namespace App.ControlPanel.Engine
             // Validate the configuration itself first (names, accounts, region, etc.) so fundamental
             // mistakes are reported before we make any Azure calls.
             ReportConfigValidationIssues();
+            foreach (var guidance in RuntimeSecretGuidance(Config))
+                _logger.LogInformation(guidance);
 
             // When public access is disabled the data-plane checks below (DNS, Key Vault) only succeed
             // from a host with private-network line-of-sight to the resources - tell the operator up-front.
@@ -131,6 +133,18 @@ namespace App.ControlPanel.Engine
             WindowsVersionCheck();
 
             _logger.LogInformation("Tests completed.");
+        }
+
+        internal static IEnumerable<string> RuntimeSecretGuidance(SolutionInstallConfig config)
+        {
+            if (!string.IsNullOrWhiteSpace(config?.RuntimeAccountOffice365?.Secret)) yield break;
+
+            var settings = config?.SolutionConfig?.ImportTaskSettings;
+            if (settings?.GraphTeams != true && settings?.Calls != true) yield break;
+
+            yield return "Test Configuration does not check the deployed runtime's client secret. If a secret is to be supplied during deployment, verify Service health afterwards.";
+            if (settings.GraphTeams) yield return DeploymentPrerequisites.TeamsChannelContentSecretRequirement;
+            if (settings.Calls) yield return DeploymentPrerequisites.TeamsCallRecordsSecretRequirement;
         }
 
         /// <summary>
@@ -954,7 +968,8 @@ namespace App.ControlPanel.Engine
                 "Graph token roles include CallRecords.Read.All (permission only; subscription and queue are post-install resources)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.SentEmails),
-                "Graph token roles include Mail.ReadBasic.All (or Mail.Read when sentiment scoring is on)"),
+                "Graph token roles include Mail.ReadBasic.All (or Mail.Read when sentiment scoring is on; "
+                + "the optional SentEmailSentimentLanguage setting does not change this permission)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.CopilotStudioCredits), null,
                 "no check exercises the Power Platform licensing API. It needs a token for a different audience "
@@ -1275,15 +1290,12 @@ namespace App.ControlPanel.Engine
 
             if (access != InteractionReadAccess.Granted) return;
 
-            // Scope warning, only worth making once the permission is actually in place. UserGroupsFilter is
-            // an App Service application setting, not part of the installer config, so it cannot be checked
-            // here - but an unscoped run is a per-user Graph call for every enabled user in the tenant, and
-            // where Cognitive Services is configured it also sends their prompt text to Azure AI Language.
-            // Worth saying plainly at install time rather than after the first cycle.
+            // These App Service settings are not part of the installer config, so this is advice, not a scope check.
             _logger.LogWarning(
-                "Copilot AI interaction history is tenant-wide unless scoped. This import makes one Graph call PER USER per cycle, " +
-                "so on a large tenant it should be narrowed to a pilot group with the 'UserGroupsFilter' App Service application " +
-                "setting (it is not exposed in this wizard and must be set by hand on the web app).");
+                "Copilot AI interaction history is tenant-wide unless scoped and makes a Graph read per selected user. " +
+                "Use the 'CopilotInteractionHistoryGroupsFilter' or shared 'UserGroupsFilter' App Service settings to pilot it. " +
+                "If 'CopilotInteractionHistoryCopilotLicensedOnly' is enabled, run the User & licence inventory import first. " +
+                "This check verifies the app role, not the scope settings or imported licence holdings.");
         }
 
         /// <summary>

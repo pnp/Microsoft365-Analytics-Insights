@@ -1,5 +1,4 @@
 import {
-  Button,
   Table,
   TableBody,
   TableCell,
@@ -7,7 +6,7 @@ import {
   TableHeaderCell,
   TableRow,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import TimeSeriesChart from '../charts/TimeSeriesChart';
 import WordCloud from '../charts/WordCloud';
@@ -45,7 +44,7 @@ export default function SearchPanel({
 }: {
   data: WebActivitySearch;
   searchAvailable: boolean;
-  onExportTerms: () => void;
+  onExportTerms: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useWebActivityStyles();
@@ -149,15 +148,11 @@ export default function SearchPanel({
           emptyMessage={termsWithheld ? termsWithheldText : undefined}
           actions={
             termsWithheld ? undefined : (
-              <Button
-                appearance="subtle"
-                size="small"
-                icon={<ArrowDownload16Regular />}
-                onClick={onExportTerms}
+              <ReportCsvExportButton
+                label={t('webActivity.common.export')}
+                onExport={onExportTerms}
                 disabled={exporting}
-              >
-                {t('webActivity.common.export')}
-              </Button>
+              />
             )
           }
         >

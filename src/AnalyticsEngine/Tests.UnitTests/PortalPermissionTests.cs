@@ -67,6 +67,7 @@ namespace Tests.UnitTests
         {
             ["ActivityAnalysisAPIController.Availability"] = Any,
             ["ActivityAnalysisAPIController.Report"] = Any,            // everyone in the period, small groups folded; any user filter, licence or range needs See PII
+            ["ActivityAnalysisAPIController.Export"] = Any,            // same filtered aggregates and privacy floor as Report; no named people
             ["ActivityAnalysisAPIController.People"] = Pii,
 
             ["ConversationContentAPIController.Status"] = Any,         // { entitled: false } and nothing else without the Conversation content role
@@ -173,7 +174,7 @@ namespace Tests.UnitTests
             ["ProfilingStatusAPIController.TraceLogs"] = Admin,
 
             ["ReportsAPIController.Areas"] = Any,
-            ["ReportsAPIController.Copilot"] = Any,                    // drops prompt phrases and languages of fewer than 5 people without See PII; sentiment coverage is a prompt count
+            ["ReportsAPIController.Copilot"] = Any,                    // prompt phrase and language rankings require See PII; sentiment and audit usage remain open
             ["ReportsAPIController.CopilotAgents"] = Any,
             ["ReportsAPIController.Usage"] = Any,
             ["ReportsAPIController.SpoAudit"] = Any,
@@ -830,6 +831,9 @@ namespace Tests.UnitTests
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&userFilter=%5B%7B%22d%22%3A%22userName%22%2C%22v%22%3A%5B%22person1%40contoso.com%22%5D%7D%5D", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&licences=1", "seePii"),
             (HttpMethod.Get, "api/ActivityAnalysis/report?metrics=teams.calls&ranges=teams.calls%3A5%3A", "seePii"),
+            (HttpMethod.Get, "api/ActivityAnalysis/export?metrics=teams.calls&userFilter=%5B%7B%22d%22%3A%22department%22%2C%22v%22%3A%5B%22Sales%22%5D%7D%5D", "seePii"),
+            (HttpMethod.Get, "api/ActivityAnalysis/export?metrics=teams.calls&licences=1", "seePii"),
+            (HttpMethod.Get, "api/ActivityAnalysis/export?metrics=teams.calls&ranges=teams.calls%3A5%3A", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/people", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/dormant", "seePii"),
             (HttpMethod.Get, "api/TeamsExplorer/export/PEOPLE", "seePii"),
@@ -1561,6 +1565,31 @@ namespace Tests.UnitTests
                 var full = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
                 Assert.AreEqual("manager@contoso.com", (string)full["accountabilityRollup"][0]["segment"]);
                 Assert.IsTrue(analysis.Summary.AccountabilityRollup.Count > 0, "The shared analysis must never be edited for one reader.");
+            }
+        }
+
+        [TestMethod]
+        public async Task CopilotAdoptionMeetingWorkload_UsesSeePiiOnACopyOfTheCachedSummary()
+        {
+            var analysis = SmallAnalysis();
+            var users = Enumerable.Range(1, 12).Select(id => new LicensedUserAdoptionRow { UserId = id }).ToArray();
+            analysis.Summary.MeetingWorkload = CopilotMeetingWorkload.Build(
+                CopilotMeetingWorkloadTests.Window(users.Take(6).Select(person => new MeetingWorkloadRow
+                {
+                    UserId = person.UserId, Organiser = true, HasMeetingContext = person.UserId <= 5,
+                }).ToArray()), users);
+
+            using (var host = CopilotAdoptionHost(analysis, PortalTestHost.SignedIn()))
+            {
+                var reader = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                var cohort = reader["meetingWorkload"]["cohorts"][0];
+                Assert.AreEqual(6, (int)cohort["people"]);
+                Assert.AreEqual(JTokenType.Null, cohort["observedPeople"].Type);
+                Assert.IsTrue((bool)cohort["observationWithheld"]);
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var full = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                Assert.AreEqual(5, (int)full["meetingWorkload"]["cohorts"][0]["observedPeople"]);
             }
         }
 

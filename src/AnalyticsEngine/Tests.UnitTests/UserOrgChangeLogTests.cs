@@ -1,11 +1,14 @@
 extern alias AnalyticsWeb;
 
+using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.UserOrgs;
+using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities.UserOrgs;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,6 +19,23 @@ namespace Tests.UnitTests
     public class UserOrgChangeLogTests
     {
         private const string GreekOrgName = "Καλημέρα κόσμε";
+
+        [DataTestMethod]
+        [DataRow("pageSize=50")]
+        [DataRow("pageSize=1000&continuation=synthetic-page")]
+        public async Task ChangeLogPages_ForViewingOrCsv_RequireAdministration(string query)
+        {
+            using (var host = new PortalTestHost(new[] { typeof(UserOrgAPIController) },
+                PortalTestHost.SignedIn(PortalRoles.SeePii), PortalAccessPolicy.Enforcing,
+                _ => new UserOrgAPIController(
+                    () => throw new AssertFailedException("A non-admin must be refused before loading the change log."),
+                    () => throw new AssertFailedException("The change log does not use the membership service."))))
+            using (var response = await host.Client.GetAsync("api/UserOrg/jobs/42/changes?" + query))
+            {
+                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+                StringAssert.Contains(await response.Content.ReadAsStringAsync(), PortalRoles.Administration);
+            }
+        }
 
         private static UserOrgChangeRecord Change(int userId, string upn, string before, string after)
         {

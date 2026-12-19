@@ -25,7 +25,7 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/insights/reports/usage` and `#/insights/reports/office-apps` | **Microsoft 365 usage / Office apps** | Existing workload and app usage charts, including platforms, departments and Copilot reach. |
 | `#/insights/reports/spo-audit` and `#/insights/reports/web-traffic` | **File activity / Website traffic** | Existing SharePoint/OneDrive audit charts and page-tracker volume charts. Web activity remains a separate explorer. |
 | `#/insights/reports/calls` and `#/insights/reports/emails` | **Teams calls / Emails** | Existing call-volume/duration and sent-email charts. Teams Explorer remains separate. |
-| `#/insights/copilot-adoption` | **Copilot Adoption** | Which licensed users aren't getting value from their licence, and which unlicensed heavy users have the strongest case for one. |
+| `#/insights/copilot-adoption` | **Copilot Adoption** | Which licensed users aren't getting value from their licence, and which unlicensed heavy users have the strongest case for one. Meeting workflow evidence compares retained Copilot meeting-context interactions with recorded Teams workload for the same assessed seat holders and settled days. The Analyst view and Excel include separate occurrence and modality profiles with the same small-group floors as the Executive view. The observed share is a lower bound on people with an interaction, not a recap rate, proof of non-use, or time saved. |
 | `#/insights/copilot-investment` | **Copilot investment** | What the organisation invests in Copilot and what observed use supports it. The landing page leads with a verdict, the return and break-even, what would change the answer (the shortfall in active days, reclaim and reassignment), actions grouped by kind of decision, the weekly trend and how far to trust each part. The modelled cost is the analysed licensed users' Microsoft 365 Copilot licences plus their own billed Copilot Studio credits for the same window; preview credit balances are reported beside it and never added, because their accounting period is unverified. Every amount is modelled from the administrator's assumptions (or the reader's own browser-only what-if figures), with a conservative/base/upside value range, break-even minutes, sensitivity, cohorts, organisation and concentration. Tabs: Executive, Value & break-even, Organisation, Credits & sources, People (See PII only, sortable by every column, with a per-person evidence drill-down) and Method. With no organisation figures set, **What-if** explains which figures are needed and offers clearly labelled illustrative example figures that apply only in the reader's browser and are never saved. Excel export carries the same scope and is written in the reader's language (the page passes `language`); its People sheet needs See PII. No figure is a measured saving or an invoice. |
 | `#/insights/copilot-spend` | **Copilot spend** | Who consumed Copilot credits, when, from which source and where in the organisation - facts only, with no prices, value or recommendations, so it works before anyone sets the investment assumptions. Two sources kept apart and never added: **Copilot Studio billed usage** (the daily per-agent ledger for the whole organisation, which adds up over the period, by day, Power Platform environment and agent; it names no person, so a filtered view has no Copilot Studio figures and says why) and **Copilot credit balances** (each person's latest preview reading, with its reading date, freshness and an accounting period the source does not confirm; never summed across days). Department, company, country and custom-dimension aggregates are for every reader; the People tab (sortable by every column, with a per-person drill-down), manager grouping and the People sheet of the Excel export need See PII. The administrator's filter and the reader's own filter apply to every figure and the export; a filtered view withholds the tenant-only facts (unmatched charges and accounts, policies, pool balances and the agent ledger) and says so. |
 | `#/insights/teams` | **Teams Explorer** | How Microsoft Teams is actually being used: adoption and reach, engagement segments, meeting load and patterns, team/channel health and governance, conversation insight, and champions. Replaces the archived `reports\Misc\Archive\Teams.pbit`. |
@@ -60,8 +60,21 @@ each other's tooling. The area switcher sits in the header; each area has its ow
 | `#/admin/copilot-audit-backfill` | **Copilot audit backfill** | Copilot & reporting | Starts, follows and cancels an on-demand Audit Search backfill of retained Copilot interaction history, for when the normal audit import can't reach older interactions (a new install, a stopped importer, Copilot import enabled later). Overlap with the live import is de-duplicated. |
 | `#/admin/agent365-catalog` | **Agent 365 catalogue** | Copilot & reporting | The latest package catalogue imported from Microsoft Agent 365. It has no owner column, because the catalogue API provides no verified owner field. |
 
+Copilot conversation cards offer a short plain-text preview, not the full original. If the opening
+or app-matched original is too large to render as a preview, the card shows the saved response
+summary if one is available, or invites the reader to open the conversation. The original remains
+available in the conversation while retained; this does not change keyword searching or retention.
+
 Routing uses `HashRouter`, so the whole SPA is served by a single MVC action and no IIS /
 MVC route changes are needed to add pages.
+
+The User organisations CSV preview can export rejected rows for repair. This download uses
+semicolons in the Spanish portal and commas in the English portal, regardless of the uploaded file's
+delimiter. If the spreadsheet expects a different separator, select the download's delimiter when
+importing it. Keep the headers and save as UTF-8 CSV when uploading the corrected rows to the same
+organisation type. The upload reads the user and value columns, not the original line or reason.
+Use **Merge** for a repair file containing just the corrected rows. Report API CSVs and other
+downloads retain their existing formats.
 
 Insights uses one workload sidebar: **Copilot**, **Agents**, **Apps & licences**,
 **SharePoint & OneDrive**, and **Teams** expand to the existing report and specialist destinations.
@@ -510,9 +523,9 @@ auth cookie, so a token in the request body would be ignored.
 | `o365AnalyticsSystemStatusAPI` | `api/SystemStatus` | System status / configuration for the Overview and Service configuration pages, plus the record counts for the imports this deployment runs. Each count carries facts, never sentences: its `kind` (`inventory`, `retainedActivity` or `window`, with `windowDays`), and where they can be read cheaply `earliestUtc` / `newestUtc` (activity tables with an index leading on the date; the UTC day only, always midnight) and `lastRefreshUtc` (the import completion stamp, for users, licences and Teams). |
 | `o365AnalyticsInstallLogAPI` | `api/InstallLog` | Install log (config history from `sys_configs`) for the Install Log page. |
 | `o365AnalyticsProfilingStatusAPI` | `api/ProfilingStatus` | Profiling data freshness + paged `profiling.TraceLogs` for the Profiling page. |
-| `o365AnalyticsReportsAPI` | `api/Reports` | Lite in-app reports: enabled areas (`/areas`) + weekly usage charts per area (`/copilot`, `/copilot-agents`, `/usage`, `/office-apps`, `/spo-audit`, `/web-traffic`, `/calls`, `/emails`). The `/copilot` prompt-sentiment chart also carries `coverage` (`scored` of `total` user prompts in the period), from the same query as its weekly mean. For a reader without See PII, the Office apps department and email-domain grids leave out columns of fewer than five people and withhold cells of one to four, the Copilot prompt phrases and languages leave out those fewer than five people used, and the Copilot agents charts are the top agents of those five or more people used, without saying how many others were left out. |
+| `o365AnalyticsReportsAPI` | `api/Reports` | Lite in-app reports: enabled areas (`/areas`) + weekly usage charts per area (`/copilot`, `/copilot-agents`, `/usage`, `/office-apps`, `/spo-audit`, `/web-traffic`, `/calls`, `/emails`). The `/copilot` prompt-sentiment chart carries `coverage` (`scored` of `total` user prompts in the period), from the same query as its weekly mean. When Azure AI Language is configured, `/copilot` omits both the prompt phrase and language charts for readers without See PII and sends `promptBreakdownsWithheld: true` for every period, regardless of the data. Usage, sentiment and the separate Prompt categories report are unchanged. For a reader without See PII, the Office apps department and email-domain grids leave out columns of fewer than five people and withhold cells of one to four, and the Copilot agents charts are the top agents of those five or more people used, without saying how many others were left out. |
 | `o365AnalyticsCopilotAdoptionAPI` | `api/CopilotAdoption` | Copilot licence adoption: availability, executive summary, licensed-user and licence-opportunity lists, and their CSV exports. Every endpoint takes the page-wide `userFilter` - see [The user filter](#the-user-filter). The summary, licence types, filters, queries and workbook are aggregates for every reader; the per-person lists and their exports need See PII, and so does anything that narrows the population: an `emailDomain`, a `userFilter` or a `seatLicenceTypeIds` override of the automatic Copilot seat classification. For a reader without See PII, the summary, `/licence-types` and the workbook withhold the idle-seat count (`assignedIdleUsers: null`, `assignedIdleWithheld`, `assignedIdleWithheldReason`) of a Copilot seat fewer than 5 people hold, and of the smallest other Copilot seat that would give it back with the reclaimable total (#844). The summary and the workbook also floor each population on an email-domain row on its own - seat holders, unlicensed Chat users, licence candidates - with its figures `null` and the reason in `seatHoldersWithheld`, `unlicensedUsersWithheld` or `licenceCandidatesWithheld` (`fewPeople`); and wherever rows are published beside a total - the domains' columns, the departments' `recommendedCandidates` and `opportunityByDepartment` beside `recommendedForLicence`, and `managerModellingByDepartment` beside the whole population's manager figures - the smallest rows shown are withheld too (`revealsSmallerGroup`, in `recommendedCandidatesWithheld`, `opportunityByDepartmentWithheld`, `managersWithheld`, `comparisonWithheld` and `seatSplitWithheld`), so the total less the rows shown never gives back fewer than 5 people (#844). Before those, the department, country and accountability breakdowns, the `combinedByDepartment` unlicensed side and agent figures, and its `agentBuilders` (a count of 1-4 withheld first, `agentBuildersWithheld: fewPeople`) leave out their smallest listed group from every view of them whenever they leave a group out: a withheld row is left out, a withheld side or agent figure of `combinedByDepartment` is `null` with `licensedWithheld`, `unlicensedWithheld`, `agentFiguresWithheldReason` or `agentBuildersWithheld` (`revealsSmallerGroup`) and `minimumPeople`, and `smallestGroupsWithheld` names the breakdowns that did (`departments`, `countries`, `accountability`, `unlicensedDepartments`, `agentDepartments`, `builderDepartments`). |
-| _(none - origin-relative)_ | `api/CopilotInvestment` | Copilot investment: `/availability`, `/summary` (aggregates for every reader; a `userFilter` or a grouping that names people, such as `manager`, needs See PII), `/trend` (credit-balance snapshots, never summed), `/people` and `/person/{userId}` (See PII only) and `/export/workbook` (its People sheet only with See PII; `language=en|es` writes it in that language, English when absent or unrecognised, from this catalog's `copilotInvestment.workbook.*` keys, which `Common.Entities` embeds - so a workbook key is translated, placeholder-checked and gated like any page text, and an error the link answers with is plain text in the same language). Every endpoint takes `windowDays`, the page-wide `userFilter` and optional what-if figures (`currency`, `seatPrice`, `creditPrice`, `studioCreditPrice`, `hourlyCost`, `minutesLow/Base/High`, `realisationLow/Base/High`, parsed culture-free). The administrator's global filter applies to every endpoint. Answers stable codes the portal translates. |
+| _(none - origin-relative)_ | `api/CopilotInvestment` | Copilot investment: `/availability`, `/summary` (aggregates for every reader; a `userFilter` or a grouping that names people, such as `manager`, needs See PII), `/trend` (credit-balance snapshots, never summed), `/people` and `/person/{userId}` (See PII only) and `/export/workbook` (its People sheet only with See PII; `language=en\|es` writes it in that language, English when absent or unrecognised, from this catalog's `copilotInvestment.workbook.*` keys, which `Common.Entities` embeds - so a workbook key is translated, placeholder-checked and gated like any page text, and an error the link answers with is plain text in the same language). For a reader without See PII, when the report covers one to four seat holders, `/summary` returns `suppressed: true` and both the summary and workbook show the scoped seat count and report dates instead of investment figures or evidence. Every endpoint takes `windowDays`, the page-wide `userFilter` and optional what-if figures (`currency`, `seatPrice`, `creditPrice`, `studioCreditPrice`, `hourlyCost`, `minutesLow/Base/High`, `realisationLow/Base/High`, parsed culture-free). The administrator's global filter applies to every endpoint. Answers stable codes the portal translates. |
 | _(none - origin-relative)_ | `api/CopilotInvestmentSettings` | The investment assumptions: `GET` (Administration) and a same-origin `POST` (`{ expectedVersion, assumptions }`) that answers `versionConflict` when someone else saved first. |
 | _(none - origin-relative)_ | `api/UserFilter` | The user filter's picker: which attributes can be filtered on (`/dimensions`) and each one's values, largest first (`/values?dimension=&search=&take=`). For a reader the global filter applies to, both are counted within it. |
 | _(none - origin-relative)_ | `api/GlobalFilter` | The administrator's global filter: `GET /effective` (how it applies to the signed-in reader, for the bar on every Insights page); and, for administrators with See PII, `GET` the definition, `POST` a new one (`{ filter, revision }`) and `POST /preview` a draft. The two POSTs are state-changing calls, so they go through `apiFetch` (see below). |
@@ -591,6 +604,14 @@ parenthesis is never empty. `npm run dev` serves `index.html` straight from disk
 survives; the SPA reads that, and `DEV_BUILD`, as an unstamped build and prints
 `(development build)`. It prints neither a fake version nor - as it once did - nothing at all, which
 made a report run off a developer's machine indistinguishable on paper from one off a release.
+
+### Conversation search coverage across pages
+
+The first thread-list page checks capture gaps for the selected period. Continuation pages still
+check the current access, capture policy, retention and any person's read record. They don't
+recount gaps; they report partial coverage rather than certifying an unchecked period as covered.
+The portal keeps the first page's known gaps visible and notes that a fresh search is needed to
+check for new ones. The dated status and flat message endpoints continue to check gaps.
 
 ### Recover a user-scope purge blocked by an orphaned coverage fence
 
@@ -830,6 +851,23 @@ because somebody who has landed on a portal in a language they cannot read also 
 a settings page to fix it. The choice is kept in `localStorage`, and a browser with site data
 blocked degrades to detection instead of throwing.
 
+### Report CSVs in Excel
+
+In Teams Explorer, Web activity, Copilot Adoption's people lists, the Agent Costs ledger, and
+the User organisations import change log, the main export button still downloads the standard
+comma-delimited CSV. Use the arrow next to it and choose **CSV for Excel** to use the portal's
+regional format: commas and decimal points in English (en-GB), or semicolons and decimal commas
+in Spanish (es-ES). Both formats preserve Unicode, headings and data scope. The change log keeps
+its localised headings and does not reformat before/after values that look like numbers.
+Match the portal language to Excel's regional settings for direct opening; otherwise,
+use Excel's **From Text/CSV** import and choose the matching delimiter and locale.
+
+The existing Teams Explorer, Web activity and Copilot Adoption CSV URLs still return the original
+bytes by default, regardless of the request language. Only an explicit `excelLocale=en-GB` or
+`excelLocale=es-ES` selects the Excel variant. Other values leave the standard CSV unchanged.
+Agent Costs and the change log still build the file in the browser from the existing JSON routes.
+The Copilot Adoption `.xlsx` workbook and CSV repair re-uploads are unchanged.
+
 ### How it works
 
 | File | Role |
@@ -1012,6 +1050,9 @@ npm run typecheck:tests   # tsc over the tests
 npm test                  # every vitest test, including the translation checks
 npx vitest run src/i18n   # just the translation checks
 ```
+
+Vitest and the production build share the same locked Vite version. The test workers are forked
+with Node's Web Storage disabled so jsdom supplies the browser storage APIs.
 
 **A test that renders in Spanish must let the Spanish catalog arrive first.** `I18nProvider` shows
 English until the catalog's dynamic import resolves, and Vitest loads modules afresh for each test
