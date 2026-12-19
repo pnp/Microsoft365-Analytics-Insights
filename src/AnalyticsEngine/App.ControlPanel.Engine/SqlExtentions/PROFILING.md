@@ -88,10 +88,15 @@ preserved and labelled as legacy audit estimates, not billed consumption.
 Repeating the replay CLI does not globally drain the separate origin/reason-2
 self-heal: use normal importer cycles or explicitly rerun that bounded SQL repair.
 At large-tenant scale, replay is opt-in and bounded, not an automatic whole-history
-scan. The automatic repair bounds writes but still searches the agent/mapping
-tables; weekly resource attribution adds counted-event index lookups. Monitor
-those existing query paths and run historical replay/recompilation in a maintenance
-window. No new performance index or schema change is introduced here.
+scan. The automatic repair still searches the agent table, but checks at most one
+50,000-mapping primary-key page per invocation and records its progress in SQL.
+After a pass it waits one day before starting at the beginning again, so overlap
+with an older writer or an insertion behind the cursor does not leave a permanent
+gap. `ScannedTurnMappings` and `RestoredTurns` report page work, not whole-table
+counts. The repair needs the checkpoint table installed by the
+`CheckpointCopilotTurnRepair` migration, which does not rebuild a Copilot index.
+Weekly resource attribution adds counted-event index lookups; run historical
+replay/recompilation in a maintenance window.
 
 ---
 
