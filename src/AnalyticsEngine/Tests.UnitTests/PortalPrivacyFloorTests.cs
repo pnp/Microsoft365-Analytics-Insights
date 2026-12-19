@@ -567,14 +567,12 @@ namespace Tests.UnitTests
             ["ReportsAPIController.Areas"] = NoGroupedFigures(
                 "Which report areas are switched on."),
             ["ReportsAPIController.Copilot"] = Floored(
-                    "Prompt key phrases and languages used by fewer than 5 people are left out of a copy; the other charts are "
-                    + "weekly totals over the reader's whole scope and interactions per Microsoft app. The prompt-sentiment chart's "
-                    + "coverage is a count of prompts over the same scope (how many were scored, out of how many), not of people.")
-                .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
-                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
+                    "Neither the prompt key phrases nor the detected languages are queried or returned without See PII, "
+                    + "regardless of group size, window, or cache history. The permission notice does not depend on report data. "
+                    + "The other charts still cover the reader's whole scope; sentiment coverage counts prompts, not people.")
+                .By(typeof(ReportsAPIController), nameof(ReportsAPIController.Copilot))
                 .ProvenBy(
-                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsPhrasesLanguagesAndDepartmentGridsToFivePeople_OnACopy)),
-                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.PromptPhrasesAndLanguages_CountTheDistinctPeopleBehindEach)),
+                    Test<GlobalFilterSqlTests>(nameof(GlobalFilterSqlTests.CopilotPromptBreakdowns_RequireSeePii_RegardlessOfPopulationWindowOrCacheOrder)),
                     ScopeIsNeverAHandful())
                 .WithKnownGap("Judgement call 1 (#872): weekly interactions, active users, the sentiment mean and the sentiment "
                     + "chart's scored-of-total prompt counts are whole-scope totals with no people count; when the imported "
@@ -615,7 +613,7 @@ namespace Tests.UnitTests
                     + "other charts count people per Microsoft app, platform or number of apps used.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
-                .ProvenBy(Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsPhrasesLanguagesAndDepartmentGridsToFivePeople_OnACopy)))
+                .ProvenBy(Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy)))
                 .WithKnownGap("#866: a withheld cell is not protected against the app's tenant total on the popularity chart "
                     + "(complementary withholding, #844 S4)."),
 

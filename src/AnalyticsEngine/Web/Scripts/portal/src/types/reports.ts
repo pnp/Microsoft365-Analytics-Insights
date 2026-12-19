@@ -150,6 +150,8 @@ export interface ReportAreaData {
    * rather than letting them disappear without a word.
    */
   cognitiveConfigured?: boolean;
+  /** The server withheld both phrase and language rankings for this reader, regardless of the data. */
+  promptBreakdownsWithheld?: boolean;
 }
 
 /** A report area key, as used in the api/Reports/{area} route. */

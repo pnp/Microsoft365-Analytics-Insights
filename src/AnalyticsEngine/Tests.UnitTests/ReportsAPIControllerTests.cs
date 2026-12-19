@@ -464,30 +464,15 @@ namespace Tests.UnitTests
         #region Copilot prompt insight charts (issue #312)
 
         [TestMethod]
-        public void PromptPhrasesAndLanguages_CountTheDistinctPeopleBehindEach()
+        public void OfficeAppMatrices_CountTheDistinctPeopleBehindEachColumn()
         {
-            // A key phrase is text taken from a prompt: a reader without See PII is shown only those five or more people
-            // used (#844), so the query has to say how many people each came from.
-            StringAssert.Contains(ReportsAPIController.BuildCopilotKeyPhrasesQuery(), "COUNT(DISTINCT i.user_id) AS People");
-            StringAssert.Contains(ReportsAPIController.BuildCopilotLanguagesQuery(), "COUNT(DISTINCT i.user_id) AS People");
             StringAssert.Contains(ReportsAPIController.AppByDepartmentQuery(), "ActivePeople AS ColumnPeople");
             StringAssert.Contains(ReportsAPIController.AppByDomainQuery(), "ActivePeople AS ColumnPeople");
         }
 
         [TestMethod]
-        public void WithoutSmallGroups_HoldsPhrasesLanguagesAndDepartmentGridsToFivePeople_OnACopy()
+        public void WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy()
         {
-            var phrases = new ReportChart
-            {
-                Key = "copilot-key-phrases",
-                Type = "wordcloud",
-                Categories = new List<ReportCategory>
-                {
-                    new ReportCategory { Label = "contoso quarterly plan", Value = 40, People = 12 },
-                    new ReportCategory { Label = "contoso five", Value = 9, People = 5 },
-                    new ReportCategory { Label = "contoso private matter", Value = 30, People = 1 },
-                },
-            };
             var grid = new ReportChart
             {
                 Key = "office-apps-by-department",
@@ -505,37 +490,28 @@ namespace Tests.UnitTests
                     ColumnPeople = new Dictionary<string, int> { ["Πωλήσεις"] = 31, ["Contoso Tiny"] = 3 },
                 },
             };
-            var trend = new ReportChart { Key = "copilot-sentiment", Type = "timeseries" };
-            var area = new ReportAreaData { Area = "copilot", Charts = new List<ReportChart> { phrases, grid, trend } };
-
+            var trend = new ReportChart { Type = "timeseries" };
+            var area = new ReportAreaData { Area = "office-apps", Charts = new List<ReportChart> { grid, trend } };
             var trimmed = area.WithoutSmallGroups(5);
 
-            var trimmedPhrases = trimmed.Charts[0];
-            CollectionAssert.AreEqual(
-                new[] { "contoso quarterly plan", "contoso five" },
-                trimmedPhrases.Categories.Select(c => c.Label).ToArray(),
-                "One person's prompt phrase is withheld; five people's stays.");
-            Assert.AreEqual(1, trimmedPhrases.WithheldItems);
-            Assert.AreEqual(5, trimmedPhrases.MinimumGroupSize);
-
-            var trimmedGrid = trimmed.Charts[1].Matrix;
+            var trimmedGrid = trimmed.Charts[0].Matrix;
             CollectionAssert.AreEqual(new[] { "Πωλήσεις" }, trimmedGrid.Columns.ToArray(), "A department of three is those three.");
-            Assert.AreEqual(1, trimmed.Charts[1].WithheldItems);
+            Assert.AreEqual(1, trimmed.Charts[0].WithheldItems);
+            Assert.AreEqual(5, trimmed.Charts[0].MinimumGroupSize);
             Assert.AreEqual(30d, trimmedGrid.Cells.Single(c => c.Row == "Word").Value);
             var oneNote = trimmedGrid.Cells.Single(c => c.Row == "OneNote");
             Assert.IsTrue(oneNote.Withheld, "Two people's OneNote use is withheld...");
             Assert.IsNull(oneNote.Value, "...and never sent as a number, nor left out to read as zero.");
             Assert.IsFalse(trimmedGrid.Cells.Any(c => c.Column == "Contoso Tiny"));
-            Assert.AreSame(trend, trimmed.Charts[2], "A chart that counts nobody is untouched.");
+            Assert.AreSame(trend, trimmed.Charts[1], "A chart that counts nobody is untouched.");
 
             var json = JsonConvert.SerializeObject(trimmed);
-            Assert.IsFalse(json.Contains("contoso private matter") || json.Contains("Contoso Tiny"));
+            Assert.IsFalse(json.Contains("Contoso Tiny"));
             Assert.IsFalse(json.Contains("columnPeople") || json.Contains("\"people\""), "The people counts only decide; they are never sent.");
 
             // The cached area is never edited: a See PII reader is served it as it was.
-            Assert.AreEqual(3, area.Charts[0].Categories.Count);
-            Assert.AreEqual(2, area.Charts[1].Matrix.Columns.Count);
-            Assert.AreEqual(2d, area.Charts[1].Matrix.Cells.Single(c => c.Row == "OneNote").Value);
+            Assert.AreEqual(2, area.Charts[0].Matrix.Columns.Count);
+            Assert.AreEqual(2d, area.Charts[0].Matrix.Cells.Single(c => c.Row == "OneNote").Value);
             Assert.IsNull(area.Charts[0].MinimumGroupSize);
         }
 
