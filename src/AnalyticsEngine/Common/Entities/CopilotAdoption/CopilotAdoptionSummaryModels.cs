@@ -685,6 +685,13 @@ namespace Common.Entities.CopilotAdoption
             CopilotAdoptionSmallGroups.WithholdSmallestListedGroups(reader, Writable, minPeople);
             CopilotAdoptionSmallGroups.WithholdCoworkOpportunity(reader, Writable, minPeople);
 
+            if (reader.Concentration.Any(band => band.Users < minPeople))
+            {
+                var copy = Writable();
+                copy.Concentration = new List<AdoptionConcentrationBand>();
+                copy.ConcentrationWithheld = true;
+            }
+
             var meetingWorkload = reader.MeetingWorkload?.WithoutSmallGroups(minPeople);
             if (!ReferenceEquals(meetingWorkload, reader.MeetingWorkload)) Writable().MeetingWorkload = meetingWorkload;
 
@@ -1529,6 +1536,10 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("concentration")]
         public List<AdoptionConcentrationBand> Concentration { get; set; } = new List<AdoptionConcentrationBand>();
+
+        /// <summary>All ranked bands are withheld together so the remaining shares cannot reveal a small band.</summary>
+        [JsonProperty("concentrationWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? ConcentrationWithheld { get; set; }
 
         /// <summary>Licensed and unlicensed Copilot use per department, side by side.</summary>
         [JsonProperty("combinedByDepartment")]

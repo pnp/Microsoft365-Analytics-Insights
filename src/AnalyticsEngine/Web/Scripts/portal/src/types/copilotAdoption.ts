@@ -863,6 +863,8 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
   weeklyVolumeTrend: ReportSeries[];
   scoreProfiles: AdoptionScoreProfile[];
   concentration: AdoptionConcentrationBand[];
+  /** The breakdown exists but is withheld because a ranked band is too small to show. */
+  concentrationWithheld?: boolean;
   combinedByDepartment: AdoptionCombinedSegmentRow[];
   topResourceTypes: AdoptionResourceTypeRow[];
   agents: AgentEstateSummary;

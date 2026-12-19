@@ -16,7 +16,7 @@ export const copilotInvestment = {
   'copilotInvestment.page.filtered': 'Narrowed by the filters above',
   'copilotInvestment.suppressed.title': 'Figures hidden',
   'copilotInvestment.suppressed.body':
-    'Only the seat-holder count is shown. With fewer than {minimum} seat holders in this view, the other figures could single out individuals.',
+    'Only the seat-holder count is shown. Figures based on fewer than {minimum} seat holders could single out individuals.',
 
   'copilotInvestment.period.ariaLabel': 'Reporting period',
   'copilotInvestment.period.last7': 'Last 7 days',

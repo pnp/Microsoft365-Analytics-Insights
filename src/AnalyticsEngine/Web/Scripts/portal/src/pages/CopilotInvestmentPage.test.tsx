@@ -360,7 +360,7 @@ describe('CopilotInvestmentPage', () => {
 
     await act(async () => resolveRefresh({
       suppressed: true,
-      seatHolders: 4,
+      seatHolders: 6,
       minimumPeople: 5,
       generatedUtc: fixture.generatedUtc,
       fromUtc: fixture.fromUtc,
@@ -370,8 +370,8 @@ describe('CopilotInvestmentPage', () => {
     }));
 
     const notice = await screen.findByText(/^Solo se muestra el número de titulares/);
-    expect(notice).toHaveTextContent('menos de 5');
-    expect(screen.getByText('Titulares de licencias de Copilot: 4')).toBeInTheDocument();
+    expect(notice).toHaveTextContent('Las cifras basadas en menos de 5 titulares podrían identificar a personas.');
+    expect(screen.getByText('Titulares de licencias de Copilot: 6')).toBeInTheDocument();
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Simulación' })).toBeDisabled();

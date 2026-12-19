@@ -18,7 +18,7 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.page.filtered': 'Acotado por los filtros de arriba',
   'copilotInvestment.suppressed.title': 'Cifras ocultas',
   'copilotInvestment.suppressed.body':
-    'Solo se muestra el número de titulares de licencias. Como hay menos de {minimum} titulares en esta vista, las demás cifras podrían identificar a personas.',
+    'Solo se muestra el número de titulares de licencias. Las cifras basadas en menos de {minimum} titulares podrían identificar a personas.',
 
   'copilotInvestment.period.ariaLabel': 'Periodo del informe',
   'copilotInvestment.period.last7': 'Últimos 7 días',

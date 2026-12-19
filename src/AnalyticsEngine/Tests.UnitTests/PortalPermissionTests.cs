@@ -2033,6 +2033,49 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        [DataRow(0, false)]
+        [DataRow(44, true)]
+        [DataRow(45, false)]
+        public async Task CopilotAdoptionConcentration_WithholdsAllBandsTogether_OnTheSummaryAndWorkbook(int active, bool withheld)
+        {
+            var analysis = SmallAnalysis(active + 1); // One idle seat does not contribute to the ranked bands.
+            var bands = analysis.Summary.Concentration;
+            Assert.AreEqual(active, bands.Sum(band => band.Users));
+            if (active > 0)
+                Assert.AreEqual(withheld ? 4 : 5, bands[0].Users, "The top cohort, not the seat count, crosses the floor.");
+
+            using (var host = CopilotAdoptionHost(analysis, PortalTestHost.SignedIn()))
+            {
+                var summary = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                Assert.AreEqual(analysis.Summary.TotalInteractions, (long)summary["totalInteractions"], "The overall activity figure stays.");
+                Assert.AreEqual(withheld ? 0 : bands.Count, summary["concentration"].Count(),
+                    "When one band is small, none of the complementary bands should accompany the overall figure.");
+                Assert.AreEqual(withheld, (bool?)summary["concentrationWithheld"] == true);
+                using (var response = await host.Client.GetAsync("api/CopilotAdoption/export/workbook"))
+                {
+                    response.EnsureSuccessStatusCode();
+                    var text = WorkbookText(await response.Content.ReadAsByteArrayAsync());
+                    Assert.AreEqual(active > 0 && !withheld, text.Contains("Top 10%"));
+                    Assert.AreEqual(active > 0 && !withheld, text.Contains("Bottom 50%"));
+                    Assert.AreEqual(withheld, text.Contains("Usage concentration withheld to protect small groups."));
+                }
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var full = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                CollectionAssert.AreEqual(bands.Select(band => band.Interactions).ToArray(),
+                    full["concentration"].Select(band => (long)band["interactions"]).ToArray(), "The shared result is unchanged.");
+                Assert.IsNull(full["concentrationWithheld"]);
+                using (var response = await host.Client.GetAsync("api/CopilotAdoption/export/workbook"))
+                {
+                    response.EnsureSuccessStatusCode();
+                    var text = WorkbookText(await response.Content.ReadAsByteArrayAsync());
+                    Assert.AreEqual(active > 0, text.Contains("Top 10%"));
+                    Assert.AreEqual(active > 0, text.Contains("Bottom 50%"));
+                }
+            }
+        }
+
+        [TestMethod]
         public async Task CopilotAdoptionPastRange_RefusesNamedListsButKeepsSummaryCounts()
         {
             var analysis = SmallAnalysis();

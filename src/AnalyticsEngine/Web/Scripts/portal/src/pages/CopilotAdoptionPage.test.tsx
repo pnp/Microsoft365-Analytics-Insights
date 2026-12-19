@@ -856,6 +856,17 @@ describe('CopilotAdoptionPage view split', () => {
     expect(screen.getByText(builders)).toBeVisible();
   });
 
+  it.each([
+    { language: 'en', analyst: 'Analyst view', notice: 'This breakdown is hidden to protect small groups.' },
+    { language: 'es', analyst: 'Vista de analista', notice: 'Este desglose se oculta para proteger a los grupos pequeños.' },
+  ] as const)('explains withheld usage concentration in $language rather than implying nobody used Copilot', async ({ language, analyst, notice }) => {
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({ concentration: [], concentrationWithheld: true }));
+    await renderPage({ language });
+    fireEvent.click(screen.getByRole('tab', { name: analyst }));
+
+    expect(await screen.findByText(notice, {}, { timeout: 5000 })).toBeVisible();
+  });
+
   it('says nothing more is left out when the server withheld nothing more, as for a reader with See PII', async () => {
     await renderPage();
     await screen.findByRole('table', { name: 'Department league table' }, { timeout: 5000 });
