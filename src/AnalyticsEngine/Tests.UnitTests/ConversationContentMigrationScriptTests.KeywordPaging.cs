@@ -19,6 +19,7 @@ namespace Tests.UnitTests
         private const string KeywordPagingId = "202612181930001_DeduplicateConversationKeywordPages";
         private const string KeywordPagingPredecessorId = "202612181900001_IndexSentEmailRecipientAddresses";
         private const string CandidatePagingId = "202612182125001_PreserveConversationKeywordCandidates";
+        private const string RepairCheckpointId = "202612190940001_CheckpointCopilotTurnRepair";
 
         private static string KeywordScript(string id) =>
             File.ReadAllText(Path.Combine(Path.GetDirectoryName(FindThreadsScriptPath()), id + ".manual.sql"));
@@ -200,7 +201,8 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
-                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId }, migrator.GetPendingMigrations().ToArray());
+                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId },
+                    migrator.GetPendingMigrations().ToArray());
 
                 string Definition() => ((string)db.Scalar(procedure)).Replace("\r\n", "\n").Trim();
                 var baseline = Definition();
@@ -222,6 +224,7 @@ WHERE n.MigrationId = N'{CandidatePagingId}' AND n.Model = p.Model;"));
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{TeamsReplayPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{VisibleKeywordId}' AND n.Model = p.Model;"));
+                db.ExecuteScript(KeywordScript(RepairCheckpointId), quotedIdentifierOn: false);
                 Assert.IsFalse(migrator.GetPendingMigrations().Any(), "EF must accept all manual migration stamps.");
                 migrator.Update();
                 Assert.AreEqual(modified, db.Scalar(modifiedDate));

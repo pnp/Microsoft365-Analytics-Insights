@@ -867,8 +867,8 @@ namespace ActivityImporter.Engine.ActivityAPI.Copilot
 
         /// <summary>
         /// Repairs at most 1,000 recognised unknown agent flags and restores at most 50,000 unsupported
-        /// time-only duplicate guesses. Each statement commits independently; reruns resume from the
-        /// remaining evidence. Never computes credit totals from incomplete historical facts.
+        /// time-only duplicate guesses from one bounded page. Turn repair commits its cursor with
+        /// the deletes and starts another sweep a day after draining. Never infers historical credits.
         /// </summary>
         internal static async Task RunHistoricalEvidenceRepairAsync(string connectionString, ILogger logger)
         {
