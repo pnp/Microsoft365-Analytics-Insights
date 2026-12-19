@@ -267,7 +267,7 @@ namespace Tests.UnitTests
         public async Task ActivityReportWebLoader_TraceEmail_WritesOnlyTheRecordsThatContainIt()
         {
             // --traceAuditEmail used to be ignored: with a trace directory set, every raw record was written to disk.
-            var traceDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audit-trace-" + Guid.NewGuid().ToString("N"));
+            var traceDirectory = Path.Combine(Path.GetTempPath(), "audit-trace-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(traceDirectory);
             var originalDirectory = AuditTraceConfig.TraceDirectory;
             var originalEmail = AuditTraceConfig.TraceEmail;
