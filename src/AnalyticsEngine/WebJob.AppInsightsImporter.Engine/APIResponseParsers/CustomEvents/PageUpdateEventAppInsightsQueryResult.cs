@@ -10,6 +10,8 @@ namespace WebJob.AppInsightsImporter.Engine.APIResponseParsers.CustomEvents
 {
     public class PageUpdateEventAppInsightsQueryResult : BaseCustomEventAppInsightsQueryResult
     {
+        private readonly Dictionary<string, TaxonomoyProperty> _taxonomyObservations;
+
         public PageUpdateEventAppInsightsQueryResult() { }
         public PageUpdateEventAppInsightsQueryResult(List<object> rowColumnVals, Dictionary<int, PropertyInfo> propDic) : base(rowColumnVals, propDic)
         {
@@ -24,7 +26,7 @@ namespace WebJob.AppInsightsImporter.Engine.APIResponseParsers.CustomEvents
         }
 
         /// <summary>
-        /// Compile single update from a list of others
+        /// Compile page updates in source order (the custom events query returns oldest first).
         /// </summary>
         public PageUpdateEventAppInsightsQueryResult(List<PageUpdateEventAppInsightsQueryResult> allUpdates)
         {
@@ -35,7 +37,7 @@ namespace WebJob.AppInsightsImporter.Engine.APIResponseParsers.CustomEvents
             this.CustomProperties.Url = allUpdates.First().CustomProperties.Url;
 
             var existingProps = new Dictionary<string, string>();
-            var existingMM = new List<TaxonomoyProperty>();
+            _taxonomyObservations = new Dictionary<string, TaxonomoyProperty>();
 
             foreach (var updateToAdd in allUpdates)
             {
@@ -46,24 +48,17 @@ namespace WebJob.AppInsightsImporter.Engine.APIResponseParsers.CustomEvents
 
                 foreach (var prop in updateToAdd.CustomProperties.SimplePropsDic)
                 {
-                    if (!existingProps.ContainsKey(prop.Key))
-                    {
-                        existingProps.Add(prop.Key, prop.Value);
-                    }
-                    else
-                    {
-                        existingProps[prop.Key] = prop.Value;
-                    }
+                    existingProps[prop.Key] = prop.Value;
+                    // Remember an explicit clear even if a later event carries only raw text from an older tracker.
+                    if (string.IsNullOrWhiteSpace(prop.Value))
+                        _taxonomyObservations[prop.Key] = null;
                 }
 
-                foreach (var mm in updateToAdd.CustomProperties.TaxonomyProps)
+                foreach (var terms in updateToAdd.CustomProperties.TaxonomyProps
+                    .Where(term => term?.IsValid == true).GroupBy(term => term.PropName))
                 {
-                    // Search for duplicate MM props also by name instead of ID
-                    var existingTag = existingMM.Where(m => m.PropName == mm.PropName).SingleOrDefault();
-                    if (existingTag == null)
-                    {
-                        existingMM.Add(mm);
-                    }
+                    // A parsed term takes precedence over the simple value in the same event.
+                    _taxonomyObservations[terms.Key] = terms.First();
                 }
 
                 foreach (var like in updateToAdd.CustomProperties.Likes)
@@ -84,8 +79,11 @@ namespace WebJob.AppInsightsImporter.Engine.APIResponseParsers.CustomEvents
             }
 
             this.CustomProperties.SetPropsDic(existingProps);
-            this.CustomProperties.SetTaxProps(existingMM);
+            this.CustomProperties.SetTaxProps(_taxonomyObservations.Values.Where(term => term != null).ToList());
         }
+
+        internal bool WasExplicitlyCleared(string fieldName) =>
+            _taxonomyObservations != null && _taxonomyObservations.TryGetValue(fieldName, out var term) && term == null;
 
         [JsonIgnore]
         public PageUpdateEventCustomProps CustomProperties { get; set; } = new PageUpdateEventCustomProps();
