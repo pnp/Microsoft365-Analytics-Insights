@@ -180,12 +180,21 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         private async Task<AiInteractionLoadResult> LoadAllPagesAsync(string firstPageUrl)
         {
             var all = new List<AiInteraction>();
+            var requestedUrls = new HashSet<string>(StringComparer.Ordinal);
             var nextUrl = firstPageUrl;
             var page = 0;
 
             while (!string.IsNullOrEmpty(nextUrl))
             {
                 page++;
+                // Check the pending link before treating a page-capped read as resumable.
+                if (!requestedUrls.Add(nextUrl))
+                {
+                    var error = $"Graph linked page {page} of the interaction-history window back to a page it had already returned.";
+                    _logger.LogWarning("Copilot interaction history: " + error + " The user's watermark is unchanged.");
+                    return new AiInteractionLoadResult { Error = error };
+                }
+
                 if (page > MaxPagesPerUser)
                 {
                     if (!HasAscendingTimestamps(all))

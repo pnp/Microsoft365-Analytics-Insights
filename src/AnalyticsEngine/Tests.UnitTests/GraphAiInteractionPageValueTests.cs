@@ -14,6 +14,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using UnitTests.FakeLoaderClasses;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
 
@@ -28,6 +29,7 @@ namespace Tests.UnitTests
     public class GraphAiInteractionPageValueTests
     {
         private const string PromptText = "synthetic prompt text";
+        private static readonly DateTime WindowEndUtc = new DateTime(2026, 10, 2, 0, 0, 0, DateTimeKind.Utc);
 
         private static readonly Common.Entities.User PilotUser = new Common.Entities.User
         {
@@ -95,11 +97,26 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(false, false)]
-        [DataRow(true, false)]
-        [DataRow(true, true)]
+        [DataRow(2)]
+        [DataRow(GraphAiInteractionSourceLoader.MaxPagesPerUser)]
+        public async Task ARepeatedContinuation_FailsTheWholeWindowBeforeResendingOrResuming(int lastUniquePage)
+        {
+            var handler = CappedWindow("ordered", hasMore: true, loopAfterPage: lastUniquePage);
+            var result = await Load(handler);
+
+            Assert.AreEqual(lastUniquePage, handler.Requests, "Do not send a request to a page already read.");
+            Assert.AreEqual(RepeatedLinkError(lastUniquePage + 1), result.Error);
+            Assert.IsFalse(result.Truncated, "Even a timestamp-ordered prefix cannot resume when its paging loops.");
+            Assert.AreEqual(0, result.Interactions.Count);
+        }
+
+        [DataTestMethod]
+        [DataRow(false, "missing value")]
+        [DataRow(true, "missing value")]
+        [DataRow(true, "out of order")]
+        [DataRow(true, "paging loop")]
         public async Task Import_AnIncompleteWindow_PreservesTheWatermark_AndFailsTheRunOnlyIfAllReadsFailed(
-            bool withSuccessfulUser, bool cappedOutOfOrder)
+            bool withSuccessfulUser, string failure)
         {
             var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
             if (connection == null || new SqlConnectionStringBuilder(connection).DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
@@ -128,24 +145,42 @@ namespace Tests.UnitTests
                     successfulUserId = successfulUser.ID;
                 }
 
-                var handler = cappedOutOfOrder ? CappedWindow("older", hasMore: true)
-                    : new ScriptedHandler(PageOne(), "{\"@odata.nextLink\":null}");
+                var expectedRequests = GraphAiInteractionSourceLoader.MaxPagesPerUser;
+                ScriptedHandler handler;
+                string expectedError;
+                switch (failure)
+                {
+                    case "out of order":
+                        handler = CappedWindow("older", hasMore: true);
+                        expectedError = UnorderedWindowError;
+                        break;
+                    case "paging loop":
+                        handler = CappedWindow("ordered", hasMore: true, loopAfterPage: expectedRequests);
+                        expectedError = RepeatedLinkError(expectedRequests + 1);
+                        break;
+                    default:
+                        handler = new ScriptedHandler(PageOne(), "{\"@odata.nextLink\":null}");
+                        expectedError = "Graph returned page 2 without its 'value' collection.";
+                        expectedRequests = 2;
+                        break;
+                }
                 var importer = new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(),
                     new AppConfig { CopilotInteractionHistoryMaxUsersPerCycle = pilot.Count },
                     new ReadAccessGranted(NewLoader(handler), successfulUpn), NullInteractionCognitiveEnricher.Instance,
                     new Pilot(pilot), new UserGroupsFilterModel("Contoso synthetic pilot"),
+                    clock: new FixedClock(WindowEndUtc),
                     promptClassifier: new PromptCategoryClassifier(PromptCategoryConfiguration.Defaults(), null),
                     promptRunStore: new PromptCategoryRunStore(new InMemoryKeyValueStore()));
 
                 var run = await importer.ImportAsync();
                 runId = run.ID;
 
-                Assert.AreEqual(cappedOutOfOrder ? GraphAiInteractionSourceLoader.MaxPagesPerUser : 2, handler.Requests);
+                Assert.AreEqual(expectedRequests, handler.Requests);
                 using (var db = new AnalyticsEntitiesContext())
                 {
                     var watermark = await db.CopilotInteractionUserWatermarks.SingleAsync(w => w.UserId == userId);
                     Assert.IsNull(watermark.LastInteractionUtc, "The watermark must not move past interactions that were never read.");
-                    Assert.AreEqual(cappedOutOfOrder ? UnorderedWindowError : "Graph returned page 2 without its 'value' collection.", watermark.LastError);
+                    Assert.AreEqual(expectedError, watermark.LastError);
                     Assert.AreEqual(0, await db.Database.SqlQuery<int>("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE user_id=@id",
                         new SqlParameter("@id", userId)).SingleAsync(), "Page 1's interaction must not be saved either.");
                     if (withSuccessfulUser)
@@ -185,8 +220,7 @@ namespace Tests.UnitTests
             => new GraphAiInteractionSourceLoader(new ManualGraphCallClient(handler, NullLogger.Instance), null, NullLogger.Instance);
 
         private static Task<AiInteractionLoadResult> Load(ScriptedHandler handler)
-            => NewLoader(handler).LoadInteractionsForUserAsync(PilotUser,
-                new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 10, 2, 0, 0, 0, DateTimeKind.Utc));
+            => NewLoader(handler).LoadInteractionsForUserAsync(PilotUser, WindowEndUtc.AddDays(-1), WindowEndUtc);
 
         private static string PageOne()
             => "{\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=page-2\"," +
@@ -194,15 +228,20 @@ namespace Tests.UnitTests
 
         private const string UnorderedWindowError = "Graph returned undated or out-of-order interactions in a page-capped window; cannot safely resume.";
 
-        private static ScriptedHandler CappedWindow(string secondPage, bool hasMore)
+        private static string RepeatedLinkError(int page)
+            => $"Graph linked page {page} of the interaction-history window back to a page it had already returned.";
+
+        private static ScriptedHandler CappedWindow(string secondPage, bool hasMore, int? loopAfterPage = null)
             => new ScriptedHandler(Enumerable.Range(1, GraphAiInteractionSourceLoader.MaxPagesPerUser).Select(page =>
             {
+                var repeats = loopAfterPage.HasValue && page >= loopAfterPage.Value;
                 var next = page < GraphAiInteractionSourceLoader.MaxPagesPerUser || hasMore
-                    ? "\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=page-" + (page + 1) + "\","
+                    ? "\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=page-" + (repeats ? 2 : page + 1) + "\","
                     : "";
                 var timestamp = page != 2 ? "2026-10-01T10:00:00Z" :
                     secondPage == "older" ? "2026-10-01T09:00:00Z" : secondPage == "undated" ? null : "2026-10-01T10:00:00Z";
-                return "{" + next + "\"value\":[" + Interaction(page.ToString(), timestamp) + "]}";
+                var interactionPage = loopAfterPage == 2 && repeats ? 2 : page;
+                return "{" + next + "\"value\":[" + Interaction(interactionPage.ToString(), timestamp) + "]}";
             }).ToArray());
 
         private static string Interaction(string id, string timestamp = "2026-10-01T10:00:00Z")
