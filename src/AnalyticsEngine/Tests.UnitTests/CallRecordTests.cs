@@ -1,7 +1,6 @@
 using Common.Entities;
 using Common.Entities.Models;
 using DataUtils;
-using Microsoft.Graph;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
 using System;
@@ -158,63 +157,33 @@ namespace Tests.UnitTests
         }
 
 
-        //[TestMethod]      // Removing test as test data is from an expired tenant
-        public async Task CallRecordRealSaveTests()
+        [TestMethod]
+        public async Task CallRecordFixtures_SaveExpectedAttendeeSessions()
         {
-            var call3way = JsonConvert.DeserializeObject<CallRecordDTO>(Resources.TeamsCall_3way);
-            var failedGroupCall = JsonConvert.DeserializeObject<CallRecordDTO>(Resources.TeamsCall_Failed_Call);
-            var p2pCall = JsonConvert.DeserializeObject<CallRecordDTO>(Resources.TeamsCall_Peer2PeerCall);
-
+            var fixtures = new[]
+            {
+                (Payload: Resources.TeamsCall_3way, AttendeeSessions: 3),
+                (Payload: Resources.TeamsCall_Failed_Call, AttendeeSessions: 0),
+                (Payload: Resources.TeamsCall_Peer2PeerCall, AttendeeSessions: 1),
+            };
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
-
-            var config = new Common.Entities.Config.AppConfig();
-            var auth = new WebJob.Office365ActivityImporter.Engine.GraphAppIndentityOAuthContext
-                (logger, config.ClientID,
-                config.TenantGUID.ToString(),
-                config.ClientSecret,
-                config.KeyVaultUrl,
-                config.UseClientCertificate
-                );
-
-            await auth.InitClientCredential();
-            var teamsLoadContext = new TeamsLoadContext(new GraphServiceClient(auth.Creds));
-
-            // Populate email addresses using demo v4 tenant context. Won't work with any other environment.
-            await call3way.PopulateEmailAddresses(teamsLoadContext, config.TenantGUID.ToString(), logger);
-            await failedGroupCall.PopulateEmailAddresses(teamsLoadContext, config.TenantGUID.ToString(), logger);
-            await p2pCall.PopulateEmailAddresses(teamsLoadContext, config.TenantGUID.ToString(), logger);
+            var directory = new TeamsLoadContext(null)
+            {
+                CallUsers = new CallUserUpnCache(id => Task.FromResult($"caller-{id}@contoso.example"))
+            };
 
             using (var db = new AnalyticsEntitiesContext())
             {
-                // Delete old calls
-                var existingCalls = await db.CallRecords
-                    .Where(c => c.GraphID == call3way.GraphCallID || c.GraphID == failedGroupCall.GraphCallID || c.GraphID == p2pCall.GraphCallID)
-                    .ToListAsync();
-                var existingCallSessions = await db.CallSessions.ToListAsync();
-                var existingCallSessionModalities = await db.CallModalityLookups.ToListAsync();
-                var existingCallfeedback = await db.CallFeedback.ToListAsync();
-
-                db.CallSessions.RemoveRange(existingCallSessions);
-                db.CallRecords.RemoveRange(existingCalls);
-                db.CallModalityLookups.RemoveRange(existingCallSessionModalities);
-                db.CallFeedback.RemoveRange(existingCallfeedback);
-
-                db.SaveChanges();
-
                 var context = new TeamsAndCallsDBLookupManager(db);
-                var call3wayDB = await call3way.SaveOrReplaceCallRecord(context, logger);
-                var failedGroupCallDB = await failedGroupCall.SaveOrReplaceCallRecord(context, logger);
-                var p2pCallDB = await p2pCall.SaveOrReplaceCallRecord(context, logger);
+                foreach (var fixture in fixtures)
+                {
+                    var call = JsonConvert.DeserializeObject<CallRecordDTO>(fixture.Payload);
+                    Assert.IsFalse(string.IsNullOrEmpty(call.OrganizerUser?.TenantId));
+                    await call.PopulateEmailAddresses(directory, call.OrganizerUser.TenantId, logger);
 
-                // DTOs always include a session for initiator too (Teams endpoint). 
-                // For a group call, that means x2 sessions for initiator user (user -> endpoint; endpoint -> user) - something we ignore
-                Assert.IsTrue(call3wayDB.Sessions.Count == 3);
-
-                // Usually failed calls include a session from caller to failer callee. We ignore that too.
-                Assert.IsTrue(failedGroupCallDB.Sessions.Count == 0);
-
-                // p2p calls are as in Graph - 1 session
-                Assert.IsTrue(p2pCallDB.Sessions.Count == 1);
+                    var saved = await call.SaveOrReplaceCallRecord(context, logger);
+                    Assert.AreEqual(fixture.AttendeeSessions, saved.Sessions.Count);
+                }
             }
         }
 

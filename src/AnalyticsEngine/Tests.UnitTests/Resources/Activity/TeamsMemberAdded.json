@@ -1,23 +1,23 @@
 {
   "CreationTime": "2020-03-24T14:50:32",
-  "Id": "d259c359-07f1-5dc8-9f4c-37449059e0ab",
+  "Id": "00000000-0000-0000-0000-00000000002c",
   "Operation": "MemberAdded",
-  "OrganizationId": "2e1d1b32-bab7-48f3-b0db-3a93158d447e",
+  "OrganizationId": "00000000-0000-0000-0000-000000000029",
   "RecordType": 25,
-  "UserKey": "61ccd33a-41c0-4a63-a735-09453209f215",
+  "UserKey": "00000000-0000-0000-0000-00000000002a",
   "UserType": 0,
   "Version": 1,
   "Workload": "MicrosoftTeams",
-  "UserId": "admin@M365x176143.onmicrosoft.com",
+  "UserId": "user05@contoso0007.onmicrosoft.com",
   "CommunicationType": "Team",
   "Members": [
     {
-      "DisplayName": "MOD Administrator",
+      "DisplayName": "Contoso Sample 04",
       "Role": 2,
-      "UPN": "admin@M365x176143.onmicrosoft.com"
+      "UPN": "user05@contoso0007.onmicrosoft.com"
     }
   ],
-  "TeamGuid": "19:955a47c6555c4d258356d8b56ebdcdd9@thread.tacv2",
-  "ItemName": "Test Team",
-  "TeamName": "Test Team"
+  "TeamGuid": "19:00000000000000000000000000000001@thread.tacv2",
+  "ItemName": "Contoso Sample 03",
+  "TeamName": "Contoso Sample 03"
 }
