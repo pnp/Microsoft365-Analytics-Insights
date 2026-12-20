@@ -177,8 +177,9 @@ On top of that the import is **incremental**: each user has a watermark, so a st
 interactions created since the last successful run. The whole section is additionally cadence-gated by
 `CopilotInteractionHistoryIntervalHours` (default 24; 0 runs it every WebJob loop), counted from its last
 successful run, so by default it normally runs once a day. A run that ends with an error writes no stamp, so
-the next loop runs it again, and `ForceGraphMetadataImport=true` skips the gate. A single user is also capped
-at 50 pages per cycle, so one very heavy user cannot consume the whole run.
+the next loop runs it again, and `ForceGraphMetadataImport=true` skips the gate. The first window is capped at
+50 pages per user. A capped window allows at most four progressively smaller date ranges (50 more pages
+in total); an uncapped window makes no additional requests.
 
 ### How the watermark moves, and why it matters
 
@@ -194,18 +195,18 @@ The watermark is **not** advanced when a read was incomplete:
 |---|---|---|
 | Complete read | end of window | Everything up to that instant has been seen |
 | Page failure / HTTP error | unchanged | The window is retried in full; advancing would skip unread data |
-| Stopped at the page cap | newest interaction Graph returned | The rest resumes next cycle |
+| Page cap; an older range was read in full | advances only within confirmed coverage | The remainder stays eligible next cycle |
+| Page cap; no older range could be read in full | unchanged | The read failed, not empty; nothing is saved |
 | User not available (no licence) | unchanged | Nothing was read; back-off applies |
 
-At the page cap the watermark comes from what Graph **returned**, before already-stored rows are filtered out.
-A capped read whose rows were saved but whose watermark update then failed is re-read in full next cycle, and
-every row of it de-duplicates away; taking the watermark from the filtered rows left it with nowhere to go, so
-that user re-read the same capped pages every cycle, for ever. And if the whole capped read sat inside the
-overlap behind the watermark (more interactions in those 5 minutes than one cycle can read), the next window
-starts one second before the newest interaction read instead of re-applying the overlap - otherwise the same
-capped rows would come back every cycle. It never starts later than the read's own time less the overlap,
-though: an interaction created in the last 5 minutes before a read may not be visible to it yet, so moving past
-that point (a capped read soon after the previous cycle) would skip late arrivals for good.
+When Graph still has another page at the cap, even apparently sorted pages cannot prove what came before the
+newest timestamp. The importer discards those pages and asks for a smaller range with the same starting time,
+using the documented `createdDateTime` range filter. Only a range that finishes paging without an error
+contributes interactions and progress; even a completely read empty range moves the cursor without counting
+as an empty user's window. A range too dense for all the bounded attempts leaves the watermark unchanged.
+The cutoff is exclusive, so the following request still includes that second. If reapplying the whole overlap
+would repeat the same capped window, the importer starts later only within the confirmed range and never after
+the read time less the five-minute late-arrival allowance.
 
 ### Why the query window overlaps
 
@@ -756,8 +757,8 @@ summary gap makes only the summaries partial.
 **How each person's record grows.** Once a chunk of people (25) has been read and their watermarks saved, the
 import records how far each of them has now been read:
 * From the start of the window it asked Graph for, to the end of that window less the 5-minute overlap the import
-  keeps for messages Graph shows late. A read cut short by the page cap counts only up to the second before the
-  newest message it got, because that person's next read picks up from there. Nothing is recorded when that point
+  keeps for messages Graph shows late. A page-capped read counts at most to the second before the end of the
+  completely read older range. Nothing is recorded when that point
   is before the window's start. Consecutive records chain: the next window starts the overlap and 4 ms before the
   watermark as the database stores it (above), which is never after the point just recorded.
 * If the window starts inside the person's recorded period, the period is extended. If it starts after it, something
@@ -936,7 +937,8 @@ other builds. Real prompts and responses compress differently, so treat them as 
 * **Memory is capped per chunk.** The importer holds the compressed text it captures for one chunk of people, and
   ends the chunk early once that reaches 64 MB. The cap is checked before each person starts loading, and a person
   who has started is captured in full, so a chunk can end above it, by a bounded amount. At most 4 people load at
-  once, and the import reads at most 5,000 messages (50 pages of 100) per person per cycle. So a chunk holds at most
+  once, and the import keeps at most 5,000 messages (50 pages of 100) per person per cycle. A capped attempt
+  discards its pages before trying a smaller range. So a chunk holds at most
   64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
   already holds for the same people while it reads them.
 * **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap

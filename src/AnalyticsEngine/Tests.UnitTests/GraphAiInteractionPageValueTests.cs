@@ -75,25 +75,109 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow("ordered", true, false)]
-        [DataRow("older", true, true)]
-        [DataRow("undated", true, true)]
-        [DataRow("older", false, false)]
-        public async Task APageCappedWindow_CanOnlyResumeFromDatedInteractionsInOrder(string secondPage, bool hasMore, bool failed)
+        [DataRow("ordered")]
+        [DataRow("older")]
+        public async Task APageCappedWindow_UsesOnlyACompletelyReadOlderRange(string secondPage)
         {
-            var handler = CappedWindow(secondPage, hasMore);
+            var handler = CappedWindow(secondPage, hasMore: true, tail: new[]
+            {
+                "{\"value\":[" + Interaction("previously-unseen", "2026-10-01T02:00:00Z") + "]}"
+            }, timestampOnFirstPage: "2026-10-01T18:00:00Z");
+
+            var result = await Load(handler);
+
+            Assert.IsTrue(result.Truncated, "There is still an unread part of the requested window.");
+            Assert.AreEqual(GraphAiInteractionSourceLoader.MaxPagesPerUser + 1, handler.Requests,
+                "Even an ordered-looking prefix does not prove there are no older interactions on an unseen page.");
+            Assert.AreEqual(new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc), result.CompletedBeforeUtc);
+            StringAssert.Contains(Uri.UnescapeDataString(handler.LastRequest.Query),
+                "createdDateTime gt 2026-10-01T00:00:00Z and createdDateTime lt 2026-10-01T12:00:00Z");
+            Assert.AreEqual("previously-unseen", result.Interactions.Single().Id);
+        }
+
+        [DataTestMethod]
+        [DataRow(null)]
+        [DataRow("2026-10-01T12:00:00Z")]
+        public async Task APageCappedWindow_AnInvalidOlderRangeIsNotAnEmptyOrTerminalResult(string invalidTimestamp)
+        {
+            var handler = CappedWindow("ordered", hasMore: true,
+                tail: new[] { "{\"value\":[" + Interaction("not-in-range", invalidTimestamp) + "]}" });
+
+            var result = await Load(handler);
+
+            Assert.IsTrue(result.Failed);
+            Assert.IsFalse(result.Truncated || result.UserNotAvailable || result.IsCompleteSuccess);
+            Assert.AreEqual(0, result.Interactions.Count);
+            Assert.IsFalse(result.Error.Contains(PromptText) || result.Error.Contains("graph.microsoft.com"));
+        }
+
+        [DataTestMethod]
+        [DataRow(HttpStatusCode.Forbidden)]
+        [DataRow(HttpStatusCode.NotFound)]
+        public async Task APageCappedWindow_ARefusedOlderRangeDoesNotBackOffTheUser(HttpStatusCode status)
+        {
+            var handler = CappedWindow("ordered", hasMore: true, tail: new[] { "{\"error\":{\"code\":\"AccessDenied\"}}" });
+            handler.LastStatus = status;
+
+            var result = await Load(handler);
+
+            Assert.AreEqual(GraphAiInteractionSourceLoader.MaxPagesPerUser + 1, handler.Requests);
+            Assert.IsTrue(result.Failed);
+            Assert.IsFalse(result.UserNotAvailable || result.Truncated);
+            Assert.AreEqual(0, result.Interactions.Count);
+            StringAssert.Contains(result.Error, $"HTTP {(int)status} (code 'AccessDenied') on page 1 of the older range");
+        }
+
+        [TestMethod]
+        public async Task APageCappedWindow_RetriesWithAShorterRangeAfterTheFirstPrefixAlsoCaps()
+        {
+            var handler = CappedWindow("ordered", hasMore: true, tail: ProbePages(32, hasMore: true).Concat(new[]
+            {
+                "{\"value\":[" + Interaction("early", "2026-10-01T00:15:00Z") + "]}"
+            }).ToArray());
+
+            var result = await Load(handler);
+
+            Assert.AreEqual("early", result.Interactions.Single().Id);
+            Assert.AreEqual(new DateTime(2026, 10, 1, 1, 30, 0, DateTimeKind.Utc), result.CompletedBeforeUtc);
+            Assert.AreEqual(GraphAiInteractionSourceLoader.MaxPagesPerUser + 32 + 1, handler.Requests);
+        }
+
+        [TestMethod]
+        public async Task APageCappedWindow_AcceptsALargeCompletePrefixWithoutFallingBackToTinyRanges()
+        {
+            var handler = CappedWindow("ordered", hasMore: true, tail: ProbePages(30, hasMore: false).ToArray());
+
+            var result = await Load(handler);
+
+            Assert.AreEqual(30, result.Interactions.Count);
+            Assert.AreEqual(new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc), result.CompletedBeforeUtc);
+            Assert.AreEqual(GraphAiInteractionSourceLoader.MaxPagesPerUser + 30, handler.Requests);
+        }
+
+        [TestMethod]
+        public async Task APageCappedWindow_TooDenseForAnyProbeStopsWithoutReturningRows()
+        {
+            var handler = CappedWindow("ordered", hasMore: true,
+                tail: new[] { 32, 12, 4, 2 }.SelectMany(pages => ProbePages(pages, hasMore: true)).ToArray());
+
+            var result = await Load(handler);
+
+            Assert.AreEqual(100, handler.Requests);
+            Assert.IsTrue(result.Failed);
+            Assert.IsFalse(result.Truncated || result.UserNotAvailable);
+            Assert.AreEqual(0, result.Interactions.Count);
+        }
+
+        [TestMethod]
+        public async Task AWindowThatCompletesAtTheCap_DoesNotDependOnOrderingOrRetry()
+        {
+            var handler = CappedWindow("older", hasMore: false);
             var result = await Load(handler);
 
             Assert.AreEqual(GraphAiInteractionSourceLoader.MaxPagesPerUser, handler.Requests);
-            Assert.AreEqual(hasMore && !failed, result.Truncated);
-            Assert.AreEqual(!hasMore, result.IsCompleteSuccess);
-            Assert.AreEqual(failed ? 0 : handler.Requests, result.Interactions.Count,
-                "A failed window returns no partial interactions; a complete window does not depend on ordering.");
-            if (failed)
-            {
-                Assert.AreEqual(UnorderedWindowError, result.Error);
-                Assert.IsFalse(result.Error.Contains(PromptText) || result.Error.Contains("graph.microsoft.com"));
-            }
+            Assert.IsTrue(result.IsCompleteSuccess);
+            Assert.AreEqual(handler.Requests, result.Interactions.Count);
         }
 
         [DataTestMethod]
@@ -110,10 +194,24 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, result.Interactions.Count);
         }
 
+        [TestMethod]
+        public async Task ARepeatedContinuationInAnOlderRange_AlsoFailsBeforeResending()
+        {
+            var probe = ProbePages(2, hasMore: true).Select(page => page.Replace("probe-3\"", "probe-2\"")).ToArray();
+            var handler = CappedWindow("ordered", hasMore: true, tail: probe);
+
+            var result = await Load(handler);
+
+            Assert.AreEqual(GraphAiInteractionSourceLoader.MaxPagesPerUser + 2, handler.Requests);
+            Assert.AreEqual(RepeatedLinkError(3), result.Error);
+            Assert.IsFalse(result.Truncated);
+            Assert.AreEqual(0, result.Interactions.Count);
+        }
+
         [DataTestMethod]
         [DataRow(false, "missing value")]
         [DataRow(true, "missing value")]
-        [DataRow(true, "out of order")]
+        [DataRow(true, "incomplete older range")]
         [DataRow(true, "paging loop")]
         public async Task Import_AnIncompleteWindow_PreservesTheWatermark_AndFailsTheRunOnlyIfAllReadsFailed(
             bool withSuccessfulUser, string failure)
@@ -150,9 +248,10 @@ namespace Tests.UnitTests
                 string expectedError;
                 switch (failure)
                 {
-                    case "out of order":
-                        handler = CappedWindow("older", hasMore: true);
-                        expectedError = UnorderedWindowError;
+                    case "incomplete older range":
+                        handler = CappedWindow("older", hasMore: true, tail: new[] { "{\"value\":null}" });
+                        expectedError = "Graph returned page 1 without its 'value' collection.";
+                        expectedRequests++;
                         break;
                     case "paging loop":
                         handler = CappedWindow("ordered", hasMore: true, loopAfterPage: expectedRequests);
@@ -226,23 +325,30 @@ namespace Tests.UnitTests
             => "{\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=page-2\"," +
                "\"value\":[" + Interaction("1") + "]}";
 
-        private const string UnorderedWindowError = "Graph returned undated or out-of-order interactions in a page-capped window; cannot safely resume.";
+        private static IEnumerable<string> ProbePages(int pages, bool hasMore)
+            => Enumerable.Range(1, pages).Select(page =>
+            {
+                var next = page < pages || hasMore
+                    ? "\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=probe-" + (page + 1) + "\","
+                    : "";
+                return "{" + next + "\"value\":[" + Interaction("probe-" + page, "2026-10-01T00:00:01Z") + "]}";
+            });
 
         private static string RepeatedLinkError(int page)
             => $"Graph linked page {page} of the interaction-history window back to a page it had already returned.";
 
-        private static ScriptedHandler CappedWindow(string secondPage, bool hasMore, int? loopAfterPage = null)
+        private static ScriptedHandler CappedWindow(string secondPage, bool hasMore, int? loopAfterPage = null, string[] tail = null,
+            string timestampOnFirstPage = "2026-10-01T10:00:00Z")
             => new ScriptedHandler(Enumerable.Range(1, GraphAiInteractionSourceLoader.MaxPagesPerUser).Select(page =>
             {
                 var repeats = loopAfterPage.HasValue && page >= loopAfterPage.Value;
                 var next = page < GraphAiInteractionSourceLoader.MaxPagesPerUser || hasMore
                     ? "\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/copilot/users/00000000-0000-0000-0000-000000000001/interactionHistory/getAllEnterpriseInteractions?$skiptoken=page-" + (repeats ? 2 : page + 1) + "\","
                     : "";
-                var timestamp = page != 2 ? "2026-10-01T10:00:00Z" :
-                    secondPage == "older" ? "2026-10-01T09:00:00Z" : secondPage == "undated" ? null : "2026-10-01T10:00:00Z";
-                var interactionPage = loopAfterPage == 2 && repeats ? 2 : page;
-                return "{" + next + "\"value\":[" + Interaction(interactionPage.ToString(), timestamp) + "]}";
-            }).ToArray());
+                var timestamp = page != 2 ? timestampOnFirstPage :
+                    secondPage == "older" ? "2026-10-01T09:00:00Z" : secondPage == "undated" ? null : timestampOnFirstPage;
+                return "{" + next + "\"value\":[" + Interaction(page.ToString(), timestamp) + "]}";
+            }).Concat(tail ?? Array.Empty<string>()).ToArray());
 
         private static string Interaction(string id, string timestamp = "2026-10-01T10:00:00Z")
             => "{\"id\":\"" + id + "\",\"sessionId\":\"session-1\",\"requestId\":\"request-" + id + "\",\"interactionType\":\"userPrompt\"," +
@@ -282,7 +388,7 @@ namespace Tests.UnitTests
                 => Task.FromResult(new PilotGroupResolution(_upns));
         }
 
-        /// <summary>Answers each request with the next scripted 200 body, and counts the requests.</summary>
+        /// <summary>Answers each request in order and counts the requests.</summary>
         private sealed class ScriptedHandler : HttpMessageHandler
         {
             private readonly Queue<string> _bodies;
@@ -293,18 +399,22 @@ namespace Tests.UnitTests
             }
 
             public int Requests { get; private set; }
+            public Uri LastRequest { get; private set; }
+            public HttpStatusCode LastStatus { get; set; } = HttpStatusCode.OK;
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 Requests++;
+                LastRequest = request.RequestUri;
                 if (_bodies.Count == 0)
                 {
                     return Task.FromException<HttpResponseMessage>(new InvalidOperationException("Unscripted request."));
                 }
 
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                var body = _bodies.Dequeue();
+                return Task.FromResult(new HttpResponseMessage(_bodies.Count == 0 ? LastStatus : HttpStatusCode.OK)
                 {
-                    Content = new StringContent(_bodies.Dequeue()),
+                    Content = new StringContent(body),
                     RequestMessage = request,
                 });
             }

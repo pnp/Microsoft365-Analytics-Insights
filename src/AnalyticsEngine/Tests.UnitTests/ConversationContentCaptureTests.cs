@@ -1387,7 +1387,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 1)).Sink.Passes.Count, "Someone in scope was left for a later cycle.");
             Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 2, shapeSecond: r => r.Error = "synthetic-503")).Sink.Passes.Count,
                 "Someone's read failed.");
-            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 2, shapeSecond: r => r.Truncated = true)).Sink.Passes.Count,
+            Assert.AreEqual(0, (await ImportTwoUsersAsync(now, cap: 2, shapeSecond: r => r.CompletedBeforeUtc = now.AddMinutes(-8))).Sink.Passes.Count,
                 "Someone's read stopped at the page cap.");
             var lost = await ImportTwoUsersAsync(now, cap: 2, sink: new FakeSink
             {
@@ -1481,8 +1481,8 @@ namespace Tests.UnitTests
 
         /// <summary>
         /// Each person whose window was read is recorded from the start of the window their load asked for: a complete read
-        /// to the window's end less the overlap, and a read cut short by the page cap to just before its newest message's
-        /// second, which is where their next window starts (amendment B).
+        /// to the window's end less the overlap, and a page-capped read only to the second before the end of the
+        /// confirmed older range.
         /// </summary>
         [TestMethod]
         public async Task Import_RecordsEachReadPersonFromTheirWindowsStart_ToWhereTheirNextWindowStarts()
@@ -1490,10 +1490,11 @@ namespace Tests.UnitTests
             LocalDbConnectionStringOrInconclusive();
             var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
             var newest = now.AddMinutes(-10);
+            var confirmedEnd = now.AddMinutes(-8);
             RecordingSource loads = null;
 
             var result = await ImportTwoUsersAsync(now, cap: 2, source: upns => loads = new RecordingSource(upns,
-                new PerUserSource(newest, (upn, r) => { if (upn == upns[1]) r.Truncated = true; })));
+                new PerUserSource(newest, (upn, r) => { if (upn == upns[1]) r.CompletedBeforeUtc = confirmedEnd; })));
 
             Assert.IsNull(result.Error);
             var call = result.Sink.ReadCalls.Single();
@@ -1506,15 +1507,14 @@ namespace Tests.UnitTests
                 "A complete read: to the window's end less the overlap, where the next window starts.");
             var capped = reads[result.UserIds[1]];
             Assert.AreEqual(loads.WindowStartOf(1), capped.WindowFromUtc);
-            Assert.AreEqual(newest.AddSeconds(-1), capped.ReadToUtc,
-                "Pages arrive oldest first and Graph filters at whole seconds: everything before the newest message's second was read.");
+            Assert.AreEqual(confirmedEnd.AddSeconds(-1), capped.ReadToUtc,
+                "Only the older range was read, and its exclusive upper bound was not read.");
             Assert.AreEqual(0, result.Sink.Passes.Count, "A read cut short still keeps the cycle from recording a pass.");
         }
 
-        /// <summary>A read that failed, a person Graph has nothing for, and a capped read that returned nothing vouch for
-        /// nothing, so none of them is recorded.</summary>
+        /// <summary>A failed or unavailable read does not certify any coverage.</summary>
         [TestMethod]
-        public async Task Import_RecordsNoReadForAFailedRead_AnUnavailablePerson_OrACappedReadWithNothingRead()
+        public async Task Import_RecordsNoReadForAFailedRead_AnUnavailablePerson_OrACapWithoutAConfirmedRange()
         {
             LocalDbConnectionStringOrInconclusive();
             var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
@@ -1522,7 +1522,7 @@ namespace Tests.UnitTests
             {
                 ("failed", r => r.Error = "synthetic-503"),
                 ("unavailable", r => r.UserNotAvailable = true),
-                ("capped with nothing read", r => { r.Truncated = true; r.Interactions = Array.Empty<AiInteraction>(); }),
+                ("cap without confirmed range", r => { r.Error = "Could not complete an older part of a page-capped window."; r.Interactions = Array.Empty<AiInteraction>(); }),
             };
 
             foreach (var shape in shapes)
@@ -1576,28 +1576,28 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// F4: a read cut short by the page cap is recorded only as far as its evidence goes, and not at all when that is
-        /// before its window starts. The stored watermark is 12:00:00.997, so the window starts the overlap and 4 ms earlier,
-        /// at 11:55:00.993; the cap stopped at a message from 11:55:01.200, so only messages before 11:55:00.200 are known
-        /// to have been read, which is before the window.
+        /// A small confirmed range inside the overlap advances conservatively; the former watermark cannot stand
+        /// in for evidence beyond this range.
         /// </summary>
         [TestMethod]
-        public async Task Import_ACappedReadWhoseEvidenceEndsBeforeItsWindow_RecordsNothingForThatPerson()
+        public async Task Import_ACappedReadInsideTheOverlap_RecordsOnlyTheConfirmedRange()
         {
             LocalDbConnectionStringOrInconclusive();
             var now = new DateTime(2026, 11, 20, 13, 0, 0, DateTimeKind.Utc);
             var watermark = new DateTime(2026, 11, 20, 12, 0, 0, 997, DateTimeKind.Utc);
             var newest = new DateTime(2026, 11, 20, 11, 55, 1, 200, DateTimeKind.Utc);
+            var confirmedEnd = new DateTime(2026, 11, 20, 11, 55, 4, DateTimeKind.Utc);
             RecordingSource loads = null;
 
             var result = await ImportTwoUsersAsync(now, cap: 2, watermarks: new DateTime?[] { watermark, null },
-                source: upns => loads = new RecordingSource(upns, new PerUserSource(newest, (upn, r) => { if (upn == upns[0]) r.Truncated = true; })));
+                source: upns => loads = new RecordingSource(upns, new PerUserSource(newest, (upn, r) => { if (upn == upns[0]) r.CompletedBeforeUtc = confirmedEnd; })));
 
             Assert.IsNull(result.Error);
             Assert.AreEqual(new DateTime(2026, 11, 20, 11, 55, 0, 993, DateTimeKind.Utc), loads.WindowStartOf(0),
                 "The window starts the overlap and 4 ms before the stored watermark.");
-            CollectionAssert.AreEqual(new[] { result.UserIds[1] }, result.Sink.Reads.Select(r => r.UserId).ToList(),
-                "The capped read is known to have read only up to 11:55:00.200, before its window: nothing to record for that person.");
+            var read = result.Sink.Reads.Single(r => r.UserId == result.UserIds[0]);
+            Assert.AreEqual(loads.WindowStartOf(0), read.WindowFromUtc);
+            Assert.AreEqual(confirmedEnd.AddSeconds(-1), read.ReadToUtc);
         }
 
         /// <summary>F4: a complete read is recorded to its window's end less the overlap, exactly, even where the watermark's
