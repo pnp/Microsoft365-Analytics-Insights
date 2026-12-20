@@ -63,6 +63,8 @@ const useStyles = makeStyles({
   spacer: { flexGrow: 1 },
   // Table cells inherit fontSizeBase300 from a bare value; pin the smaller size explicitly.
   td: { fontSize: tokens.fontSizeBase200 },
+  impactTable: { '@media (max-width: 640px)': { overflowWrap: 'anywhere' } },
+  impactCount: { width: '110px', '@media (max-width: 640px)': { width: '20%' } },
   bar: { display: 'flex', height: '8px', borderRadius: '4px', overflow: 'hidden', minWidth: '80px' },
   // Row expander: a real button so it is keyboard reachable and announces its expanded state.
   expander: {
@@ -430,13 +432,13 @@ function ImpactTable({
           {(withheld ?? 0) > 0 ? t('dlp.table.allWithheld') : t('dlp.table.empty')}
         </Text>
       ) : (
-        <Table size="small" aria-label={title}>
+        <Table size="small" aria-label={title} className={styles.impactTable}>
           <TableHeader>
             <TableRow>
               <TableHeaderCell>{nameHeader}</TableHeaderCell>
-              <TableHeaderCell style={{ width: 110 }}>{t('dlp.column.blocked')}</TableHeaderCell>
-              <TableHeaderCell style={{ width: 110 }}>{t('dlp.column.auditedOnly')}</TableHeaderCell>
-              {showUsers && <TableHeaderCell style={{ width: 110 }}>{t('dlp.column.users')}</TableHeaderCell>}
+              <TableHeaderCell className={styles.impactCount}>{t('dlp.column.blocked')}</TableHeaderCell>
+              <TableHeaderCell className={styles.impactCount}>{t('dlp.column.auditedOnly')}</TableHeaderCell>
+              {showUsers && <TableHeaderCell className={styles.impactCount}>{t('dlp.column.users')}</TableHeaderCell>}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -691,11 +693,11 @@ export default function DlpPage() {
 
           <ImpactTable
             title={t('dlp.affected.agents.title')}
-            description={t('dlp.affected.agents.description')}
+            description={seePii ? t('dlp.affected.agents.description') : t('dlp.affected.agents.descriptionRestricted')}
             nameHeader={t('dlp.column.agent')}
             rows={summary.topAgents}
             showUsers
-            expandable
+            expandable={seePii}
             withheld={summary.withheldRowsByTable?.agents}
           />
           {seePii ? (
