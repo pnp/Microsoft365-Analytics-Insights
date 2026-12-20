@@ -80,7 +80,7 @@ namespace Tests.UnitTests
                 "--as-of", "2026-09-01", "--batch-size", "1000", "--no-profiles" }, DateTime.UtcNow);
             try
             {
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     var summary = DemoCommand.NewSummary(options);
@@ -93,7 +93,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual("2026-07-27", query.From);
                 Assert.AreEqual("2026-08-23", query.To);
 
-                var overview = new SqlLicenceActivityStore(SqlDemoDatabase.LocalConnection(name))
+                var overview = new SqlLicenceActivityStore(DemoSqlTestDatabase.ConnectionString(name))
                     .LoadOverviewAsync(query, AllSources(), null, CancellationToken.None)
                     .GetAwaiter().GetResult();
 
@@ -128,7 +128,7 @@ namespace Tests.UnitTests
 
         private static void Drop(string name)
         {
-            using (var master = new SqlConnection(SqlDemoDatabase.LocalConnection("master")))
+            using (var master = new SqlConnection(DemoSqlTestDatabase.ConnectionString("master")))
             {
                 master.Open();
                 using (var command = master.CreateCommand())
