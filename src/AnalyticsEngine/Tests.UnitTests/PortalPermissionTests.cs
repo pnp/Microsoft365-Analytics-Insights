@@ -2076,6 +2076,84 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        [DataRow(0, 0)]
+        [DataRow(1, 0)]
+        [DataRow(4, 0)]
+        [DataRow(1, 6)]
+        [DataRow(4, 6)]
+        [DataRow(5, 0)]
+        [DataRow(5, 6)]
+        public async Task CopilotAdoptionSeatTime_ProtectsSmallModelledCohorts_OnSummaryAndWorkbook(int first, int second)
+        {
+            const string firstBand = "Contoso audit band A";
+            const string secondBand = "Contoso audit band B";
+            const string firstDepartment = "Contoso department A";
+            const string secondDepartment = "Contoso department B";
+            const string withheldEstimate = "Seat-holder time saved withheld to protect a small group.";
+            const string withheldBands = "Engagement-band estimates withheld to protect small groups.";
+            var total = first + second;
+            var excluded = total == 0 ? 0 : 5;
+            var analysis = SmallAnalysis(total + excluded);
+            analysis.Summary.ScoredUsers = total + excluded;
+            analysis.Summary.UsageReportSourcedUsers = excluded;
+            // SmallAnalysis builds an unrelated Finance intensity cohort. Use this fixture's departments instead.
+            analysis.Summary.IntensityByDepartment.Clear();
+            var actions = 10 * first + 30 * second;
+            var model = analysis.Summary.Options;
+            var estimate = CopilotAdoptionScoring.ModelSeatHolderTimeSaved(total, excluded, actions, 0, 0, 0, model);
+            if (first > 0) estimate.ByBand.Add(CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(firstBand, first, 10 * first, 0, 0, 0, model));
+            if (second > 0) estimate.ByBand.Add(CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(secondBand, second, 30 * second, 0, 0, 0, model));
+            if (first >= 5) estimate.ByDepartment.Add(CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(firstDepartment, first, 10 * first, 0, 0, 0, model));
+            if (second >= 5) estimate.ByDepartment.Add(CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(secondDepartment, second, 30 * second, 0, 0, 0, model));
+            analysis.Summary.SeatHolderTimeSavedEstimate = estimate;
+
+            using (var host = CopilotAdoptionHost(analysis, PortalTestHost.SignedIn()))
+            {
+                var withheld = total > 0 && total < 5;
+                var bandsWithheld = total >= 5 && first > 0 && first < 5;
+                var summary = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                var seatTime = summary["seatHolderTimeSavedEstimate"];
+                Assert.AreEqual(withheld, (bool?)summary["seatHolderTimeSavedWithheld"] == true);
+                if (withheld)
+                {
+                    Assert.IsTrue(seatTime == null || seatTime.Type == JTokenType.Null, "No estimate, band or counter is sent.");
+                }
+                else
+                {
+                    Assert.AreEqual(total, (int)seatTime["cohortUsers"]);
+                    Assert.AreEqual((double)actions, (double)seatTime["observedOutlookActions"]);
+                    Assert.AreEqual(bandsWithheld, (bool?)seatTime["bandBreakdownWithheld"] == true);
+                    Assert.AreEqual(bandsWithheld ? 0 : estimate.ByBand.Count, seatTime["byBand"].Count());
+                    Assert.AreEqual(bandsWithheld ? 0 : estimate.ByDepartment.Count, seatTime["byDepartment"].Count(),
+                        "A matching department must not leave the small cohort's exact time-saved figures in the remainder.");
+                }
+
+                var workbook = WorkbookText(await host.Client.GetByteArrayAsync("api/CopilotAdoption/export/workbook"));
+                Assert.AreEqual(withheld, workbook.Contains(withheldEstimate));
+                Assert.AreEqual(bandsWithheld, workbook.Contains(withheldBands));
+                Assert.AreEqual(total >= 5, workbook.Contains("Outlook actions a month"));
+                Assert.AreEqual(first > 0 && !withheld && !bandsWithheld, workbook.Contains(firstBand));
+                Assert.AreEqual(second > 0 && !withheld && !bandsWithheld, workbook.Contains(secondBand));
+                Assert.AreEqual(first >= 5, workbook.Contains(firstDepartment));
+                Assert.AreEqual(second >= 5 && !bandsWithheld, workbook.Contains(secondDepartment));
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var full = JObject.Parse(await host.Client.GetStringAsync("api/CopilotAdoption/summary"));
+                Assert.IsNull(full["seatHolderTimeSavedWithheld"]);
+                Assert.AreEqual((double)actions, (double)full["seatHolderTimeSavedEstimate"]["observedOutlookActions"]);
+                CollectionAssert.AreEqual(estimate.ByBand.Select(b => b.Segment).ToArray(),
+                    full["seatHolderTimeSavedEstimate"]["byBand"].Select(b => (string)b["segment"]).ToArray());
+                var fullWorkbook = WorkbookText(await host.Client.GetByteArrayAsync("api/CopilotAdoption/export/workbook"));
+                Assert.IsFalse(fullWorkbook.Contains(withheldEstimate));
+                Assert.IsFalse(fullWorkbook.Contains(withheldBands));
+                Assert.AreEqual(first > 0, fullWorkbook.Contains(firstBand));
+                Assert.AreEqual(second > 0, fullWorkbook.Contains(secondBand));
+                Assert.AreEqual(second >= 5, fullWorkbook.Contains(secondDepartment));
+                Assert.AreSame(estimate, analysis.Summary.SeatHolderTimeSavedEstimate, "The cached result is not changed by reader filtering.");
+            }
+        }
+
+        [TestMethod]
         public async Task CopilotAdoptionPastRange_RefusesNamedListsButKeepsSummaryCounts()
         {
             var analysis = SmallAnalysis();

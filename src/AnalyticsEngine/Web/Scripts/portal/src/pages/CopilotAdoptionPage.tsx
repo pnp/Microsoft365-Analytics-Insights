@@ -2979,7 +2979,15 @@ function buildTimeSavedKpis(
   }
 
   const seatTime = projectSeatHolderTimeSaved(summary.seatHolderTimeSavedEstimate, assumptions);
-  if (seatTime && seatTime.cohortUsers > 0) {
+  if (summary.seatHolderTimeSavedWithheld) {
+    items.push({
+      key: 'seatHolderTimeSaved',
+      label: t('copilotAdoption.page.kpi.seatHolderTimeSaved.label'),
+      value: '\u2014',
+      hint: t('copilotAdoption.page.kpi.seatHolderTimeSaved.withheld'),
+      info: { what: t('copilotAdoption.page.kpi.seatHolderTimeSaved.what') },
+    });
+  } else if (seatTime && seatTime.cohortUsers > 0) {
     items.push({
       key: 'seatHolderTimeSaved',
       label: t('copilotAdoption.page.kpi.seatHolderTimeSaved.label'),

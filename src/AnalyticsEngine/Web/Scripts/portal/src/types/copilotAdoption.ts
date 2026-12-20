@@ -788,7 +788,8 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
    * option, and the only figure there is when nobody is recommended. Null when the candidates could not be read.
    */
   licenceAllCandidatesEstimate?: LicenceValueEstimate | null;
-  seatHolderTimeSavedEstimate?: SeatHolderTimeSavedEstimate;
+  seatHolderTimeSavedEstimate?: SeatHolderTimeSavedEstimate | null;
+  seatHolderTimeSavedWithheld?: boolean;
 
   funnel: ReportCategory[];
   bandBreakdown: ReportCategory[];
@@ -1231,6 +1232,7 @@ export interface SeatHolderTimeSavedEstimate {
   hoursPerMonthHigh: number;
   assumptions: string[];
   byBand: SeatHolderTimeSavedSegment[];
+  bandBreakdownWithheld?: boolean;
   byDepartment: SeatHolderTimeSavedSegment[];
 }
 
