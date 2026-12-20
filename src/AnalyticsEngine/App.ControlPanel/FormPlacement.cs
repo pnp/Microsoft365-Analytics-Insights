@@ -46,12 +46,19 @@ namespace App.ControlPanel
         /// </summary>
         internal static void FitToWorkingArea(Form form, Rectangle workingArea)
         {
-            form.MinimumSize = new Size(Math.Min(form.MinimumSize.Width, workingArea.Width), Math.Min(form.MinimumSize.Height, workingArea.Height));
-            form.Size = new Size(Math.Min(form.Width, workingArea.Width), Math.Min(form.Height, workingArea.Height));
-            form.Location = new Point(
-                Math.Max(workingArea.Left, Math.Min(form.Left, workingArea.Right - form.Width)),
-                Math.Max(workingArea.Top, Math.Min(form.Top, workingArea.Bottom - form.Height)));
+            form.MinimumSize = FitSize(form.MinimumSize, workingArea.Size);
+            form.Size = FitSize(form.Size, workingArea.Size);
+            // WinForms or Windows can clamp Size. Position against what was actually displayed.
+            form.Location = FitLocation(form.Bounds, workingArea);
         }
+
+        internal static Size FitSize(Size size, Size workingArea) =>
+            new Size(Math.Min(size.Width, workingArea.Width), Math.Min(size.Height, workingArea.Height));
+
+        internal static Point FitLocation(Rectangle bounds, Rectangle workingArea) =>
+            new Point(
+                Math.Max(workingArea.Left, Math.Min(bounds.Left, workingArea.Right - bounds.Width)),
+                Math.Max(workingArea.Top, Math.Min(bounds.Top, workingArea.Bottom - bounds.Height)));
 
         private const int GW_OWNER = 4;
 
