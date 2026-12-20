@@ -44,11 +44,7 @@ namespace Tests.UnitTests
     [TestCategory("SqlIntegration")]
     public class TeamsExplorerSqlIntegrationTests
     {
-        private static string _database;
-        private static string _connectionString;
-
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
+        private static ScratchDatabase _database;
 
         /// <summary>
         /// "Καλημέρα κόσμε" on a genuinely Unicode column.
@@ -89,18 +85,14 @@ namespace Tests.UnitTests
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
         {
-            _database = "TeamsExplorerIntegration_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _database = ScratchDatabase.Create("TeamsExplorerIntegration");
 
             // The full migration chain, so the queries run against the schema customers actually get
             // rather than a hand-built subset that could omit the very column a query needs.
             var migrationConfig = new Configuration
             {
                 TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(
-                    _connectionString, "Microsoft.Data.SqlClient"),
+                    _database.ConnectionString, "Microsoft.Data.SqlClient"),
             };
             new DbMigrator(migrationConfig).Update();
 
@@ -108,29 +100,10 @@ namespace Tests.UnitTests
         }
 
         [ClassCleanup]
-        public static void DropDatabase()
-        {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
-        }
-
-        private static void Execute(string connectionString, string sql)
-        {
-            using (var connection = new SqlConnection(connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = sql;
-                command.CommandTimeout = 0;
-                command.ExecuteNonQuery();
-            }
-        }
+        public static void DropDatabase() => _database?.Drop(timeoutSeconds: 30);
 
         private static SqlTeamsExplorerStore NewStore() =>
-            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_connectionString));
+            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString));
 
         private static TeamsExplorerQuery NewQuery(int days = 28) =>
             TeamsExplorerQuery.Create(days, DateTime.UtcNow);
@@ -144,7 +117,7 @@ namespace Tests.UnitTests
         /// </summary>
         private static void Seed()
         {
-            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var engineering = new UserDepartment { Name = "Engineering" };
                 var sales = new UserDepartment { Name = "Sales" };
@@ -557,7 +530,7 @@ namespace Tests.UnitTests
         {
             // Use an earlier window so these calls don't affect the normal report fixture.
             var start = CallDay.AddDays(-56).AddHours(10);
-            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var existing = db.CallRecords.First();
                 var calls = Enumerable.Range(0, 3).Select(i => new CallRecord
@@ -760,7 +733,7 @@ namespace Tests.UnitTests
         public async Task UnderARestrictedScope_EverySectionRunsAndNarrowsThePeopleFigures()
         {
             int ada;
-            using (var connection = new SqlConnection(_connectionString))
+            using (var connection = new SqlConnection(_database.ConnectionString))
             using (var command = connection.CreateCommand())
             {
                 connection.Open();
