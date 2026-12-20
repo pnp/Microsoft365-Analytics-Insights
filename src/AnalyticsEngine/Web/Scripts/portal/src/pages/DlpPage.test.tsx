@@ -300,6 +300,15 @@ describe('DlpPage', () => {
     expect(screen.getByText('Individual details are hidden')).toBeInTheDocument();
   });
 
+  it('does not offer an agent policy expander without See PII even if a response includes the old breakdown', async () => {
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+    const agent = await screen.findByText('Contoso HR Agent');
+    expect(agent.closest('button')).toBeNull();
+    expect(screen.queryByText('Payment card data')).not.toBeInTheDocument();
+    expect(screen.getByText('Block Copilot on Confidential')).toBeInTheDocument();
+  });
+
   it('does not offer an expander for an agent with no policy breakdown', async () => {
     mockSummary.mockResolvedValue(
       summary({

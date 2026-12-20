@@ -481,11 +481,11 @@ namespace Tests.UnitTests
             ["DlpAPIController.Availability"] = NoGroupedFigures(
                 "Which DLP sources are switched on, and why not."),
             ["DlpAPIController.Summary"] = Floored(
-                    "Agent, policy, sensitivity-label and tenant DLP policy rows, and the policies under a listed agent, that "
-                    + "affected fewer than 5 people are left out of the anonymous build. Whenever a table or an agent's policies "
-                    + "leave one out, or a table goes on past the 20 rows it lists (each ranking is read one row longer to tell), "
-                    + "the smallest row listed goes too, so the KPI totals, or the agent's own figures, less the rows listed always "
-                    + "hold a row of 5 or more people. The top-users query is not run.")
+                    "Agent, policy, sensitivity-label and tenant DLP policy rows that "
+                    + "affected fewer than 5 people are left out of the aggregate-only build. Whenever a table "
+                    + "leaves one out or goes on past the 20 rows it lists (each ranking is read one row longer to tell), "
+                    + "the smallest row listed goes too, so the KPI totals less the rows listed always "
+                    + "hold a row of 5 or more people. The top-users and per-agent policy breakdown queries are not run.")
                 .By(typeof(DlpAPIController), nameof(DlpAPIController.WithoutSmallGroups))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .ProvenBy(
@@ -494,12 +494,8 @@ namespace Tests.UnitTests
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_NoTotalLessTheRowsListedIsOneSmallRow_AndWithSeePiiEveryRowIsListed)),
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_ATableWithOneSmallRowPastItsTwentyRows_LeavesOutItsSmallestRowListed)),
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.SummaryExecutesEveryQueryAndCountsBlockedSeparatelyFromAudited)))
-                .WithKnownGap("#866 review, not fixed: each table, and each listed agent's policies, is held against its own total, "
-                    + "but the policies table and the agents' policies are two views of one agent x policy table. When every Copilot "
-                    + "match in a period carries an agent, a policy's figures less its rows under the other listed agents can give "
-                    + "back a row an agent's policies leave out, or the row left out beside it; and two tables that split the "
-                    + "matches alike (one label per policy) can leave out different smallest rows. Closing it is a "
-                    + "disclosure-control design, not a per-table rule.")
+                .WithKnownGap("#866 review, not fixed: two tables that split the matches alike (one label per policy) "
+                    + "can leave out different smallest rows. Closing it is a disclosure-control design, not a per-table rule.")
                 .WithKnownGap("The KPI totals and the daily trend are over the reader's whole scope with no people count (judgement "
                     + "call 1): in a period, or on a day, when only one to four people were affected, they are those people's figures.")
                 .WithKnownGap("#844 (S3-3): the withholding holds within one response, not across the 7-, 28-, 90- and 180-day "

@@ -158,10 +158,9 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>
-        /// The whole page in one call: KPIs, the ranked tables and the trend. The "top users" table names
-        /// people, so a reader without the portal's See PII permission gets it empty (#661) - and the query
-        /// behind it is not run for them at all. Such a reader's summary is built under its own cache key and
-        /// also leaves out every agent, policy and label row of fewer than five people, together with the
+        /// The whole page in one call: KPIs, the ranked tables and the trend. The top-users table and each
+        /// agent's policy breakdown are loaded only for readers with See PII. Other readers use a separate cache key
+        /// and their summary leaves out every agent, policy and label row of fewer than five people, together with the
         /// smallest row listed beside one, so the totals cannot give it back (#844, <see cref="WithoutSmallGroups"/>).
         /// </summary>
         // GET: api/Dlp/summary?days=28
@@ -278,9 +277,10 @@ namespace Web.AnalyticsWeb.Controllers
                     .OrderByDescending(r => r.Blocked).ThenByDescending(r => r.Audited).ThenBy(r => r.Id)
                     .Take(TopN + 1).ToListAsync(cancellationToken), countUsers: true);
 
-                // "Which policies blocked THIS agent" - the cross-tab the four independent tables
-                // cannot answer on their own.
-                await AttachAgentPolicyBreakdownAsync(events, Listed(summary.TopAgents), cancellationToken);
+                if (includeIndividuals)
+                {
+                    await AttachAgentPolicyBreakdownAsync(events, Listed(summary.TopAgents), cancellationToken);
+                }
 
                 summary.TopPolicies = ToRows(await events
                     .Where(e => e.DlpPolicyId != null)
@@ -589,28 +589,29 @@ GROUP BY p.policy_id, p.name;";
 
                 summary.TopAgents = Rank(await QueryAsync<RankProjection>(ScopedAgentsSql), countUsers: true);
 
-                // Which policies affected each ranked agent - the same cross-tab as the unfiltered summary's,
-                // counted over the matches of people in scope only.
-                var listedAgents = Listed(summary.TopAgents);
-                var agentIds = listedAgents.Select(a => a.Id).Where(id => !string.IsNullOrEmpty(id)).ToList();
-                if (agentIds.Count > 0)
+                if (includeIndividuals)
                 {
-                    var agentParameters = agentIds
-                        .Select((id, i) => new SqlParameter("@agent" + i.ToString(CultureInfo.InvariantCulture), id))
-                        .ToArray();
-                    var breakdown = await QueryAsync<ScopedAgentPolicyRow>(
-                        ScopedAgentPoliciesSql.Replace("{agentIds}", string.Join(", ", agentParameters.Select(p => p.ParameterName))),
-                        agentParameters);
-
-                    AttachPolicies(listedAgents, breakdown.Select(r => new PolicyBreakdownRow
+                    var listedAgents = Listed(summary.TopAgents);
+                    var agentIds = listedAgents.Select(a => a.Id).Where(id => !string.IsNullOrEmpty(id)).ToList();
+                    if (agentIds.Count > 0)
                     {
-                        Key = r.AgentId,
-                        PolicyId = r.PolicyId,
-                        Name = r.Name,
-                        Blocked = r.Blocked,
-                        Audited = r.Audited,
-                        Users = r.Users,
-                    }));
+                        var agentParameters = agentIds
+                            .Select((id, i) => new SqlParameter("@agent" + i.ToString(CultureInfo.InvariantCulture), id))
+                            .ToArray();
+                        var breakdown = await QueryAsync<ScopedAgentPolicyRow>(
+                            ScopedAgentPoliciesSql.Replace("{agentIds}", string.Join(", ", agentParameters.Select(p => p.ParameterName))),
+                            agentParameters);
+
+                        AttachPolicies(listedAgents, breakdown.Select(r => new PolicyBreakdownRow
+                        {
+                            Key = r.AgentId,
+                            PolicyId = r.PolicyId,
+                            Name = r.Name,
+                            Blocked = r.Blocked,
+                            Audited = r.Audited,
+                            Users = r.Users,
+                        }));
+                    }
                 }
 
                 summary.TopPolicies = Rank(await QueryAsync<RankProjection>(ScopedPoliciesSql), countUsers: true);
@@ -687,16 +688,16 @@ GROUP BY p.policy_id, p.name;";
         /// <see cref="TopN"/> it lists (those can be a small one's too), its smallest row still listed - by people, then id -
         /// is left out as well. The totals less the rows listed then always include a row of at least
         /// <paramref name="minimumPeople"/> people, never one small row's figures: the rule of
-        /// <see cref="WebActivitySmallGroups.WithoutSmallRows{T}"/>. The policies under each listed agent are held the same way
-        /// against that agent's own figures. The top-users table is never built for such a reader. Edits
+        /// <see cref="WebActivitySmallGroups.WithoutSmallRows{T}"/>. The top-users table is never built for such a reader.
+        /// Per-agent policy breakdowns are also withheld: the policy table and the breakdowns group the same matches
+        /// in different ways, so filtering each breakdown independently is not enough to protect small groups. Edits
         /// <paramref name="summary"/>: it was built for readers without the permission alone, under its own cache key, so no
         /// reader with it is ever served this object.
         /// </summary>
         /// <remarks>
         /// Each table arrives as ranked, up to <see cref="TopN"/> + 1 rows long: a row past <see cref="TopN"/> only says that
-        /// the table goes on, and is never shown. Every policy under an agent is read, so an agent's policies never go on past
-        /// what they list. One person can be behind several rows, so their people are never added up: the row left out with a
-        /// small one holds the minimum on its own.
+        /// the table goes on, and is never shown. One person can be behind several rows, so their people are never added up:
+        /// the row left out with a small one holds the minimum on its own.
         /// </remarks>
         internal static void WithoutSmallGroups(DlpSummary summary, int minimumPeople)
         {
@@ -711,7 +712,7 @@ GROUP BY p.policy_id, p.name;";
             summary.TopAgents = Floor(summary.TopAgents, out var agents);
             foreach (var agent in summary.TopAgents)
             {
-                if (agent.Policies != null) agent.Policies = WithoutSmallRows(agent.Policies, goesOnPastTheList: false, minimumPeople);
+                agent.Policies = null;
             }
 
             summary.TopPolicies = Floor(summary.TopPolicies, out var policies);
@@ -729,7 +730,7 @@ GROUP BY p.policy_id, p.name;";
         }
 
         /// <summary>
-        /// The rows of one table, or of one agent's policies, that <see cref="WithoutSmallGroups"/> shows: none of fewer than
+        /// The rows of one table that <see cref="WithoutSmallGroups"/> shows: none of fewer than
         /// <paramref name="minimumPeople"/> people and, whenever one is left out or the table
         /// <paramref name="goesOnPastTheList"/>, not the smallest row shown either. A new list, in the table's order.
         /// </summary>

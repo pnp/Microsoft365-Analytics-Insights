@@ -540,8 +540,8 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
         /// blocked matches, the 7 two people's, beside 132 blocked matches in all. Leaving out only the 7 gave it back as
         /// 132 - 100 - 25, so whenever a table leaves out a row of fewer than five people, the smallest row it still lists - by
         /// people, not by its place in the ranking - goes too, and the total less the rows listed always holds a row of five or
-        /// more. The same in every table, for matches with nobody to count, and among an agent's policies against the agent's
-        /// own figures. A table with no small row is shown as it is.
+        /// more. The same in every table, including matches with nobody to count. A table with no small row is shown
+        /// as it is, but without agent-level policy details.
         /// </summary>
         [TestMethod]
         public void WithoutSmallGroups_LeavesOutTheSmallestRowListedBesideASmallOne_SoNoTotalLessTheRowsListedIsOneSmallRow()
@@ -590,10 +590,7 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
 
             CollectionAssert.AreEqual(new[] { "agent-busy", "agent-quiet" }, summary.TopAgents.Select(r => r.Id).ToArray(),
                 "A table with no row of fewer than five people, and nothing past the rows it lists, is shown as it is.");
-            var busy = summary.TopAgents[0];
-            CollectionAssert.AreEqual(new[] { "agent-policy-1" }, busy.Policies.Select(r => r.Id).ToArray(),
-                "An agent's policies are held against the agent's own figures the same way.");
-            Assert.AreEqual(32, busy.BlockedCount - busy.Policies.Sum(r => r.BlockedCount), "Never the 7 on its own.");
+            Assert.IsNull(summary.TopAgents[0].Policies, "Policy details by agent are not served without See PII.");
 
             Assert.AreEqual(6, summary.WithheldRows, "Two rows from each of the policy, label and tenant policy tables.");
             Assert.AreEqual("0|2|2|2", DescribeWithheld(summary.WithheldRowsByTable), "Table by table, so a table left empty can say so.");
@@ -650,9 +647,8 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
         /// <summary>
         /// The release review's example end to end, unfiltered and under a filter: one agent's 132 blocked matches, 100 of
         /// them under one policy and label from ten people, 25 under another from five and 7 under a third from two - and the
-        /// same matches on the DLP.All feed. A reader without See PII is shown neither the 7 nor the 25 in any table, nor among
-        /// the agent's policies, so the totals - and the agent's own figures - less the rows listed are 32, never the 7. A
-        /// reader with See PII is shown every row, as before.
+        /// same matches on the DLP.All feed. A reader without See PII is shown neither the 7 nor the 25 in any table and
+        /// receives no agent policy breakdown. A reader with See PII is shown every row, as before.
         /// </summary>
         /// <remarks>On a clock fixed in March 2019, years before every other test's rows, so these figures are this test's alone.</remarks>
         [TestMethod]
@@ -712,12 +708,14 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 Assert.AreEqual(132, anonymous.TenantBlockedCount, because);
                 var agentRow = anonymous.TopAgents.Single();
                 Assert.AreEqual(17, agentRow.UsersAffected, "Seventeen people's agent is listed" + because);
+                Assert.IsNull(agentRow.Policies, "Even an otherwise publishable policy must not be attributed to this agent" + because);
+                var agentJson = Newtonsoft.Json.Linq.JObject.FromObject(agentRow);
+                Assert.IsNull(agentJson.Property("policies"), "The response must omit the breakdown, not send it as an empty list" + because);
                 foreach (var (table, total, rows) in new[]
                 {
                     ("policies", anonymous.CopilotBlockedCount, anonymous.TopPolicies),
                     ("labels", anonymous.CopilotBlockedCount, anonymous.TopSensitivityLabels),
                     ("tenant policies", anonymous.TenantBlockedCount, anonymous.TenantTopPolicies),
-                    ("the agent's policies", agentRow.BlockedCount, agentRow.Policies),
                 })
                 {
                     CollectionAssert.AreEqual(new[] { 100 }, rows.Select(r => r.BlockedCount).ToArray(),
@@ -800,7 +798,7 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 Assert.AreEqual(102, anonymous.CopilotBlockedCount, because);
                 Assert.AreEqual(7, anonymous.CopilotBlockedCount - anonymous.TopPolicies.Sum(r => r.BlockedCount),
                     "The total less the policies listed is the row past the cut with the first one's five - never its two alone" + because);
-                Assert.IsTrue(anonymous.TopAgents.All(a => a.Policies.Count == 1), "Five people's policy under each agent is listed" + because);
+                Assert.IsTrue(anonymous.TopAgents.All(a => a.Policies == null), "Per-agent policy details are withheld even when each has five contributors" + because);
                 Assert.AreEqual(4, anonymous.WithheldRows, "One of the rows listed, from each table" + because);
                 Assert.AreEqual("1|1|1|1", DescribeWithheld(anonymous.WithheldRowsByTable), because);
                 Assert.AreEqual(0, named.WithheldRows, because);
