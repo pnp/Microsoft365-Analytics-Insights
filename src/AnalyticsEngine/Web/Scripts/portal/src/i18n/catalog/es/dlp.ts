@@ -48,6 +48,8 @@ const dlp: Record<keyof typeof en, string> = {
   'dlp.kpi.policiesInvolved.label': 'Directivas implicadas',
   'dlp.kpi.policiesInvolved.hint': 'Directivas DLP distintas',
   'dlp.noCopilotActivity': 'Ninguna directiva DLP afectó a Copilot en este periodo. Si esperaba actividad, recuerde que un cambio de directiva puede tardar hasta cuatro horas en llegar a Copilot y que la directiva debe tener como destino la ubicación "Microsoft 365 Copilot and Copilot Chat".',
+  'dlp.copilotFiguresWithheld': 'Las cifras de DLP de Copilot se ocultan para proteger a un grupo reducido.',
+  'dlp.tenantFiguresWithheld': 'Las cifras de DLP del inquilino se ocultan para proteger a un grupo reducido.',
 
   // Tablas de impacto de Copilot
   'dlp.affected.title': 'Quién y qué se ve afectado',

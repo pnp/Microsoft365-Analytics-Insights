@@ -303,9 +303,9 @@ function GovernanceSection({
                 {t('dlp.governance.agents.title')}
               </Text>
               <span className={styles.governanceValue}>
-                {formatNumber(summary.agentsImpacted)}
+                {summary.agentsImpacted == null ? '—' : formatNumber(summary.agentsImpacted)}
               </span>
-              {blockedAgents.length === 0 ? (
+              {summary.agentsImpacted !== null && (blockedAgents.length === 0 ? (
                 <Text size={200}>{summary.agentsImpacted === 0
                   ? t('dlp.governance.agents.none')
                   : t('dlp.governance.agents.notListed')}</Text>
@@ -322,7 +322,7 @@ function GovernanceSection({
                     ))}
                   </ul>
                 </>
-              )}
+              ))}
               <Text size={100} className={styles.muted}>
                 {tNode('dlp.governance.agents.pointer', {
                   link: <Link href="#/insights/copilot-adoption">{t('dlp.governance.agents.pointerLink')}</Link>,
@@ -359,14 +359,14 @@ function GovernanceSection({
   );
 }
 
-function KpiCard({ label, value, hint, danger }: { label: string; value: number; hint?: string; danger?: boolean }) {
+function KpiCard({ label, value, hint, danger }: { label: string; value: number | null; hint?: string; danger?: boolean }) {
   const styles = useStyles();
   return (
     <Card className={styles.kpi}>
       <Text size={200} className={styles.muted}>
         {label}
       </Text>
-      <span className={`${styles.kpiValue} ${danger ? styles.blocked : ''}`}>{formatNumber(value)}</span>
+      <span className={`${styles.kpiValue} ${danger ? styles.blocked : ''}`}>{value == null ? '—' : formatNumber(value)}</span>
       {hint && (
         <Text size={100} className={styles.muted}>
           {hint}
@@ -600,7 +600,8 @@ export default function DlpPage() {
     };
   }, [days, reloadKey]);
 
-  const totalCopilot = (summary?.copilotBlockedCount ?? 0) + (summary?.copilotAuditedCount ?? 0);
+  const copilotWithheld = summary?.copilotBlockedCount === null;
+  const tenantWithheld = summary?.tenantBlockedCount === null;
 
   return (
     <div>
@@ -672,7 +673,11 @@ export default function DlpPage() {
             <KpiCard label={t('dlp.kpi.policiesInvolved.label')} value={summary.policiesInvolved} hint={t('dlp.kpi.policiesInvolved.hint')} />
           </div>
 
-          {totalCopilot === 0 && (
+          {copilotWithheld ? (
+            <MessageBar intent="info" style={{ marginTop: '12px' }}>
+              <MessageBarBody>{t('dlp.copilotFiguresWithheld')}</MessageBarBody>
+            </MessageBar>
+          ) : summary.copilotBlockedCount === 0 && summary.copilotAuditedCount === 0 && (
             <MessageBar intent="success" style={{ marginTop: '12px' }}>
               <MessageBarBody>
                 {t('dlp.noCopilotActivity')}
@@ -680,50 +685,53 @@ export default function DlpPage() {
             </MessageBar>
           )}
 
-          <Text className={styles.sectionTitle} weight="semibold" size={500} block>
-            {t('dlp.affected.title')}
-          </Text>
-          {summary.minimumGroupSize != null && (
-            <Body1 block className={styles.muted} style={{ marginTop: '4px' }}>
-              {t('dlp.affected.withheldNote', { count: formatNumber(summary.minimumGroupSize) })}
-            </Body1>
+          {!copilotWithheld && (
+            <>
+              <Text className={styles.sectionTitle} weight="semibold" size={500} block>
+                {t('dlp.affected.title')}
+              </Text>
+              {summary.minimumGroupSize != null && (
+                <Body1 block className={styles.muted} style={{ marginTop: '4px' }}>
+                  {t('dlp.affected.withheldNote', { count: formatNumber(summary.minimumGroupSize) })}
+                </Body1>
+              )}
+              <ImpactTable
+                title={t('dlp.affected.agents.title')}
+                description={t('dlp.affected.agents.description')}
+                nameHeader={t('dlp.column.agent')}
+                rows={summary.topAgents}
+                showUsers
+                expandable
+                withheld={summary.withheldRowsByTable?.agents}
+              />
+              {seePii ? (
+                <ImpactTable
+                  title={t('dlp.affected.people.title')}
+                  description={t('dlp.affected.people.description')}
+                  nameHeader={t('dlp.column.user')}
+                  rows={summary.topUsers}
+                  showUsers={false}
+                  expandable
+                />
+              ) : <PiiHiddenNote />}
+              <ImpactTable
+                title={t('dlp.affected.policies.title')}
+                description={t('dlp.affected.policies.description')}
+                nameHeader={t('dlp.column.policy')}
+                rows={summary.topPolicies}
+                showUsers
+                withheld={summary.withheldRowsByTable?.policies}
+              />
+              <ImpactTable
+                title={t('dlp.affected.sensitivityLabels.title')}
+                description={t('dlp.affected.sensitivityLabels.description')}
+                nameHeader={t('dlp.column.sensitivityLabel')}
+                rows={summary.topSensitivityLabels}
+                showUsers
+                withheld={summary.withheldRowsByTable?.sensitivityLabels}
+              />
+            </>
           )}
-
-          <ImpactTable
-            title={t('dlp.affected.agents.title')}
-            description={t('dlp.affected.agents.description')}
-            nameHeader={t('dlp.column.agent')}
-            rows={summary.topAgents}
-            showUsers
-            expandable
-            withheld={summary.withheldRowsByTable?.agents}
-          />
-          {seePii ? (
-            <ImpactTable
-              title={t('dlp.affected.people.title')}
-              description={t('dlp.affected.people.description')}
-              nameHeader={t('dlp.column.user')}
-              rows={summary.topUsers}
-              showUsers={false}
-              expandable
-            />
-          ) : <PiiHiddenNote />}
-          <ImpactTable
-            title={t('dlp.affected.policies.title')}
-            description={t('dlp.affected.policies.description')}
-            nameHeader={t('dlp.column.policy')}
-            rows={summary.topPolicies}
-            showUsers
-            withheld={summary.withheldRowsByTable?.policies}
-          />
-          <ImpactTable
-            title={t('dlp.affected.sensitivityLabels.title')}
-            description={t('dlp.affected.sensitivityLabels.description')}
-            nameHeader={t('dlp.column.sensitivityLabel')}
-            rows={summary.topSensitivityLabels}
-            showUsers
-            withheld={summary.withheldRowsByTable?.sensitivityLabels}
-          />
 
           <GovernanceSection
             copilotAvailable={availability?.copilotDlpAvailable === true}
@@ -739,7 +747,7 @@ export default function DlpPage() {
           <Body1 block className={styles.muted} style={{ marginTop: '4px' }}>
             {t('dlp.tenant.description')}
           </Body1>
-          {summary.minimumGroupSize != null && availability?.tenantDlpAvailable && (
+          {!tenantWithheld && summary.minimumGroupSize != null && availability?.tenantDlpAvailable && (
             <Body1 block className={styles.muted} style={{ marginTop: '4px' }}>
               {t('dlp.tenant.withheldNote', { count: formatNumber(summary.minimumGroupSize) })}
             </Body1>
@@ -755,14 +763,20 @@ export default function DlpPage() {
                 <KpiCard label={t('dlp.kpi.blocked.label')} value={summary.tenantBlockedCount} hint={t('dlp.tenant.blocked.hint')} danger />
                 <KpiCard label={t('dlp.kpi.auditedOnly.label')} value={summary.tenantAuditedCount} hint={t('dlp.tenant.auditedOnly.hint')} />
               </div>
-              <ImpactTable
-                title={narrowedByAdmin ? t('dlp.tenant.policies.titleFiltered') : t('dlp.tenant.policies.title')}
-                description={narrowedByAdmin ? t('dlp.tenant.policies.descriptionFiltered') : t('dlp.tenant.policies.description')}
-                nameHeader={t('dlp.column.policy')}
-                rows={summary.tenantTopPolicies}
-                showUsers={false}
-                withheld={summary.withheldRowsByTable?.tenantPolicies}
-              />
+              {tenantWithheld ? (
+                <MessageBar intent="info" style={{ marginTop: '12px' }}>
+                  <MessageBarBody>{t('dlp.tenantFiguresWithheld')}</MessageBarBody>
+                </MessageBar>
+              ) : (
+                <ImpactTable
+                  title={narrowedByAdmin ? t('dlp.tenant.policies.titleFiltered') : t('dlp.tenant.policies.title')}
+                  description={narrowedByAdmin ? t('dlp.tenant.policies.descriptionFiltered') : t('dlp.tenant.policies.description')}
+                  nameHeader={t('dlp.column.policy')}
+                  rows={summary.tenantTopPolicies}
+                  showUsers={false}
+                  withheld={summary.withheldRowsByTable?.tenantPolicies}
+                />
+              )}
             </>
           )}
         </>

@@ -249,8 +249,15 @@ namespace Web.AnalyticsWeb.Controllers
                 var events = db.copilot_dlp_events
                     .Where(e => e.RelatedChat.TimeStampUtc >= fromUtc && e.RelatedChat.TimeStampUtc <= toUtc);
 
-                summary.CopilotBlockedCount = await events.CountAsync(e => e.IsBlocked, cancellationToken);
-                summary.CopilotAuditedCount = await events.CountAsync(e => !e.IsBlocked, cancellationToken);
+                var copilot = await events.GroupBy(e => 1).Select(g => new WindowMatchCounts
+                {
+                    Blocked = g.Count(e => e.IsBlocked),
+                    Audited = g.Count(e => !e.IsBlocked),
+                    People = includeIndividuals ? 0 : g.Where(e => e.RelatedChat.UserId != null)
+                        .Select(e => e.RelatedChat.UserId).Distinct().Count(),
+                }).SingleOrDefaultAsync(cancellationToken) ?? new WindowMatchCounts();
+                summary.CopilotBlockedCount = copilot.Blocked;
+                summary.CopilotAuditedCount = copilot.Audited;
 
                 summary.UsersImpacted = await events
                     .Where(e => e.IsBlocked && e.RelatedChat.UserId != null)
@@ -360,8 +367,15 @@ namespace Web.AnalyticsWeb.Controllers
                 var tenantMatches = db.dlp_rule_matches
                     .Where(m => m.AuditEvent.TimeStamp >= fromUtc && m.AuditEvent.TimeStamp <= toUtc);
 
-                summary.TenantBlockedCount = await tenantMatches.CountAsync(m => m.IsBlocked, cancellationToken);
-                summary.TenantAuditedCount = await tenantMatches.CountAsync(m => !m.IsBlocked, cancellationToken);
+                var tenant = await tenantMatches.GroupBy(m => 1).Select(g => new WindowMatchCounts
+                {
+                    Blocked = g.Count(m => m.IsBlocked),
+                    Audited = g.Count(m => !m.IsBlocked),
+                    People = includeIndividuals ? 0 : g.Where(m => m.AuditEvent.UserId != null)
+                        .Select(m => m.AuditEvent.UserId).Distinct().Count(),
+                }).SingleOrDefaultAsync(cancellationToken) ?? new WindowMatchCounts();
+                summary.TenantBlockedCount = tenant.Blocked;
+                summary.TenantAuditedCount = tenant.Audited;
 
                 summary.TenantTopPolicies = ToRows(await tenantMatches
                     .Where(m => m.DlpPolicyId != null)
@@ -377,7 +391,7 @@ namespace Web.AnalyticsWeb.Controllers
                     .OrderByDescending(r => r.Blocked).ThenByDescending(r => r.Audited).ThenBy(r => r.Id)
                     .Take(TopN + 1).ToListAsync(cancellationToken), countUsers: false);
 
-                ForReader(summary, includeIndividuals);
+                ForReader(summary, includeIndividuals, copilot, tenant);
                 return summary;
             }
         }
@@ -392,11 +406,19 @@ namespace Web.AnalyticsWeb.Controllers
             public int Users { get; set; }
         }
 
-        /// <summary>The narrowed summary's whole-window Copilot figures.</summary>
-        private sealed class ScopedTotalsRow
+        private class WindowMatchCounts
         {
             public int Blocked { get; set; }
             public int Audited { get; set; }
+            public int People { get; set; }
+
+            public bool IsBelowFloor(int minimumPeople) =>
+                (Blocked > 0 || Audited > 0) && People < minimumPeople;
+        }
+
+        /// <summary>The narrowed summary's whole-window Copilot figures.</summary>
+        private sealed class ScopedTotalsRow : WindowMatchCounts
+        {
             public int UsersImpacted { get; set; }
             public int AgentsImpacted { get; set; }
             public int PoliciesInvolved { get; set; }
@@ -429,13 +451,6 @@ namespace Web.AnalyticsWeb.Controllers
             public int Users { get; set; }
         }
 
-        /// <summary>The narrowed DLP.All totals.</summary>
-        private sealed class ScopedTenantTotalsRow
-        {
-            public int Blocked { get; set; }
-            public int Audited { get; set; }
-        }
-
         // The narrowed summary's statements. Each is the unfiltered summary's aggregate with the scope marker
         // on the person the match belongs to - the Copilot interaction's user, the DLP.All audit event's user -
         // so the narrowing happens in SQL, before anything is grouped or returned. A match with no user cannot
@@ -444,6 +459,7 @@ namespace Web.AnalyticsWeb.Controllers
         internal const string ScopedTotalsSql = @"
 SELECT ISNULL(SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END), 0) AS Blocked,
        ISNULL(SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END), 0) AS Audited,
+       COUNT(DISTINCT CASE WHEN @countPeople = 1 THEN c.user_id END) AS People,
        COUNT(DISTINCT CASE WHEN e.is_blocked = 1 THEN c.user_id END) AS UsersImpacted,
        COUNT(DISTINCT CASE WHEN e.is_blocked = 1 THEN c.agent_id END) AS AgentsImpacted,
        COUNT(DISTINCT e.dlp_policy_id) AS PoliciesInvolved
@@ -520,7 +536,8 @@ ORDER BY [Day];";
 
         internal const string ScopedTenantTotalsSql = @"
 SELECT ISNULL(SUM(CASE WHEN m.is_blocked = 1 THEN 1 ELSE 0 END), 0) AS Blocked,
-       ISNULL(SUM(CASE WHEN m.is_blocked = 0 THEN 1 ELSE 0 END), 0) AS Audited
+       ISNULL(SUM(CASE WHEN m.is_blocked = 0 THEN 1 ELSE 0 END), 0) AS Audited,
+       COUNT(DISTINCT CASE WHEN @countPeople = 1 THEN ae.user_id END) AS People
 FROM dbo.dlp_rule_matches AS m
 INNER JOIN dbo.audit_events AS ae ON ae.id = m.event_id
 WHERE ae.time_stamp >= @from AND ae.time_stamp <= @to AND ae.user_id IS NOT NULL/*scope: AND ae.user_id IN {scopeUsers}*/;";
@@ -580,7 +597,8 @@ GROUP BY p.policy_id, p.name;";
 
                 var summary = new DlpSummary { FromUtc = fromUtc, ToUtc = toUtc };
 
-                var totals = (await QueryAsync<ScopedTotalsRow>(ScopedTotalsSql)).Single();
+                var totals = (await QueryAsync<ScopedTotalsRow>(ScopedTotalsSql,
+                    new SqlParameter("@countPeople", !includeIndividuals))).Single();
                 summary.CopilotBlockedCount = totals.Blocked;
                 summary.CopilotAuditedCount = totals.Audited;
                 summary.UsersImpacted = totals.UsersImpacted;
@@ -646,12 +664,13 @@ GROUP BY p.policy_id, p.name;";
 
                 // Tenant-wide DLP.All activity, narrowed the same way through the audit event's user. Separate
                 // statements, separate fields, never joined to the Copilot figures above.
-                var tenant = (await QueryAsync<ScopedTenantTotalsRow>(ScopedTenantTotalsSql)).Single();
+                var tenant = (await QueryAsync<WindowMatchCounts>(ScopedTenantTotalsSql,
+                    new SqlParameter("@countPeople", !includeIndividuals))).Single();
                 summary.TenantBlockedCount = tenant.Blocked;
                 summary.TenantAuditedCount = tenant.Audited;
                 summary.TenantTopPolicies = Rank(await QueryAsync<RankProjection>(ScopedTenantPoliciesSql), countUsers: false);
 
-                ForReader(summary, includeIndividuals);
+                ForReader(summary, includeIndividuals, totals, tenant);
                 return summary;
             }
         }
@@ -661,11 +680,13 @@ GROUP BY p.policy_id, p.name;";
         /// is shown the first <see cref="TopN"/> rows of each, as before, and a reader without it what
         /// <see cref="WithoutSmallGroups"/> leaves of them.
         /// </summary>
-        private static void ForReader(DlpSummary summary, bool includeIndividuals)
+        private static void ForReader(DlpSummary summary, bool includeIndividuals, WindowMatchCounts copilot, WindowMatchCounts tenant)
         {
             if (!includeIndividuals)
             {
-                WithoutSmallGroups(summary, ReportScopeResolver.MinimumPeopleWithoutSeePii);
+                var minimumPeople = ReportScopeResolver.MinimumPeopleWithoutSeePii;
+                WithholdSmallSources(summary, copilot.IsBelowFloor(minimumPeople), tenant.IsBelowFloor(minimumPeople));
+                WithoutSmallGroups(summary, minimumPeople);
                 return;
             }
 
@@ -673,6 +694,25 @@ GROUP BY p.policy_id, p.name;";
             summary.TopPolicies = Listed(summary.TopPolicies);
             summary.TopSensitivityLabels = Listed(summary.TopSensitivityLabels);
             summary.TenantTopPolicies = Listed(summary.TenantTopPolicies);
+        }
+
+        internal static void WithholdSmallSources(DlpSummary summary, bool copilot, bool tenant)
+        {
+            if (copilot)
+            {
+                summary.CopilotBlockedCount = summary.CopilotAuditedCount = summary.UsersImpacted
+                    = summary.AgentsImpacted = summary.PoliciesInvolved = null;
+                summary.TopAgents.Clear();
+                summary.TopPolicies.Clear();
+                summary.TopSensitivityLabels.Clear();
+                summary.Trend.Clear();
+            }
+
+            if (tenant)
+            {
+                summary.TenantBlockedCount = summary.TenantAuditedCount = null;
+                summary.TenantTopPolicies.Clear();
+            }
         }
 
         /// <summary>The rows a ranked table lists: its first <see cref="TopN"/>. A new list of the same rows.</summary>

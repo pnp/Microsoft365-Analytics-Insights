@@ -46,6 +46,8 @@ export const dlp = {
   'dlp.kpi.policiesInvolved.label': 'Policies involved',
   'dlp.kpi.policiesInvolved.hint': 'Distinct DLP policies',
   'dlp.noCopilotActivity': 'No DLP policy affected Copilot in this period. If you expected activity, remember that a policy change can take up to four hours to reach Copilot, and that the policy must target the "Microsoft 365 Copilot and Copilot Chat" location.',
+  'dlp.copilotFiguresWithheld': 'Copilot DLP figures are withheld to protect a small group.',
+  'dlp.tenantFiguresWithheld': 'Tenant-wide DLP figures are withheld to protect a small group.',
 
   // Copilot impact tables
   'dlp.affected.title': 'Who and what is affected',

@@ -43,11 +43,12 @@ export interface DlpSummary {
   fromUtc: string;
   toUtc: string;
 
-  copilotBlockedCount: number;
-  copilotAuditedCount: number;
-  usersImpacted: number;
-  agentsImpacted: number;
-  policiesInvolved: number;
+  /** Summary figures are null when the source is withheld, never zero as a substitute. */
+  copilotBlockedCount: number | null;
+  copilotAuditedCount: number | null;
+  usersImpacted: number | null;
+  agentsImpacted: number | null;
+  policiesInvolved: number | null;
 
   topAgents: DlpImpactRow[];
   topUsers: DlpImpactRow[];
@@ -57,8 +58,8 @@ export interface DlpSummary {
 
   /** Tenant-wide DLP.All activity. Never attributable to an agent - shown separately. */
   tenantTopPolicies: DlpImpactRow[];
-  tenantBlockedCount: number;
-  tenantAuditedCount: number;
+  tenantBlockedCount: number | null;
+  tenantAuditedCount: number | null;
 
   /**
    * For a reader without See PII, the fewest people a row of the agent, policy, sensitivity-label and tenant policy

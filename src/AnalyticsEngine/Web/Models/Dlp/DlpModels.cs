@@ -119,25 +119,25 @@ namespace Web.AnalyticsWeb.Models.Dlp
         [JsonProperty("toUtc")]
         public DateTime ToUtc { get; set; }
 
-        /// <summary>Copilot policy matches in the window that denied a resource.</summary>
+        /// <summary>Copilot policy matches that denied a resource. Null when the source's figures are withheld.</summary>
         [JsonProperty("copilotBlockedCount")]
-        public int CopilotBlockedCount { get; set; }
+        public int? CopilotBlockedCount { get; set; } = 0;
 
         /// <summary>Copilot policy matches in the window that only audited/notified.</summary>
         [JsonProperty("copilotAuditedCount")]
-        public int CopilotAuditedCount { get; set; }
+        public int? CopilotAuditedCount { get; set; } = 0;
 
         /// <summary>Distinct users whose Copilot use was blocked.</summary>
         [JsonProperty("usersImpacted")]
-        public int UsersImpacted { get; set; }
+        public int? UsersImpacted { get; set; } = 0;
 
         /// <summary>Distinct agents whose Copilot use was blocked.</summary>
         [JsonProperty("agentsImpacted")]
-        public int AgentsImpacted { get; set; }
+        public int? AgentsImpacted { get; set; } = 0;
 
         /// <summary>Distinct DLP policies responsible for at least one Copilot match.</summary>
         [JsonProperty("policiesInvolved")]
-        public int PoliciesInvolved { get; set; }
+        public int? PoliciesInvolved { get; set; } = 0;
 
         [JsonProperty("topAgents")]
         public List<DlpImpactRow> TopAgents { get; set; } = new List<DlpImpactRow>();
@@ -182,12 +182,12 @@ namespace Web.AnalyticsWeb.Models.Dlp
         [JsonProperty("tenantTopPolicies")]
         public List<DlpImpactRow> TenantTopPolicies { get; set; } = new List<DlpImpactRow>();
 
-        /// <summary>Blocked rule matches across the tenant (all workloads) in the window.</summary>
+        /// <summary>Blocked rule matches across the tenant. Null when the source's figures are withheld.</summary>
         [JsonProperty("tenantBlockedCount")]
-        public int TenantBlockedCount { get; set; }
+        public int? TenantBlockedCount { get; set; } = 0;
 
         /// <summary>Audited-only rule matches across the tenant in the window.</summary>
         [JsonProperty("tenantAuditedCount")]
-        public int TenantAuditedCount { get; set; }
+        public int? TenantAuditedCount { get; set; } = 0;
     }
 }

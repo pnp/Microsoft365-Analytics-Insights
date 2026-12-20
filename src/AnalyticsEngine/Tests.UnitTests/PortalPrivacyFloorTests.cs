@@ -500,8 +500,10 @@ namespace Tests.UnitTests
                     + "back a row an agent's policies leave out, or the row left out beside it; and two tables that split the "
                     + "matches alike (one label per policy) can leave out different smallest rows. Closing it is a "
                     + "disclosure-control design, not a per-table rule.")
-                .WithKnownGap("The KPI totals and the daily trend are over the reader's whole scope with no people count (judgement "
-                    + "call 1): in a period, or on a day, when only one to four people were affected, they are those people's figures.")
+                .By(typeof(DlpAPIController), nameof(DlpAPIController.WithholdSmallSources))
+                .ProvenBy(Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_WithholdsANonemptySourceWithFewerThanFiveDistinctPeople)))
+                .WithKnownGap("When a source meets the minimum for the whole window, a verdict or a day may still describe "
+                    + "fewer than five people. The source floor does not floor each verdict or date independently.")
                 .WithKnownGap("#844 (S3-3): the withholding holds within one response, not across the 7-, 28-, 90- and 180-day "
                     + "windows a reader can request, which all end today: a row two windows list differs between them by the days "
                     + "between, which can be one to four people's."),
