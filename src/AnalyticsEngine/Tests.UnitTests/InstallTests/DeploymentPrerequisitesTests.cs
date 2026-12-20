@@ -955,9 +955,11 @@ namespace Tests.UnitTests.InstallTests
                     page.ConfigurationProvider = () => config;
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    InstallerLayoutTests.ShowLayoutFixture(host);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    Assert.AreEqual(new Size(width, height), InstallerLayoutTests.NativeClientSize(host),
+                        "Measure the requested prerequisites viewport, not a desktop-clamped window.");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var category = Find<ComboBox>(page, "prerequisiteCategory");
                     Assert.AreEqual("What to grant", category.SelectedItem.ToString(),
@@ -1057,9 +1059,11 @@ namespace Tests.UnitTests.InstallTests
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    InstallerLayoutTests.ShowLayoutFixture(host);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    Assert.AreEqual(new Size(width, height), InstallerLayoutTests.NativeClientSize(host),
+                        "Measure the requested prerequisites viewport, not a desktop-clamped window.");
                     var views = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     Assert.AreEqual("What to grant", views.SelectedItem.ToString());

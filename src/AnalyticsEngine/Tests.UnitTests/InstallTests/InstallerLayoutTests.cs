@@ -64,7 +64,7 @@ namespace Tests.UnitTests.InstallTests
                 {
                     form.StartPosition = FormStartPosition.Manual;
                     form.Location = new Point(-3000, -3000);
-                    form.Show();
+                    ShowLayoutFixture(form);
                     if (scale != 1.0f)
                     {
                         form.Scale(new SizeF(scale, scale));
@@ -75,10 +75,14 @@ namespace Tests.UnitTests.InstallTests
                     var upgrade = Find<Button>(form, "btnUpgrade");
                     var close = Find<Button>(form, "btnCancel");
                     Assert.IsFalse(upgrade.Enabled, "Opening the dialog must not bypass confirmation.");
+                    var chrome = form.Size - NativeClientSize(form);
                     foreach (var size in new[] { new Size(width, height), new Size(width + 200, height + 200), new Size(width, height) })
                     {
+                        // The scaled minimum can exceed the first viewport. Apply the same minimum-size adjustment as on a small screen.
+                        FitToWorkingArea(form, new Rectangle(form.Location, size + chrome));
                         form.ClientSize = size;
                         Application.DoEvents();
+                        Assert.AreEqual(size, NativeClientSize(form), "Measure the requested upgrade viewport, not a clamped window.");
                         foreach (var control in new Control[] { confirm, upgrade, close })
                         {
                             var bounds = form.RectangleToClient(control.Parent.RectangleToScreen(control.Bounds));
@@ -1013,10 +1017,11 @@ namespace Tests.UnitTests.InstallTests
             });
         }
 
-        /// <summary>At the dialog's minimum size nothing is cut off at the right, including the fixed-width introduction
-        /// (release audit F10).</summary>
-        [TestMethod]
-        public void SqlDatabaseUsers_NothingIsCutOffAtMinimumSize()
+        /// <summary>The full introduction stays visible at the designed minimum and when the window is narrower.</summary>
+        [DataTestMethod]
+        [DataRow(700)]
+        [DataRow(638)]
+        public void SqlDatabaseUsers_NothingIsCutOffAtMinimumSize(int width)
         {
             RunOnSta(() =>
             {
@@ -1024,12 +1029,17 @@ namespace Tests.UnitTests.InstallTests
                 {
                     form.StartPosition = FormStartPosition.Manual;
                     form.Location = new Point(-3000, -3000);
-                    form.Show();
-                    form.Size = form.MinimumSize;
+                    ShowLayoutFixture(form);
+                    var size = new Size(width, form.MinimumSize.Height);
+                    FitToWorkingArea(form, new Rectangle(form.Location, size));
                     Application.DoEvents();
+                    Assert.AreEqual(size, form.Size, "Measure the SQL database users dialog at the requested width.");
                     foreach (var control in form.Controls.Cast<Control>().Where(control => control.Visible))
                         Assert.IsTrue(form.ClientRectangle.Contains(control.Bounds),
                             $"{control.Name} {control.Bounds} is cut off by the {form.ClientSize} client area at the minimum size.");
+                    var intro = Find<Label>(form, "lblIntro");
+                    Assert.IsTrue(intro.Height >= intro.GetPreferredSize(new Size(intro.Width, 0)).Height,
+                        "The complete warning must fit when it wraps in the narrower window.");
                 }
             });
         }
@@ -1662,13 +1672,18 @@ namespace Tests.UnitTests.InstallTests
             form.ShowInTaskbar = false;
             form.StartPosition = FormStartPosition.Manual;
             form.Location = new Point(-3000, -3000);
-            form.Show();
+            ShowLayoutFixture(form);
             if (workingArea.HasValue) FitToWorkingArea(form, workingArea.Value);
             else if (clientSize) form.ClientSize = size;
             else form.Size = size;
             Find<CheckBox>(form, "chkDisclaimer").Checked = true;
             Find<Button>(form, "btnStartInstall").PerformClick();
             Application.DoEvents();
+            if (!workingArea.HasValue)
+            {
+                if (clientSize) Assert.AreEqual(size, NativeClientSize(form), "Measure the requested wizard client area.");
+                else Assert.AreEqual(size, form.Size, "Measure the requested wizard window size.");
+            }
             return form;
         }
 
@@ -1706,13 +1721,12 @@ namespace Tests.UnitTests.InstallTests
                 review.StartPosition = FormStartPosition.Manual;
                 review.Location = new Point(-3000, -3000);
                 review.ShowInTaskbar = false;
-                review.Show();
+                ShowLayoutFixture(review);
                 review.MinimumSize = minimum;
                 review.ClientSize = designed;
                 Application.DoEvents();
                 Assert.AreEqual(designed, review.ClientSize, "The review dialog is not measured at its designed size.");
-                Assert.IsTrue(GetClientRect(review.Handle, out var client), "Windows did not report the review dialog's client area.");
-                var given = new Size(client.Right - client.Left, client.Bottom - client.Top);
+                var given = NativeClientSize(review);
                 Assert.AreEqual(designed, given, $"The runner's screen or window limits stopped the review dialog opening at its designed size: Windows gave it a {given.Width}x{given.Height} client area, not {designed.Width}x{designed.Height}, so its widths can't be measured.");
                 Assert.AreEqual(minimum, review.MinimumSize, "The review dialog is not measured with its designed minimum size.");
                 return review;
@@ -1723,6 +1737,20 @@ namespace Tests.UnitTests.InstallTests
                 review.Dispose();
                 throw;
             }
+        }
+
+        internal static void ShowLayoutFixture(Form form)
+        {
+            // Explicitly allow the geometry fixtures to exceed the desktop's default maximum tracking size.
+            // Tests of the actual desktop working area show their windows without this override.
+            form.MaximumSize = new Size(2048, 2048);
+            form.Show();
+        }
+
+        internal static Size NativeClientSize(Form form)
+        {
+            Assert.IsTrue(GetClientRect(form.Handle, out var client), $"Windows did not report the client area for '{form.Text}'.");
+            return new Size(client.Right - client.Left, client.Bottom - client.Top);
         }
 
         /// <summary>Enabled with the longest threshold and a long address; enabled with no address yet; disabled.</summary>
