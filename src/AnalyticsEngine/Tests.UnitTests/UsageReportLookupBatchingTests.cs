@@ -11,7 +11,9 @@ using System.Data.Entity;
 using System.Linq;
 using System.Threading.Tasks;
 using Tests.UnitTests.FakeLoaderClasses;
+using UnitTests.FakeLoaderClasses;
 using WebJob.Office365ActivityImporter.Engine.Entities.Serialisation.UsageReports;
+using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.UsageReports;
 using WebJob.Office365ActivityImporter.Engine.Graph.UsageReports.Rules;
 
@@ -260,6 +262,43 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task YammerGroupLoader_DuplicateNameAcrossPages_RefusesTheDayWithoutOverwritingCounts()
+        {
+            const string name = "Contoso Engineering";
+            const int groupId = 701;
+            const string path = "/beta/reports/getYammerGroupsActivityDetail(date=2026-05-10)";
+            const string next = path + "?$skipToken=synthetic";
+            var graph = new FakeGraphDirectoryHandler()
+                .On(path, FakeGraphDirectoryHandler.Page("https://graph.microsoft.com" + next, new { groupDisplayName = name, postedCount = 10 }))
+                .On(next, FakeGraphDirectoryHandler.Page(null, new { groupDisplayName = name, postedCount = 20 }));
+            using (var client = new ManualGraphCallClient(graph, NullLogger.Instance))
+            {
+                var groups = new SyntheticYammerGroups();
+                groups.Seed(name, groupId);
+                var store = new InMemoryUsageReportStore<YammerGroupActivityLog>()
+                    .Seed(new YammerGroupActivityLog { Date = Day1, YammerGroupID = groupId, PostedCount = 2 });
+                var loader = new YammerGroupUsageLoader(client, NullLogger.Instance)
+                {
+                    Clock = new FixedClock(Day1.AddDays(4)),
+                    ReportStore = store,
+                    SaveBatchSize = 1,
+                };
+                var skip = new HashSet<DateTime> { Day1.AddDays(1), Day1.AddDays(2), Day1.AddDays(3) };
+                var completionClears = 0;
+                var failure = await Assert.ThrowsExceptionAsync<InvalidOperationException>(() =>
+                    loader.LoadAndSaveEachDateAsync(4, skip, () => { completionClears++; return Task.CompletedTask; },
+                        new ConcurrentLookupDbIdsCache(), groups.NewCache()));
+
+                StringAssert.Contains(failure.Message, "same community display-name key");
+                Assert.AreEqual(2, graph.Requests.Count);
+                Assert.AreEqual(1, completionClears);
+                Assert.IsFalse(loader.SavedWindow.HasRows.ContainsKey(Day1), "A settled but ambiguous day must not enter the completion window.");
+                Assert.AreEqual(0, store.SaveCount);
+                Assert.AreEqual(2, store.Stored.Single().PostedCount, "The previously saved counts must not be overwritten.");
+            }
+        }
+
+        [TestMethod]
         public async Task YammerGroupLoader_StillResolvesPerRow_AndCannotCollideWithAUser()
         {
             var phaseCache = new ConcurrentLookupDbIdsCache();
@@ -290,7 +329,8 @@ namespace Tests.UnitTests
             var engineeringId = groups.IdOf("Contoso Engineering");
             var greekId = groups.IdOf("Καλημέρα κόσμε");
             Assert.AreNotEqual(999, engineeringId);
-            CollectionAssert.AreEquivalent(new[] { engineeringId, greekId, engineeringId }, store.Stored.Select(r => r.YammerGroupID).ToArray());
+            CollectionAssert.AreEquivalent(new[] { (Day1, engineeringId, 3), (Day1, greekId, 4), (Day2, engineeringId, 5) },
+                store.Stored.Select(r => (r.Date, r.YammerGroupID, r.PostedCount)).ToArray());
             Assert.AreEqual(999, phaseCache.GetCachedIdForName<User>("Contoso Engineering"), "The user entry must be untouched.");
             Assert.AreEqual(engineeringId, phaseCache.GetCachedIdForName<YammerGroup>("Contoso Engineering"));
             Assert.AreEqual(greekId, phaseCache.GetCachedIdForName<YammerGroup>("Καλημέρα κόσμε"));
@@ -453,6 +493,7 @@ EXEC sp_executesql @sql;");
             public int PerKeyCalls { get; private set; }
             public List<string> Created { get; } = new List<string>();
 
+            public void Seed(string name, int id) => _ids[name] = id;
             public int IdOf(string name) => _ids[name];
             public YammerGroupCache NewCache() => new Cache(this);
 
