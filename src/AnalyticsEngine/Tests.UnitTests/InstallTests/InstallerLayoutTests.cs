@@ -64,7 +64,7 @@ namespace Tests.UnitTests.InstallTests
                 {
                     form.StartPosition = FormStartPosition.Manual;
                     form.Location = new Point(-3000, -3000);
-                    ShowLayoutFixture(form);
+                    form.Show();
                     if (scale != 1.0f)
                     {
                         form.Scale(new SizeF(scale, scale));
@@ -75,14 +75,12 @@ namespace Tests.UnitTests.InstallTests
                     var upgrade = Find<Button>(form, "btnUpgrade");
                     var close = Find<Button>(form, "btnCancel");
                     Assert.IsFalse(upgrade.Enabled, "Opening the dialog must not bypass confirmation.");
-                    var chrome = form.Size - NativeClientSize(form);
+                    var chrome = NativeWindowSize(form) - NativeClientSize(form);
                     foreach (var size in new[] { new Size(width, height), new Size(width + 200, height + 200), new Size(width, height) })
                     {
                         // The scaled minimum can exceed the first viewport. Apply the same minimum-size adjustment as on a small screen.
                         FitToWorkingArea(form, new Rectangle(form.Location, size + chrome));
-                        form.ClientSize = size;
-                        Application.DoEvents();
-                        Assert.AreEqual(size, NativeClientSize(form), "Measure the requested upgrade viewport, not a clamped window.");
+                        ResizeLayoutFixture(form, size, clientSize: true);
                         foreach (var control in new Control[] { confirm, upgrade, close })
                         {
                             var bounds = form.RectangleToClient(control.Parent.RectangleToScreen(control.Bounds));
@@ -335,22 +333,8 @@ namespace Tests.UnitTests.InstallTests
         {
             RunOnSta(() =>
             {
-                using (var form = new MainForm())
+                using (var form = ShowWizardInMainWindow(new Size(width, height), clientSize))
                 {
-                    var load = typeof(MainForm).GetMethod("StartForm_Load", BindingFlags.Instance | BindingFlags.NonPublic);
-                    form.Load -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), form, load);
-                    form.LoadedConfig = SolutionInstallConfig.NewConfig();
-                    var state = typeof(MainForm).GetNestedType("MainVisualState", BindingFlags.NonPublic);
-                    typeof(MainForm).GetMethod("SetMenu", BindingFlags.Instance | BindingFlags.NonPublic)
-                        .Invoke(form, new[] { Enum.Parse(state, "MainMenu") });
-                    form.ShowInTaskbar = false;
-                    form.StartPosition = FormStartPosition.Manual;
-                    form.Location = new Point(-3000, -3000);
-                    form.Show();
-                    if (clientSize) form.ClientSize = new Size(width, height);
-                    else form.Size = new Size(width, height);
-                    Find<CheckBox>(form, "chkDisclaimer").Checked = true;
-                    Find<Button>(form, "btnStartInstall").PerformClick();
                     var wizard = Find<InstallSPOSitesControl>(form, "installSPOSitesControl");
                     var navigator = Find<TreeView>(wizard, "navigator");
                     var facts = Find<ListView>(wizard, "configurationFacts");
@@ -384,16 +368,11 @@ namespace Tests.UnitTests.InstallTests
                         var config = SolutionInstallConfig.NewConfig();
                         config.ConversationContent = content;
                         config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = historyOn;
-                        using (var review = new DeploymentReviewForm(config, new[] { "Web traffic" }))
+                        using (var review = ShowReviewAtItsDesignedSize(config, "Web traffic"))
                         {
-                            review.StartPosition = FormStartPosition.Manual;
-                            review.Location = new Point(-3000, -3000);
-                            review.Show();
-                            Application.DoEvents();
                             var facts = Find<ListView>(review, "reviewFacts");
                             AssertConversationRowsFit(facts, content, historyOn, "Review dialog at its default size");
-                            review.Size = review.MinimumSize;
-                            Application.DoEvents();
+                            ResizeLayoutFixture(review, review.MinimumSize, clientSize: false);
                             AssertConversationRowsFit(facts, content, historyOn, "Review dialog at its minimum size");
                         }
                     }
@@ -799,9 +778,7 @@ namespace Tests.UnitTests.InstallTests
                         config.HealthMonitoring.Enabled = alerts;
                         using (var review = ShowReviewAtItsDesignedSize(config))
                         {
-                            review.Size = review.MinimumSize;
-                            Application.DoEvents();
-                            Assert.AreEqual(review.MinimumSize, review.Size, "The review dialog is not at its minimum size.");
+                            ResizeLayoutFixture(review, review.MinimumSize, clientSize: false);
                             var facts = Find<ListView>(review, "reviewFacts");
                             AssertFactsFit(facts, $"Review dialog at its minimum size, network {network}, alerts {(alerts ? "on" : "off")}",
                                 facts.Items.Cast<ListViewItem>().Select(item => item.Text).Distinct().ToArray());
@@ -1029,11 +1006,10 @@ namespace Tests.UnitTests.InstallTests
                 {
                     form.StartPosition = FormStartPosition.Manual;
                     form.Location = new Point(-3000, -3000);
-                    ShowLayoutFixture(form);
+                    form.Show();
                     var size = new Size(width, form.MinimumSize.Height);
                     FitToWorkingArea(form, new Rectangle(form.Location, size));
-                    Application.DoEvents();
-                    Assert.AreEqual(size, form.Size, "Measure the SQL database users dialog at the requested width.");
+                    ResizeLayoutFixture(form, size, clientSize: false);
                     foreach (var control in form.Controls.Cast<Control>().Where(control => control.Visible))
                         Assert.IsTrue(form.ClientRectangle.Contains(control.Bounds),
                             $"{control.Name} {control.Bounds} is cut off by the {form.ClientSize} client area at the minimum size.");
@@ -1672,18 +1648,13 @@ namespace Tests.UnitTests.InstallTests
             form.ShowInTaskbar = false;
             form.StartPosition = FormStartPosition.Manual;
             form.Location = new Point(-3000, -3000);
-            ShowLayoutFixture(form);
+            form.Show();
             if (workingArea.HasValue) FitToWorkingArea(form, workingArea.Value);
-            else if (clientSize) form.ClientSize = size;
-            else form.Size = size;
+            else ResizeLayoutFixture(form, size, clientSize);
             Find<CheckBox>(form, "chkDisclaimer").Checked = true;
             Find<Button>(form, "btnStartInstall").PerformClick();
             Application.DoEvents();
-            if (!workingArea.HasValue)
-            {
-                if (clientSize) Assert.AreEqual(size, NativeClientSize(form), "Measure the requested wizard client area.");
-                else Assert.AreEqual(size, form.Size, "Measure the requested wizard window size.");
-            }
+            if (!workingArea.HasValue) AssertLayoutFixtureSize(form, size, clientSize);
             return form;
         }
 
@@ -1700,20 +1671,16 @@ namespace Tests.UnitTests.InstallTests
             {
                 var facts = Find<ListView>(review, "reviewFacts");
                 check(facts, "Review dialog at its default size");
-                review.Size = review.MinimumSize;
-                Application.DoEvents();
-                Assert.AreEqual(review.MinimumSize, review.Size, "The review dialog is not at its minimum size.");
+                ResizeLayoutFixture(review, review.MinimumSize, clientSize: false);
                 check(facts, "Review dialog at its minimum size");
             }
         }
 
         /// <summary>The review dialog at its designed size. Its Load handler fits it to the screen the test runs on, and a small
-        /// screen would shrink it and its minimum size, so both are put back, and checked, before anything is measured. The size
-        /// is checked with Windows: ClientSize echoes the size just asked for, even when the runner's screen or window limits
-        /// gave the dialog a smaller one (review round 3).</summary>
-        private static DeploymentReviewForm ShowReviewAtItsDesignedSize(SolutionInstallConfig config)
+        /// screen would shrink it and its minimum size, so both are put back and checked before anything is measured.</summary>
+        private static DeploymentReviewForm ShowReviewAtItsDesignedSize(SolutionInstallConfig config, string workload = "Usage reports")
         {
-            var review = new DeploymentReviewForm(config, new[] { "Usage reports" });
+            var review = new DeploymentReviewForm(config, new[] { workload });
             try
             {
                 var designed = review.ClientSize;
@@ -1721,13 +1688,9 @@ namespace Tests.UnitTests.InstallTests
                 review.StartPosition = FormStartPosition.Manual;
                 review.Location = new Point(-3000, -3000);
                 review.ShowInTaskbar = false;
-                ShowLayoutFixture(review);
+                review.Show();
                 review.MinimumSize = minimum;
-                review.ClientSize = designed;
-                Application.DoEvents();
-                Assert.AreEqual(designed, review.ClientSize, "The review dialog is not measured at its designed size.");
-                var given = NativeClientSize(review);
-                Assert.AreEqual(designed, given, $"The runner's screen or window limits stopped the review dialog opening at its designed size: Windows gave it a {given.Width}x{given.Height} client area, not {designed.Width}x{designed.Height}, so its widths can't be measured.");
+                ResizeLayoutFixture(review, designed, clientSize: true);
                 Assert.AreEqual(minimum, review.MinimumSize, "The review dialog is not measured with its designed minimum size.");
                 return review;
             }
@@ -1739,15 +1702,36 @@ namespace Tests.UnitTests.InstallTests
             }
         }
 
-        internal static void ShowLayoutFixture(Form form)
+        internal static void ResizeLayoutFixture(Form form, Size size, bool clientSize)
         {
-            // Explicitly allow the geometry fixtures to exceed the desktop's default maximum tracking size.
-            // Tests of the actual desktop working area show their windows without this override.
-            form.MaximumSize = new Size(2048, 2048);
-            form.Show();
+            // Explicit-size fixtures measure layout, not window placement. Bypass both Form.SetBoundsCore's desktop
+            // clamp and WM_WINDOWPOSCHANGING's tracking limits, but still let WinForms receive the resize notification.
+            const uint flags = 0x0002 /* SWP_NOMOVE */ | 0x0004 /* SWP_NOZORDER */ | 0x0010 /* SWP_NOACTIVATE */
+                | 0x0400 /* SWP_NOSENDCHANGING */;
+            var window = clientSize ? size + (NativeWindowSize(form) - NativeClientSize(form)) : size;
+            if (!SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, window.Width, window.Height, flags))
+            {
+                var error = Marshal.GetLastWin32Error();
+                Assert.Fail($"Windows could not resize the '{form.Text}' layout fixture (error {error}).");
+            }
+            Application.DoEvents();
+            AssertLayoutFixtureSize(form, size, clientSize);
         }
 
-        internal static Size NativeClientSize(Form form)
+        internal static void AssertLayoutFixtureSize(Form form, Size size, bool clientSize)
+        {
+            var actual = clientSize ? NativeClientSize(form) : NativeWindowSize(form);
+            Assert.AreEqual(size, actual, $"Measure the requested '{form.Text}' layout fixture {(clientSize ? "client area" : "window")}.");
+            Assert.AreEqual(size, clientSize ? form.ClientSize : form.Size, $"WinForms must lay out '{form.Text}' at the same size.");
+        }
+
+        private static Size NativeWindowSize(Form form)
+        {
+            Assert.IsTrue(GetWindowRect(form.Handle, out var window), $"Windows did not report the bounds for '{form.Text}'.");
+            return new Size(window.Right - window.Left, window.Bottom - window.Top);
+        }
+
+        private static Size NativeClientSize(Form form)
         {
             Assert.IsTrue(GetClientRect(form.Handle, out var client), $"Windows did not report the client area for '{form.Text}'.");
             return new Size(client.Right - client.Left, client.Bottom - client.Top);
@@ -1812,7 +1796,6 @@ namespace Tests.UnitTests.InstallTests
         {
             var host = new Form
             {
-                ClientSize = size,
                 StartPosition = FormStartPosition.Manual,
                 Location = new Point(-3000, -3000),
                 ShowInTaskbar = false
@@ -1820,7 +1803,7 @@ namespace Tests.UnitTests.InstallTests
             control.Dock = DockStyle.Fill;
             host.Controls.Add(control);
             host.Show();
-            Application.DoEvents();
+            ResizeLayoutFixture(host, size, clientSize: true);
             return host;
         }
 
@@ -1887,6 +1870,14 @@ namespace Tests.UnitTests.InstallTests
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetClientRect(IntPtr window, out NativeRect rect);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
         [DllImport("kernel32.dll")]
         private static extern uint GetCurrentThreadId();

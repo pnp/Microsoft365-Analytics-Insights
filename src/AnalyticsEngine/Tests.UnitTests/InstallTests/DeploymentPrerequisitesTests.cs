@@ -950,16 +950,17 @@ namespace Tests.UnitTests.InstallTests
                 foreach (var property in ImportTaskSettings.GetImportPropertyInfos())
                     property.SetValue(config.SolutionConfig.ImportTaskSettings, true);
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form { ShowInTaskbar = false })
                 {
                     page.ConfigurationProvider = () => config;
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    InstallerLayoutTests.ShowLayoutFixture(host);
+                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerLayoutTests.ResizeLayoutFixture(host, size, clientSize: true);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
-                    Assert.AreEqual(new Size(width, height), InstallerLayoutTests.NativeClientSize(host),
-                        "Measure the requested prerequisites viewport, not a desktop-clamped window.");
+                    InstallerLayoutTests.AssertLayoutFixtureSize(host, size, clientSize: true);
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var category = Find<ComboBox>(page, "prerequisiteCategory");
                     Assert.AreEqual("What to grant", category.SelectedItem.ToString(),
@@ -1055,15 +1056,16 @@ namespace Tests.UnitTests.InstallTests
                 config.SolutionConfig.ImportTaskSettings.SentEmails = true;
                 config.SolutionConfig.ImportTaskSettings.Calls = true;
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form { ShowInTaskbar = false })
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    InstallerLayoutTests.ShowLayoutFixture(host);
+                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerLayoutTests.ResizeLayoutFixture(host, size, clientSize: true);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
-                    Assert.AreEqual(new Size(width, height), InstallerLayoutTests.NativeClientSize(host),
-                        "Measure the requested prerequisites viewport, not a desktop-clamped window.");
+                    InstallerLayoutTests.AssertLayoutFixtureSize(host, size, clientSize: true);
                     var views = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     Assert.AreEqual("What to grant", views.SelectedItem.ToString());
