@@ -1174,39 +1174,32 @@ namespace Tests.UnitTests
             Assert.IsTrue(aSunday == new DateTime(2024, 8, 4, 1, 0, 0, DateTimeKind.Utc));
         }
 
-        [TestMethod]
-        public void Automation_Next_Sunday_Midnight()
+        [DataTestMethod]
+        [DataRow(27, 23, 30, 7, 28)]
+        [DataRow(28, 0, 0, 8, 4)]
+        public void Automation_Next_Sunday_AroundMidnight(int day, int hour, int minute, int expectedMonth, int expectedDay)
         {
-            var thisDayWasSunday = new DateTime(2024, 7, 28, 0, 0, 0, DateTimeKind.Utc);
-            var aSunday = AutomationAccountTask.Next(thisDayWasSunday, DayOfWeek.Sunday);
-            Assert.IsTrue(aSunday.DayOfWeek == DayOfWeek.Sunday);
-            Assert.IsTrue(aSunday == new DateTime(2024, 8, 4, 0, 0, 0, DateTimeKind.Utc));
+            var now = new DateTime(2024, 7, day, hour, minute, 0, DateTimeKind.Utc);
+            Assert.AreEqual(new DateTime(2024, expectedMonth, expectedDay, hour, minute, 0, DateTimeKind.Utc),
+                AutomationAccountTask.Next(now, DayOfWeek.Sunday));
         }
 
-        [TestMethod]
-        public void Automation_NextSundayAt_UTC()
+        [DataTestMethod]
+        [TestCategory("TimeZone")]
+        [DataRow(DateTimeKind.Utc, 13)]
+        [DataRow(DateTimeKind.Local, 16)]
+        public void Automation_NextSundayAt_UsesTheRequestedClock(DateTimeKind kind, int hour)
         {
-            var now = DateTime.UtcNow;
-            var nextSunday = AutomationAccountTask.Next(now, DayOfWeek.Sunday);
+            var utc = kind == DateTimeKind.Utc;
+            var before = utc ? DateTime.UtcNow : DateTime.Now;
+            var scheduled = utc ? AutomationAccountTask.NextSundayAt(hour, kind) : AutomationAccountTask.NextSundayAt(hour);
+            var after = utc ? DateTime.UtcNow : DateTime.Now;
 
-            var nextSunday1pm = AutomationAccountTask.NextSundayAt(13);
-            Assert.IsTrue(nextSunday1pm.DayOfWeek == DayOfWeek.Sunday);
-            Assert.IsTrue(nextSunday1pm.Hour == 13);
-            Assert.IsTrue(nextSunday1pm.Minute == 0);
-            Assert.IsTrue(nextSunday1pm.Date == nextSunday.Date);
-        }
-
-        [TestMethod]
-        public void Automation_NextSundayAt_Local()
-        {
-            var now = DateTime.Now;
-            var nextSunday = AutomationAccountTask.Next(now, DayOfWeek.Sunday);
-
-            var nextSunday4pm = AutomationAccountTask.NextSundayAt(16);
-            Assert.IsTrue(nextSunday4pm.DayOfWeek == DayOfWeek.Sunday);
-            Assert.IsTrue(nextSunday4pm.Hour == 16);
-            Assert.IsTrue(nextSunday4pm.Minute == 0);
-            Assert.IsTrue(nextSunday4pm.Date == nextSunday.Date);
+            Assert.AreEqual(kind, scheduled.Kind);
+            var expectedBefore = AutomationAccountTask.Next(before, DayOfWeek.Sunday).Date.AddHours(hour);
+            var expectedAfter = AutomationAccountTask.Next(after, DayOfWeek.Sunday).Date.AddHours(hour);
+            Assert.IsTrue(scheduled == expectedBefore || scheduled == expectedAfter,
+                $"Expected {expectedBefore:o} or {expectedAfter:o}, got {scheduled:o}.");
         }
     }
 
