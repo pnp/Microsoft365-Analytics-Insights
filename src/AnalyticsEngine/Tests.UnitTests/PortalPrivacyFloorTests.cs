@@ -345,8 +345,9 @@ namespace Tests.UnitTests
                 .Refusing("seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii))),
             ["CopilotAdoptionAPIController.Filters"] = NoGroupedFigures(
-                    "The email domains, departments and countries present, as value lists without counts, and the fixed band and "
-                    + "Cowork tier lists. #844 asks whether to leave out values that fewer than five people hold.")
+                    "Only the fixed band and Cowork tier choices. Email domains, departments and countries are not published "
+                    + "to readers who cannot use population-narrowing filters.")
+                .ProvenBy(Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionFilters_ExposeDirectoryOptionsOnlyWithSeePii)))
                 .Refusing("seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii))),
             ["CopilotAdoptionAPIController.ExportWorkbook"] = Floored(
