@@ -6,10 +6,13 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine.AgentCosts;
+using Configuration = Common.Entities.Migrations.Configuration;
 
 namespace Tests.UnitTests
 {
@@ -24,31 +27,58 @@ namespace Tests.UnitTests
     /// because it is the unique index and the lookup-by-key that enforce it.
     /// </summary>
     [TestClass]
+    [DoNotParallelize]
     public class AgentCostSqlIntegrationTests
     {
-        /// <summary>
-        /// A synthetic marker written into the scope / environment of every row this fixture creates, so
-        /// clean-up can remove exactly its own rows and nothing else. The test database is shared.
-        /// </summary>
-        private static readonly string TestMarker = "agentcost-test-" + Guid.NewGuid().ToString("N");
+        private const string TestMarker = "agentcost-test";
 
         private static readonly DateTime Day1 = new DateTime(2001, 1, 8);
         private static readonly DateTime Day2 = new DateTime(2001, 1, 9);
 
         private const string GreekAgentName = "Καλημέρα κόσμε";
 
+        private static ScratchDatabase _database;
+        private readonly IAnalyticsDbContextFactory _factory = new ScratchContextFactory();
         private SqlAgentCostStore _store;
+
+        [ClassInitialize]
+        public static void CreateMigratedDatabase(TestContext context)
+        {
+            // Day replacement deletes every agent's rows on the reported day, not just this fixture's marker.
+            _database = ScratchDatabase.Create("AgentCostStore").DisposeWithin(20);
+            try
+            {
+                new DbMigrator(new Configuration
+                {
+                    TargetDatabase = new DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
+                }).Update();
+            }
+            catch
+            {
+                DropDatabase();
+                throw;
+            }
+        }
+
+        [ClassCleanup]
+        public static void DropDatabase() => _database?.Dispose();
+
+        private sealed class ScratchContextFactory : IAnalyticsDbContextFactory
+        {
+            public AnalyticsEntitiesContext Create() =>
+                new AnalyticsEntitiesContext(_database.ConnectionString, isConnectionString: true, autoUpdate: false);
+        }
 
         [TestInitialize]
         public void Setup()
         {
-            _store = new SqlAgentCostStore(DefaultAnalyticsDbContextFactory.Instance, NullLogger.Instance);
+            _store = new SqlAgentCostStore(_factory, NullLogger.Instance);
         }
 
         [TestCleanup]
         public void Cleanup()
         {
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 db.CopilotStudioCreditDaily.RemoveRange(db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker));
                 db.AzureCostDaily.RemoveRange(db.AzureCostDaily.Where(r => r.Scope == TestMarker));
@@ -70,7 +100,7 @@ namespace Tests.UnitTests
                 CostRow(Day2, "Copilot Studio", "GBP", 1.10m, estimated: true),
             }, TestMarker, Day1, Day2);
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.AzureCostDaily.Where(r => r.Scope == TestMarker).OrderBy(r => r.UsageDate).ToListAsync();
 
@@ -92,7 +122,7 @@ namespace Tests.UnitTests
             var restated = CreditRow(Day1, "agent-1", "Generative answer", credits: 17.5m, users: 9);
             await _store.UpsertCopilotStudioCreditsAsync(new[] { restated });
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker).ToListAsync();
 
@@ -137,7 +167,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, await _store.ReplaceCopilotStudioCreditsAsync(new CopilotStudioCreditDaily[0], first, second),
                 "An empty report writes nothing.");
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker).OrderBy(r => r.UsageDate).ToListAsync();
 
@@ -166,7 +196,7 @@ namespace Tests.UnitTests
                 CreditRow(Day1, "agent-2", "Generative answer", credits: 7m),
             });
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker).ToListAsync();
 
@@ -185,7 +215,7 @@ namespace Tests.UnitTests
 
             await _store.UpsertCopilotStudioCreditsAsync(new[] { duplicateA, duplicateB });
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.CopilotStudioCreditDaily.Where(r => r.EnvironmentId == TestMarker).ToListAsync();
                 Assert.AreEqual(1, stored.Count);
@@ -201,7 +231,7 @@ namespace Tests.UnitTests
             // Azure finalised the period: same identity, corrected amount, no longer an estimate.
             await _store.UpsertAzureCostsAsync(new[] { CostRow(Day1, "Copilot Studio", "GBP", 1.35m, estimated: false) });
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.AzureCostDaily.Where(r => r.Scope == TestMarker).ToListAsync();
 
@@ -220,7 +250,7 @@ namespace Tests.UnitTests
                 CostRow(Day1, "Copilot Studio", "USD", 1m, estimated: false),
             });
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 Assert.AreEqual(2, await db.AzureCostDaily.CountAsync(r => r.Scope == TestMarker),
                     "Currency is part of the identity - amounts in different currencies are different quantities.");
@@ -238,7 +268,7 @@ namespace Tests.UnitTests
             row.AgentName = greek;
             await _store.UpsertCopilotStudioCreditsAsync(new[] { row });
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.CopilotStudioCreditDaily.SingleAsync(r => r.EnvironmentId == TestMarker);
                 Assert.AreEqual(greek, stored.AgentName, "A non-Latin agent name must survive the round trip to SQL.");
@@ -257,7 +287,7 @@ namespace Tests.UnitTests
                 Error = new string('x', 5000),
             });
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var log = await db.AgentCostImportLogs.SingleAsync(l => l.ImportName == TestMarker);
                 Assert.AreEqual(1000, log.Error.Length);
@@ -276,7 +306,7 @@ namespace Tests.UnitTests
                 CreditRow(Day2, "agent-1", "Generative answer", credits: 1m, users: 2),
             });
 
-            var reportStore = new SqlAgentCostReportStore(DefaultAnalyticsDbContextFactory.Instance);
+            var reportStore = new SqlAgentCostReportStore(_factory);
             var summary = await reportStore.GetSummaryAsync(new AgentCostQuery
             {
                 FromUtc = Day1,
@@ -300,7 +330,7 @@ namespace Tests.UnitTests
                 CreditRow(Day1, "agent-2", "Generative answer", credits: 2m),
             });
 
-            var reportStore = new SqlAgentCostReportStore(DefaultAnalyticsDbContextFactory.Instance);
+            var reportStore = new SqlAgentCostReportStore(_factory);
             var rows = await reportStore.GetBreakdownAsync(
                 new AgentCostQuery { FromUtc = Day1, ToUtc = Day2, EnvironmentId = TestMarker },
                 AgentCostDimensions.Agent, 10);
@@ -326,7 +356,7 @@ namespace Tests.UnitTests
                 allowanceDay,
             });
 
-            var reportStore = new SqlAgentCostReportStore(DefaultAnalyticsDbContextFactory.Instance);
+            var reportStore = new SqlAgentCostReportStore(_factory);
             var query = new AgentCostQuery { FromUtc = Day1, ToUtc = Day2, EnvironmentId = TestMarker };
 
             var agent = (await reportStore.GetBreakdownAsync(query, AgentCostDimensions.Agent, 10)).Single();
@@ -345,7 +375,7 @@ namespace Tests.UnitTests
                 .ToArray();
             await _store.UpsertCopilotStudioCreditsAsync(rows);
 
-            var reportStore = new SqlAgentCostReportStore(DefaultAnalyticsDbContextFactory.Instance);
+            var reportStore = new SqlAgentCostReportStore(_factory);
             var query = new AgentCostQuery { FromUtc = Day1, ToUtc = Day2, EnvironmentId = TestMarker, PageSize = 4, Sort = "credits" };
 
             query.Page = 1;
@@ -381,7 +411,7 @@ namespace Tests.UnitTests
                 new[] { CostRow(Day1, "Meter A", "GBP", 1m, estimated: false) },
                 TestMarker, Day1, Day1);
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 var stored = await db.AzureCostDaily.Where(r => r.Scope == TestMarker).ToListAsync();
                 Assert.AreEqual(1, stored.Count, "Meter B is no longer returned, so it must no longer be stored.");
@@ -399,7 +429,7 @@ namespace Tests.UnitTests
 
             await _store.ReplaceAzureCostsAsync(new List<AzureCostDaily>(), TestMarker, Day1, Day1);
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _factory.Create())
             {
                 Assert.AreEqual(0, await db.AzureCostDaily.CountAsync(r => r.Scope == TestMarker));
             }
@@ -427,7 +457,7 @@ namespace Tests.UnitTests
                 // Re-run day 1 for the first scope with nothing returned.
                 await _store.ReplaceAzureCostsAsync(new List<AzureCostDaily>(), TestMarker, Day1, Day1);
 
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = _factory.Create())
                 {
                     Assert.AreEqual(0, await db.AzureCostDaily.CountAsync(r => r.Scope == TestMarker && r.UsageDate == Day1),
                         "The targeted scope and day should have been cleared.");
@@ -439,7 +469,7 @@ namespace Tests.UnitTests
             }
             finally
             {
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = _factory.Create())
                 {
                     db.AzureCostDaily.RemoveRange(db.AzureCostDaily.Where(r => r.Scope == otherScope));
                     await db.SaveChangesAsync();

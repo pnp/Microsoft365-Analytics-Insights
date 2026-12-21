@@ -54,9 +54,10 @@ const dlp: Record<keyof typeof en, string> = {
   // Tablas de impacto de Copilot
   'dlp.affected.title': 'Quién y qué se ve afectado',
   'dlp.affected.withheldNote':
-    'Un agente, una directiva o una etiqueta de confidencialidad que afectó a menos de {count} personas no se muestra, ni tampoco una directiva de un agente que afectó a menos. Cuando una tabla o las directivas de un agente omiten alguno, o una tabla tiene más filas de las que puede mostrar, también se omite el que afectó a menos personas de los que siguen en la lista, para que ninguno se pueda deducir de los totales.',
+    'No se muestra ningún agente, directiva ni etiqueta de confidencialidad que haya afectado a menos de {count} personas. Si una tabla omite una fila o tiene más filas de las que puede mostrar, también omite la fila restante que afectó a menos personas, para proteger las cifras omitidas.',
   'dlp.affected.agents.title': 'Agentes',
   'dlp.affected.agents.description': 'Agentes de Copilot cuyo acceso al contenido se vio afectado por una directiva DLP. Esta es la única vista que puede atribuir un bloqueo de DLP a un agente específico. Seleccione un agente para ver qué directivas le afectaron.',
+  'dlp.affected.agents.descriptionRestricted': 'Agentes de Copilot cuyo acceso al contenido se vio afectado por una directiva DLP. Los detalles de las directivas por agente solo se muestran a quienes tienen permiso para ver datos personales.',
   'dlp.affected.people.title': 'Personas',
   'dlp.affected.people.description': 'Usuarios cuyas solicitudes de Copilot se vieron afectadas con más frecuencia. Seleccione una persona para ver qué directivas le afectaron.',
   'dlp.affected.policies.title': 'Directivas',

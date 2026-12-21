@@ -2,7 +2,6 @@ using Common.Entities;
 using Common.Entities.Entities.Teams;
 using Common.Entities.TeamsExplorer;
 using Common.Entities.UserFilters;
-using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Data.Entity.Migrations;
@@ -34,46 +33,31 @@ namespace Tests.UnitTests
     [TestCategory("SqlIntegration")]
     public class TeamsExplorerDormancySqlIntegrationTests
     {
-        private static string _database;
-        private static string _connectionString;
+        private static ScratchDatabase _database;
         private static int _alan;
         private static int _katherine;
         private static int _joan;
-
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
 
         private static DateTime Today => DateTime.UtcNow.Date;
 
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
         {
-            _database = "TeamsExplorerDormancy_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _database = ScratchDatabase.Create("TeamsExplorerDormancy");
             new DbMigrator(new Configuration
             {
-                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient"),
+                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
             }).Update();
 
             Seed();
         }
 
         [ClassCleanup]
-        public static void DropDatabase()
-        {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
-        }
+        public static void DropDatabase() => _database?.Drop(timeoutSeconds: 30);
 
         private static void Seed()
         {
-            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var e3 = new LicenseType { Name = "Office 365 E3", SKUID = "ENTERPRISEPACK" };
                 var noTeams = new LicenseType { Name = "Microsoft 365 E3 (no Teams)", SKUID = "Microsoft_365_E3_(no_Teams)" };
@@ -133,7 +117,7 @@ namespace Tests.UnitTests
         }
 
         private static SqlTeamsExplorerStore NewStore() =>
-            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_connectionString));
+            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString));
 
         private static TeamsExplorerQuery FullyImportedWeek() => TeamsExplorerQuery.Create(7, DateTime.UtcNow);
 
@@ -239,18 +223,6 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, scoped.Kpis.KnownUsers);
             Assert.AreEqual(0, scoped.Kpis.ActiveUsers);
             Assert.AreEqual(0, scoped.Kpis.ReachPct.Value, 0.001);
-        }
-
-        private static void Execute(string connectionString, string sql)
-        {
-            using (var connection = new SqlConnection(connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = sql;
-                command.CommandTimeout = 0;
-                command.ExecuteNonQuery();
-            }
         }
     }
 }

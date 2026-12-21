@@ -2750,7 +2750,17 @@ namespace Common.Entities.CopilotAdoption
             CopilotAdoptionOptions model)
         {
             var source = summary.SeatHolderTimeSavedEstimate;
-            if (source == null || (source.CohortUsers == 0 && source.ExcludedUsageReportSourcedUsers == 0)) return;
+            var withheld = summary.SeatHolderTimeSavedWithheld == true;
+            if (!withheld && (source == null || (source.CohortUsers == 0 && source.ExcludedUsageReportSourcedUsers == 0))) return;
+
+            var sheet = workbook.AddSheet("Seat holders time saved");
+            sheet.SetColumnWidths(44, 18, 70);
+            sheet.AddTitle("Time already saved by Copilot seat holders - MODELLED, NOT MEASURED");
+            if (withheld)
+            {
+                sheet.AddRow(XlsxCell.Wrapped("Seat-holder time saved withheld to protect a small group."));
+                return;
+            }
 
             var estimate = CopilotAdoptionScoring.ModelSeatHolderTimeSaved(
                 source.CohortUsers,
@@ -2778,9 +2788,6 @@ namespace Common.Entities.CopilotAdoption
                     || model.CopilotSeatUncreditedMinutesPerAction != configured.CopilotSeatUncreditedMinutesPerAction
                     || CopilotAdoptionScoring.TimeSavedLowerBoundRatio(model) != CopilotAdoptionScoring.TimeSavedLowerBoundRatio(configured));
 
-            var sheet = workbook.AddSheet("Seat holders time saved");
-            sheet.SetColumnWidths(44, 18, 70);
-            sheet.AddTitle("Time already saved by Copilot seat holders - MODELLED, NOT MEASURED");
             sheet.AddRow(XlsxCell.Wrapped(
                 "This sheet answers how much time the seats already paid for may be giving back. It uses "
                 + "observed Copilot audit interactions and distinct person-meeting contexts for seat holders, "
@@ -2808,9 +2815,16 @@ namespace Common.Entities.CopilotAdoption
 
             sheet.AddBlankRow();
             sheet.AddTitle("By engagement band");
-            sheet.AddHeaderRow("Band", "Hours high", "People");
-            foreach (var row in estimate.ByBand)
-                sheet.AddRow(row.Segment, XlsxCell.Number(row.HoursPerMonthHigh), XlsxCell.Number(row.CohortUsers));
+            if (source.BandBreakdownWithheld == true)
+            {
+                sheet.AddRow(XlsxCell.Wrapped("Engagement-band estimates withheld to protect small groups."));
+            }
+            else
+            {
+                sheet.AddHeaderRow("Band", "Hours high", "People");
+                foreach (var row in estimate.ByBand)
+                    sheet.AddRow(row.Segment, XlsxCell.Number(row.HoursPerMonthHigh), XlsxCell.Number(row.CohortUsers));
+            }
 
             sheet.AddBlankRow();
             sheet.AddTitle("By department");

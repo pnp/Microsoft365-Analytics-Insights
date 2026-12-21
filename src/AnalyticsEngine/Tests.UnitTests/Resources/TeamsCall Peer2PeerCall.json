@@ -1,6 +1,6 @@
 {
     "@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords(sessions(segments()))/$entity",
-    "id": "8952c843-755c-4a1e-8e98-3acf05924f57",
+    "id": "00000000-0000-0000-0000-00000000003c",
     "version": 2,
     "type": "peerToPeer",
     "modalities": [
@@ -24,9 +24,9 @@
         "application": null,
         "device": null,
         "user": {
-            "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-            "displayName": "MOD Administrator",
-            "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+            "id": "00000000-0000-0000-0000-000000000035",
+            "displayName": "Contoso Sample 04",
+            "tenantId": "00000000-0000-0000-0000-000000000034"
         }
     },
     "participants": [
@@ -43,9 +43,9 @@
             "application": null,
             "device": null,
             "user": {
-                "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                "displayName": "MOD Administrator",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000035",
+                "displayName": "Contoso Sample 04",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
             }
         },
         {
@@ -61,16 +61,16 @@
             "application": null,
             "device": null,
             "user": {
-                "id": "07e7847c-42eb-4738-8ca3-3a8ad3ac6d63",
-                "displayName": "Megan Bowen",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000036",
+                "displayName": "Contoso Sample 05",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
             }
         }
     ],
-    "sessions@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('8952c843-755c-4a1e-8e98-3acf05924f57')/sessions(segments())",
+    "sessions@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-00000000003c')/sessions(segments())",
     "sessions": [
         {
-            "id": "8952c843-755c-4a1e-8e98-3acf05924f57",
+            "id": "00000000-0000-0000-0000-00000000003c",
             "modalities": [
                 "audio",
                 "screenSharing"
@@ -101,9 +101,9 @@
                     "application": null,
                     "device": null,
                     "user": {
-                        "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                        "displayName": "MOD Administrator",
-                        "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                        "id": "00000000-0000-0000-0000-000000000035",
+                        "displayName": "Contoso Sample 04",
+                        "tenantId": "00000000-0000-0000-0000-000000000034"
                     }
                 }
             },
@@ -129,9 +129,9 @@
                     "application": null,
                     "device": null,
                     "user": {
-                        "id": "07e7847c-42eb-4738-8ca3-3a8ad3ac6d63",
-                        "displayName": "Megan Bowen",
-                        "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                        "id": "00000000-0000-0000-0000-000000000036",
+                        "displayName": "Contoso Sample 05",
+                        "tenantId": "00000000-0000-0000-0000-000000000034"
                     }
                 },
                 "feedback": {
@@ -140,10 +140,10 @@
                     "tokens": {}
                 }
             },
-            "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('8952c843-755c-4a1e-8e98-3acf05924f57')/sessions('8952c843-755c-4a1e-8e98-3acf05924f57')/segments",
+            "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-00000000003c')/sessions('00000000-0000-0000-0000-00000000003c')/segments",
             "segments": [
                 {
-                    "id": "8952c843-755c-4a1e-8e98-3acf05924f57",
+                    "id": "00000000-0000-0000-0000-00000000003c",
                     "startDateTime": "2020-10-08T08:00:54.627227Z",
                     "endDateTime": "2020-10-08T08:01:19.1161293Z",
                     "failureInfo": null,
@@ -170,9 +170,9 @@
                             "application": null,
                             "device": null,
                             "user": {
-                                "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                                "displayName": "MOD Administrator",
-                                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                                "id": "00000000-0000-0000-0000-000000000035",
+                                "displayName": "Contoso Sample 04",
+                                "tenantId": "00000000-0000-0000-0000-000000000034"
                             }
                         }
                     },
@@ -198,9 +198,9 @@
                             "application": null,
                             "device": null,
                             "user": {
-                                "id": "07e7847c-42eb-4738-8ca3-3a8ad3ac6d63",
-                                "displayName": "Megan Bowen",
-                                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                                "id": "00000000-0000-0000-0000-000000000036",
+                                "displayName": "Contoso Sample 05",
+                                "tenantId": "00000000-0000-0000-0000-000000000034"
                             }
                         },
                         "feedback": {

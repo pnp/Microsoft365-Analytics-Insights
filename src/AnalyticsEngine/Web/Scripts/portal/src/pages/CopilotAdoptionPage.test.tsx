@@ -1729,6 +1729,22 @@ describe('CopilotAdoptionPage modelled time saved', () => {
     resetTimeSavedCohortStore();
   });
 
+  it.each([
+    ['en', 'Time already saved by seat holders', 'This estimate is withheld to protect a small group.', 'Review on Licensed users'],
+    ['es', 'Tiempo ya ahorrado por titulares de licencia', 'Esta estimación se oculta para proteger a un grupo reducido.', 'Revisar en Usuarios con licencia'],
+  ] as const)('shows withheld seat-holder time as an explained dash in %s', async (language, label, notice, action) => {
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(withEstimate({
+      seatHolderTimeSavedEstimate: null,
+      seatHolderTimeSavedWithheld: true,
+    }));
+    await renderPage({ language, access: { administration: false, seePii: false } });
+
+    const seat = await tile(label);
+    expect(within(seat).getByText('\u2014')).toBeVisible();
+    expect(within(seat).getByText(notice)).toBeVisible();
+    expect(within(seat).queryByRole('button', { name: action })).toBeNull();
+  });
+
   it('labels the overview hours as partial when the licence estimate uses incomplete activity', async () => {
     vi.mocked(fetchAdoptionSummary).mockResolvedValue(withEstimate({
       licenceOpportunityEstimate: { ...licenceEstimate, partialData: true },

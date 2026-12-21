@@ -723,7 +723,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>
         /// The distinct email domains, departments and countries present in the analysis, for the
-        /// filter drop-downs. Derived from the already-loaded result rather than from another query.
+        /// filter drop-downs. Readers without See PII cannot use these filters, so they receive only
+        /// the fixed band and tier choices, not directory values from the analysis.
         /// </summary>
         /// <remarks>
         /// Deliberately NOT narrowed by the reader's own scope: this is the list the domain filter itself is
@@ -748,31 +749,41 @@ namespace Web.AnalyticsWeb.Controllers
             var analysis = await TryGetAnalysisAsync(windowDays, from, to, seatLicenceTypeIds, cancellationToken);
             if (analysis == null) return StillBuilding(windowDays, from, to, seatLicenceTypeIds);
 
-            var global = await Scopes.ResolveAsync(Request, User, null, cancellationToken);
-            Func<int, bool> visible = global.IsRestricted ? (Func<int, bool>)global.Includes : _ => true;
-
-            var licensed = analysis.LicensedUsers.Where(u => visible(u.UserId)).ToList();
-            var opportunities = analysis.Opportunities.Where(o => visible(o.UserId)).ToList();
-            var cowork = analysis.CoworkReadiness.Where(c => visible(c.UserId)).ToList();
-            var unlicensed = analysis.UnlicensedUsers.Where(u => visible(u.UserId)).ToList();
-
-            return AnalysisResult(new
+            IReadOnlyList<string> emailDomains = Array.Empty<string>();
+            IReadOnlyList<string> departments = Array.Empty<string>();
+            IReadOnlyList<string> countries = Array.Empty<string>();
+            if (CanSeeIndividuals())
             {
+                var global = await Scopes.ResolveAsync(Request, User, null, cancellationToken);
+                Func<int, bool> visible = global.IsRestricted ? (Func<int, bool>)global.Includes : _ => true;
+
+                var licensed = analysis.LicensedUsers.Where(u => visible(u.UserId)).ToList();
+                var opportunities = analysis.Opportunities.Where(o => visible(o.UserId)).ToList();
+                var cowork = analysis.CoworkReadiness.Where(c => visible(c.UserId)).ToList();
+                var unlicensed = analysis.UnlicensedUsers.Where(u => visible(u.UserId)).ToList();
+
                 // Every population, so a domain that holds no seats at all - an acquired business
                 // using Copilot Chat without ever having been licensed - is still selectable.
                 emailDomains = Distinct(
                     licensed.Select(u => CopilotAdoptionEmailDomain.Label(u.EmailDomain))
                         .Concat(opportunities.Select(o => CopilotAdoptionEmailDomain.Label(o.EmailDomain)))
                         .Concat(cowork.Select(c => CopilotAdoptionEmailDomain.Label(c.EmailDomain)))
-                        .Concat(unlicensed.Select(u => CopilotAdoptionEmailDomain.Label(u.EmailDomain)))),
+                        .Concat(unlicensed.Select(u => CopilotAdoptionEmailDomain.Label(u.EmailDomain))));
                 departments = Distinct(
                     licensed.Select(u => u.Department)
                         .Concat(opportunities.Select(o => o.Department))
-                        .Concat(cowork.Select(c => c.Department))),
+                        .Concat(cowork.Select(c => c.Department)));
                 countries = Distinct(
                     licensed.Select(u => u.Country)
                         .Concat(opportunities.Select(o => o.Country))
-                        .Concat(cowork.Select(c => c.Country))),
+                        .Concat(cowork.Select(c => c.Country)));
+            }
+
+            return AnalysisResult(new
+            {
+                emailDomains,
+                departments,
+                countries,
                 bands = CopilotAdoptionScoring.AllBands
                     .Select(b => new { value = (int)b, name = CopilotAdoptionScoring.BandDisplayName(b) })
                     .ToList(),

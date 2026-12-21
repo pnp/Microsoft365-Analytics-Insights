@@ -44,7 +44,7 @@ function ProcessScriptWithConfig ($configFileName) {
 
 	# Solution website base URL. Check and encode to base64
 	if ($config.SolutionWebsiteBaseUrl -eq $null) {
-		Write-Host "FATAL ERROR: No property value with name 'SolutionWebsiteBaseUrl' in '$configFileName' (eg 'https://o365analyticscontoso.azurewebsites.net/'). Is this config file an old one? This setting is required since July 2024" -ForegroundColor red -BackgroundColor Black
+		Write-Host "FATAL ERROR: No property value with name 'SolutionWebsiteBaseUrl' in '$configFileName' (eg 'https://analytics.contoso.example'). Is this config file an old one? This setting is required since July 2024" -ForegroundColor red -BackgroundColor Black
 		return
 	}
 	$solutionWebsiteBaseUrlStringBytes = [System.Text.Encoding]::UTF8.GetBytes($config.SolutionWebsiteBaseUrl)
@@ -365,8 +365,8 @@ function AddAITrackerCustomActionToWeb($web) {
 		Write-Host "WARNING: Failed to configure custom actions - custom scripts enabled? Run 'Set-SPOsite $web.Url -DenyAddAndCustomizePages 0' to enable customisations" -ForegroundColor Yellow
 
 		# Sites must have customisations enabled.
-		# Connect-SPOService -Url https://m365x818801-admin.sharepoint.com/
-		# Set-SPOsite https://m365x818801.sharepoint.com/sites/SPOInsightsModern -DenyAddAndCustomizePages 0
+		# Connect-SPOService -Url https://contoso-admin.sharepoint.com
+		# Set-SPOsite https://contoso.sharepoint.com/sites/Example -DenyAddAndCustomizePages 0
 
 	}
 
@@ -413,8 +413,8 @@ function AddModernUIAITrackerCustomActionToWeb($web) {
 		Write-Host "Failed to configure custom actions - custom scripts enabled?" -ForegroundColor Red
 
 		# Sites must have customisations enabled.
-		# Connect-SPOService -Url https://m365x818801-admin.sharepoint.com/
-		# Set-SPOsite https://m365x818801.sharepoint.com/sites/SPOInsightsModern -DenyAddAndCustomizePages 0
+		# Connect-SPOService -Url https://contoso-admin.sharepoint.com
+		# Set-SPOsite https://contoso.sharepoint.com/sites/Example -DenyAddAndCustomizePages 0
 	}
 }
 

@@ -21,7 +21,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
     /// <see cref="MaxGzipLayers"/> times.</para>
     /// <para><b>Shape.</b> Column names are Microsoft's (<c>ConsumptionDate</c>, <c>EnvironmentID</c>,
     /// <c>ResourceID</c>, <c>ResourceName</c>, <c>Feature</c>, <c>BilledCredits</c>, <c>NonBilledCredits</c>, ...), matched
-    /// without regard to case. Unpopulated text arrives as an empty string, which is read as "not reported" (null).
+    /// without regard to case; repeated names fail the read. Unpopulated text arrives as an empty string, which is read as "not reported" (null).
     /// <c>ConsumptionDate</c> has no offset ("2026-11-01T00:00:00") and is a UTC day. The credit columns are required
     /// numbers: a row without them fails the read rather than counting as zero.</para>
     /// <para><b>Streaming.</b> Rows are handed to a callback as they are parsed, so memory stays flat however large the
@@ -103,6 +103,8 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         private static int ReadJson(TextReader text, Action<CopilotStudioReportRow> onRow)
         {
             var count = 0;
+            var settings = new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error };
+            var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using (var json = new JsonTextReader(text)
             {
                 // Dates stay strings (they carry no offset and are parsed below as UTC days), and numbers are read as
@@ -132,9 +134,30 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                             $"Row {count + 1} of the Copilot Credit usage report is not a JSON object. Nothing was stored.");
                     }
 
-                    var row = JObject.Load(json);
                     count++;
                     EnsureWithinCeiling(count);
+                    JObject row;
+                    try
+                    {
+                        row = JObject.Load(json, settings);
+                    }
+                    catch (JsonReaderException)
+                    {
+                        // The parser error may include a field name from the response.
+                        throw new AgentCostIncompleteReadException(
+                            $"Row {count} of the Copilot Credit usage report has invalid JSON or repeated fields. Nothing was stored.");
+                    }
+
+                    fields.Clear();
+                    foreach (var property in row.Properties())
+                    {
+                        if (!fields.Add(property.Name))
+                        {
+                            throw new AgentCostIncompleteReadException(
+                                $"Row {count} of the Copilot Credit usage report repeats a JSON field. Nothing was stored.");
+                        }
+                    }
+
                     onRow(Map(name => Value(row, name), count));
                 }
 
@@ -161,7 +184,13 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
             for (var i = 0; i < header.Count; i++)
             {
                 var name = header[i].Trim().Trim('\uFEFF');
-                if (name.Length > 0 && !columns.ContainsKey(name)) columns.Add(name, i);
+                if (name.Length == 0) continue;
+                if (columns.ContainsKey(name))
+                {
+                    throw new AgentCostIncompleteReadException(
+                        "The Copilot Credit usage report repeats a CSV column name. Nothing was stored.");
+                }
+                columns.Add(name, i);
             }
 
             foreach (var required in new[] { "ConsumptionDate", "BilledCredits", "NonBilledCredits" })
