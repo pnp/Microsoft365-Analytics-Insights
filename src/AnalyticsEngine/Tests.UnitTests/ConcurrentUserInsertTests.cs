@@ -13,8 +13,8 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Data.Entity;
 using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
 using System.Linq;
 using System.Threading.Tasks;
 using Tests.UnitTests.FakeLoaderClasses;
@@ -35,15 +35,41 @@ namespace Tests.UnitTests
     /// connection, either before the call or through the writers' test seams. Synthetic contoso.com names only.
     /// </remarks>
     [TestClass]
+    [TestCategory("SqlIntegration")]
+    [DoNotParallelize]
     public class ConcurrentUserInsertTests
     {
         private const string BulkInsertCreatedMeanwhile = "created by another import since the user list was loaded";
         private const string CopilotCreatedMeanwhile = "created by another import since the existing users were loaded";
 
-        private static string _connectionString;
+        private static ScratchDatabase _database;
+        private static IAnalyticsDbContextFactory _contextFactory;
 
         /// <summary>Unique per test, and part of every name it creates, so cleanup can find them all.</summary>
         private string _run;
+
+        [ClassInitialize]
+        public static void CreateFixture(TestContext _)
+        {
+            LocalDbTestSql.LocalDbConnectionStringOrInconclusive();
+            _database = ScratchDatabase.Create("ConcurrentUserInsert").DisposeWithin(20);
+            try
+            {
+                new DbMigrator(new Common.Entities.Migrations.Configuration
+                {
+                    TargetDatabase = new DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
+                }).Update();
+                _contextFactory = new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString);
+            }
+            catch
+            {
+                DropFixture();
+                throw;
+            }
+        }
+
+        [ClassCleanup(ClassCleanupBehavior.EndOfClass)]
+        public static void DropFixture() => _database?.Dispose();
 
         [TestInitialize]
         public void StartRun()
@@ -126,7 +152,7 @@ namespace Tests.UnitTests
             Assert.IsTrue(SqlDuplicateKey.IsViolation(new InvalidOperationException("wrapped", direct)));
 
             DbUpdateException viaEf = null;
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 db.users.Add(new User { UserPrincipalName = upn });
                 try
@@ -170,7 +196,7 @@ namespace Tests.UnitTests
             var upn = Upn(1);
             var existingId = 0;
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 var cache = new UserCache(db);
                 cache.NewObjectCreating += (sender, template) => existingId = InsertUserDirectly(upn);
@@ -205,7 +231,7 @@ namespace Tests.UnitTests
             }
             CollectionAssert.AreEqual(expected, overConnection);
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 CollectionAssert.AreEqual(expected, await ExistingUserIds.FindAsync(db, names), "Both entry points run the same query.");
             }
@@ -447,9 +473,11 @@ namespace Tests.UnitTests
             var existingId = InsertUserDirectly(upns[1]);
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
 
-            using (var db = new AnalyticsEntitiesContext())
+            var config = new AppConfig();
+            config.ConnectionStrings.DatabaseConnectionString = ConnectionString;
+            using (var db = _contextFactory.Create())
             {
-                var updater = new UserMetadataUpdater(logger, new AppConfig(), new FakeUserMetadataLoader(graphUsers));
+                var updater = new UserMetadataUpdater(logger, config, new FakeUserMetadataLoader(graphUsers), _contextFactory);
 
                 // The user list this import loaded predates the other import's user: none of them was in it.
                 var inserted = await updater.InsertMissingUsers(db, graphUsers, new List<User>(), readUserSkus: false);
@@ -480,7 +508,7 @@ namespace Tests.UnitTests
             CopilotUserIdResolution resolution;
 
             InsertUserDirectly(AnchorUpn());
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 var persistence = new SqlCopilotUsagePersistenceManager(db, logger);
                 persistence.BeforeNewUsersSaveAttemptAsync = users =>
@@ -520,7 +548,7 @@ namespace Tests.UnitTests
             CopilotUserIdResolution resolution;
 
             InsertUserDirectly(AnchorUpn());
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 var persistence = new SqlCopilotUsagePersistenceManager(db, logger);
                 persistence.BeforeNewUsersSaveAttemptAsync = users =>
@@ -551,7 +579,7 @@ namespace Tests.UnitTests
             CopilotUserIdResolution resolution;
 
             InsertUserDirectly(AnchorUpn());
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 // Batches of two: the other import creates both users of the first batch before it is saved.
                 var persistence = new SqlCopilotUsagePersistenceManager(db, logger) { SaveBatchSize = 2 };
@@ -588,7 +616,7 @@ namespace Tests.UnitTests
             var logger = new RecordingLogger();
 
             InsertUserDirectly(AnchorUpn());
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 var persistence = new SqlCopilotUsagePersistenceManager(db, logger);
                 persistence.BeforeNewUsersSaveAttemptAsync = users => { attempts++; return Task.CompletedTask; };
@@ -613,7 +641,7 @@ namespace Tests.UnitTests
             var hookInserted = new List<string>();
 
             InsertUserDirectly(AnchorUpn());
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 var persistence = new SqlCopilotUsagePersistenceManager(db, logger);
                 persistence.BeforeNewUsersSaveAttemptAsync = users =>
@@ -658,21 +686,7 @@ namespace Tests.UnitTests
         private static UserInsertProcessor NewProcessor(AnalyticsLogger logger)
             => new UserInsertProcessor(logger, new UserBatchProcessor(logger));
 
-        private static string ConnectionString
-        {
-            get
-            {
-                if (_connectionString == null)
-                {
-                    using (var db = new AnalyticsEntitiesContext())
-                    {
-                        db.Database.Initialize(false);
-                        _connectionString = db.Database.Connection.ConnectionString;
-                    }
-                }
-                return _connectionString;
-            }
-        }
+        private static string ConnectionString => _database.ConnectionString;
 
         private static SqlConnection OpenConnection()
         {
