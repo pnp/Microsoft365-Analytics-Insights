@@ -17,6 +17,14 @@ namespace Tests.UnitTests
     [TestClass]
     public class DBLookupCacheDuplicateKeyErrorTests
     {
+        private static ScratchDatabase _database;
+
+        [ClassInitialize]
+        public static void CreateDatabase(TestContext context) => _database = ScratchDatabase.CreateMigrated("LookupCacheDuplicate");
+
+        [ClassCleanup]
+        public static void DropDatabase() => _database?.Dispose();
+
         /// <summary>
         /// This test reproduces the duplicate-key error scenario, using a synthetic example office location value:
         /// 1. First batch creates a lookup (e.g., "Princesa 47 Seguros", a made-up value)
@@ -32,7 +40,7 @@ namespace Tests.UnitTests
             string testRun = DateTime.Now.Ticks.ToString();
             string uniqueLocation = $"{exampleOfficeLocation}_{testRun}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 db.Configuration.AutoDetectChangesEnabled = false;
                 var logger = AnalyticsLogger.ConsoleOnlyTracer();
@@ -114,7 +122,7 @@ namespace Tests.UnitTests
             // Arrange
             string locationName = $"TestLocation_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var logger = AnalyticsLogger.ConsoleOnlyTracer();
                 var batchProcessor = new UserBatchProcessor(logger);
@@ -161,7 +169,7 @@ namespace Tests.UnitTests
             // Arrange
             string deptName = $"DuplicateHandling_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -214,7 +222,7 @@ namespace Tests.UnitTests
             string testRun = DateTime.Now.Ticks.ToString();
             int usersPerDept = 50; // 250 users total, 50 per department
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 db.Configuration.AutoDetectChangesEnabled = false;
                 var logger = AnalyticsLogger.ConsoleOnlyTracer();
@@ -288,7 +296,7 @@ namespace Tests.UnitTests
             // Arrange - Create a department
             string deptName = $"SequenceTest_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -326,7 +334,7 @@ namespace Tests.UnitTests
             var sharedDept = "Engineering";
             var sharedLocation = "Seattle Office";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 db.Configuration.AutoDetectChangesEnabled = false;
 
@@ -414,7 +422,7 @@ namespace Tests.UnitTests
             // Arrange
             string locationName = $"CacheMismatch_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new OfficeLocationCache(db);
 
@@ -461,7 +469,7 @@ namespace Tests.UnitTests
             string testRun = DateTime.Now.Ticks.ToString();
             string sharedDept = "Engineering";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 db.Configuration.AutoDetectChangesEnabled = false;
                 var logger = AnalyticsLogger.ConsoleOnlyTracer();

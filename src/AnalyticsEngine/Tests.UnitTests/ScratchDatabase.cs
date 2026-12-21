@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Configuration;
+using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
 using Microsoft.Data.SqlClient;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using MigrationConfiguration = Common.Entities.Migrations.Configuration;
 
 namespace Tests.UnitTests
 {
@@ -67,6 +70,25 @@ namespace Tests.UnitTests
             var database = new ScratchDatabase(name, master, scratch.ConnectionString);
             ExecuteOn(master, createSql);
             return database;
+        }
+
+        internal static ScratchDatabase CreateMigrated(string purpose)
+        {
+            var database = Create(purpose);
+            try
+            {
+                var configuration = new MigrationConfiguration
+                {
+                    TargetDatabase = new DbConnectionInfo(database.ConnectionString, "Microsoft.Data.SqlClient")
+                };
+                new DbMigrator(configuration).Update();
+                return database;
+            }
+            catch
+            {
+                database.Dispose();
+                throw;
+            }
         }
 
         /// <summary>Creates a fresh, pre-named test run catalog so the generated configuration and fixture agree.</summary>
