@@ -40,11 +40,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public const int GraphPageSize = 100;
 
         /// <summary>
-        /// Safety cap on pages fetched for one user in one cycle. A single very heavy user must not be able
-        /// to consume the whole import cycle. A capped load can resume only if the pages read so far
-        /// are consistent with the requested oldest-first order.
+        /// Safety cap on pages fetched for the initial window. Only a capped window needs the separate,
+        /// bounded attempts to finish an older part of it.
         /// </summary>
         internal const int MaxPagesPerUser = 50;
+        private static readonly int[] PrefixPageBudgets = { 32, 12, 4, 2 };
+        // Leave room for the strict second-granularity filter and the watermark's rounding allowance.
+        private const int MinPrefixSeconds = 3;
 
         /// <summary>
         /// The only permission that grants this endpoint. Deliberately a single-entry set (unlike the mail
@@ -150,11 +152,64 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 return AiInteractionLoadResult.Empty();
             }
 
-            return await LoadAllPagesAsync(BuildInteractionsUrl(userKey, fromUtc, toUtc));
+            var whole = await TryLoadCompleteWindowAsync(BuildInteractionsUrl(userKey, fromUtc, toUtc), MaxPagesPerUser);
+            return whole ?? await ReadOlderPrefixAsync(userKey, StartOfGraphSecond(fromUtc), StartOfGraphSecond(toUtc));
+        }
+
+        private async Task<AiInteractionLoadResult> ReadOlderPrefixAsync(string userKey, DateTime fromUtc, DateTime toUtc)
+        {
+            var windowSeconds = (toUtc.Ticks - fromUtc.Ticks) / TimeSpan.TicksPerSecond;
+            var seconds = Math.Max(MinPrefixSeconds, windowSeconds / 2);
+            for (var attempt = 0; attempt < PrefixPageBudgets.Length && seconds < windowSeconds; attempt++)
+            {
+                if (attempt == PrefixPageBudgets.Length - 1)
+                    seconds = MinPrefixSeconds;
+
+                var cut = fromUtc.AddSeconds(seconds);
+                var prefix = await TryLoadCompleteWindowAsync(BuildInteractionsUrl(userKey, fromUtc, cut), PrefixPageBudgets[attempt], isPrefix: true);
+                if (prefix != null)
+                {
+                    if (prefix.Failed)
+                        return prefix;
+                    if (prefix.Interactions.Any(interaction => !IsWithinRange(interaction, fromUtc, cut)))
+                        return WithholdWindow("Graph returned an interaction outside the older range or without a creation time.");
+
+                    prefix.CompletedBeforeUtc = cut;
+                    _logger.LogWarning("Copilot interaction history: completed an older part of a page-capped window. The remaining range will resume on the next run.");
+                    return prefix;
+                }
+
+                if (seconds == MinPrefixSeconds)
+                    break;
+                seconds = Math.Max(MinPrefixSeconds, seconds / (attempt == 0 ? 8 : 4));
+            }
+
+            return WithholdWindow("Could not complete an older part of a page-capped window within the page budget.");
+        }
+
+        private AiInteractionLoadResult WithholdWindow(string reason)
+        {
+            _logger.LogWarning("Copilot interaction history: " + reason + " The user's watermark is unchanged.");
+            return new AiInteractionLoadResult { Error = reason };
+        }
+
+        private static DateTime StartOfGraphSecond(DateTime value)
+        {
+            var utc = InteractionStatsExtractor.ToUtc(value);
+            return utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerSecond));
+        }
+
+        private static bool IsWithinRange(AiInteraction interaction, DateTime fromUtc, DateTime toUtc)
+        {
+            if (interaction?.CreatedDateTime == null)
+                return false;
+            var created = InteractionStatsExtractor.ToUtc(interaction.CreatedDateTime.Value);
+            return fromUtc < created && created < toUtc;
         }
 
         /// <summary>
-        /// Reads every page for one user, all-or-nothing.
+        /// Reads every page in the range, all-or-nothing. Null means the page cap was reached, not that
+        /// the range was empty. The caller may try a narrower range, but none of these rows establishes progress.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -177,32 +232,22 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// status codes and page numbers instead.
         /// </para>
         /// </remarks>
-        private async Task<AiInteractionLoadResult> LoadAllPagesAsync(string firstPageUrl)
+        private async Task<AiInteractionLoadResult> TryLoadCompleteWindowAsync(string firstPageUrl, int maxPages, bool isPrefix = false)
         {
             var all = new List<AiInteraction>();
+            var requestedUrls = new HashSet<string>(StringComparer.Ordinal);
             var nextUrl = firstPageUrl;
             var page = 0;
 
             while (!string.IsNullOrEmpty(nextUrl))
             {
                 page++;
-                if (page > MaxPagesPerUser)
-                {
-                    if (!HasAscendingTimestamps(all))
-                    {
-                        const string error = "Graph returned undated or out-of-order interactions in a page-capped window; cannot safely resume.";
-                        _logger.LogWarning("Copilot interaction history: " + error + " The user's watermark is unchanged.");
-                        return new AiInteractionLoadResult { Error = error };
-                    }
+                // Check the pending link before treating a page-capped read as resumable.
+                if (!requestedUrls.Add(nextUrl))
+                    return WithholdWindow($"Graph linked page {page} of the interaction-history window back to a page it had already returned.");
 
-                    // One pathological user must not be able to consume the whole cycle. Report what we
-                    // have as truncated so the caller advances the watermark only as far as it actually
-                    // read, and picks the rest up next cycle.
-                    _logger.LogWarning(
-                        $"Copilot interaction history: stopped after {MaxPagesPerUser} pages for a single user " +
-                        $"({all.Count} interaction(s) read). The remainder will resume on the next cycle.");
-                    return new AiInteractionLoadResult { Interactions = all, Truncated = true };
-                }
+                if (page > maxPages)
+                    return null;
 
                 HttpResponseMessage response = null;
                 try
@@ -213,16 +258,16 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     {
                         // Read the body only to extract Graph's error code - never to log or return it.
                         var errorCode = ExtractGraphErrorCode(await response.Content.ReadAsStringAsync());
+                        var status = $"Graph returned HTTP {(int)response.StatusCode} (code '{errorCode ?? "unknown"}') on page {page}";
 
-                        if (IsTerminalForUser(response.StatusCode, errorCode) && page > 1)
+                        if (IsTerminalForUser(response.StatusCode, errorCode) && (page > 1 || isPrefix))
                         {
-                            // The earlier pages show this user does have interactions, so this is not "nothing to
-                            // give": it is a window read only in part. Backing the user off would let the cycle
-                            // count them as read in full (see 1. above), so it fails like any other page.
+                            // A refusal part-way through the read is not evidence that the user is unlicensed.
                             return new AiInteractionLoadResult
                             {
-                                Error = $"Graph returned HTTP {(int)response.StatusCode} (code '{errorCode ?? "unknown"}') on page {page}, " +
-                                        "after earlier pages were read."
+                                Error = status + (isPrefix
+                                    ? " of the older range after the original read reached its page cap."
+                                    : ", after earlier pages were read.")
                             };
                         }
 
@@ -235,10 +280,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                             return new AiInteractionLoadResult { UserNotAvailable = true };
                         }
 
-                        return new AiInteractionLoadResult
-                        {
-                            Error = $"Graph returned HTTP {(int)response.StatusCode} (code '{errorCode ?? "unknown"}') on page {page}."
-                        };
+                        return new AiInteractionLoadResult { Error = status + "." };
                     }
 
                     var body = await response.Content.ReadAsStringAsync();
@@ -296,24 +338,6 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             return new AiInteractionLoadResult { Interactions = all };
         }
 
-        private static bool HasAscendingTimestamps(IEnumerable<AiInteraction> interactions)
-        {
-            // Check in wire order, across page boundaries. Sorting would hide evidence that the capped
-            // prefix cannot be trusted for a time-based watermark.
-            var previousUtc = DateTime.MinValue;
-            foreach (var interaction in interactions)
-            {
-                var timestamp = interaction?.CreatedDateTime;
-                if (!timestamp.HasValue)
-                    return false;
-                var utc = InteractionStatsExtractor.ToUtc(timestamp.Value);
-                if (utc < previousUtc)
-                    return false;
-                previousUtc = utc;
-            }
-            return true;
-        }
-
         /// <summary>
         /// Prefer the Entra object id, falling back to UPN. Both are accepted by Graph, but the object id is
         /// stable across renames and avoids escaping problems with unusual UPNs.
@@ -335,15 +359,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <c>sessionId</c> and <c>requestId</c> are not filterable, which is why incremental loading has to
         /// key off the timestamp.
         /// <para>
-        /// <c>$orderby=createdDateTime asc</c> is required, not cosmetic. When a user's window exceeds the
-        /// per-cycle page cap the read is truncated and the watermark advances to the newest interaction
-        /// actually received, on the assumption that everything older has been seen. That assumption only
-        /// holds if pages arrive oldest-first. Graph does not document a default order and history feeds
-        /// commonly return newest-first, in which case a truncated first-run backfill would read the newest
-        /// N interactions, push the watermark to almost-now, and permanently skip every older unread
-        /// interaction in the window - silent data loss that looks like a clean resume.
-        /// Checking the order of the pages already read detects violations, but cannot prove the order
-        /// of pages Graph has not returned yet.
+        /// Keep the existing order request, but do not rely on it for progress: at the page cap, only a
+        /// narrower range read all the way to its last page can establish an upper bound.
         /// </para>
         /// </remarks>
         internal static string BuildInteractionsUrl(string userKey, DateTime fromUtc, DateTime toUtc)
