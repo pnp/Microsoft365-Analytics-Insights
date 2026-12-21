@@ -1011,6 +1011,7 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.page.kpi.seatHolderTimeSaved.label': 'Tiempo ya ahorrado por titulares de licencia',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.one': 'Modelado a partir de acciones observadas de Copilot de {users} titular de licencia.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.other': 'Modelado a partir de acciones observadas de Copilot de {users} titulares de licencia.',
+  'copilotAdoption.page.kpi.seatHolderTimeSaved.withheld': 'Esta estimación se oculta para proteger a un grupo reducido.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.open': 'Revisar en Usuarios con licencia',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.what': 'Cuánto tiempo pueden estar devolviendo las licencias de Copilot ya pagadas en el período seleccionado.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.how': 'Las acciones observadas de Copilot en Outlook, Office y reuniones de Teams se multiplican por créditos visibles. Copilot Chat y otras superficies que no son agentes tienen cero minutos de forma predeterminada porque Microsoft no publica un crédito por prompt, y el valor se puede editar en la pestaña Usuarios con licencia. Se excluye la actividad de agentes y Cowork; no se estima el beneficio de Cowork para usuarios existentes.',

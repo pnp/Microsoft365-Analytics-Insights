@@ -55,6 +55,9 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("byBand")]
         public List<SeatHolderTimeSavedSegment> ByBand { get; set; } = new List<SeatHolderTimeSavedSegment>();
 
+        [JsonProperty("bandBreakdownWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? BandBreakdownWithheld { get; set; }
+
         [JsonProperty("byDepartment")]
         public List<SeatHolderTimeSavedSegment> ByDepartment { get; set; } = new List<SeatHolderTimeSavedSegment>();
 

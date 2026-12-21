@@ -692,6 +692,22 @@ namespace Common.Entities.CopilotAdoption
                 copy.ConcentrationWithheld = true;
             }
 
+            var timeSaved = reader.SeatHolderTimeSavedEstimate;
+            if (timeSaved != null && CopilotInvestment.SmallPopulations.IsSmall(timeSaved.CohortUsers, minPeople))
+            {
+                var copy = Writable();
+                copy.SeatHolderTimeSavedEstimate = null;
+                copy.SeatHolderTimeSavedWithheld = true;
+            }
+            else if (timeSaved?.ByBand?.Any(band => CopilotInvestment.SmallPopulations.IsSmall(band.CohortUsers, minPeople)) == true)
+            {
+                // The total less the other bands would give back the withheld band.
+                var estimate = timeSaved.ShallowCopy();
+                estimate.ByBand = new List<SeatHolderTimeSavedSegment>();
+                estimate.BandBreakdownWithheld = true;
+                Writable().SeatHolderTimeSavedEstimate = estimate;
+            }
+
             var meetingWorkload = reader.MeetingWorkload?.WithoutSmallGroups(minPeople);
             if (!ReferenceEquals(meetingWorkload, reader.MeetingWorkload)) Writable().MeetingWorkload = meetingWorkload;
 
@@ -1254,6 +1270,9 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("seatHolderTimeSavedEstimate")]
         public SeatHolderTimeSavedEstimate SeatHolderTimeSavedEstimate { get; set; } = new SeatHolderTimeSavedEstimate();
+
+        [JsonProperty("seatHolderTimeSavedWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? SeatHolderTimeSavedWithheld { get; set; }
 
         [JsonProperty("meetingWorkload")]
         public CopilotMeetingWorkload MeetingWorkload { get; set; }

@@ -45,8 +45,8 @@ namespace Tests.UnitTests
             + "and the tenant's count of departments with an agent user counts departments whose agent figures are withheld, "
             + "so with the rows shown it says whether a withheld one has any. The agent estate's interactions by department "
             + "(agents.usageByDepartment) leave out departments of fewer than MinSeatsPerSegment users beside the estate's "
-            + "total interactions, which less them are the departments left out. Seat holders' time saved by engagement band "
-            + "has no floor.";
+            + "total interactions, which less them are the departments left out. The seat-holder time-saved floor counts "
+            + "modelled people, not the distinct contributors to each action type or differences between report windows.";
 
         private const string CreditWindows =
             "#844 (S3-3): the withholding holds within one response, not across the 7-, 28-, 90- and 180-day windows a reader "
@@ -282,7 +282,8 @@ namespace Tests.UnitTests
                     + "tiers, department subgroups and legacy activity-volume estimates, are withheld together when a "
                     + "cohort or complement would be smaller than five. The meeting comparison also protects both cohort "
                     + "sizes and their assessed-seat complement, plus the contributing and complementary people for each metric. "
-                    + "Usage concentration is withheld as a whole when any ranked band has fewer than five users.")
+                    + "Usage concentration and modelled seat-holder time saved withhold the entire breakdown when any band "
+                    + "is small. The time-saved estimate itself is withheld when one to four seat holders are modelled.")
                 .By(typeof(CopilotAdoptionService), nameof(CopilotAdoptionService.FinaliseSummary))
                 .By(typeof(CopilotAdoptionSummary), nameof(CopilotAdoptionSummary.WithoutIndividualData))
                 .By(typeof(CopilotMeetingWorkload), nameof(CopilotMeetingWorkload.WithoutSmallGroups))
@@ -317,7 +318,8 @@ namespace Tests.UnitTests
                     Test<CopilotAdoptionManagerModellingTests>(nameof(CopilotAdoptionManagerModellingTests.WithoutSeePii_TheWholePopulationLessTheDepartmentsShown_NeverGivesBackAWithheldDepartment_AndWithSeePiiNothingChanges)),
                     Test<CopilotAdoptionManagerModellingTests>(nameof(CopilotAdoptionManagerModellingTests.WithoutSeePii_TheManagerOfADepartmentTooSmallToList_IsNotGivenBackByTheWholeLessTheDepartmentsShown)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionRowsBesideTotals_AreFlooredWithoutSeePii_OnTheSummaryAndTheWorkbook_AndUnchangedWithIt)),
-                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionConcentration_WithholdsAllBandsTogether_OnTheSummaryAndWorkbook)))
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionConcentration_WithholdsAllBandsTogether_OnTheSummaryAndWorkbook)),
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionSeatTime_ProtectsSmallModelledCohorts_OnSummaryAndWorkbook)))
                 .Refusing("emailDomain, userFilter, seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_NarrowedAggregates_RequireSeePii)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))
@@ -358,7 +360,8 @@ namespace Tests.UnitTests
                     + "table's candidate counts, the candidate chart and the department manager table among them: a withheld "
                     + "group is left out of every sheet the screen leaves it out of, a withheld cell is blank, never 0, and each "
                     + "sheet says why. The meeting workflow uses the same cohort, observation and metric floors as the summary. "
-                    + "When usage concentration is withheld, there is no ranked table or chart.")
+                    + "When usage concentration is withheld, there is no ranked table or chart. A withheld seat-holder time "
+                    + "estimate or engagement-band breakdown is replaced with a privacy note, not zeroes.")
                 .By(typeof(CopilotAdoptionService), nameof(CopilotAdoptionService.FinaliseSummary))
                 .By(typeof(CopilotAdoptionWorkbook), nameof(CopilotAdoptionWorkbook.Build))
                 .By(typeof(CopilotMeetingWorkload), nameof(CopilotMeetingWorkload.WithoutSmallGroups))
@@ -380,7 +383,8 @@ namespace Tests.UnitTests
                     Test<CopilotAdoptionWorkbookTests>(nameof(CopilotAdoptionWorkbookTests.Workbook_NewAdoptionPrivacyFloor_LeavesWithheldHoursBlank_NotZero)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionRowsBesideTotals_AreFlooredWithoutSeePii_OnTheSummaryAndTheWorkbook_AndUnchangedWithIt)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionDepartmentsLeftOut_AreComplementedWithoutSeePii_OnTheSummaryAndTheWorkbook_AndUnchangedWithIt)),
-                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionConcentration_WithholdsAllBandsTogether_OnTheSummaryAndWorkbook)))
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionConcentration_WithholdsAllBandsTogether_OnTheSummaryAndWorkbook)),
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionSeatTime_ProtectsSmallModelledCohorts_OnSummaryAndWorkbook)))
                 .Refusing("emailDomain, userFilter, seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_NarrowedAggregates_RequireSeePii)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))

@@ -1010,6 +1010,7 @@ export const copilotAdoption = {
   'copilotAdoption.page.kpi.seatHolderTimeSaved.label': 'Time already saved by seat holders',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.one': 'Modelled from observed Copilot actions by {users} seat holder.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.other': 'Modelled from observed Copilot actions by {users} seat holders.',
+  'copilotAdoption.page.kpi.seatHolderTimeSaved.withheld': 'This estimate is withheld to protect a small group.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.open': 'Review on Licensed users',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.what': 'How much time the Copilot seats already paid for may be giving back in the selected period.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.how': 'Observed Outlook, Office and Teams meeting Copilot actions are multiplied by visible credits. Copilot Chat and other non-agent surfaces default to zero minutes because Microsoft publishes no per-prompt credit, and the value is editable on the Licensed users tab. Agent and Cowork activity is excluded; existing-user Cowork benefit is not estimated.',
