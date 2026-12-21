@@ -1,6 +1,7 @@
 using Common.Entities;
 using Common.Entities.Entities.UsageReports;
 using DataUtils;
+using DataUtils.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
@@ -10,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -383,6 +385,113 @@ namespace Tests.UnitTests
                 Assert.AreEqual(CopilotReportVersions.V1, source.LastSuccessfulVersion);
                 Assert.AreEqual("D30", source.LastSuccessfulPeriod);
                 Assert.AreEqual(1, CopilotUsageUserDetailParser.Parse(rows).Count);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(200)]
+        [DataRow(400)]
+        public async Task GraphSource_StalledCsvResponseBody_ExpiresWithoutRetrying(int status)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                var handler = new LoopbackReportHandler((IPEndPoint)listener.LocalEndpoint);
+                var logger = AnalyticsLogger.ConsoleOnlyTracer();
+                using (var client = new ManualGraphCallClient(handler, logger) { MaxTotalRetryBudgetSeconds = 2 })
+                {
+                    var source = new GraphCopilotReportSource(client, logger);
+                    var accept = listener.AcceptTcpClientAsync();
+                    var load = source.LoadReportAsync(new CopilotReportRequest(CopilotReportNames.UsageUserDetail, "D28"));
+                    Assert.AreSame(accept, await Task.WhenAny(accept, Task.Delay(TimeSpan.FromSeconds(10))));
+                    using (var service = await accept)
+                    {
+                        var prefix = Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Report\r\nContent-Length: 8192\r\n\r\n"
+                            + "Report Period,User Principal Name\r\n28,reader@contoso.example\r\n");
+                        await service.GetStream().WriteAsync(prefix, 0, prefix.Length);
+                        Assert.AreSame(load, await Task.WhenAny(load, Task.Delay(TimeSpan.FromSeconds(6))),
+                            "A stalled report must fail without waiting for the server to close the unfinished body.");
+                        var error = await Assert.ThrowsExactlyAsync<AutoThrottleHttpClient.HttpRetryBudgetExpiredException>(() => load);
+                        StringAssert.Contains(error.Message, "reading the response body");
+                        Assert.AreEqual(1, handler.Calls, "Do not replay or fall back on a body timeout.");
+                        Assert.IsNull(source.LastSuccessfulVersion, "A partial CSV is not a successful report.");
+                    }
+                }
+            }
+            finally { listener.Stop(); }
+        }
+
+        [DataTestMethod]
+        [DataRow(400, true)]
+        [DataRow(800, false)]
+        public async Task GraphSource_ProgressingCsvUsesOnlyTheTimeLeftAfterRetryAfter(int millisecondsPerRead, bool succeeds)
+        {
+            var clock = new AutoThrottleHttpClientTests.FakeRetryClock(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var csv = Encoding.UTF8.GetBytes("Report Period,User Principal Name\r\n28,reader@contoso.example\r\n");
+            using (var body = new PacedReportBody(csv, clock, TimeSpan.FromMilliseconds(millisecondsPerRead)))
+            {
+                var throttled = new HttpResponseMessage((HttpStatusCode)429) { Content = new StringContent(string.Empty) };
+                throttled.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(4));
+                var handler = new SequencedGraphHandler(throttled,
+                    new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) });
+                var logger = AnalyticsLogger.ConsoleOnlyTracer();
+                using (var client = new ManualGraphCallClient(handler, logger, clock) { MaxTotalRetryBudgetSeconds = 6 })
+                {
+                    var source = new GraphCopilotReportSource(client, logger);
+                    var load = source.LoadReportAsync(new CopilotReportRequest(CopilotReportNames.UsageUserDetail, "D28"));
+                    if (succeeds)
+                    {
+                        var rows = await load;
+                        Assert.AreEqual("reader@contoso.example", rows.Single()["userPrincipalName"].Value<string>());
+                        Assert.AreEqual(CopilotReportVersions.V2, source.LastSuccessfulVersion);
+                        Assert.IsTrue(clock.Elapsed < TimeSpan.FromSeconds(6));
+                    }
+                    else
+                    {
+                        var error = await Assert.ThrowsExactlyAsync<AutoThrottleHttpClient.HttpRetryBudgetExpiredException>(() => load);
+                        StringAssert.Contains(error.Message, "reading the response body");
+                        Assert.IsNull(source.LastSuccessfulVersion);
+                    }
+                    Assert.AreEqual(2, handler.Requests.Count);
+                    Assert.IsTrue(clock.Elapsed > TimeSpan.FromSeconds(4), "The response body progressed after the retry wait.");
+                }
+            }
+        }
+
+        private sealed class PacedReportBody : MemoryStream
+        {
+            private readonly AutoThrottleHttpClientTests.FakeRetryClock _clock;
+            private readonly TimeSpan _pace;
+
+            public PacedReportBody(byte[] content, AutoThrottleHttpClientTests.FakeRetryClock clock, TimeSpan pace) : base(content)
+            {
+                _clock = clock;
+                _pace = pace;
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                var read = base.Read(buffer, offset, Math.Min(16, count));
+                if (read > 0) _clock.Advance(_pace);
+                return read;
+            }
+        }
+
+        private sealed class LoopbackReportHandler : DelegatingHandler
+        {
+            private readonly Uri _url;
+
+            public LoopbackReportHandler(IPEndPoint address) : base(new HttpClientHandler { UseProxy = false }) =>
+                _url = new Uri("http://" + address + "/");
+
+            public int Calls { get; private set; }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Calls++;
+                request.RequestUri = _url;
+                return base.SendAsync(request, cancellationToken);
             }
         }
 

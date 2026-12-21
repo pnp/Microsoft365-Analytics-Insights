@@ -83,7 +83,7 @@ namespace DataUtils.Http
             }
 
             return ExecuteHttpCallWithThrottleRetriesCore(_ => httpAction(), url, isReplayableIdempotentGet,
-                cancellationToken, boundAttempt: false);
+                cancellationToken, _clock.UtcNow, boundAttempt: false);
         }
 
         /// <summary>
@@ -95,19 +95,70 @@ namespace DataUtils.Http
         public Task<HttpResponseMessage> ExecuteHttpCallWithThrottleRetries(Func<CancellationToken, Task<HttpResponseMessage>> httpAction, string url, bool isReplayableIdempotentGet = false, CancellationToken cancellationToken = default(CancellationToken))
         {
             return ExecuteHttpCallWithThrottleRetriesCore(httpAction, url, isReplayableIdempotentGet,
-                cancellationToken, boundAttempt: true);
+                cancellationToken, _clock.UtcNow, boundAttempt: true);
+        }
+
+        /// <summary>
+        /// A streamed GET shares one positive retry budget (3,600 seconds by default) across header retries,
+        /// waits and body consumption. Once the final headers arrive, a body timeout fails the read, not a new attempt.
+        /// </summary>
+        protected async Task<T> ReadStreamedResponseWithThrottleRetries<T>(string url, Func<HttpResponseMessage, Task<T>> readBody)
+        {
+            if (string.IsNullOrEmpty(url))
+                throw new ArgumentException("A streamed request needs a URL.", nameof(url));
+
+            var startedUtc = _clock.UtcNow;
+            using (var response = await ExecuteHttpCallWithThrottleRetriesCore(
+                ct => GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct),
+                url, true, CancellationToken.None, startedUtc, boundAttempt: true).ConfigureAwait(false))
+            {
+                var budget = TimeSpan.FromSeconds(MaxTotalRetryBudgetSeconds);
+                if (budget <= TimeSpan.Zero)
+                    return await readBody(response).ConfigureAwait(false);
+
+                var remaining = budget - (_clock.UtcNow - startedUtc);
+                if (remaining <= TimeSpan.Zero)
+                    throw new HttpRetryBudgetExpiredException(GraphEndpointTemplate.Redact(url), readingResponseBody: true);
+
+                using (var readDeadline = new CancellationTokenSource())
+                using (var readFinished = new CancellationTokenSource())
+                // .NET Framework response stream reads already in progress do not observe cancellation tokens.
+                using (readDeadline.Token.Register(response.Dispose))
+                {
+                    var expiration = CancelAtDeadlineAsync(remaining, readDeadline, readFinished.Token);
+                    try
+                    {
+                        T result;
+                        try
+                        {
+                            readDeadline.Token.ThrowIfCancellationRequested();
+                            result = await readBody(response).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            readFinished.Cancel();
+                            await expiration.ConfigureAwait(false);
+                        }
+                        readDeadline.Token.ThrowIfCancellationRequested(); // Closing a stalled stream can look like EOF.
+                        return result;
+                    }
+                    catch (Exception) when (readDeadline.IsCancellationRequested)
+                    {
+                        throw new HttpRetryBudgetExpiredException(GraphEndpointTemplate.Redact(url), readingResponseBody: true);
+                    }
+                }
+            }
         }
 
         private async Task<HttpResponseMessage> ExecuteHttpCallWithThrottleRetriesCore(
             Func<CancellationToken, Task<HttpResponseMessage>> httpAction, string url, bool isReplayableIdempotentGet,
-            CancellationToken cancellationToken, bool boundAttempt)
+            CancellationToken cancellationToken, DateTimeOffset startedUtc, bool boundAttempt)
         {
             if (httpAction is null)
             {
                 throw new ArgumentNullException(nameof(httpAction));
             }
 
-            var startedUtc = _clock.UtcNow;
             var attempt = 0;
 
             // Everything below only logs the URL (or puts it in an exception message), and a Graph URL carries UPNs, object ids and
@@ -288,11 +339,14 @@ namespace DataUtils.Http
             }
         }
 
-        /// <summary>A cancellation-aware send ran out of the total retry budget, rather than receiving a throttling response.</summary>
+        /// <summary>A send or streamed body ran out of the total retry budget, rather than receiving a throttling response.</summary>
         public sealed class HttpRetryBudgetExpiredException : HttpRequestException
         {
-            internal HttpRetryBudgetExpiredException(string endpoint)
-                : base($"HTTP retry budget exhausted calling {endpoint}.", new TimeoutException("The total HTTP retry deadline elapsed."))
+            internal HttpRetryBudgetExpiredException(string endpoint, bool readingResponseBody = false)
+                : base(readingResponseBody
+                    ? $"HTTP retry budget exhausted while reading the response body from {endpoint}."
+                    : $"HTTP retry budget exhausted calling {endpoint}.",
+                    new TimeoutException("The total HTTP retry deadline elapsed."))
             {
             }
         }

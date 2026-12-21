@@ -139,8 +139,11 @@ Each area lists key lines (`{}` are values), what healthy looks like, a decision
 Across the activity import, exception `HTTP retry budget exhausted calling {endpoint}.` with inner
 `The total HTTP retry deadline elapsed.` means a manual HTTP call ran out of its total retry budget
 (one hour by default), not that the service throttled it. The endpoint is a redacted shape. The
-deadline covers token-aware sends through response headers for streamed downloads, or through
-buffering for buffered callers. It does not time the body after the headers have been returned.
+deadline covers token-aware sends through response headers, or through buffering for buffered callers.
+For a Microsoft 365 Copilot CSV request, headers, retry waits, and the streamed read share this same
+budget. `HTTP retry budget exhausted while reading the response body from {endpoint}.` means the
+CSV request reached its deadline after the final headers. The importer discards the incomplete
+result rather than replaying the download or falling back to another report based on a timeout.
 `Retry deadline for {endpoint} exceeds the remaining retry budget` instead means the next wait
 would not fit. The client stopped instead of shortening a server Retry-After or its fallback delay.
 `HTTP attempt timed out calling {endpoint}` means the send reported a timeout, rather than the total

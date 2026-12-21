@@ -20,6 +20,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         public ManualGraphCallClient(HttpMessageHandler server, ILogger logger) : base(server, logger)
         {
         }
+        internal ManualGraphCallClient(HttpMessageHandler server, ILogger logger, IAutoThrottleHttpClientClock clock) : base(server, logger, clock)
+        {
+        }
         public ManualGraphCallClient(ImportAppIndentityOAuthContext appIndentity, ILogger logger) : base(appIndentity, false, logger)
         {
         }
@@ -52,7 +55,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         {
             if (streamReader == null) throw new ArgumentNullException(nameof(streamReader));
 
-            using (var callResponse = await this.GetAsyncWithThrottleRetries(url, HttpCompletionOption.ResponseHeadersRead, base._logger))
+            return await ReadStreamedResponseWithThrottleRetries(url, async callResponse =>
             {
                 if (!callResponse.IsSuccessStatusCode)
                 {
@@ -72,7 +75,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 {
                     return await streamReader(stream);
                 }
-            }
+            });
         }
 
         public Task<T> GetAsyncWithThrottleRetries<T>(string url, Action<string> jsonStringAction) =>
