@@ -590,23 +590,25 @@ namespace Tests.UnitTests
             Assert.AreEqual(3, store.Values.Count, "Nothing may be deleted when the key is not known.");
         }
 
-        /// <summary>SQL error 208 from LocalDB's master database, which has no user organisation tables.</summary>
+        /// <summary>SQL error 208 from an isolated database without user organisation tables.</summary>
         private static async Task<Exception> MissingOrganisationTablesFailureAsync()
         {
-            try
+            using (var scratch = ScratchDatabase.Create("UserImportCheckpoint"))
             {
-                await Common.Entities.UserOrgs.UserOrgStores
-                    .CreateTypeStore(@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true")
-                    .GetEnabledEntraTypesAsync();
-            }
-            catch (Exception ex)
-            {
-                Assert.IsTrue(UserImportCheckpointService.IsMissingTable(ex), "Expected SQL error 208, got: " + ex);
-                return ex;
-            }
+                try
+                {
+                    await Common.Entities.UserOrgs.UserOrgStores.CreateTypeStore(scratch.ConnectionString)
+                        .GetEnabledEntraTypesAsync();
+                }
+                catch (Exception ex)
+                {
+                    Assert.IsTrue(UserImportCheckpointService.IsMissingTable(ex), "Expected SQL error 208, got: " + ex);
+                    return ex;
+                }
 
-            Assert.Fail("master unexpectedly has the user organisation tables.");
-            return null;
+                Assert.Fail("The empty scratch database unexpectedly has user organisation tables.");
+                return null;
+            }
         }
 
         [TestMethod]
