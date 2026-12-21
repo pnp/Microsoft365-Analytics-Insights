@@ -157,6 +157,30 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task Meetings_ZeroHeadlineDoesNotPublishDetailsFromIndependentReads()
+        {
+            var model = MeetingsStore.Meetings();
+            model.Kpis = new TeamsCallKpis { OrganiserConcentrationPct = 100 };
+            model.Quality.FeedbackCount = 1;
+            using (var cache = new MemoryCache("meetings-zero-headline"))
+            using (var host = Host(new MeetingsStore(model), cache))
+            {
+                var reader = JObject.Parse(await host.Client.GetStringAsync("api/TeamsExplorer/meetings?days=28"));
+                Assert.AreEqual(0L, (long)reader["kpis"]["calls"]);
+                Assert.AreEqual(0d, (double)reader["kpis"]["organiserConcentrationPct"]);
+                Assert.AreEqual(0, ((JArray)reader["trend"]).Count);
+                Assert.AreEqual(0, ((JArray)reader["sizeDistribution"]).Count);
+                Assert.AreEqual(0L, (long)reader["quality"]["feedbackCount"]);
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var privileged = JObject.Parse(await host.Client.GetStringAsync("api/TeamsExplorer/meetings?days=28"));
+                Assert.AreEqual(100d, (double)privileged["kpis"]["organiserConcentrationPct"]);
+                Assert.AreEqual(4, ((JArray)privileged["trend"]).Count);
+                Assert.AreEqual(1L, (long)privileged["quality"]["feedbackCount"]);
+            }
+        }
+
+        [TestMethod]
         public void Meetings_MissingHeadlineProofDoesNotPublishOtherwiseSuccessfulQueries()
         {
             var model = MeetingsStore.Meetings();

@@ -629,8 +629,8 @@ namespace Common.Entities.TeamsExplorer
         /// from the active people, and the shares (<see cref="TeamsSmallGroups.WithoutSmallSegments"/>);</item>
         /// <item>a count of 1 to 4 licensed people left out of the mix is withheld (<see cref="TeamsSmallGroups.WithoutFewUnmeasured"/>).</item>
         /// </list>
-        /// The calls KPI and call-selected judgements are withheld when the live window is not known to be empty or to
-        /// meet the attendee floor used by Meetings. Team counts are unchanged. A shallow copy: the section is cached.
+        /// The calls KPI is withheld when the live window is not known to be empty or to meet the attendee floor used
+        /// by Meetings. Call-selected judgements require a qualifying nonempty window. Team counts are unchanged.
         /// </summary>
         public TeamsOverview WithoutSmallGroups(int minimumPeople)
         {
@@ -639,6 +639,7 @@ namespace Common.Entities.TeamsExplorer
             var kpis = Kpis ?? new TeamsOverviewKpis();
             var usageWithheld = TeamsSmallGroups.IsFew(kpis.KnownUsers, minimumPeople) || TeamsSmallGroups.IsFew(kpis.ActiveUsers, minimumPeople);
             var callsWithheld = !TeamsSmallGroups.CanShowCallFigures(Kpis?.Calls, CallAttendees, minimumPeople);
+            var callFindingsWithheld = callsWithheld || kpis.Calls == 0;
 
             var copy = (TeamsOverview)MemberwiseClone();
             copy.MinimumGroupSize = minimumPeople;
@@ -652,7 +653,7 @@ namespace Common.Entities.TeamsExplorer
             copy.SegmentMix = TeamsSmallGroups.WithoutSmallSegments(SegmentMix, minimumPeople, hideShares: usageWithheld || unmeasuredWithheld);
             copy.Judgements = (Judgements ?? new List<TeamsJudgement>())
                 .Where(j => !usageWithheld || !TeamsExplorerScoring.UsageJudgementKeys.Contains(j.Key))
-                .Where(j => !callsWithheld || !TeamsExplorerScoring.CallSelectedJudgementKeys.Contains(j.Key))
+                .Where(j => !callFindingsWithheld || !TeamsExplorerScoring.CallSelectedJudgementKeys.Contains(j.Key))
                 .ToList();
             return copy;
         }
@@ -1247,10 +1248,12 @@ namespace Common.Entities.TeamsExplorer
             var copy = (TeamsMeetings)MemberwiseClone();
             copy.MinimumGroupSize = minimumPeople;
 
-            if (!TeamsSmallGroups.CanShowCallFigures(Kpis?.Calls, Kpis?.Attendees, minimumPeople))
+            var showHeadline = TeamsSmallGroups.CanShowCallFigures(Kpis?.Calls, Kpis?.Attendees, minimumPeople);
+            // A zero headline does not certify breakdowns and organiser figures read by independent queries.
+            if (!showHeadline || Kpis.Calls == 0)
             {
-                copy.DistributionsWithheld = true;
-                copy.Kpis = null;
+                copy.DistributionsWithheld = !showHeadline;
+                copy.Kpis = showHeadline ? new TeamsCallKpis() : null;
                 copy.Trend = new List<TeamsCallTrendPoint>();
                 copy.SizeDistribution = new List<TeamsBucketRow>();
                 copy.DurationDistribution = new List<TeamsBucketRow>();
@@ -1258,7 +1261,7 @@ namespace Common.Entities.TeamsExplorer
                 copy.PeriodOfDay = new List<TeamsBucketRow>();
                 copy.ModalityMix = new List<TeamsBucketRow>();
                 copy.OtherModalities = 0;
-                copy.Quality = null;
+                copy.Quality = showHeadline ? new TeamsCallQuality() : null;
                 return copy;
             }
 

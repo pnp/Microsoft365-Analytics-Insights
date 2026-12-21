@@ -644,8 +644,8 @@ namespace Tests.UnitTests
                     + "that keeps it from being worked out from the totals, and every week's calls; an engagement segment of fewer "
                     + "than 5 with the segment that keeps it from being worked out from the active people, and the shares; 1-4 "
                     + "licensed people left out of the mix; and, when 1-4 people were active, every usage KPI and the judgements "
-                    + "worded from them. The calls KPI and call-selected judgements are withheld when a nonempty window "
-                    + "has fewer than 5 known in-scope attendees or the proof could not be read.")
+                    + "worded from them. The calls KPI is withheld when a nonempty window has fewer than 5 known in-scope "
+                    + "attendees or the proof could not be read. Call-selected judgements need a qualifying nonempty window.")
                 .By(typeof(TeamsExplorerQuery), nameof(TeamsExplorerQuery.WithDirectoryPopulation))
                 .By(typeof(TeamsExplorerSql), nameof(TeamsExplorerSql.UsagePopulation))
                 .By(typeof(TeamsExplorerSql), nameof(TeamsExplorerSql.OverviewTrendOverDirectory))
@@ -709,7 +709,8 @@ namespace Tests.UnitTests
                     "A copy without the named organiser and attendee lists; a week of fewer than 5 attendees withheld with the week "
                     + "of fewest attendees still shown, so the calls and call hours less the weeks shown are never one week's; "
                     + "headline, trend and breakdowns withheld when a nonempty view does not have at least 5 confirmed "
-                    + "attendees or the proof could not be read. Modalities of fewer than 5 people are folded.")
+                    + "attendees or the proof could not be read. A zero headline does not qualify independently read "
+                    + "breakdowns for publication. Modalities of fewer than 5 people are folded.")
                 .By(typeof(TeamsMeetings), nameof(TeamsMeetings.WithoutIndividualData))
                 .By(typeof(TeamsMeetings), nameof(TeamsMeetings.WithoutSmallGroups))
                 .By(typeof(TeamsSmallGroups), nameof(TeamsSmallGroups.WithoutSmallCallWeeks))
@@ -720,6 +721,7 @@ namespace Tests.UnitTests
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_WithoutSeePii_NoTotalLessTheWeeksShown_IsASingleWithheldWeek)),
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_ASeePiiReader_IsServedEveryWeekAsItWas_AndTheCachedSectionIsNeverTrimmed_InEitherOrder)),
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_HeadlinePrivacyUsesTheWholeAttendeePopulation_NotTheNumberOfCalls)),
+                    Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_ZeroHeadlineDoesNotPublishDetailsFromIndependentReads)),
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.WithoutSmallCallWeeks_WithholdsTheQuietestWeekShown_WheneverAWeekIsWithheld)))
                 .WithKnownGap("#866: the size, length, heatmap, time-of-day and call-experience buckets have no people count, so the "
                     + "floor applies to the view as a whole. Organiser concentration describes only the busiest tenth of organisers. "

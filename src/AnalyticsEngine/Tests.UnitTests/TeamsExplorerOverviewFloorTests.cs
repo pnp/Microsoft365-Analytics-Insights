@@ -171,13 +171,14 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(4, true)]
-        [DataRow(0, true)]
-        [DataRow(null, true)]
-        [DataRow(5, false)]
-        public async Task Overview_CallFiguresAndCallSelectedFindings_RequireAttendeeEvidence(int? attendees, bool withheld)
+        [DataRow(90L, 4, true)]
+        [DataRow(90L, 0, true)]
+        [DataRow(90L, null, true)]
+        [DataRow(90L, 5, false)]
+        [DataRow(0L, 0, false)]
+        public async Task Overview_CallFiguresAndCallSelectedFindings_RequireAttendeeEvidence(long calls, int? attendees, bool withheld)
         {
-            var store = new PopulationStore { CallAttendees = attendees };
+            var store = new PopulationStore { CallCount = calls, CallAttendees = attendees };
             using (var cache = new MemoryCache("overview-call-headline-floor"))
             using (var host = Host(store, cache))
             {
@@ -189,14 +190,14 @@ namespace Tests.UnitTests
                         response.EnsureSuccessStatusCode();
                         Assert.IsTrue(response.Headers.CacheControl?.Private == true && response.Headers.CacheControl.NoStore);
                         var json = JObject.Parse(await response.Content.ReadAsStringAsync());
-                        Assert.AreEqual(withheld && !seePii ? (long?)null : 90L, (long?)json["kpis"]["calls"]);
+                        Assert.AreEqual(withheld && !seePii ? (long?)null : calls, (long?)json["kpis"]["calls"]);
                         Assert.IsNull(json["callAttendees"], "Attendee evidence is only used on the server.");
                         Assert.AreEqual(40, (int)json["kpis"]["activeUsers"]);
                         Assert.AreEqual(5d, (double)json["kpis"]["meetingsPerActiveUser"]);
                         Assert.AreEqual(12, (int)json["kpis"]["activeTeams"]);
                         var keys = json["judgements"].Select(j => (string)j["key"]).ToArray();
                         CollectionAssert.Contains(keys, "team-sprawl");
-                        Assert.AreEqual(!(withheld && !seePii), keys.Contains("meeting-load"),
+                        Assert.AreEqual(seePii || (!withheld && calls > 0), keys.Contains("meeting-load"),
                             "Even the usage-report fallback is selected based on the private call-record figures.");
                     }
                 }
@@ -496,6 +497,7 @@ namespace Tests.UnitTests
 
             /// <summary>The people active in the directory population; 40 unless a test needs a handful.</summary>
             internal int DirectoryActiveUsers { get; set; } = 40;
+            internal long CallCount { get; set; } = 90;
             internal int? CallAttendees { get; set; } = 30;
 
             internal IReadOnlyList<bool> OverviewPopulations { get { lock (_overview) return _overview.ToList(); } }
@@ -505,6 +507,7 @@ namespace Tests.UnitTests
             {
                 lock (_overview) _overview.Add(query.DirectoryPopulation);
                 var overview = Overview(query.DirectoryPopulation);
+                overview.Kpis.Calls = CallCount;
                 overview.CallAttendees = CallAttendees;
                 if (DirectoryActiveUsers != 40) overview.Kpis.ActiveUsers = DirectoryActiveUsers;
                 return Task.FromResult(overview);
