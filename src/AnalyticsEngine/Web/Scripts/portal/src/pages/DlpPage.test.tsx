@@ -101,11 +101,11 @@ beforeEach(() => {
 describe('DlpPage', () => {
   it('says that agents, policies and labels of fewer than five people are left out, and the smallest beside them, for a reader without See PII', async () => {
     mockSummary.mockResolvedValue(summary({ minimumGroupSize: 5, withheldRows: 2, topUsers: [] }));
-    renderWithProvider(<DlpPage />);
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
 
     expect(
       await screen.findByText(
-        'An agent, policy or sensitivity label that affected fewer than 5 people is not listed, nor is a policy under an agent that affected fewer. When a table or an agent’s policies leave one out, or a table has more rows than it can list, the one that affected the fewest people of those still listed is left out too, so that none can be worked out from the totals.',
+        'An agent, policy or sensitivity label that affected fewer than 5 people is not listed. If a table leaves out a row or has more rows than it can list, it also leaves out the remaining row that affected the fewest people, to protect the figures left out.',
       ),
     ).toBeInTheDocument();
     expect(
@@ -298,6 +298,16 @@ describe('DlpPage', () => {
     expect(await screen.findByText('Contoso HR Agent')).toBeInTheDocument();
     expect(screen.queryByText('ada@contoso.com')).not.toBeInTheDocument();
     expect(screen.getByText('Individual details are hidden')).toBeInTheDocument();
+  });
+
+  it('does not offer an agent policy expander without See PII even if a response includes the old breakdown', async () => {
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+    const agent = await screen.findByText('Contoso HR Agent');
+    expect(agent.closest('button')).toBeNull();
+    expect(screen.getByText(/policy details by agent are only shown to readers with permission to see personal data/i)).toBeInTheDocument();
+    expect(screen.queryByText('Payment card data')).not.toBeInTheDocument();
+    expect(screen.getByText('Block Copilot on Confidential')).toBeInTheDocument();
   });
 
   it('does not offer an expander for an agent with no policy breakdown', async () => {

@@ -50,9 +50,10 @@ export const dlp = {
   // Copilot impact tables
   'dlp.affected.title': 'Who and what is affected',
   'dlp.affected.withheldNote':
-    'An agent, policy or sensitivity label that affected fewer than {count} people is not listed, nor is a policy under an agent that affected fewer. When a table or an agent’s policies leave one out, or a table has more rows than it can list, the one that affected the fewest people of those still listed is left out too, so that none can be worked out from the totals.',
+    'An agent, policy or sensitivity label that affected fewer than {count} people is not listed. If a table leaves out a row or has more rows than it can list, it also leaves out the remaining row that affected the fewest people, to protect the figures left out.',
   'dlp.affected.agents.title': 'Agents',
   'dlp.affected.agents.description': 'Copilot agents whose access to content was affected by a DLP policy. This is the only view that can attribute a DLP block to a specific agent. Select an agent to see which policies affected it.',
+  'dlp.affected.agents.descriptionRestricted': 'Copilot agents whose access to content was affected by a DLP policy. Policy details by agent are only shown to readers with permission to see personal data.',
   'dlp.affected.people.title': 'People',
   'dlp.affected.people.description': 'Users whose Copilot requests were affected most often. Select a person to see which policies affected them.',
   'dlp.affected.policies.title': 'Policies',
