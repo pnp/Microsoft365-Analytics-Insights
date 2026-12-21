@@ -177,13 +177,16 @@ are what bound the cost of a request. See
 - **Why 30 an hour.** An importer uploads at most once a day after a successful
   upload, and on its next import cycle after a failed one, so even several
   installs sharing one outbound address stay far below it. A refused importer
-  logs the `429` as a failed upload and sends a fresh report on a later cycle;
-  nothing is lost.
-  Requests are counted against `HttpContext.Connection.RemoteIpAddress`, as
-  the host reports it. If `429`s from genuine importers ever show up in the
-  requests telemetry — for example because the host reports a shared
-  front-end address rather than the caller's — raise
-  `MaxUploadsPerAddressPerHour`.
+  logs the `429` as a failed upload and sends a fresh report on a later cycle.
+  Each server process counts requests against `HttpContext.Connection.RemoteIpAddress`,
+  as supplied by the host. Missing addresses share one partition, and the upload
+  policy does not read forwarding headers.
+  Windows App Service caller attribution has not been verified. If genuine
+  importers see `429`, determine whether different callers share a limiter
+  partition before changing `MaxUploadsPerAddressPerHour`. Raising the limit
+  increases the upload cost the service will accept; it does not fix attribution.
+  Verify the application's limiter partitions on the target hosting topology,
+  not just an IP column in request logs, and retain only aggregate evidence.
 - **What the limits do not do.** They bound cost; they cannot tell a forged
   report from a real one. Each accepted upload still adds a document to the
   history container, which has no retention policy.
