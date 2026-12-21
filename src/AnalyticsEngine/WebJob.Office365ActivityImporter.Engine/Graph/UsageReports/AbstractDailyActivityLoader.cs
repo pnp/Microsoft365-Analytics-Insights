@@ -706,6 +706,42 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
 
         private static readonly System.Globalization.CultureInfo EnUs = new System.Globalization.CultureInfo("en-US");
 
+        // Only opt in for reports that import every identifiable row but cannot resolve a duplicate safely.
+        protected virtual bool RejectDuplicateDailyLookupIds => false;
+
+        private async Task<int[]> ResolveDistinctDailyLookupIdsAsync(
+            DateTime date, List<TUserActivityUserDetail> rows, ConcurrentLookupDbIdsCache idCache, CACHETYPE lookupCache,
+            SaveLoopMetrics dateMetrics, SaveLoopMetrics totals)
+        {
+            // Resolve before tracking any activity rows: lookup creation and the batch loop can both commit SQL.
+            // Check the resolved IDs, not just the raw names, because the cache and SQL can match name variants.
+            var ids = new int[rows.Count];
+            var seen = new HashSet<int>();
+            var stats = dateMetrics == null ? null : new LookupResolutionStats();
+            var started = stats == null ? 0 : Stopwatch.GetTimestamp();
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                if (string.IsNullOrWhiteSpace(row.LookupFieldValue) || IsConcealed(row))
+                    continue;
+
+                var id = await ResolveLookupIdAsync(row, idCache, lookupCache, stats);
+                if (!seen.Add(id))
+                    throw new InvalidOperationException($"The report for {date:yyyy-MM-dd} contains multiple rows for the same community display-name key. No activity rows for this date were written.");
+
+                ids[i] = id;
+            }
+            if (stats != null)
+            {
+                var elapsed = ElapsedTicksSince(started);
+                dateMetrics.LookupResolveTicks += elapsed;
+                totals.LookupResolveTicks += elapsed;
+                dateMetrics.Add(stats);
+                totals.Add(stats);
+            }
+            return ids;
+        }
+
         /// <summary>Upserts one date's rows, flushing every <see cref="SaveBatchSize"/> writes, then releases them.</summary>
         /// <param name="requestedUtc">
         /// When Graph was asked for <paramref name="dateTime"/>. The coverage ledger judges settlement at this
@@ -722,6 +758,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
             var reportTable = run.ReportTable;
             var totals = run.Totals;
             var dateIndex = run.DateIndex;
+            var dateMetrics = instrumentationEnabled ? new SaveLoopMetrics() : null;
+
+            var checkedLookupIds = RejectDuplicateDailyLookupIds
+                ? await ResolveDistinctDailyLookupIdsAsync(dateTime, rows, userEmailToDbIdCache, lookupCache, dateMetrics, totals)
+                : null;
 
             var existingLoadWatch = instrumentationEnabled ? Stopwatch.StartNew() : null;
             var existingRows = await store.GetRowsForDateAsync(dateTime.Date);
@@ -759,9 +800,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
 
             var pendingChanges = 0;
             var pendingBatchRows = 0;
-            var dateMetrics = instrumentationEnabled ? new SaveLoopMetrics() : null;
-            foreach (var reportPage in rows)
+            for (var rowIndex = 0; rowIndex < rows.Count; rowIndex++)
             {
+                var reportPage = rows[rowIndex];
                 dateMetrics?.RecordInputRow();
                 totals?.RecordInputRow();
 
@@ -803,10 +844,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
                     continue;
                 }
 
-                var lookupStats = instrumentationEnabled ? new LookupResolutionStats() : null;
-                var lookupTicks = instrumentationEnabled ? Stopwatch.GetTimestamp() : 0;
-                var lookupId = await ResolveLookupIdAsync(reportPage, userEmailToDbIdCache, lookupCache, lookupStats);
-                if (instrumentationEnabled)
+                var lookupStats = instrumentationEnabled && checkedLookupIds == null ? new LookupResolutionStats() : null;
+                var lookupTicks = lookupStats == null ? 0 : Stopwatch.GetTimestamp();
+                var lookupId = checkedLookupIds?[rowIndex] ??
+                    await ResolveLookupIdAsync(reportPage, userEmailToDbIdCache, lookupCache, lookupStats);
+                if (lookupStats != null)
                 {
                     var elapsed = ElapsedTicksSince(lookupTicks);
                     dateMetrics.LookupResolveTicks += elapsed;
