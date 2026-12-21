@@ -55,12 +55,12 @@ namespace Tests.UnitTests
         private static readonly DateTime Now = new DateTime(2026, 10, 27, 10, 0, 0, DateTimeKind.Utc);
         private static readonly DateTime Snapshot = new DateTime(2026, 10, 26);
 
-        /// <summary>A directory of six reports to one manager, and the manager.</summary>
-        private static UserDirectorySnapshot Directory()
+        /// <summary>A directory of direct reports to one manager, and the manager.</summary>
+        private static UserDirectorySnapshot Directory(int reportCount = 6)
         {
             var builder = new UserDirectorySnapshotBuilder();
             builder.AddUser(new UserDirectoryEntry { UserId = 100, UserPrincipalName = Boss, Department = "Contoso Leadership", AccountEnabled = true });
-            for (var id = 1; id <= 6; id++)
+            for (var id = 1; id <= reportCount; id++)
             {
                 builder.AddUser(new UserDirectoryEntry
                 {
@@ -485,16 +485,24 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        [DataRow(0, 0, false)]
-        [DataRow(1, 1, true)]
-        [DataRow(4, 2, true)]
-        [DataRow(5, 0, false)]
-        [DataRow(5, 1, true)]
-        [DataRow(5, 5, false)]
-        [DataRow(6, 4, true)]
-        public async Task SmallInvestmentViews_OnlyShowTheScopedSeatCount_OnScreenAndInTheWorkbook(int holders, int analysed, bool suppressed)
+        [DataRow(0, 0, 0, 0, false)]
+        [DataRow(1, 1, 0, 0, true)]
+        [DataRow(4, 2, 0, 0, true)]
+        [DataRow(5, 0, 0, 0, false)]
+        [DataRow(5, 1, 0, 0, true)]
+        [DataRow(5, 5, 0, 0, false)]
+        [DataRow(6, 4, 0, 0, true)]
+        [DataRow(6, 6, 1, 0, true)]
+        [DataRow(6, 6, 0, 1, true)]
+        [DataRow(6, 6, 5, 0, true)]
+        [DataRow(12, 12, 5, 1, true)]
+        [DataRow(12, 12, 1, 5, true)]
+        [DataRow(10, 10, 5, 0, false)]
+        [DataRow(15, 15, 5, 5, false)]
+        public async Task SmallInvestmentViews_OnlyShowTheScopedSeatCount_OnScreenAndInTheWorkbook(
+            int holders, int analysed, int reclaim, int review, bool suppressed)
         {
-            var directory = Directory(); // Six in scope: the manager is outside the filter.
+            var directory = Directory(Math.Max(6, holders)); // The manager is outside the filter.
             var source = new FixedDirectory(directory);
             var scopes = new ReportScopeResolver(GlobalFilterProviders.Fixed(new GlobalFilterRecord
             {
@@ -510,7 +518,9 @@ namespace Tests.UnitTests
                     {
                         UserId = id,
                         UserPrincipalName = $"person{id}@contoso.example",
-                        ActiveDays = 7,
+                        ActiveDays = id <= reclaim + review ? 0 : 7,
+                        ReclaimEligibility = id <= reclaim ? CopilotAdoptionScoring.ReclaimEligibilityTiers.Certain
+                            : CopilotAdoptionScoring.ReclaimEligibilityTiers.Review,
                         SignalSource = id > analysed ? CopilotAdoptionScoring.SignalSourceUsageReport : CopilotAdoptionScoring.SignalSourceAudit,
                     })
                     .Concat(new[] { new LicensedUserAdoptionRow { UserId = 100, UserPrincipalName = Boss, ActiveDays = 9 } }).ToList(),
@@ -520,9 +530,11 @@ namespace Tests.UnitTests
             using (var factsCache = new MemoryCache("investment-small-facts-" + name))
             using (var resultsCache = new MemoryCache("investment-small-results-" + name))
             {
+                var store = new CopilotInvestmentAssumptionsStore(new InMemoryKeyValueStore(), isDurable: true);
+                await store.SaveAsync(CopilotInvestmentCalculatorTests.Assumptions(), 0, "admin@contoso.example");
                 var service = new CopilotInvestmentReportService(
                     new CopilotInvestmentFactsCache(new FakeFacts(Credits(1, 2, 3, 4, 5, 6, 100), Studio()), factsCache),
-                    () => new CopilotInvestmentAssumptionsStore(new InMemoryKeyValueStore(), isDurable: true),
+                    () => store,
                     source, () => new ImportTaskSettings { Copilot = true, GraphUsersMetadata = true }, () => true,
                     resultsCache);
                 var reader = InvestmentController(scopes, service, seePii: false, analysis: analysis);
@@ -537,6 +549,12 @@ namespace Tests.UnitTests
                 var full = await Summary(withPii); // The same scoped aggregate cache is warm.
                 Assert.AreEqual(holders, (int)full["investment"]["seats"]["holders"]);
                 Assert.AreEqual(analysed, (int)full["evidence"]["analysedHolders"]);
+                var fullReclaim = full["actions"].SingleOrDefault(a => (string)a["code"] == CopilotInvestmentActionCodes.ReclaimIdle);
+                var fullReview = full["actions"].SingleOrDefault(a => (string)a["code"] == CopilotInvestmentActionCodes.ReviewIdle);
+                Assert.AreEqual(reclaim, (int?)fullReclaim?["people"] ?? 0);
+                Assert.AreEqual(review, (int?)fullReview?["people"] ?? 0);
+                if (reclaim > 0) Assert.IsTrue((double)fullReclaim["monthlyAmount"] > 0);
+                if (review > 0) Assert.IsTrue((double)fullReview["monthlyAmount"] > 0);
                 var summary = await Summary(reader);
                 var workbook = await reader.ExportWorkbook(language: "es");
                 Assert.AreEqual(HttpStatusCode.OK, workbook.StatusCode);
@@ -565,6 +583,8 @@ namespace Tests.UnitTests
                 {
                     Assert.IsNull(summary["suppressed"]);
                     Assert.AreEqual(holders, (int)summary["investment"]["seats"]["holders"]);
+                    foreach (var action in new[] { fullReclaim, fullReview }.Where(a => a != null))
+                        Assert.IsTrue(JToken.DeepEquals(action, summary["actions"].Single(a => (string)a["code"] == (string)action["code"])));
                     Assert.IsTrue(sheets.Count > 1, "A view with no small contributing seat population keeps the normal workbook.");
                 }
 

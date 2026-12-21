@@ -114,6 +114,24 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void TheSeatCountIsAllAReaderMaySee_WhenALargeReclaimGroupLeavesOneOtherIdleHolder(bool tooNew)
+        {
+            var people = Enumerable.Range(1, 10).Select(id => Holder(id, id <= 5 ? 0 : 7)).ToList();
+            var otherIdle = Holder(11, 0);
+            otherIdle.TooNewToJudge = tooNew;
+            otherIdle.ReclaimEligibility = tooNew ? AdoptionScoring.ReclaimEligibilityTiers.Review
+                : AdoptionScoring.ReclaimEligibilityTiers.Excluded;
+            people.Add(otherIdle);
+
+            var report = CopilotInvestmentCalculator.Calculate(Input(people, Assumptions()));
+
+            Assert.AreEqual(5, report.Actions.Single(a => a.Code == CopilotInvestmentActionCodes.ReclaimIdle).People);
+            Assert.AreEqual(11, report.SuppressSmallView(5)?.SeatHolders);
+        }
+
+        [TestMethod]
         public void MorePromptsOnTheSameDays_EarnNothingExtra()
         {
             var light = CopilotInvestmentCalculator.Calculate(Input(new List<CopilotInvestmentPerson> { Holder(1, 8, interactions: 8) }, Assumptions()));

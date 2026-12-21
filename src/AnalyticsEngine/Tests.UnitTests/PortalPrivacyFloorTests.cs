@@ -52,9 +52,9 @@ namespace Tests.UnitTests
             "#844 (S3-3): the withholding holds within one response, not across the 7-, 28-, 90- and 180-day windows a reader "
             + "can request, which all end today.";
 
-        private const string InvestmentSmallPopulationsInLargerViews =
-            "#844: in a view that meets the seat and analysed-holder floors, the reclaim and review-idle actions can "
-            + "still show the seat cost of one to four people.";
+        private const string InvestmentAlternateViews =
+            "#844: the count-only decision protects the active and idle seat economics within the report. "
+            + "It does not certify equivalents across overlapping periods, scopes, breakdowns, or independently derived figures.";
 
         private const string SpendFewConsumers =
             "#844: the tenant-wide pool balances and the per-agent ledger in a tenant with only a few consumers; #866: the Studio "
@@ -393,7 +393,8 @@ namespace Tests.UnitTests
             ["CopilotInvestmentAPIController.Availability"] = NoGroupedFigures(
                 "Whether the adoption evidence, the Copilot Studio import and the credit collection are available."),
             ["CopilotInvestmentAPIController.Summary"] = Floored(
-                    "A view with one to four scoped or analysed seat holders shows the scoped seat count alone. Otherwise a copy without the people, "
+                    "A view with fewer than five people in a nonempty scoped, analysed, active or idle seat population shows the scoped seat count alone. "
+                    + "Otherwise a copy without the people, "
                     + "with groups, contributor populations, quadrants, concentration curves, balances "
                     + "and Studio charge of fewer than 5 people withheld, together with enough others that a total less the parts "
                     + "shown cannot give one back. The tenant's Copilot Studio totals, of the window and of the period before it, "
@@ -411,7 +412,7 @@ namespace Tests.UnitTests
                     Test<CopilotInvestmentCalculatorTests>(nameof(CopilotInvestmentCalculatorTests.UnmatchedBalancesAndStudioCharges_OfOneToFourAccounts_AreWithheldFromAReaderWithoutSeePii)))
                 .Refusing("userFilter, dimension=manager",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
-                .WithKnownGap(InvestmentSmallPopulationsInLargerViews)
+                .WithKnownGap(InvestmentAlternateViews)
                 .WithKnownGap(CreditWindows),
             ["CopilotInvestmentAPIController.Trend"] = Floored(
                     "Balance readings on sample dates; a reading of fewer than 5 consuming people is withheld from a copy.")
@@ -421,7 +422,7 @@ namespace Tests.UnitTests
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
                 .WithKnownGap(CreditWindows),
             ["CopilotInvestmentAPIController.ExportWorkbook"] = Floored(
-                    "The summary's withheld copy without the people sheet; a small view writes only the seat count and reason. "
+                    "The summary's withheld copy without the people sheet; a view with a small seat population writes only the seat count and reason. "
                     + "Other withheld figures are written as their reason, never as numbers.")
                 .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.WithoutIndividualData))
                 .By(typeof(CopilotInvestmentSummary), nameof(CopilotInvestmentSummary.SuppressSmallView))
@@ -435,7 +436,7 @@ namespace Tests.UnitTests
                     Test<CopilotInvestmentWorkbookLanguageTests>(nameof(CopilotInvestmentWorkbookLanguageTests.ACombinedRowOfTooFewPeople_IsWrittenAsItsReasonAlone_InEitherLanguage)))
                 .Refusing("userFilter, dimension=manager",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
-                .WithKnownGap(InvestmentSmallPopulationsInLargerViews)
+                .WithKnownGap(InvestmentAlternateViews)
                 .WithKnownGap(CreditWindows),
 
             ["CopilotSpendAPIController.Summary"] = Floored(

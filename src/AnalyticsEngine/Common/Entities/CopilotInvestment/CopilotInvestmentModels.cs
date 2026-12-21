@@ -124,15 +124,25 @@ namespace Common.Entities.CopilotInvestment
         public List<CopilotInvestmentPersonRow> People { get; set; } = new List<CopilotInvestmentPersonRow>();
 
         /// <summary>
-        /// A count-only view for a reader without See PII when the scoped seat population or the subset analysed for
-        /// this period is nonempty and below the floor. Report the scoped total, never the size of the analysed subset.
+        /// A count-only view for a reader without See PII when a seat population behind the report is below the floor.
+        /// The costs, evidence and recommended actions share a population; removing only an action leaves the same
+        /// small cohort's figures in the evidence and value model. Report only the scoped total.
         /// </summary>
         public CopilotInvestmentSuppressedSummary SuppressSmallView(int minimumPeople)
         {
             var seats = Investment.Seats;
-            return SmallPopulations.IsSmall(seats.Holders, minimumPeople) || SmallPopulations.IsSmall(seats.AnalysedHolders, minimumPeople)
-                ? new CopilotInvestmentSuppressedSummary(this, seats.Holders, minimumPeople)
-                : null;
+            bool IsSmall(int people) => SmallPopulations.IsSmall(people, minimumPeople);
+            if (IsSmall(seats.Holders) || IsSmall(seats.AnalysedHolders))
+                return new CopilotInvestmentSuppressedSummary(this, seats.Holders, minimumPeople);
+
+            var reclaim = Actions?.FirstOrDefault(a => a.Code == CopilotInvestmentActionCodes.ReclaimIdle)?.People ?? 0;
+            var review = Actions?.FirstOrDefault(a => a.Code == CopilotInvestmentActionCodes.ReviewIdle)?.People ?? 0;
+            var tooNew = Evidence.IdleTooNewToJudge;
+            var otherIdle = Evidence.IdleHolders - reclaim - review - tooNew;
+            return IsSmall(Evidence.ActiveHolders) || IsSmall(Evidence.IdleHolders)
+                || IsSmall(reclaim) || IsSmall(review) || IsSmall(tooNew) || IsSmall(otherIdle)
+                    ? new CopilotInvestmentSuppressedSummary(this, seats.Holders, minimumPeople)
+                    : null;
         }
 
         /// <summary>
