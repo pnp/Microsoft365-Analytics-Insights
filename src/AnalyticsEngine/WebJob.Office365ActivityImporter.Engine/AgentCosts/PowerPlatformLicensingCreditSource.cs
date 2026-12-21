@@ -212,6 +212,12 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                         "The generated Copilot Credit usage report file was not found when it was downloaded (HTTP 404).");
                 }
 
+                if (response.StatusCode == HttpStatusCode.PartialContent)
+                {
+                    throw new AgentCostIncompleteReadException(
+                        "The Copilot Credit usage report download returned partial content (HTTP 206). Nothing was stored.");
+                }
+
                 if (!response.IsSuccessStatusCode)
                 {
                     ThrowIfRefused(response, "downloading the Copilot Credit usage report");
