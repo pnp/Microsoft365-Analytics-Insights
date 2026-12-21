@@ -35,43 +35,28 @@ namespace Tests.UnitTests
         private const string CurrentTeam = "Contoso Current";
         private const string LapsedTeam = "Contoso Lapsed";
 
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
-
-        private static string _database;
-        private static string _connectionString;
+        private static ScratchDatabase _database;
         private static TeamsExplorerQuery _window;
 
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
         {
             _window = TeamsExplorerQuery.Create(28, DateTime.UtcNow);
-            _database = "TeamsExplorerMembership_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _database = ScratchDatabase.Create("TeamsExplorerMembership");
             new DbMigrator(new Configuration
             {
-                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient"),
+                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
             }).Update();
 
             Seed();
         }
 
         [ClassCleanup]
-        public static void DropDatabase()
-        {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
-        }
+        public static void DropDatabase() => _database?.Drop(timeoutSeconds: 30);
 
         private static void Seed()
         {
-            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var members = Enumerable.Range(1, ReportScopeResolver.MinimumPeopleWithoutSeePii)
                     .Select(i => new User { UserPrincipalName = $"member{i}@contoso.com", AccountEnabled = true })
@@ -202,25 +187,13 @@ INSERT dbo.teams_channel_stats_log VALUES (1, '20260105', 10, 0.8, 1), (2, '2026
 
         private static async Task<(TeamsCollaboration Collaboration, TeamsConversations Conversations)> ReadSectionsAsync()
         {
-            var store = new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_connectionString));
+            var store = new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString));
             var collaboration = await store.GetCollaborationAsync(_window);
             var conversations = await store.GetConversationsAsync(_window, true);
 
             var failed = collaboration.Queries.Concat(conversations.Queries).Where(q => q.Error != null).ToList();
             Assert.AreEqual(0, failed.Count, string.Join(" | ", failed.Select(q => $"{q.Key}: {q.Error}")));
             return (collaboration, conversations);
-        }
-
-        private static void Execute(string connectionString, string sql)
-        {
-            using (var connection = new SqlConnection(connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = sql;
-                command.CommandTimeout = 0;
-                command.ExecuteNonQuery();
-            }
         }
     }
 }
