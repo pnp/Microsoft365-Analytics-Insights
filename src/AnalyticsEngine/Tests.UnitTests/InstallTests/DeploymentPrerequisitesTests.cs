@@ -950,14 +950,16 @@ namespace Tests.UnitTests.InstallTests
                 foreach (var property in ImportTaskSettings.GetImportPropertyInfos())
                     property.SetValue(config.SolutionConfig.ImportTaskSettings, true);
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form { ShowInTaskbar = false })
                 {
                     page.ConfigurationProvider = () => config;
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var category = Find<ComboBox>(page, "prerequisiteCategory");
                     Assert.AreEqual("What to grant", category.SelectedItem.ToString(),
@@ -1053,13 +1055,15 @@ namespace Tests.UnitTests.InstallTests
                 config.SolutionConfig.ImportTaskSettings.SentEmails = true;
                 config.SolutionConfig.ImportTaskSettings.Calls = true;
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form { ShowInTaskbar = false })
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     var views = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     Assert.AreEqual("What to grant", views.SelectedItem.ToString());
@@ -1119,13 +1123,15 @@ namespace Tests.UnitTests.InstallTests
                 var config = MinimalConfig();
                 config.SolutionConfig.ImportTaskSettings.Copilot = true;
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form())
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     var categories = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var optional = categories.Items.Cast<object>().Single(item => item.ToString() == "Optional extras");
@@ -1171,12 +1177,11 @@ namespace Tests.UnitTests.InstallTests
                 config.SolutionConfig.ImportTaskSettings.GraphUsersMetadata = true;
                 config.SolutionConfig.ImportTaskSettings.Calls = true;
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(900, 750), ShowInTaskbar = false })
+                using (var host = new Form())
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
-                    Application.DoEvents();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(900, 750));
                     var views = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var help = Find<Label>(page, "prerequisiteCategoryHelp");
@@ -1212,10 +1217,10 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var wizard = new InstallSPOSitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(1100, 760), ShowInTaskbar = false })
+                using (var host = new Form())
                 {
                     host.Controls.Add(wizard);
-                    host.Show();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(1100, 760));
                     var config = MinimalConfig();
                     config.SolutionConfig.ImportTaskSettings.SentEmails = true;
                     wizard.ConfigureUI(config);
