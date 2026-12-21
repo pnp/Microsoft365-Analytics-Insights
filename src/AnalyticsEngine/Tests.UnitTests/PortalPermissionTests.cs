@@ -1644,6 +1644,54 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task CopilotAdoptionFilters_ExposeDirectoryOptionsOnlyWithSeePii()
+        {
+            var analysis = SmallAnalysis();
+            foreach (var user in analysis.LicensedUsers)
+            {
+                user.EmailDomain = "contoso.com";
+                user.Country = "United Kingdom";
+            }
+            var onePerson = analysis.LicensedUsers.First();
+            onePerson.EmailDomain = "small.contoso.com";
+            onePerson.Department = "Contoso Special Projects";
+            onePerson.Country = "Spain";
+
+            const string url = "api/CopilotAdoption/filters";
+            using (var host = CopilotAdoptionHost(analysis, PortalTestHost.SignedIn(PortalRoles.SeePii)))
+            {
+                using (var response = await host.Client.GetAsync(url))
+                {
+                    response.EnsureSuccessStatusCode();
+                    var full = JObject.Parse(await response.Content.ReadAsStringAsync());
+                    CollectionAssert.AreEquivalent(new[] { "contoso.com", "small.contoso.com" }, full["emailDomains"].Values<string>().ToArray());
+                    CollectionAssert.AreEquivalent(new[] { "Finance", "Contoso Special Projects" }, full["departments"].Values<string>().ToArray());
+                    CollectionAssert.AreEquivalent(new[] { "United Kingdom", "Spain" }, full["countries"].Values<string>().ToArray());
+                    Assert.IsTrue(full["bands"].HasValues);
+                    Assert.IsTrue(full["coworkTiers"].HasValues);
+
+                    foreach (var principal in new[] { PortalTestHost.SignedIn(), PortalTestHost.SignedIn(PortalRoles.Administration) })
+                    {
+                        host.Principal = principal;
+                        using (var restrictedResponse = await host.Client.GetAsync(url))
+                        {
+                            restrictedResponse.EnsureSuccessStatusCode();
+                            var restricted = JObject.Parse(await restrictedResponse.Content.ReadAsStringAsync());
+                            foreach (var field in new[] { "emailDomains", "departments", "countries" })
+                            {
+                                Assert.AreEqual(0, ((JArray)restricted[field]).Count, field);
+                            }
+                            Assert.IsTrue(JToken.DeepEquals(full["bands"], restricted["bands"]));
+                            Assert.IsTrue(JToken.DeepEquals(full["coworkTiers"], restricted["coworkTiers"]));
+                            Assert.AreEqual(response.Headers.GetValues(CopilotAdoptionAPIController.GenerationIdHeader).Single(),
+                                restrictedResponse.Headers.GetValues(CopilotAdoptionAPIController.GenerationIdHeader).Single());
+                        }
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
         public async Task CopilotAdoption_NarrowedAggregates_RequireSeePii()
         {
             using (var host = CopilotAdoptionHost(SmallAnalysis(), PortalTestHost.SignedIn()))
