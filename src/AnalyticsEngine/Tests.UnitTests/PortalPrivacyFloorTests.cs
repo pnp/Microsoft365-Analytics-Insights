@@ -616,13 +616,17 @@ namespace Tests.UnitTests
                 .ProvenBy(ScopeIsNeverAHandful()),
             ["ReportsAPIController.OfficeApps"] = Floored(
                     "Department and email-domain columns of fewer than 5 people are left out of a copy and cells of 1-4 people "
-                    + "withheld; the department adoption rate leaves out departments of fewer than 5 people for every reader; the "
-                    + "other charts count people per Microsoft app, platform or number of apps used.")
+                    + "withheld. Popularity totals are shown only when they count at least 5 people and are already fully "
+                    + "published in both breakdowns. The department adoption rate leaves out departments of fewer than 5 "
+                    + "people for every reader; the other charts count people per Microsoft app, platform or number of apps used.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
-                .ProvenBy(Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy)))
-                .WithKnownGap("#866: a withheld cell is not protected against the app's tenant total on the popularity chart "
-                    + "(complementary withholding, #844 S4)."),
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutRevealingMatrixGroups))
+                .ProvenBy(
+                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy)),
+                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.OfficeAppPopularity_WithholdsTotalsNotExplainedByBothPublishedBreakdowns)))
+                .WithKnownGap("#844 S4: the rule coordinates the popularity totals with the two matrices in one response, "
+                    + "not complementary figures in the other charts or across overlapping windows or successive snapshots."),
 
             ["SystemStatusAPIController.Get"] = NoGroupedFigures(
                     "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "

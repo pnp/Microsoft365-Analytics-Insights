@@ -5,9 +5,18 @@ using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.Caching;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Http;
 using Common.Entities.State;
+using CachedUserDirectorySource = AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters.CachedUserDirectorySource;
+using GlobalFilterProviders = AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters.GlobalFilterProviders;
+using PortalAccessPolicy = AnalyticsWeb::Web.AnalyticsWeb.Security.PortalAccessPolicy;
+using PortalRoles = AnalyticsWeb::Web.AnalyticsWeb.Security.PortalRoles;
 using ReportAreaData = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportAreaData;
 using ReportCategory = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportCategory;
 using ReportChart = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportChart;
@@ -15,6 +24,7 @@ using ReportChartCoverage = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportChartCov
 using ReportMatrix = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportMatrix;
 using ReportMatrixCell = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportMatrixCell;
 using ReportSeriesWarning = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportSeriesWarning;
+using ReportScopeResolver = AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters.ReportScopeResolver;
 using ReportsAPIController = AnalyticsWeb::Web.AnalyticsWeb.Controllers.ReportsAPIController;
 
 namespace Tests.UnitTests
@@ -513,6 +523,123 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, area.Charts[0].Matrix.Columns.Count);
             Assert.AreEqual(2d, area.Charts[0].Matrix.Cells.Single(c => c.Row == "OneNote").Value);
             Assert.IsNull(area.Charts[0].MinimumGroupSize);
+        }
+
+        [DataTestMethod]
+        [DataRow("office-apps-by-department", false)]
+        [DataRow("office-apps-by-domain", false)]
+        [DataRow("office-apps-by-domain", true)]
+        public async Task OfficeAppPopularity_WithholdsTotalsNotExplainedByBothPublishedBreakdowns(string breakdown, bool otherUnavailable)
+        {
+            var popularity = new ReportChart
+            {
+                Key = "office-apps-popularity",
+                Type = "bar",
+                Categories = new List<ReportCategory>
+                {
+                    new ReportCategory { Label = "Word", Value = 11 },
+                    new ReportCategory { Label = "Excel", Value = 5 },
+                    new ReportCategory { Label = "Outlook", Value = 13 },
+                    new ReportCategory { Label = "PowerPoint", Value = 11 },
+                    new ReportCategory { Label = "OneNote", Value = 3 },
+                    new ReportCategory { Label = "Teams", Value = 7 },
+                },
+            };
+            var matrix = new ReportMatrix
+            {
+                Rows = popularity.Categories.Select(c => c.Label).ToList(),
+                Columns = new List<string> { "Contoso Group", "Contoso Other Group", "Contoso Small Group" },
+                ColumnPeople = new Dictionary<string, int>
+                {
+                    ["Contoso Group"] = 20,
+                    ["Contoso Other Group"] = 10,
+                    ["Contoso Small Group"] = 3,
+                },
+                Cells = new List<ReportMatrixCell>
+                {
+                    new ReportMatrixCell { Row = "Word", Column = "Contoso Group", Value = 8 },
+                    new ReportMatrixCell { Row = "Word", Column = "Contoso Small Group", Value = 3 },
+                    new ReportMatrixCell { Row = "Excel", Column = "Contoso Group", Value = 5 },
+                    new ReportMatrixCell { Row = "Outlook", Column = "Contoso Group", Value = 8 },
+                    new ReportMatrixCell { Row = "PowerPoint", Column = "Contoso Group", Value = 8 },
+                    new ReportMatrixCell { Row = "PowerPoint", Column = "Contoso Other Group", Value = 3 },
+                    new ReportMatrixCell { Row = "OneNote", Column = "Contoso Group", Value = 3 },
+                    new ReportMatrixCell { Row = "Teams", Column = "Contoso Group", Value = 7 },
+                    new ReportMatrixCell { Row = "Teams", Column = "Contoso Other Group", Value = 3 },
+                },
+            };
+            var other = breakdown == "office-apps-by-department" ? "office-apps-by-domain" : "office-apps-by-department";
+            var area = new ReportAreaData
+            {
+                Area = "office-apps",
+                Charts = new List<ReportChart>
+                {
+                    popularity,
+                    new ReportChart { Key = breakdown, Type = "matrix", Matrix = matrix },
+                    otherUnavailable
+                        ? new ReportChart { Key = other, Type = "matrix", Error = "Query timed out" }
+                        : new ReportChart
+                        {
+                            Key = other,
+                            Type = "matrix",
+                            Matrix = new ReportMatrix
+                            {
+                                Rows = matrix.Rows,
+                                Columns = new List<string> { "Contoso Group" },
+                                ColumnPeople = new Dictionary<string, int> { ["Contoso Group"] = 20 },
+                                Cells = popularity.Categories.Select(c =>
+                                    new ReportMatrixCell { Row = c.Label, Column = "Contoso Group", Value = c.Value }).ToList(),
+                            },
+                        },
+                },
+            };
+
+            using (var cache = new MemoryCache("OfficeAppsPrivacy"))
+            {
+                cache.Set("Reports::Area::office-apps::3::scope=all", area, ObjectCache.InfiniteAbsoluteExpiration);
+                var (reader, readerCache) = await ReadCachedOfficeAppArea(cache, false);
+
+                // Word has a dropped column, PowerPoint a withheld cell, and Outlook a remainder
+                // that could come from beyond the column cap. Teams agrees only if a withheld cell
+                // is treated as zero, which is not the same as a cell absent from the matrix.
+                CollectionAssert.AreEqual(otherUnavailable ? Array.Empty<string>() : new[] { "Excel" },
+                    reader.Charts[0].Categories.Select(c => c.Label).ToArray());
+                if (!otherUnavailable) Assert.AreEqual(5d, reader.Charts[0].Categories.Single().Value);
+                Assert.AreEqual(5, reader.Charts[0].MinimumGroupSize);
+                Assert.AreEqual(0, reader.Charts[0].WithheldItems);
+                Assert.AreEqual(8d, reader.Charts[1].Matrix.Cells.Single(c => c.Row == "Word").Value);
+                Assert.IsTrue(reader.Charts[1].Matrix.Cells.Single(c => c.Row == "PowerPoint" && c.Column == "Contoso Other Group").Withheld);
+                Assert.IsTrue(readerCache?.NoStore == true && readerCache.Private);
+
+                var (privileged, privilegedCache) = await ReadCachedOfficeAppArea(cache, true);
+                CollectionAssert.AreEqual(new[] { 11d, 5d, 13d, 11d, 3d, 7d },
+                    privileged.Charts[0].Categories.Select(c => c.Value).ToArray());
+                Assert.IsNull(privileged.Charts[0].MinimumGroupSize);
+                Assert.AreEqual(3d, privileged.Charts[1].Matrix.Cells.Single(c => c.Row == "Word" && c.Column == "Contoso Small Group").Value);
+                Assert.IsTrue(privilegedCache?.NoStore == true && privilegedCache.Private);
+            }
+        }
+
+        private static async Task<(ReportAreaData, CacheControlHeaderValue)> ReadCachedOfficeAppArea(ObjectCache cache, bool seePii)
+        {
+            var scope = new ReportScopeResolver(GlobalFilterProviders.None, CachedUserDirectorySource.Default);
+            using (var controller = new ReportsAPIController(scope, () => false, cache: cache))
+            using (var configuration = new HttpConfiguration())
+            using (var request = new HttpRequestMessage(HttpMethod.Get, "https://contoso.example/api/Reports/office-apps"))
+            {
+                configuration.Properties[typeof(PortalAccessPolicy)] = PortalAccessPolicy.Enforcing;
+                request.SetConfiguration(configuration);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                controller.Request = request;
+                controller.Configuration = configuration;
+                controller.User = seePii ? PortalTestHost.SignedIn(PortalRoles.SeePii) : PortalTestHost.SignedIn();
+                using (var response = await (await controller.OfficeApps()).ExecuteAsync(CancellationToken.None))
+                {
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                    return (JsonConvert.DeserializeObject<ReportAreaData>(await response.Content.ReadAsStringAsync()),
+                        response.Headers.CacheControl);
+                }
+            }
         }
 
         [TestMethod]

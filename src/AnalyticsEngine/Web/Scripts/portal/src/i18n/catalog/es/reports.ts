@@ -83,6 +83,9 @@ const reports: Record<keyof typeof en, string> = {
   'reports.chart.noData': 'Sin datos para este periodo.',
   'reports.withheld.matrix':
     'No se muestran las columnas de menos de {count} personas, y una celda de menos de {count} personas aparece como un guion, para que no se pueda identificar a nadie.',
+  'reports.withheld.officeApps':
+    'Solo se muestran los totales de al menos {count} personas que coinciden con los dos desgloses publicados.',
+  'reports.withheld.officeAppsNone': 'No se puede mostrar ningún total por aplicación para este periodo.',
   'reports.withheld.prompts':
     'Solo se muestran las frases y los idiomas que usaron al menos {count} personas distintas, para que no se pueda identificar a nadie.',
   'reports.withheld.agents':
