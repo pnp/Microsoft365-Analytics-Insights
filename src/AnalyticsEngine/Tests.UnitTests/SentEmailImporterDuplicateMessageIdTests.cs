@@ -2,11 +2,13 @@ using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.Entities.Email;
 using DataUtils;
+using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
-using System.IO;
+using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
 using System.Linq;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine.Graph;
@@ -18,20 +20,24 @@ namespace Tests.UnitTests
     public class SentEmailImporterDuplicateMessageIdTests
     {
         private string _token;
+        private ScratchDatabase _database;
+        private IAnalyticsDbContextFactory _contextFactory;
 
         [TestInitialize]
-        public async Task Initialize()
+        public void Initialize()
         {
+            LocalDbTestSql.LocalDbConnectionStringOrInconclusive();
             _token = "i617-" + Guid.NewGuid().ToString("N");
-            await CleanupAsync(_token);
+            _database = ScratchDatabase.Create("SentEmailDuplicate").DisposeWithin(20);
+            new DbMigrator(new Common.Entities.Migrations.Configuration
+            {
+                TargetDatabase = new DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
+            }).Update();
+            _contextFactory = new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString);
         }
 
         [TestCleanup]
-        public async Task Cleanup()
-        {
-            if (!string.IsNullOrEmpty(_token))
-                await CleanupAsync(_token);
-        }
+        public void Cleanup() => _database?.Dispose();
 
         [TestMethod]
         public async Task ImportSentEmails_DuplicateGraphMessageIdWithinChunk_IsSkippedAndSectionCompletes()
@@ -63,29 +69,23 @@ namespace Tests.UnitTests
                 },
             }, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { users[3].UserPrincipalName });
             var skipList = new RecordingMailboxSkipList();
-
-            var console = new StringWriter();
-            var originalOut = Console.Out;
-            try
+            List<string> messages;
+            using (var logger = new CapturedAnalyticsLogger())
             {
-                Console.SetOut(console);
                 var importer = new SentEmailImporter(
-                    AnalyticsLogger.ConsoleOnlyTracer(),
+                    logger.Logger,
                     new AppConfig(),
                     source,
                     NullSentEmailSentimentScorer.Instance,
+                    dbContextFactory: _contextFactory,
                     userChunkSize: 10000,
                     mailboxSkipList: skipList,
                     noMailboxRetryHours: 1);
-
                 await importer.ImportSentEmails();
-            }
-            finally
-            {
-                Console.SetOut(originalOut);
+                messages = logger.Messages();
             }
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 Assert.AreEqual(1, await db.SentEmails.CountAsync(e => e.GraphMessageId == sharedMessageId));
                 Assert.AreEqual(1, await db.SentEmails.CountAsync(e => e.GraphMessageId == sameChunkMessageId));
@@ -104,13 +104,11 @@ namespace Tests.UnitTests
             Assert.IsNotNull(skipList.LastSaved, "The no-mailbox skip list should still be saved after the duplicate is skipped.");
             CollectionAssert.Contains(skipList.LastSaved.Upns, users[3].UserPrincipalName);
 
-            var duplicateLog = console.ToString()
-                .Split(new[] { Environment.NewLine }, StringSplitOptions.None)
-                .Single(line => line.Contains("duplicate graph_message_id found within one user chunk"));
+            var duplicateLog = messages.Single(line => line.Contains("duplicate graph_message_id found within one user chunk"));
             StringAssert.Contains(duplicateLog, $"user IDs {users[0].ID} and {users[1].ID}");
             Assert.IsFalse(duplicateLog.Contains(users[0].UserPrincipalName), "Duplicate-user diagnostics must use database user IDs, not UPNs.");
             Assert.IsFalse(duplicateLog.Contains(users[1].Mail), "Duplicate-user diagnostics must use database user IDs, not mail addresses.");
-            StringAssert.Contains(console.ToString(), "duplicates skipped in chunk: 1");
+            Assert.IsTrue(messages.Any(line => line.Contains("duplicates skipped in chunk: 1")));
         }
 
         [TestMethod]
@@ -136,14 +134,17 @@ namespace Tests.UnitTests
                 new AppConfig(),
                 source,
                 NullSentEmailSentimentScorer.Instance,
+                dbContextFactory: _contextFactory,
                 userChunkSize: 25);
             importer.BeforeSentEmailBatchInsertAsync = async (conn, firstGraphMessageId) =>
             {
                 if (insertedConcurrentDuplicate || !string.Equals(firstGraphMessageId, duplicateMessageId, StringComparison.OrdinalIgnoreCase))
                     return;
 
+                var sharedCatalog = new SqlConnectionStringBuilder(LocalDbTestSql.LocalDbConnectionStringOrInconclusive()).InitialCatalog;
+                Assert.AreNotEqual(sharedCatalog, conn.Database, "The duplicate race must run outside the shared analytics catalog.");
                 insertedConcurrentDuplicate = true;
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = _contextFactory.Create())
                 {
                     var fromAddressId = await db.EmailAddresses
                         .Where(a => a.Address == sender)
@@ -163,7 +164,8 @@ namespace Tests.UnitTests
 
             await importer.ImportSentEmails();
 
-            using (var db = new AnalyticsEntitiesContext())
+            Assert.IsTrue(insertedConcurrentDuplicate, "The second writer must insert the duplicate before the batch.");
+            using (var db = _contextFactory.Create())
             {
                 var duplicate = await db.SentEmails.SingleAsync(e => e.GraphMessageId == duplicateMessageId);
                 var kept = await db.SentEmails.SingleAsync(e => e.GraphMessageId == keptMessageId);
@@ -175,9 +177,9 @@ namespace Tests.UnitTests
             }
         }
 
-        private static async Task<List<User>> SeedUsersAsync(params string[] upns)
+        private async Task<List<User>> SeedUsersAsync(params string[] upns)
         {
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contextFactory.Create())
             {
                 var users = upns.Select(upn => new User
                 {
@@ -213,22 +215,6 @@ namespace Tests.UnitTests
                     Address = address,
                 },
             };
-        }
-
-        private static async Task CleanupAsync(string token)
-        {
-            using (var db = new AnalyticsEntitiesContext())
-            {
-                await db.Database.ExecuteSqlCommandAsync(
-                    @"DELETE r
-                        FROM dbo.sent_email_recipients r
-                        INNER JOIN dbo.sent_emails e ON e.id = r.sent_email_id
-                       WHERE e.graph_message_id LIKE @p0;
-                      DELETE FROM dbo.sent_emails WHERE graph_message_id LIKE @p0;
-                      DELETE FROM dbo.users WHERE user_name LIKE @p0;
-                      DELETE FROM dbo.email_addresses WHERE address LIKE @p0;",
-                    token + "%");
-            }
         }
 
         private sealed class FakeSentEmailSourceLoader : ISentEmailSourceLoader
