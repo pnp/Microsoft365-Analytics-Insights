@@ -136,53 +136,19 @@ namespace Tests.UnitTests
         private static readonly CancellationToken Ct = CancellationToken.None;
         private static readonly Guid User1 = Guid.Parse("00000000-0000-0000-0000-000000000001");
         private static readonly Guid User2 = Guid.Parse("00000000-0000-0000-0000-000000000002");
-        private static string _instance, _connection, _folder;
+        private static ScratchDatabase _database;
         private SqlCostCollectorStore _store;
         public TestContext TestContext { get; set; }
 
         [ClassInitialize]
         public static void Start(TestContext context)
         {
-            _instance = "CopilotCost769_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, _instance);
-            Directory.CreateDirectory(_folder);
-            LocalDb("create " + _instance);
-            LocalDb("start " + _instance);
-            var master = $@"Server=(localdb)\{_instance};Database=master;Integrated Security=true;TrustServerCertificate=true";
-            using (var db = new SqlConnection(master))
-            {
-                db.Open();
-                var mdf = Path.Combine(_folder, "CopilotCostPreview.mdf").Replace("'", "''");
-                var ldf = Path.Combine(_folder, "CopilotCostPreview_log.ldf").Replace("'", "''");
-                using (var cmd = new SqlCommand(
-                    $"CREATE DATABASE CopilotCostPreview ON (NAME=CopilotCostPreview,FILENAME=N'{mdf}') " +
-                    $"LOG ON (NAME=CopilotCostPreview_log,FILENAME=N'{ldf}'); " + ScratchDatabase.AutoCloseOffSql("CopilotCostPreview"), db))
-                    cmd.ExecuteNonQuery();
-            }
-            _connection = $@"Server=(localdb)\{_instance};Database=CopilotCostPreview;Integrated Security=true;TrustServerCertificate=true";
+            LocalDbTestSql.LocalDbConnectionStringOrInconclusive();
+            _database = ScratchDatabase.Create("CopilotCostCollector");
         }
 
         [ClassCleanup]
-        public static void Stop()
-        {
-            SqlConnection.ClearAllPools();
-            if (_instance != null) { LocalDb("stop " + _instance); LocalDb("delete " + _instance); }
-            if (_folder != null && Directory.Exists(_folder)) Directory.Delete(_folder, true);
-        }
-
-        private static void LocalDb(string arguments)
-        {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                @"Microsoft SQL Server\150\Tools\Binn\SqlLocalDB.exe");
-            using (var process = Process.Start(new ProcessStartInfo(path, arguments)
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }))
-            {
-                var output = process.StandardOutput.ReadToEnd();
-                var error = process.StandardError.ReadToEnd();
-                process.WaitForExit();
-                Assert.AreEqual(0, process.ExitCode, output + error);
-            }
-        }
+        public static void Stop() => _database?.Drop(120);
 
         [TestInitialize]
         public void Reset()
@@ -195,12 +161,12 @@ DELETE dbo.copilot_cost_work;DELETE dbo.copilot_cost_runs;
 DELETE dbo.copilot_cost_control;
 IF OBJECT_ID(N'dbo.users',N'U') IS NULL CREATE TABLE dbo.users(id int IDENTITY PRIMARY KEY,user_name varchar(250),azure_ad_id nvarchar(max));
 DELETE dbo.users;");
-            _store = new SqlCostCollectorStore(() => new SqlConnection(_connection));
+            _store = new SqlCostCollectorStore(() => new SqlConnection(_database.ConnectionString));
         }
 
         private static int Sql(string sql)
         {
-            using (var db = new SqlConnection(_connection))
+            using (var db = new SqlConnection(_database.ConnectionString))
             {
                 db.Open();
                 using (var cmd = new SqlCommand(sql, db) { CommandTimeout = 300 })
@@ -224,6 +190,22 @@ DELETE dbo.users;");
         {
             return CostGraphSource.ParseUser(CopilotCostCollectorTests.User(user.ToString(), category, amount),
                 user.ToString(), new DateTimeOffset(2001, 2, 1, 0, 0, 0, TimeSpan.Zero));
+        }
+
+        [TestMethod]
+        public void CollectorCatalogIsOnTheConfiguredLocalDbInstance()
+        {
+            var fixtureCatalog = new SqlConnectionStringBuilder(_database.ConnectionString).InitialCatalog;
+            var master = new SqlConnectionStringBuilder(LocalDbTestSql.LocalDbConnectionStringOrInconclusive()) { InitialCatalog = "master" };
+            using (var connection = new SqlConnection(master.ConnectionString))
+            using (var command = connection.CreateCommand())
+            {
+                connection.Open();
+                command.CommandText = "SELECT is_auto_close_on FROM sys.databases WHERE name = @catalog;";
+                command.Parameters.AddWithValue("@catalog", fixtureCatalog);
+                Assert.AreEqual(false, command.ExecuteScalar(),
+                    "The collector must have its own AUTO_CLOSE OFF catalog on the runner's selected instance.");
+            }
         }
 
         [TestMethod]
@@ -704,7 +686,7 @@ DECLARE @ids nvarchar(max)=(SELECT N'['+STRING_AGG(CONVERT(nvarchar(max),N'""'+C
  FROM (SELECT TOP(999) object_id FROM dbo.copilot_cost_work) ids);
 " + SqlCostCollectorStore.LinkSql.TrimEnd(';') + " OPTION(RECOMPILE);");
             Sql(@"SELECT 0;");
-            using (var db = new SqlConnection(_connection))
+            using (var db = new SqlConnection(_database.ConnectionString))
             {
                 db.Open();
                 using (var cmd = new SqlCommand(@"SELECT SUM(reserved_page_count)*8 FROM sys.dm_db_partition_stats
@@ -723,7 +705,7 @@ WHERE object_id IN(OBJECT_ID('dbo.copilot_cost_work'),OBJECT_ID('dbo.copilot_cos
             for (var attempt = 0; attempt < 6; attempt++)
             {
                 var messages = new List<string>();
-                using (var db = new SqlConnection(_connection))
+                using (var db = new SqlConnection(_database.ConnectionString))
                 {
                     db.InfoMessage += (_, e) => messages.Add(e.Message);
                     db.Open();
