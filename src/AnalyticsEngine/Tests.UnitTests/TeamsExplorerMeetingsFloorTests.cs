@@ -41,7 +41,12 @@ namespace Tests.UnitTests
             using (var cache = new MemoryCache("meetings-floor"))
             using (var host = Host(store, cache))
             {
-                var json = JObject.Parse(await host.Client.GetStringAsync("api/TeamsExplorer/meetings?days=28"));
+                JObject json;
+                using (var response = await host.Client.GetAsync("api/TeamsExplorer/meetings?days=28"))
+                {
+                    Assert.IsTrue(response.Headers.CacheControl?.Private == true && response.Headers.CacheControl.NoStore);
+                    json = JObject.Parse(await response.Content.ReadAsStringAsync());
+                }
                 var kpis = json["kpis"];
                 var trend = json["trend"];
 
@@ -109,6 +114,61 @@ namespace Tests.UnitTests
                     Assert.AreEqual(1, store.MeetingsCalls, "One cached section, trimmed for a reader without See PII on the way out.");
                 }
             }
+        }
+
+        [DataTestMethod]
+        [DataRow(6, 4, true)]
+        [DataRow(6, 0, true)]
+        [DataRow(6, 5, false)]
+        [DataRow(0, 0, false)]
+        public async Task Meetings_HeadlinePrivacyUsesTheWholeAttendeePopulation_NotTheNumberOfCalls(int calls, int attendees, bool withheld)
+        {
+            var model = new TeamsMeetings { Kpis = new TeamsCallKpis { Calls = calls, Attendees = attendees } };
+            if (calls > 0) model.Trend.Add(Point(Week1, calls, attendees));
+            var store = new MeetingsStore(model);
+            using (var cache = new MemoryCache("meetings-headline-floor"))
+            using (var host = Host(store, cache))
+            {
+                var json = JObject.Parse(await host.Client.GetStringAsync("api/TeamsExplorer/meetings?days=28"));
+                Assert.AreEqual(withheld, (bool)json["distributionsWithheld"]);
+                if (withheld)
+                {
+                    Assert.AreEqual(JTokenType.Null, json["kpis"].Type);
+                    Assert.AreEqual(JTokenType.Null, json["quality"].Type);
+                    Assert.AreEqual(0, ((JArray)json["trend"]).Count);
+                }
+                else
+                {
+                    Assert.AreEqual((long)calls, (long)json["kpis"]["calls"]);
+                }
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                using (var response = await host.Client.GetAsync("api/TeamsExplorer/meetings?days=28"))
+                {
+                    response.EnsureSuccessStatusCode();
+                    Assert.IsTrue(response.Headers.CacheControl?.Private == true && response.Headers.CacheControl.NoStore);
+                    json = JObject.Parse(await response.Content.ReadAsStringAsync());
+                }
+                Assert.AreEqual((long)calls, (long)json["kpis"]["calls"]);
+                Assert.AreEqual(attendees, (int)json["kpis"]["attendees"]);
+                Assert.AreEqual(calls > 0 ? 1 : 0, ((JArray)json["trend"]).Count);
+                Assert.AreEqual(1, store.MeetingsCalls, "Both responses used the same cached source.");
+            }
+        }
+
+        [TestMethod]
+        public void Meetings_MissingHeadlineProofDoesNotPublishOtherwiseSuccessfulQueries()
+        {
+            var model = MeetingsStore.Meetings();
+            model.Kpis = null;
+            var reader = model.WithoutIndividualData().WithoutSmallGroups(Floor);
+
+            Assert.IsTrue(reader.DistributionsWithheld);
+            Assert.IsNull(reader.Kpis);
+            Assert.IsNull(reader.Quality);
+            Assert.AreEqual(0, reader.Trend.Count + reader.SizeDistribution.Count);
+            Assert.AreEqual(4, model.Trend.Count);
+            Assert.AreEqual(1, model.SizeDistribution.Count);
         }
 
         [TestMethod]
@@ -183,14 +243,17 @@ namespace Tests.UnitTests
         /// <summary>Four weeks of calls in a synthetic tenant, one of which three people attended.</summary>
         private sealed class MeetingsStore : ITeamsExplorerStore
         {
+            private readonly TeamsMeetings _model;
             private int _meetingsCalls;
+
+            internal MeetingsStore(TeamsMeetings model = null) => _model = model;
 
             internal int MeetingsCalls => Volatile.Read(ref _meetingsCalls);
 
             public Task<TeamsMeetings> GetMeetingsAsync(TeamsExplorerQuery query)
             {
                 Interlocked.Increment(ref _meetingsCalls);
-                return Task.FromResult(Meetings());
+                return Task.FromResult(_model ?? Meetings());
             }
 
             internal static TeamsMeetings Meetings()

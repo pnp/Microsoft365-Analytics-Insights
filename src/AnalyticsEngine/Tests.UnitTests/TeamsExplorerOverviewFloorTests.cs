@@ -170,6 +170,41 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow(4, true)]
+        [DataRow(0, true)]
+        [DataRow(null, true)]
+        [DataRow(5, false)]
+        public async Task Overview_CallFiguresAndCallSelectedFindings_RequireAttendeeEvidence(int? attendees, bool withheld)
+        {
+            var store = new PopulationStore { CallAttendees = attendees };
+            using (var cache = new MemoryCache("overview-call-headline-floor"))
+            using (var host = Host(store, cache))
+            {
+                foreach (var seePii in new[] { false, true, false })
+                {
+                    host.Principal = seePii ? PortalTestHost.SignedIn(PortalRoles.SeePii) : PortalTestHost.SignedIn();
+                    using (var response = await host.Client.GetAsync("api/TeamsExplorer/overview?days=28"))
+                    {
+                        response.EnsureSuccessStatusCode();
+                        Assert.IsTrue(response.Headers.CacheControl?.Private == true && response.Headers.CacheControl.NoStore);
+                        var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+                        Assert.AreEqual(withheld && !seePii ? (long?)null : 90L, (long?)json["kpis"]["calls"]);
+                        Assert.IsNull(json["callAttendees"], "Attendee evidence is only used on the server.");
+                        Assert.AreEqual(40, (int)json["kpis"]["activeUsers"]);
+                        Assert.AreEqual(5d, (double)json["kpis"]["meetingsPerActiveUser"]);
+                        Assert.AreEqual(12, (int)json["kpis"]["activeTeams"]);
+                        var keys = json["judgements"].Select(j => (string)j["key"]).ToArray();
+                        CollectionAssert.Contains(keys, "team-sprawl");
+                        Assert.AreEqual(!(withheld && !seePii), keys.Contains("meeting-load"),
+                            "Even the usage-report fallback is selected based on the private call-record figures.");
+                    }
+                }
+
+                CollectionAssert.AreEqual(new[] { true, false }, store.OverviewPopulations.ToArray());
+            }
+        }
+
         #endregion
 
         #region The adoption tab, served
@@ -461,6 +496,7 @@ namespace Tests.UnitTests
 
             /// <summary>The people active in the directory population; 40 unless a test needs a handful.</summary>
             internal int DirectoryActiveUsers { get; set; } = 40;
+            internal int? CallAttendees { get; set; } = 30;
 
             internal IReadOnlyList<bool> OverviewPopulations { get { lock (_overview) return _overview.ToList(); } }
             internal IReadOnlyList<bool> AdoptionPopulations { get { lock (_adoption) return _adoption.ToList(); } }
@@ -469,6 +505,7 @@ namespace Tests.UnitTests
             {
                 lock (_overview) _overview.Add(query.DirectoryPopulation);
                 var overview = Overview(query.DirectoryPopulation);
+                overview.CallAttendees = CallAttendees;
                 if (DirectoryActiveUsers != 40) overview.Kpis.ActiveUsers = DirectoryActiveUsers;
                 return Task.FromResult(overview);
             }
@@ -484,6 +521,7 @@ namespace Tests.UnitTests
                 var disabled = directory ? 0 : 1;
                 var overview = new TeamsOverview
                 {
+                    CallAttendees = 30,
                     Kpis = new TeamsOverviewKpis
                     {
                         KnownUsers = 120,

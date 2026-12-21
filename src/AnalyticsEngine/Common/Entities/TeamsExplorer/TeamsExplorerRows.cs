@@ -53,6 +53,7 @@ namespace Common.Entities.TeamsExplorer
         {
             public long Calls { get; set; }
             public int OutOfHoursCalls { get; set; }
+            public int? DistinctAttendees { get; set; }
         }
 
         public class UsageTrendRow

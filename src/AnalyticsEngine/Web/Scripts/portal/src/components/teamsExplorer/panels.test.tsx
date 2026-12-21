@@ -310,27 +310,32 @@ describe('MeetingsPanel', () => {
     expect(screen.getByText(smallestBucket)).toBeInTheDocument();
   });
 
-  it('says the distributions are withheld when too few people attended, and that a small week is left blank', () => {
+  it.each([
+    ['en', 'Call figures are hidden unless at least 5 people can be confirmed as attendees.', 'Average sessions per call'],
+    ['es', 'Las cifras de llamadas se ocultan si no se puede confirmar la asistencia de al menos 5 personas.', 'Sesiones medias por llamada'],
+  ] as const)('shows a single privacy notice instead of meeting figures in %s', (language, notice, averageLabel) => {
     renderWithProvider(
       <MeetingsPanel
         data={meetings({
           minimumGroupSize: 5,
           distributionsWithheld: true,
+          kpis: null,
+          quality: null,
           sizeDistribution: [],
           durationDistribution: [],
           heatmap: [],
           periodOfDay: [],
           modalityMix: [],
-          trend: [{ weekStart: '2026-03-02T00:00:00Z', calls: null, minutes: null, attendees: null, withheld: true }],
+          trend: [],
         })}
         callsAvailable
         showPii={false}
       />,
+      { language },
     );
 
-    // Heatmap, size, length, time of day, modalities and call experience each say why they are empty.
-    expect(screen.getAllByText(/Fewer than 5 people attended the calls in this view/)).toHaveLength(6);
-    expect(screen.getAllByText(/Weeks in which fewer than 5 people attended calls are left blank/)).toHaveLength(2);
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.queryByText(averageLabel)).not.toBeInTheDocument();
     expect(screen.queryByText(/No call feedback or failures were recorded/)).not.toBeInTheDocument();
   });
 
@@ -339,7 +344,6 @@ describe('MeetingsPanel', () => {
       <MeetingsPanel
         data={meetings({
           minimumGroupSize: 5,
-          kpis: { ...meetings().kpis, attendees: 12 },
           modalityMix: [
             { key: 'audio', label: 'audio', count: 50, sharePct: 69 },
             { key: null, label: null, count: 22, sharePct: 31, other: true },

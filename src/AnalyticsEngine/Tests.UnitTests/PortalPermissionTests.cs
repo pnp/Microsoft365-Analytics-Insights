@@ -1130,7 +1130,7 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void TeamsMeetings_WithoutSmallGroups_WithholdsEveryDistribution_WhenFewerThanFivePeopleAttended()
+        public void TeamsMeetings_WithoutSmallGroups_WithholdsHeadlineAndBreakdowns_WhenFewerThanFivePeopleAttended()
         {
             var meetings = new TeamsMeetings { Kpis = new TeamsCallKpis { Calls = 6, Attendees = 4 } };
             meetings.SizeDistribution.Add(new TeamsBucketRow { Key = "3-5", Label = "3-5", Count = 6, SharePct = 100 });
@@ -1138,16 +1138,21 @@ namespace Tests.UnitTests
             meetings.Heatmap.Add(new TeamsHeatCell { DayOfWeek = 6, Hour = 3, Calls = 6 });
             meetings.PeriodOfDay.Add(new TeamsBucketRow { Key = "night", Label = "Night", Count = 6, SharePct = 100 });
             meetings.ModalityMix.Add(new TeamsBucketRow { Key = "audio", Label = "audio", Count = 6, People = 4 });
+            meetings.Trend.Add(new TeamsCallTrendPoint { WeekStart = new DateTime(2026, 10, 5), Calls = 6, Attendees = 4 });
             meetings.Quality.FeedbackCount = 1;
             meetings.Quality.Ratings.Add(new TeamsBucketRow { Key = "poor", Label = "poor", Count = 1, SharePct = 100 });
 
             var trimmed = meetings.WithoutSmallGroups(5);
 
             Assert.IsTrue(trimmed.DistributionsWithheld);
+            Assert.IsNull(trimmed.Kpis);
+            Assert.AreEqual(0, trimmed.Trend.Count);
             Assert.AreEqual(0, trimmed.SizeDistribution.Count + trimmed.DurationDistribution.Count + trimmed.Heatmap.Count
-                + trimmed.PeriodOfDay.Count + trimmed.ModalityMix.Count + trimmed.Quality.Ratings.Count);
-            Assert.AreEqual(0, trimmed.Quality.FeedbackCount);
+                + trimmed.PeriodOfDay.Count + trimmed.ModalityMix.Count);
+            Assert.IsNull(trimmed.Quality);
+            Assert.AreEqual(0, trimmed.OtherModalities);
             Assert.IsFalse(meetings.DistributionsWithheld, "The cached section is never edited.");
+            Assert.AreEqual(6, meetings.Kpis.Calls);
             Assert.AreEqual(1, meetings.Heatmap.Count);
             Assert.AreEqual(1, meetings.Quality.FeedbackCount);
 
@@ -1155,6 +1160,10 @@ namespace Tests.UnitTests
             five.Heatmap.Add(new TeamsHeatCell { DayOfWeek = 6, Hour = 3, Calls = 6 });
             Assert.IsFalse(five.WithoutSmallGroups(5).DistributionsWithheld);
             Assert.AreEqual(1, five.WithoutSmallGroups(5).Heatmap.Count);
+
+            var zero = new TeamsMeetings().WithoutSmallGroups(5);
+            Assert.IsFalse(zero.DistributionsWithheld);
+            Assert.AreEqual(0, zero.Kpis.Calls);
         }
 
         [TestMethod]
