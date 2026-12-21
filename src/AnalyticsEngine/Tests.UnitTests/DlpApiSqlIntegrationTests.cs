@@ -53,18 +53,15 @@ namespace Tests.UnitTests
     {
         private static string _database;
         private static string _connectionString;
-
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
+        private static ScratchDatabase _scratch;
 
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
         {
-            _database = "DlpApiIntegration_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _scratch = ScratchDatabase.Create("DlpApi");
+            var connection = new SqlConnectionStringBuilder(_scratch.ConnectionString) { MultipleActiveResultSets = true };
+            _database = connection.InitialCatalog;
+            _connectionString = connection.ConnectionString;
 
             // The full migration chain, so the queries run against the schema customers actually get
             // rather than a hand-built subset that could omit the very column a query needs.
@@ -72,17 +69,22 @@ namespace Tests.UnitTests
             {
                 TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient")
             };
-            new DbMigrator(migrationConfig).Update();
+            try
+            {
+                new DbMigrator(migrationConfig).Update();
+            }
+            catch
+            {
+                DropDatabase();
+                throw;
+            }
         }
 
         [ClassCleanup]
         public static void DropDatabase()
         {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
+            _scratch?.Dispose();
+            _scratch = null;
         }
 
         private static void Execute(string connectionString, string sql)
@@ -521,15 +523,13 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
             Assert.IsNull(summary.TopPolicies.Single().Policies,
                 "Only agent rows carry a nested breakdown; a policy row nesting policies would be meaningless.");
 
-            // A reader without the portal's See PII permission gets every aggregate above except the people (#661) - and,
-            // because one person is behind every agent, policy and label here, none of those rows either (#844): one
-            // person's matches are that person's.
+            // Both sources describe one person, so neither gives figures to a reader without See PII.
             var aggregateOnly = await NewController().BuildSummaryAsync(28, includeIndividuals: false);
             Assert.AreEqual(0, aggregateOnly.TopUsers.Count, "The top-users rows are sign-in names.");
-            Assert.AreEqual(1, aggregateOnly.UsersImpacted, "How many people were affected names nobody.");
+            Assert.IsNull(aggregateOnly.UsersImpacted);
             Assert.AreEqual(0, aggregateOnly.TopAgents.Count, "One person's agent is withheld.");
             Assert.AreEqual(0, aggregateOnly.TopPolicies.Count + aggregateOnly.TopSensitivityLabels.Count + aggregateOnly.TenantTopPolicies.Count);
-            Assert.AreEqual(4, aggregateOnly.WithheldRows);
+            Assert.AreEqual(0, aggregateOnly.WithheldRows);
             Assert.AreEqual(5, aggregateOnly.MinimumGroupSize);
             Assert.IsNull(summary.MinimumGroupSize, "A See PII reader is shown every row, as before.");
             Assert.AreEqual(0, summary.WithheldRows);
@@ -835,6 +835,87 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
             db.SaveChanges();
         }
 
+        [DataTestMethod]
+        [DataRow(0)]
+        [DataRow(1)]
+        [DataRow(4)]
+        [DataRow(5)]
+        public async Task Summary_WithoutSeePii_WithholdsANonemptySourceWithFewerThanFiveDistinctPeople(int peopleCount)
+        {
+            var now = new DateTime(2010 + peopleCount, 8, 15, 12, 0, 0, DateTimeKind.Utc);
+            var suffix = peopleCount.ToString(CultureInfo.InvariantCulture);
+            int[] people;
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var operation = new EventOperation { Name = "ContosoDlpWindow" + suffix };
+                var agent = new CopilotAgent { AgentID = "contoso-window-" + suffix, Name = "Contoso Window Agent" };
+                var policy = new DlpPolicy { PolicyId = "contoso-window-policy-" + suffix, Name = "Contoso Window Policy" };
+                var label = new SensitivityLabel { LabelId = "00000000-0000-0000-0000-00000000010" + suffix };
+                var users = Enumerable.Range(1, Math.Max(peopleCount, 1))
+                    .Select(i => new User { UserPrincipalName = $"dlp-window-{suffix}-{i}@contoso.com" }).ToList();
+                db.event_operations.Add(operation);
+                db.CopilotAgents.Add(agent);
+                db.dlp_policies.Add(policy);
+                db.SensitivityLabels.Add(label);
+                db.users.AddRange(users);
+                db.SaveChanges();
+                people = users.Select(u => u.ID).ToArray();
+
+                if (peopleCount > 0)
+                {
+                    SeedBlockedMatches(db, operation, users, agent, policy, label, 10, now.AddDays(-1));
+                }
+            }
+
+            var controller = new DlpAPIController(new ConnectionStringAnalyticsDbContextFactory(_connectionString), utcNow: () => now);
+            foreach (var scope in new[] { null, ReportUserScope.ForUsers(people) })
+            {
+                var named = await controller.BuildSummaryAsync(7, includeIndividuals: true, scope: scope);
+                var anonymous = await controller.BuildSummaryAsync(7, includeIndividuals: false, scope: scope);
+                Assert.AreEqual(peopleCount == 0 ? 0 : 10, named.CopilotBlockedCount);
+                Assert.AreEqual(named.CopilotBlockedCount, named.TenantBlockedCount);
+
+                if (peopleCount == 0 || peopleCount >= 5)
+                {
+                    Assert.AreEqual(named.CopilotBlockedCount, anonymous.CopilotBlockedCount);
+                    Assert.AreEqual(named.TenantBlockedCount, anonymous.TenantBlockedCount);
+                    Assert.AreEqual(named.Trend.Count, anonymous.Trend.Count);
+                    Assert.AreEqual(named.TopAgents.Count, anonymous.TopAgents.Count);
+                    continue;
+                }
+
+                var payload = Newtonsoft.Json.Linq.JObject.FromObject(anonymous);
+                foreach (var key in new[] { "copilotBlockedCount", "copilotAuditedCount", "usersImpacted",
+                    "agentsImpacted", "policiesInvolved", "tenantBlockedCount", "tenantAuditedCount" })
+                {
+                    Assert.AreEqual(Newtonsoft.Json.Linq.JTokenType.Null, payload[key].Type, key);
+                }
+                Assert.AreEqual(0, anonymous.Trend.Count);
+                Assert.AreEqual(0, anonymous.TopAgents.Count + anonymous.TopPolicies.Count + anonymous.TopSensitivityLabels.Count);
+                Assert.AreEqual(0, anonymous.TenantTopPolicies.Count);
+                Assert.AreEqual(0, anonymous.WithheldRows, "Do not send the size of the hidden tables.");
+            }
+
+            if (peopleCount == 5)
+            {
+                Execute(_connectionString, $@"
+UPDATE m SET is_blocked = 0
+FROM dbo.dlp_rule_matches AS m JOIN dbo.audit_events AS ae ON ae.id = m.event_id
+WHERE ae.user_id IN ({string.Join(",", people)});
+DELETE m FROM dbo.dlp_rule_matches AS m JOIN dbo.audit_events AS ae ON ae.id = m.event_id
+WHERE ae.user_id = {people.Last()};");
+                foreach (var scope in new[] { null, ReportUserScope.ForUsers(people) })
+                {
+                    var named = await controller.BuildSummaryAsync(7, includeIndividuals: true, scope: scope);
+                    var anonymous = await controller.BuildSummaryAsync(7, includeIndividuals: false, scope: scope);
+                    Assert.AreEqual(8, named.TenantAuditedCount);
+                    Assert.AreEqual(10, anonymous.CopilotBlockedCount, "The five-person source is not hidden with the other one.");
+                    Assert.IsNull(anonymous.TenantAuditedCount, "The floor applies to audited-only matches as well.");
+                    Assert.AreEqual(0, anonymous.TenantTopPolicies.Count);
+                }
+            }
+        }
+
         /// <summary>
         /// An empty database must return zeroes and empty arrays - never null, which is what the page
         /// calls .map() on.
@@ -1122,10 +1203,10 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 nobody.TopAgents.Count + nobody.TopPolicies.Count + nobody.TopSensitivityLabels.Count
                 + nobody.TopUsers.Count + nobody.Trend.Count + nobody.TenantTopPolicies.Count);
 
-            // A reader without See PII still gets no people, filtered or not.
+            // The source floor counts only people left by the filter.
             var aggregateOnly = await NewController().BuildSummaryAsync(90, includeIndividuals: false, scope: ReportUserScope.ForUsers(new[] { grace }));
             Assert.AreEqual(0, aggregateOnly.TopUsers.Count);
-            Assert.AreEqual(1, aggregateOnly.UsersImpacted);
+            Assert.IsNull(aggregateOnly.UsersImpacted);
         }
 
         /// <summary>

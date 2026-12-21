@@ -158,6 +158,41 @@ describe('DlpPage', () => {
     expect(await screen.findByText('Contoso HR Agent')).toBeInTheDocument();
     expect(screen.queryByText(/is not listed/)).not.toBeInTheDocument();
   });
+
+  it('distinguishes withheld Copilot figures from no activity and still shows the other source', async () => {
+    mockSummary.mockResolvedValue(summary({
+      minimumGroupSize: 5,
+      copilotBlockedCount: null,
+      copilotAuditedCount: null,
+      usersImpacted: null,
+      agentsImpacted: null,
+      policiesInvolved: null,
+    }));
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+    expect(await screen.findByText('Copilot DLP figures are withheld to protect a small group.')).toBeInTheDocument();
+    expect(screen.queryByText(/No DLP policy affected Copilot/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Contoso HR Agent')).not.toBeInTheDocument();
+    expect(screen.getByText('3', { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('explains withheld tenant-wide figures in Spanish without hiding true zero Copilot activity', async () => {
+    await loadCatalog('es');
+    mockSummary.mockResolvedValue(summary({
+      copilotBlockedCount: 0,
+      copilotAuditedCount: 0,
+      topAgents: [],
+      topPolicies: [],
+      topUsers: [],
+      tenantBlockedCount: null,
+      tenantAuditedCount: null,
+    }));
+    renderWithProvider(<DlpPage />, { language: 'es', access: { administration: false, seePii: false } });
+
+    expect(await screen.findByText('Las cifras de DLP del inquilino se ocultan para proteger a un grupo reducido.')).toBeInTheDocument();
+    expect(screen.getByText(translateStatic('es', 'dlp.noCopilotActivity'))).toBeInTheDocument();
+  });
+
   it('shows the blocked/audited split, the agents that were affected, and the policies responsible', async () => {
     renderWithProvider(<DlpPage />);
 
