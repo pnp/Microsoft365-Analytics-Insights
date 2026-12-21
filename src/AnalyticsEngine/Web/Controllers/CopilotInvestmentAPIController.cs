@@ -34,8 +34,8 @@ namespace Web.AnalyticsWeb.Controllers
     /// <para><b>Who sees what.</b> Aggregates are for every signed-in reader, narrowed by the administrator's
     /// global filter. A reader's own filter, a breakdown that names managers, the people list, a person's
     /// drill-down and the people sheet of the workbook need See PII; a summary for a reader without it is a
-    /// trimmed copy, or just the scoped seat-holder count when the report covers one to four seat holders
-    /// or analyses one to four of them in the selected period.</para>
+    /// trimmed copy, or just the scoped seat-holder count when the selected period's seat economics would
+    /// describe a population of one to four seat holders.</para>
     /// </remarks>
     [Authorize]
     [RoutePrefix("api/CopilotInvestment")]
