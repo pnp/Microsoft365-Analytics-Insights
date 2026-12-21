@@ -88,8 +88,9 @@ namespace DataUtils.Http
 
         /// <summary>
         /// Execute a method that returns a HttpResponseMessage, with throttling retry logic.
-        /// Pass the supplied token through to the HTTP send. The remaining positive retry budget
-        /// applies until the task returns (headers or buffered content), not to later body reads.
+        /// Pass the supplied token through to the HTTP send. The positive retry budget (3,600 seconds by default)
+        /// covers waits and cancellation-aware attempts until the task returns (headers or buffered content),
+        /// not later body reads or parsing.
         /// </summary>
         public Task<HttpResponseMessage> ExecuteHttpCallWithThrottleRetries(Func<CancellationToken, Task<HttpResponseMessage>> httpAction, string url, bool isReplayableIdempotentGet = false, CancellationToken cancellationToken = default(CancellationToken))
         {
@@ -143,9 +144,14 @@ namespace DataUtils.Http
                 }
                 catch (Exception ex) when (IsTransientException(ex) && !cancellationToken.IsCancellationRequested)
                 {
+                    // Exception messages from the transport may carry the raw request URI or tokens.
+                    var timedOut = ex is TaskCanceledException;
+                    var failure = timedOut ? "HTTP attempt timed out" : $"Transient HTTP transport error ({ex.GetType().Name})";
                     if (attempt >= MaxRetries)
                     {
-                        _logger.LogError(ex, $"Transient error calling {url}: '{ex.Message}'. Giving up after {MaxRetries} attempts.");
+                        _logger.LogError($"{failure} calling {url}. Giving up after {MaxRetries} attempts.");
+                        if (timedOut)
+                            throw new TaskCanceledException($"{failure} calling {url}.");
                         throw;
                     }
 
@@ -154,7 +160,7 @@ namespace DataUtils.Http
                     // any response is received. Neither is an HTTP 429, so response-status retry logic never sees
                     // them; without retrying here they would abort a whole import section (or crash in DEBUG).
                     var delay = GetFallbackDelay(attempt);
-                    _logger.LogWarning($"Transient error calling {url}: '{ex.Message}'. Waiting {FormatDelay(delay)} before retry (attempt #{attempt} of {MaxRetries})...");
+                    _logger.LogWarning($"{failure} calling {url}. Waiting {FormatDelay(delay)} before retry (attempt #{attempt} of {MaxRetries})...");
                     await DelayWithinRetryBudget(delay, startedUtc, url, publishSharedDeadline: false, cancellationToken: cancellationToken);
                     continue;
                 }
@@ -282,9 +288,10 @@ namespace DataUtils.Http
             }
         }
 
-        private sealed class HttpRetryBudgetExpiredException : HttpRequestException
+        /// <summary>A cancellation-aware send ran out of the total retry budget, rather than receiving a throttling response.</summary>
+        public sealed class HttpRetryBudgetExpiredException : HttpRequestException
         {
-            public HttpRetryBudgetExpiredException(string endpoint)
+            internal HttpRetryBudgetExpiredException(string endpoint)
                 : base($"HTTP retry budget exhausted calling {endpoint}.", new TimeoutException("The total HTTP retry deadline elapsed."))
             {
             }

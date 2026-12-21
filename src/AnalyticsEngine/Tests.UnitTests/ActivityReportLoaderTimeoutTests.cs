@@ -103,25 +103,69 @@ namespace Tests.UnitTests
             }
         }
 
-        [TestMethod]
-        public async Task ActivityReportWebLoader_StalledRetryIsAnIncompleteDownload()
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ActivityReportWebLoader_TimeoutIsIncompleteAndRedacted(bool exhaustBudget)
         {
+            const string url = "https://manage.office.com/api/v1.0/contoso-tenant/activity/feed/audit/contoso-blob";
             var clock = NewClock();
-            var handler = new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9");
-            using (var httpClient = NewAutoClient(handler, clock, retryBudgetSeconds: 10))
+            var pausedRetry = exhaustBudget ? new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9") : null;
+            var handler = (HttpMessageHandler)pausedRetry ?? new TimeoutHttpMessageHandler();
+            var log = new RecordingLogger();
+            using (var httpClient = NewAutoClient(handler, clock, retryBudgetSeconds: 10, maxRetries: exhaustBudget ? 2 : 1))
             {
-                var loader = new ActivityReportWebLoader(httpClient, AnalyticsLogger.ConsoleOnlyTracer(), Guid.Empty.ToString());
-                var call = loader.Load(new ActivityReportInfo { ContentUri = new Uri("https://contoso.example/audit/content") });
+                var loader = new ActivityReportWebLoader(httpClient, log, Guid.Empty.ToString());
+                var call = loader.Load(new ActivityReportInfo { ContentUri = new Uri(url) });
 
-                Assert.AreEqual(TimeSpan.FromSeconds(9), clock.Elapsed);
-                clock.Advance(TimeSpan.FromSeconds(1));
-                Assert.IsTrue(handler.RetryToken.IsCancellationRequested);
+                if (exhaustBudget)
+                {
+                    Assert.AreEqual(TimeSpan.FromSeconds(9), clock.Elapsed);
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    Assert.IsTrue(pausedRetry.RetryToken.IsCancellationRequested);
+                    Assert.AreEqual(2, pausedRetry.Requests.Count);
+                }
 
                 var result = await call;
-                Assert.IsFalse(result.DownloadComplete, "A budget expiration must not checkpoint a missing audit blob.");
+                Assert.IsFalse(result.DownloadComplete, "A timeout must not checkpoint a missing audit blob.");
                 Assert.AreEqual(1, loader.ReportDownloadErrorCount);
-                Assert.AreEqual(2, handler.Requests.Count);
             }
+
+            AssertRedactedActivityTimeout(log, "content", url, exhaustBudget);
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task WebContentMetaDataLoader_TimeoutIsCountedAndRedacted(bool exhaustBudget)
+        {
+            const string url = "https://manage.office.com/api/v1.0/contoso-tenant/activity/feed/subscriptions/content?page=contoso-token";
+            var clock = NewClock();
+            var pausedRetry = exhaustBudget ? new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9") : null;
+            var handler = (HttpMessageHandler)pausedRetry ?? new TimeoutHttpMessageHandler();
+            var log = new RecordingLogger();
+            using (var httpClient = NewConfidentialClient(handler, clock, retryBudgetSeconds: 10, maxRetries: exhaustBudget ? 2 : 1))
+            {
+                var loader = new WebContentMetaDataLoader(log, httpClient, NewConfig());
+                var call = loader.DownloadMetadata(url, batchId: 42);
+
+                if (exhaustBudget)
+                    clock.Advance(TimeSpan.FromSeconds(1));
+
+                Assert.AreEqual(0, (await call).Count);
+                Assert.AreEqual(1, loader.MetadataDownloadErrorCount);
+            }
+
+            AssertRedactedActivityTimeout(log, "metadata", url, exhaustBudget);
+        }
+
+        private static void AssertRedactedActivityTimeout(RecordingLogger log, string operation, string url, bool exhaustBudget)
+        {
+            var error = log.Entries.Single(e => e.Level == LogLevel.Error);
+            Assert.IsFalse((error.Message + error.Exception).Contains("contoso-"));
+            StringAssert.Contains(error.Message, $"Timed out downloading activity {operation}");
+            StringAssert.Contains(error.Message, GraphEndpointTemplate.Redact(url));
+            StringAssert.Contains(error.Message, exhaustBudget ? "retry-budget" : "attempt");
         }
 
         [TestMethod]

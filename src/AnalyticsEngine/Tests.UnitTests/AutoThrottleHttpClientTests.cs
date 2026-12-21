@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Tests.UnitTests.FakeLoaderClasses;
 
 namespace Tests.UnitTests
 {
@@ -495,6 +496,39 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task ExecuteHttpCallWithThrottleRetries_LogsTimeoutRatherThanThrottlingWithoutRawDetails()
+        {
+            const string url = "https://graph.microsoft.com/v1.0/users/contoso@example.invalid/messages?$skiptoken=SYNTHETIC";
+            const string endpoint = "graph.microsoft.com/v1.0/users/{id}/messages";
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = new TimeoutThenOkHandler(clock, int.MaxValue, "Transport error: " + url);
+            var log = new RecordingLogger();
+
+            using (var client = new AutoThrottleHttpClient(handler, log, clock) { MaxRetries = 2 })
+            {
+                var error = await AssertThrowsAsync<TaskCanceledException>(
+                    () => client.GetAsyncWithThrottleRetries(url, log));
+
+                Assert.IsFalse(error.ToString().Contains("SYNTHETIC") || error.ToString().Contains("contoso@example.invalid"));
+                StringAssert.Contains(error.Message, endpoint);
+                Assert.AreEqual(0, client.ThrottledCalls);
+            }
+
+            var entries = log.Entries.ToArray();
+            Assert.AreEqual(2, entries.Length);
+            Assert.AreEqual(Microsoft.Extensions.Logging.LogLevel.Warning, entries[0].Level);
+            Assert.AreEqual(Microsoft.Extensions.Logging.LogLevel.Error, entries[1].Level);
+            foreach (var entry in entries)
+            {
+                StringAssert.Contains(entry.Message, "HTTP attempt timed out");
+                StringAssert.Contains(entry.Message, endpoint);
+                var loggedText = entry.Message + entry.Exception;
+                Assert.IsFalse(loggedText.Contains("SYNTHETIC") || loggedText.Contains("contoso@example.invalid"));
+            }
+            AssertAttemptOffsets(clock, handler, 0, 2);
+        }
+
+        [TestMethod]
         public async Task RetryLogging_NamesTheEndpointShapeNeverTheUrl()
         {
             // The URL of a Graph call carries the mailbox's UPN and the sync token; the retry lines are logged at every attempt.
@@ -683,10 +717,12 @@ namespace Tests.UnitTests
         {
             private int _callCount;
             private readonly int _timeoutsBeforeSuccess;
+            private readonly string _message;
 
-            public TimeoutThenOkHandler(FakeRetryClock clock, int timeoutsBeforeSuccess) : base(clock)
+            public TimeoutThenOkHandler(FakeRetryClock clock, int timeoutsBeforeSuccess, string message = "Simulated HTTP timeout.") : base(clock)
             {
                 _timeoutsBeforeSuccess = timeoutsBeforeSuccess;
+                _message = message;
             }
 
             protected override Task<HttpResponseMessage> SendRecordedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -694,7 +730,7 @@ namespace Tests.UnitTests
                 _callCount++;
                 if (_callCount <= _timeoutsBeforeSuccess)
                 {
-                    return Task.FromException<HttpResponseMessage>(new TaskCanceledException("Simulated HTTP timeout."));
+                    return Task.FromException<HttpResponseMessage>(new TaskCanceledException(_message));
                 }
 
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));

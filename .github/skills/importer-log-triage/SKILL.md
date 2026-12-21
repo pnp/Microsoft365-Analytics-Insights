@@ -143,6 +143,10 @@ deadline covers token-aware sends through response headers for streamed download
 buffering for buffered callers. It does not time the body after the headers have been returned.
 `Retry deadline for {endpoint} exceeds the remaining retry budget` instead means the next wait
 would not fit. The client stopped instead of shortening a server Retry-After or its fallback delay.
+`HTTP attempt timed out calling {endpoint}` means the send reported a timeout, rather than the total
+deadline firing; it is a Warning while retrying and an Error when attempts run out. A `Retryable HTTP
+429` or `Retryable HTTP 503` line instead reports a service response, not a client timeout. These
+lines use the endpoint shape, not the raw URL or transport error text.
 
 ### 3.1 User import and identity reconciliation
 
@@ -297,6 +301,7 @@ Stage `ActivityImport` (plus the enrichment retry pass). Prefix **`Audit events 
 - `Audit events import: Got {n} audit events from {m} summary reports. {i} imported, {p} processed already, {u} URLs out of scope ...`.
 - Outcome, exactly one per cycle: Information `all save batches committed successfully this cycle.` **or** Error `COMPLETED WITH FAILURES - {n} save batch(es) (~{m} event(s)) could not be committed this cycle after retries. Their content blobs were NOT checkpointed and will be retried next cycle`.
 - Warnings: `DOWNLOAD ERRORS DETECTED - {n} metadata download failures, {m} report download failures` (retried next cycle); `{n} audit record(s) were SKIPPED this cycle because they could not be deserialised, and will not be retried`; `blob checkpoint read failed (...); processing all content blobs`. Error `batch save FAILED after retries for {n} event(s)`.
+- Error `Timed out downloading activity {content|metadata}: endpoint={shape}; reason={attempt|retry-budget}.` The report or metadata page was not read; the importer counts it as a download failure and tries again next cycle. `attempt` means the individual send timed out and ran out of attempts; `retry-budget` means the total retry deadline ran out. Neither line contains the tenant ID, blob ID or continuation query.
 - Progress: `processed {n}% activity report data...`; `blob checkpoint skipped {n} of {m} content blobs already committed in a previous cycle`.
 - A save batch whose merge failed carries `Couldn't merge batch insert using given SQL: {SQL Server's message, values as <redacted>}` (any importer that stages through `InsertBatch`); `SqlErrorNumber` says which error. Warning `Could not find SP event for audit-log content ID {id} in cached SP events when assigning web for its site|item URL`: by content id, not by the file's or site's address (#853).
 - **Timing**: `save-phase timing (aggregate ...): dedup+scope {s}s, staging+merge {s}s, metadata {s}s.`; `metadata breakdown - EF-load {s}s, Copilot resource resolution {s}s, Copilot SQL commit {s}s, Power Platform {s}s, EF save-changes {s}s.`; `Copilot commit timing: SP-docs ..., Teams ..., chat-only ...` (Information only when the commit took 5 s or more).
