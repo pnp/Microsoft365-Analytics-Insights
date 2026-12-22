@@ -244,6 +244,7 @@ namespace Common.Entities.TeamsExplorer
                 CallsAvailable = sources.Calls && callRow != null,
                 TeamsAnalyticsAvailable = sources.TeamsAnalytics,
             };
+            model.JudgementInputs = inputs;
             model.Judgements = TeamsExplorerScoring.Judgements(inputs);
             model.CallFinding = callRow?.OutOfHoursAttendees == null ? null : new TeamsCallFindingFacts
             {

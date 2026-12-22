@@ -40,17 +40,19 @@ namespace Common.Entities.AgentProfile
     /// names a person (that is <see cref="AgentProfilePeople"/>). A reader without See PII is served
     /// <see cref="AgentProfileFloor.WithoutSmallGroups"/>'s copy.
     /// </summary>
-    public sealed class AgentProfileSummary
+    public sealed class AgentProfileSummary : IPeriodRounded
     {
         [JsonProperty("agent")]
         public AgentProfileAgent Agent { get; set; }
 
         /// <summary>First date of the period (UTC).</summary>
         [JsonProperty("from")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime From { get; set; }
 
         /// <summary>Last date of the period (UTC), inclusive.</summary>
         [JsonProperty("to")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime To { get; set; }
 
         /// <summary>True when the administrator's global filter narrowed the figures to the people this reader may see.</summary>
@@ -68,6 +70,13 @@ namespace Common.Entities.AgentProfile
         /// </summary>
         [JsonProperty("withheld")]
         public bool Withheld { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, the figures are rounded because the period is not the default one
+        /// (<see cref="PeriodRounding"/>). Sent only when true.
+        /// </summary>
+        [JsonProperty("rounded", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
 
         /// <summary>Counted turns: one per Copilot turn, without a turn's extra records or maker testing (#699).</summary>
         [JsonProperty("turns")]
@@ -88,6 +97,7 @@ namespace Common.Entities.AgentProfile
         public int? Users { get; set; }
 
         [JsonProperty("activeDays")]
+        [RoundedAs(FigureKind.Exact)]
         public int? ActiveDays { get; set; }
 
         /// <summary>
@@ -95,6 +105,7 @@ namespace Common.Entities.AgentProfile
         /// reader without See PII when it falls in a week listed whole (see <see cref="Trend"/>).
         /// </summary>
         [JsonProperty("firstActiveDate")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? FirstActiveDate { get; set; }
 
         /// <summary>
@@ -102,6 +113,7 @@ namespace Common.Entities.AgentProfile
         /// reader without See PII when it falls in a week listed whole (see <see cref="Trend"/>).
         /// </summary>
         [JsonProperty("lastActiveDate")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? LastActiveDate { get; set; }
 
         /// <summary>
@@ -141,6 +153,7 @@ namespace Common.Entities.AgentProfile
     public sealed class AgentProfileDay
     {
         [JsonProperty("date")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime Date { get; set; }
 
         /// <summary>Null when <see cref="Withheld"/>.</summary>

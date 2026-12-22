@@ -1,3 +1,4 @@
+using Common.Entities;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
@@ -24,13 +25,20 @@ namespace Web.AnalyticsWeb.Models.Dlp
     /// null when they have no denominator. Model and plugin names are Microsoft's identifiers, shown as reported.
     /// </para>
     /// </remarks>
-    public class DlpGovernanceSummary
+    public class DlpGovernanceSummary : IPeriodRounded
     {
         [JsonProperty("fromUtc")]
         public DateTime FromUtc { get; set; }
 
         [JsonProperty("toUtc")]
         public DateTime ToUtc { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, the figures are rounded because the period is not the default one
+        /// (<see cref="PeriodRounding"/>). Sent only when true.
+        /// </summary>
+        [JsonProperty("rounded", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
 
         /// <summary>Copilot interactions in the window: the population every figure below is drawn from.</summary>
         [JsonProperty("interactions")]
@@ -232,6 +240,7 @@ namespace Web.AnalyticsWeb.Models.Dlp
         /// up to 1: one interaction can use several, and most use none that Microsoft names.
         /// </summary>
         [JsonProperty("share")]
+        [RoundedAs(FigureKind.Fraction)]
         public double? Share { get; set; }
     }
 

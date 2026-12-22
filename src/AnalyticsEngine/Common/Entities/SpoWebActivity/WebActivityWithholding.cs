@@ -11,6 +11,7 @@ namespace Common.Entities.SpoWebActivity
     /// counted (<see cref="WebActivitySql.PeopleCounts"/>) for the reader without See PII they are floored for (#844), and
     /// never sent.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     public sealed class WebActivityPeopleCounts
     {
         /// <summary>Everyone with a page view in the period.</summary>

@@ -54,6 +54,9 @@ namespace Web.AnalyticsWeb.Controllers
         /// <summary>Windows the UI offers. Anything else snaps to the nearest, so a hand-edited URL cannot force a huge scan.</summary>
         private static readonly int[] AllowedWindowDays = { 7, 28, 90, 180 };
 
+        /// <summary>The window the page opens on: the only one whose figures a reader without See PII is given exact.</summary>
+        internal const int DefaultWindowDays = 28;
+
         /// <summary>
         /// Rows returned per ranked table. Small - these are "top offenders" lists, not exports. Each table is read one
         /// row longer, so that a reader without See PII's floor can tell one that goes on past what it lists
@@ -163,11 +166,12 @@ namespace Web.AnalyticsWeb.Controllers
         /// agent's policy breakdown are loaded only for readers with See PII. Other readers use a separate cache key
         /// and their summary leaves out every agent, policy and label row of fewer than five people, together with the
         /// smallest row listed beside one, so the totals cannot give it back (#844, <see cref="WithoutSmallGroups"/>).
+        /// Every window but the default is rounded for them (<see cref="ForPeriod"/>).
         /// </summary>
         // GET: api/Dlp/summary?days=28
         [HttpGet]
         [Route("summary")]
-        public async Task<IHttpActionResult> Summary(CancellationToken cancellationToken, int days = 28)
+        public async Task<IHttpActionResult> Summary(CancellationToken cancellationToken, int days = DefaultWindowDays)
         {
             // The administrator's global filter, resolved for this reader and enforced here whatever the page
             // sends. Everything below describes only the people it leaves them seeing.
@@ -178,11 +182,19 @@ namespace Web.AnalyticsWeb.Controllers
             // The build gets the shared deadline's token, so the statements still to run stop when it is given up on,
             // rather than carrying on against a database that is already struggling.
             var key = SnapWindow(days).ToString(CultureInfo.InvariantCulture) + "::" + (includeIndividuals ? "named" : "anonymous") + "::" + scope.Key;
-            return Ok(await _summaries.GetAsync(
+            var summary = await _summaries.GetAsync(
                 key,
                 ct => BuildSummaryAsync(days, includeIndividuals, scope.IsRestricted ? scope.Sql : null, ct),
-                cancellationToken));
+                cancellationToken);
+            return Ok(includeIndividuals ? summary : ForPeriod(summary, days));
         }
+
+        /// <summary>
+        /// The figures for a reader without See PII, rounded unless they are of the default window: the windows overlap, and
+        /// one less another could be the figure of one person (#844, <see cref="PeriodRounding"/>).
+        /// </summary>
+        private static T ForPeriod<T>(T figures, int days) where T : class, IPeriodRounded =>
+            PeriodRounding.ForPeriod(figures, SnapWindow(days) == DefaultWindowDays);
 
         /// <summary>
         /// The page's governance section (#648): Microsoft's prompt-safety and grounding signals for the Copilot
@@ -198,7 +210,7 @@ namespace Web.AnalyticsWeb.Controllers
         // GET: api/Dlp/governance?days=28
         [HttpGet]
         [Route("governance")]
-        public async Task<IHttpActionResult> Governance(CancellationToken cancellationToken, int days = 28)
+        public async Task<IHttpActionResult> Governance(CancellationToken cancellationToken, int days = DefaultWindowDays)
         {
             var scope = await _scopes.ResolveAsync(Request, User, null, CancellationToken.None);
 
@@ -214,7 +226,7 @@ namespace Web.AnalyticsWeb.Controllers
             // people are taken out of a copy, for the readers who may not see them.
             return Ok(PortalAccess.Evaluate(Request, User).SeePii
                 ? governance
-                : governance.WithoutFewPeople(ReportScopeResolver.MinimumPeopleWithoutSeePii));
+                : ForPeriod(governance.WithoutFewPeople(ReportScopeResolver.MinimumPeopleWithoutSeePii), days));
         }
 
         /// <summary>

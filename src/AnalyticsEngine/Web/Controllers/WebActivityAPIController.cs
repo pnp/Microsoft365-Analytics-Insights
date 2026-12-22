@@ -55,6 +55,10 @@ namespace Web.AnalyticsWeb.Controllers
     /// reader no figure counted in visits, which the Visits and Journeys tabs floor on their own. Each
     /// export is the same rows as its screen, or refused when its screen withholds them.
     /// </para>
+    /// <para>
+    /// Every period but the default one is rounded for that reader, page and exports alike, so that one period less another
+    /// is not one person's figure (<see cref="PeriodRounding"/>).
+    /// </para>
     /// </remarks>
     [Authorize]
     [RoutePrefix("api/WebActivity")]
@@ -265,10 +269,10 @@ namespace Web.AnalyticsWeb.Controllers
             var normalised = section.ToLowerInvariant();
             var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
 
-            // A file narrowed by the administrator's global filter says so in its name, because a file
-            // outlives the page it was downloaded from and is forwarded without it.
+            // A file narrowed by the administrator's global filter, or whose figures are rounded, says so in its name,
+            // because a file outlives the page it was downloaded from and is forwarded without it.
             var fileNamePrefix = WebActivityExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty)
-                + (excelCulture == null ? string.Empty : "-excel");
+                + (seePii || IsDefaultPeriod(query) ? string.Empty : PeriodRounding.FileNameSuffix) + (excelCulture == null ? string.Empty : "-excel");
 
             // Exports rebuild a whole tab, so a repeated click - or a script - would re-run every
             // query behind it. Cached on its own key (the display cache is capped at a different row
@@ -299,7 +303,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-quiet");
-                    if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
+                    if (!seePii) pages = ForPeriod(pages.WithoutSmallGroups(minimum, query.Top), query);
                     shown = pages;
                     csv = CsvSerialiser.ToBytes(pages.QuietPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii), excelCulture);
                     break;
@@ -309,7 +313,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-slowest");
-                    if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
+                    if (!seePii) pages = ForPeriod(pages.WithoutSmallGroups(minimum, query.Top), query);
                     shown = pages;
                     csv = CsvSerialiser.ToBytes(pages.SlowestPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii), excelCulture);
                     break;
@@ -319,7 +323,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-entry");
-                    if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
+                    if (!seePii) journeys = ForPeriod(journeys.WithoutSmallGroups(minimum, query.Top), query);
                     shown = journeys;
                     csv = CsvSerialiser.ToBytes(
                         journeys.EntryPages,
@@ -332,7 +336,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-exit");
-                    if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
+                    if (!seePii) journeys = ForPeriod(journeys.WithoutSmallGroups(minimum, query.Top), query);
                     shown = journeys;
                     csv = CsvSerialiser.ToBytes(
                         journeys.ExitPages,
@@ -345,7 +349,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-transitions");
-                    if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
+                    if (!seePii) journeys = ForPeriod(journeys.WithoutSmallGroups(minimum, query.Top), query);
                     shown = journeys;
                     csv = CsvSerialiser.ToBytes(journeys.Transitions, WebActivityExports.TransitionColumns(), excelCulture);
                     break;
@@ -355,7 +359,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-flows");
-                    if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
+                    if (!seePii) journeys = ForPeriod(journeys.WithoutSmallGroups(minimum, query.Top), query);
                     shown = journeys;
                     csv = CsvSerialiser.ToBytes(journeys.Flows, WebActivityExports.FlowColumns(), excelCulture);
                     break;
@@ -376,7 +380,7 @@ namespace Web.AnalyticsWeb.Controllers
                     if (!seePii)
                     {
                         var cities = await CitiesShownWithoutSeePiiAsync(query).ConfigureAwait(false);
-                        technology = technology.WithoutSmallGroups(minimum, cities, query.Top);
+                        technology = ForPeriod(technology.WithoutSmallGroups(minimum, cities, query.Top), query);
                         shown = technology;
                     }
 
@@ -388,7 +392,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-top");
-                    if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
+                    if (!seePii) pages = ForPeriod(pages.WithoutSmallGroups(minimum, query.Top), query);
                     shown = pages;
                     csv = CsvSerialiser.ToBytes(pages.TopPages, WebActivityExports.PageColumns(includeVisitFigures: seePii), excelCulture);
                     break;
@@ -537,7 +541,7 @@ namespace Web.AnalyticsWeb.Controllers
             WebActivityQuery query,
             Func<WebActivityQuery, Task<T>> build,
             Func<T, int, T> withoutSmallGroups)
-            where T : class
+            where T : WebActivitySection
         {
             if (PortalAccess.Evaluate(Request, User).SeePii)
             {
@@ -546,8 +550,17 @@ namespace Web.AnalyticsWeb.Controllers
 
             var forFloor = query.ForFloor();
             var model = await CachedModelAsync(section, forFloor, () => build(forFloor)).ConfigureAwait(false);
-            return Ok(withoutSmallGroups(model, query.Top));
+            return Ok(ForPeriod(withoutSmallGroups(model, query.Top), query));
         }
+
+        /// <summary>
+        /// A section for a reader without See PII, rounded unless it is of the default period: the periods overlap, and one
+        /// less another could be the figure of one person (#844, <see cref="PeriodRounding"/>).
+        /// </summary>
+        private static T ForPeriod<T>(T section, WebActivityQuery query) where T : WebActivitySection =>
+            PeriodRounding.ForPeriod(section, IsDefaultPeriod(query));
+
+        private static bool IsDefaultPeriod(WebActivityQuery query) => query.Days == WebActivityQuery.DefaultWindowDays;
 
         private static HttpResponseMessage CsvResponse(byte[] csv, string fileName)
         {

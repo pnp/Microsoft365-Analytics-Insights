@@ -70,6 +70,10 @@ namespace Web.AnalyticsWeb.Controllers
     /// figures are unchanged. Then a week, an engagement segment, a lifecycle count or a platform of one to four people is
     /// withheld, with whatever would give it back, and the KPIs when one to four people were active at all.
     /// </para>
+    /// <para>
+    /// Every period but the default one is rounded for that reader, page and exports alike, so that one period less another
+    /// is not one person's figure (<see cref="PeriodRounding"/>).
+    /// </para>
     /// </remarks>
     [Authorize]
     [RoutePrefix("api/TeamsExplorer")]
@@ -148,7 +152,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 // Read over the people the Adoption breakdown is made of, and cached apart from a See PII reader's section.
                 query = query.WithDirectoryPopulation();
-                forReader = o => o.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+                forReader = o => ForPeriod(o.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii), query);
             }
             return await CachedAsync("overview", query, () => _store.GetOverviewAsync(query, ReadSources()), forReader,
                 privateResponse: true).ConfigureAwait(false);
@@ -172,7 +176,7 @@ namespace Web.AnalyticsWeb.Controllers
             if (!seePii)
             {
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
-                forReader = a => a.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstGroups(shown);
+                forReader = a => ForPeriod(a.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstGroups(shown), query);
             }
             return await CachedAsync("adoption", query, () => _store.GetAdoptionAsync(query), forReader).ConfigureAwait(false);
         }
@@ -190,7 +194,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 // Read with the people behind each figure, and cached apart from a See PII reader's section.
                 query = query.WithDirectoryPopulation();
-                forReader = m => m.WithoutIndividualData().WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+                forReader = m => ForPeriod(m.WithoutIndividualData().WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii), query);
             }
             return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader,
                 privateResponse: true).ConfigureAwait(false);
@@ -213,7 +217,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 query = query.WithListProbe();
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
-                forReader = c => c.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstRows(shown);
+                forReader = c => ForPeriod(c.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstRows(shown), query);
             }
             return await CachedAsync("collaboration", query, () => _store.GetCollaborationAsync(query), forReader).ConfigureAwait(false);
         }
@@ -234,7 +238,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 query = query.WithListProbe();
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
-                forReader = c => c.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstRows(shown);
+                forReader = c => ForPeriod(c.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstRows(shown), query);
             }
             return await CachedAsync("conversations", query, () => _store.GetConversationsAsync(query, cognitive), forReader).ConfigureAwait(false);
         }
@@ -257,7 +261,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 query = query.WithEveryGroup().WithDirectoryPopulation();
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
-                forReader = p => p.WithoutIndividualData(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstDepartments(shown);
+                forReader = p => ForPeriod(p.WithoutIndividualData(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstDepartments(shown), query);
             }
             return await CachedAsync("people", query, () => _store.GetPeopleAsync(query), forReader).ConfigureAwait(false);
         }
@@ -317,6 +321,7 @@ namespace Web.AnalyticsWeb.Controllers
             byte[] csv;
             string failedQuery;
             TeamsExplorerQueryInfo failedInfo;
+            var rounded = false;
             switch (normalised)
             {
                 case "dormant":
@@ -333,8 +338,9 @@ namespace Web.AnalyticsWeb.Controllers
                     failedQuery = FailedQuery(collaboration, "collab-teams", out failedInfo);
                     // Never less redacted than the page: the same teams are left out, and the same reactions withheld.
                     if (floorsList)
-                        collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
-                            .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
+                        collaboration = ForPeriod(collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
+                            .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top)), query);
+                    rounded = collaboration.Rounded;
                     csv = CsvSerialiser.ToBytes(collaboration.Teams, TeamsExplorerExports.TeamColumns(), excelCulture);
                     break;
                 }
@@ -344,8 +350,9 @@ namespace Web.AnalyticsWeb.Controllers
                     var collaboration = await _store.GetCollaborationAsync(query).ConfigureAwait(false);
                     failedQuery = FailedQuery(collaboration, "collab-channels", out failedInfo);
                     if (floorsList)
-                        collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
-                            .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
+                        collaboration = ForPeriod(collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
+                            .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top)), query);
+                    rounded = collaboration.Rounded;
                     csv = CsvSerialiser.ToBytes(collaboration.Channels, TeamsExplorerExports.ChannelColumns(), excelCulture);
                     break;
                 }
@@ -356,8 +363,9 @@ namespace Web.AnalyticsWeb.Controllers
                     failedQuery = FailedQuery(adoption, "adoption-breakdown", out failedInfo);
                     // Never less redacted than the page: the same groups are folded for a reader without See PII.
                     if (foldsGroups)
-                        adoption = adoption.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
-                            .WithFirstGroups(TeamsExplorerQuery.NormaliseTop(top));
+                        adoption = ForPeriod(adoption.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
+                            .WithFirstGroups(TeamsExplorerQuery.NormaliseTop(top)), query);
+                    rounded = adoption.Rounded;
                     csv = CsvSerialiser.ToBytes(
                         adoption.Breakdown,
                         TeamsExplorerExports.DemographicColumns(query.GroupBy),
@@ -384,10 +392,11 @@ namespace Web.AnalyticsWeb.Controllers
                 });
             }
 
-            // A file narrowed by the administrator's global filter says so in its name: it outlives the page.
+            // A file narrowed by the administrator's global filter, or whose figures are rounded, says so in its name: it
+            // outlives the page.
             return CsvResponse(csv, CsvSerialiser.FileName(
                 TeamsExplorerExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty)
-                    + (excelCulture == null ? string.Empty : "-excel"),
+                    + (rounded ? PeriodRounding.FileNameSuffix : string.Empty) + (excelCulture == null ? string.Empty : "-excel"),
                 DateTime.UtcNow));
         }
 
@@ -418,6 +427,13 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         #region Helpers
+
+        /// <summary>
+        /// A section for a reader without See PII, rounded unless it is of the default period: the periods overlap, and one
+        /// less another could be the figure of one person (#844, <see cref="PeriodRounding"/>).
+        /// </summary>
+        private static T ForPeriod<T>(T section, TeamsExplorerQuery query) where T : TeamsExplorerSection =>
+            PeriodRounding.ForPeriod(section, query.Days == TeamsExplorerQuery.DefaultWindowDays);
 
         /// <summary>
         /// Reads the import toggles, treating a configuration failure as "nothing is available".

@@ -30,6 +30,7 @@ namespace Common.Entities.TeamsExplorer
         public int ActiveUsers { get; set; }
 
         /// <summary>Directory users the reach percentage is measured against.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int KnownUsers { get; set; }
 
         /// <summary>Share of chat messages sent in channels rather than private chats, 0-100.</summary>
@@ -48,9 +49,11 @@ namespace Common.Entities.TeamsExplorer
         public int ActiveTeams { get; set; }
 
         /// <summary>Teams known to the database.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int TotalTeams { get; set; }
 
         /// <summary>Teams with no owner recorded - a governance risk.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int OwnerlessTeams { get; set; }
 
         /// <summary>False when the usage-report import is off, so reach cannot be judged.</summary>

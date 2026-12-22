@@ -338,7 +338,8 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>
-        /// Applies the small-group floor for readers without See PII. An area whose people are counted for them
+        /// Applies the small-group floor for readers without See PII, then rounds every period but the default one: the
+        /// periods overlap, and one less another could be the figure of one person (<see cref="PeriodRounding"/>). An area whose people are counted for them
         /// (<c>countPeople</c>) has its own cache entry, and so has Copilot by access to prompt breakdowns. Copilot and
         /// Office apps responses must not be stored in HTTP caches.
         /// </summary>
@@ -346,7 +347,8 @@ namespace Web.AnalyticsWeb.Controllers
         {
             var visible = seePii
                 ? model
-                : model.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+                : PeriodRounding.ForPeriod(model.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii),
+                    model.Months == DefaultMonths);
             if (model.Area != "copilot" && model.Area != "office-apps")
                 return Ok(visible);
 

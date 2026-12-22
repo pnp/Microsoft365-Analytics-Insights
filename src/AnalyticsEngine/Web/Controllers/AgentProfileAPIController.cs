@@ -115,7 +115,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// <remarks>
         /// Explicit dates (<c>from</c>, <c>to</c>) need See PII. Two periods of the reader's choosing can differ by any one
         /// date, so their totals less each other would give back a date the floor withholds; a reader without See PII gets
-        /// the rolling windows every report offers, which all end today (#844 S3-3).
+        /// the rolling windows every report offers, which all end today, rounded in every window but the default (#844 S3-3).
         /// </remarks>
         // GET: api/AgentProfile/summary?agentKey=...&days=28 | &from=2026-09-01&to=2026-09-30
         [HttpGet]
@@ -143,7 +143,11 @@ namespace Web.AnalyticsWeb.Controllers
                     cancellationToken);
                 if (built == null) return AgentNotFound();
 
-                return Ok(AgentProfileFloor.ForReader(built, seePii ? (int?)null : ReportScopeResolver.MinimumPeopleWithoutSeePii));
+                var profile = AgentProfileFloor.ForReader(built, seePii ? (int?)null : ReportScopeResolver.MinimumPeopleWithoutSeePii);
+
+                // The rolling windows overlap, and one less another could be the figure of one person: only the default
+                // one is exact for a reader without See PII (#844). The dates used are listed one by one, so stay exact.
+                return Ok(seePii ? profile : PeriodRounding.ForPeriod(profile, SnapWindow(days ?? DefaultDays) == DefaultDays));
             });
 
         /// <summary>

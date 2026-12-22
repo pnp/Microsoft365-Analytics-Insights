@@ -815,7 +815,7 @@ namespace Tests.UnitTests
                     + "attendees or the proof could not be read. Call-selected judgements need a qualifying nonempty window, "
                     + "and are neither chosen nor worded by a share that is of fewer than 5 people's calls, or by the busiest "
                     + "tenth of fewer than 41 organisers.")
-                .By(typeof(TeamsCallWithholding), nameof(TeamsCallWithholding.CallFinding))
+                .By(typeof(TeamsCallWithholding), nameof(TeamsCallWithholding.CallFindingInputs))
                 .By(typeof(TeamsExplorerQuery), nameof(TeamsExplorerQuery.WithDirectoryPopulation))
                 .By(typeof(TeamsExplorerSql), nameof(TeamsExplorerSql.UsagePopulation))
                 .By(typeof(TeamsExplorerSql), nameof(TeamsExplorerSql.OverviewTrendOverDirectory))

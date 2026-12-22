@@ -300,7 +300,7 @@ namespace Common.Entities.SpoWebActivity
             var search = searchTask.Result.Rows.FirstOrDefault() ?? new SearchKpiRow();
             model.Searchers = search.Searchers;
 
-            model.Judgements = WebActivityScoring.Judgements(new WebActivityJudgementInputs
+            model.JudgementInputs = new WebActivityJudgementInputs
             {
                 WebTrafficAvailable = sources.WebTraffic,
                 SearchAvailable = search.Searches > 0,
@@ -336,7 +336,8 @@ namespace Common.Entities.SpoWebActivity
                 SearchRelianceVisits = search.Visits,
                 TopDecilePagePct = TopDecilePageShare(distributionTask.Result.Rows),
                 MobilePageViewPct = mobilePct,
-            });
+            };
+            model.Judgements = WebActivityScoring.Judgements(model.JudgementInputs);
 
             return model;
         }

@@ -1,3 +1,4 @@
+using Common.Entities;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
@@ -95,6 +96,7 @@ namespace Web.AnalyticsWeb.Models.Dlp
     public class DlpTrendPoint
     {
         [JsonProperty("date")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime Date { get; set; }
         /// <summary>Null when fewer than five people were blocked that day, or to protect such a day, for a reader without See PII.</summary>
         [JsonProperty("blockedCount")]
@@ -127,12 +129,19 @@ namespace Web.AnalyticsWeb.Models.Dlp
     /// <summary>
     /// Everything the DLP page renders, for one reporting window.
     /// </summary>
-    public class DlpSummary
+    public class DlpSummary : IPeriodRounded
     {
         [JsonProperty("fromUtc")]
         public DateTime FromUtc { get; set; }
         [JsonProperty("toUtc")]
         public DateTime ToUtc { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, the figures are rounded because the period is not the default one
+        /// (<see cref="PeriodRounding"/>). Sent only when true.
+        /// </summary>
+        [JsonProperty("rounded", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
 
         /// <summary>
         /// True when fewer than five people are behind every Copilot match in the window, so a reader without See PII is

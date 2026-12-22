@@ -12,6 +12,7 @@ namespace Common.Entities.TeamsExplorer
     /// for the reader without See PII they are floored for (#844), and never sent. A call is its attendees', feedback is of
     /// whoever left it, and a failed call is everyone's who was on it.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     public sealed class TeamsCallPeople
     {
         internal const string Cell = "cell";
@@ -70,8 +71,9 @@ namespace Common.Entities.TeamsExplorer
 
     /// <summary>
     /// What the Overview's finding about calls was derived from and the people behind it, so that it can be derived again for
-    /// a reader without See PII (<see cref="TeamsCallWithholding.CallFinding"/>). Never sent.
+    /// a reader without See PII (<see cref="TeamsCallWithholding.CallFindingInputs"/>). Never sent.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     internal sealed class TeamsCallFindingFacts
     {
         internal TeamsJudgementInputs Inputs { get; set; }
@@ -243,10 +245,11 @@ namespace Common.Entities.TeamsExplorer
         }
 
         /// <summary>
-        /// The Overview's finding about calls, which is chosen by the shares outside working hours and of the busiest
-        /// organisers and quotes them: a share of too few people neither chooses nor words it.
+        /// What the Overview's finding about calls is worded from (<see cref="TeamsExplorerScoring.MeetingLoadFinding"/>), which
+        /// is chosen by the shares outside working hours and of the busiest organisers and quotes them: a share of too few
+        /// people neither chooses nor words it.
         /// </summary>
-        internal static TeamsJudgement CallFinding(TeamsCallFindingFacts facts, int minimumPeople)
+        internal static TeamsJudgementInputs CallFindingInputs(TeamsCallFindingFacts facts, int minimumPeople)
         {
             var inputs = facts.Inputs.Copy();
             if (AfterHoursIsSmall(facts.OutOfHoursAttendees, facts.InHoursAttendees, facts.OutOfHoursBeforeNightAttendees, minimumPeople))
@@ -257,7 +260,7 @@ namespace Common.Entities.TeamsExplorer
             {
                 inputs.OrganiserConcentrationPct = 0;
             }
-            return TeamsExplorerScoring.MeetingLoadFinding(inputs);
+            return inputs;
         }
 
         private static bool IsWeekend(TeamsHeatCell cell) => cell.DayOfWeek >= 5;

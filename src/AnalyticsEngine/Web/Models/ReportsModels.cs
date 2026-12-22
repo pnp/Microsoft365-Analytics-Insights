@@ -1,3 +1,4 @@
+using Common.Entities;
 using Common.Entities.CopilotInvestment;
 using Newtonsoft.Json;
 using System;
@@ -67,6 +68,7 @@ namespace Web.AnalyticsWeb.Models
 
         /// <summary>Null when <see cref="Withheld"/>.</summary>
         [JsonProperty("value")]
+        [RoundedAs(FigureKind.OfItsList)]
         public double? Value { get; set; }
 
         /// <summary>
@@ -120,6 +122,7 @@ namespace Web.AnalyticsWeb.Models
         /// matrix does not have to send a value for every intersection.
         /// </summary>
         [JsonProperty("cells")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<ReportMatrixCell> Cells { get; set; } = new List<ReportMatrixCell>();
 
         /// <summary>
@@ -157,6 +160,7 @@ namespace Web.AnalyticsWeb.Models
         public DateTime WeekStart { get; set; }
 
         [JsonProperty("value")]
+        [RoundedAs(FigureKind.OfItsList)]
         public double? Value { get; set; }
 
         /// <summary>
@@ -200,6 +204,7 @@ namespace Web.AnalyticsWeb.Models
         public string Name { get; set; }
 
         [JsonProperty("points")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<ReportTimePoint> Points { get; set; } = new List<ReportTimePoint>();
 
         /// <summary>
@@ -210,6 +215,7 @@ namespace Web.AnalyticsWeb.Models
     }
 
     /// <summary>Structured reason for a workload series that could not be fully charted.</summary>
+    [RoundedAs(FigureKind.Exact)]
     public class ReportSeriesWarning
     {
         [JsonProperty("series")]
@@ -244,6 +250,7 @@ namespace Web.AnalyticsWeb.Models
         public string Label { get; set; }
 
         [JsonProperty("value")]
+        [RoundedAs(FigureKind.OfItsList)]
         public double Value { get; set; }
 
         /// <summary>
@@ -260,7 +267,7 @@ namespace Web.AnalyticsWeb.Models
     /// pages use) and <see cref="Error"/> is set when the query failed or timed out, so one heavy
     /// chart degrades to a message rather than failing the whole area (mirrors ProfilingStatus).
     /// </summary>
-    public class ReportChart
+    public class ReportChart : IRoundedByContent
     {
         /// <summary>Stable identifier (used as a React key).</summary>
         [JsonProperty("key")]
@@ -284,14 +291,17 @@ namespace Web.AnalyticsWeb.Models
 
         /// <summary>The series (one or more) for a <c>timeseries</c> chart; null for a bar chart.</summary>
         [JsonProperty("series")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<ReportSeries> Series { get; set; }
 
         /// <summary>The bars for a <c>bar</c> chart; null for a time-series chart.</summary>
         [JsonProperty("categories")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<ReportCategory> Categories { get; set; }
 
         /// <summary>The grid for a <c>matrix</c> chart; null for every other type.</summary>
         [JsonProperty("matrix")]
+        [RoundedAs(FigureKind.OfItsList)]
         public ReportMatrix Matrix { get; set; }
 
         /// <summary>
@@ -386,6 +396,19 @@ namespace Web.AnalyticsWeb.Models
         /// </summary>
         [JsonProperty("peopleUnchecked", DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool PeopleUnchecked { get; set; }
+
+        /// <summary>
+        /// What the chart's bars, points and cells are, which decides how they are rounded for a reader without See PII
+        /// (<see cref="PeriodRounding"/>).
+        /// </summary>
+        FigureKind IRoundedByContent.FigureKind =>
+            ValueSuffix == "%" ? FigureKind.Percentage
+            : Key == "copilot-sentiment" ? FigureKind.Fraction
+            : LabelsOfPeople.Contains(ValueLabel) ? FigureKind.People
+            : FigureKind.Count;
+
+        private static readonly HashSet<string> LabelsOfPeople =
+            new HashSet<string>(StringComparer.Ordinal) { "People", "Users", "Active users", "Visitors" };
 
         /// <summary>How <see cref="WithoutSmallGroups"/> knows the people behind each week of <see cref="Series"/>.</summary>
         internal ReportWeekPeople WeekPeople { get; set; }
@@ -617,7 +640,7 @@ namespace Web.AnalyticsWeb.Models
     }
 
     /// <summary>The set of charts for one report area over the requested window.</summary>
-    public class ReportAreaData
+    public class ReportAreaData : IPeriodRounded
     {
         /// <summary>The area key, e.g. "copilot".</summary>
         [JsonProperty("area")]
@@ -625,14 +648,23 @@ namespace Web.AnalyticsWeb.Models
 
         /// <summary>The window in months these charts cover.</summary>
         [JsonProperty("months")]
+        [RoundedAs(FigureKind.Exact)]
         public int Months { get; set; }
 
         /// <summary>The (Monday) start of the earliest week charted.</summary>
         [JsonProperty("fromWeek")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime FromWeek { get; set; }
 
         [JsonProperty("charts")]
         public List<ReportChart> Charts { get; set; } = new List<ReportChart>();
+
+        /// <summary>
+        /// True when, for a reader without See PII, the figures are rounded because the period is not the default one
+        /// (<see cref="PeriodRounding"/>). Sent only when true.
+        /// </summary>
+        [JsonProperty("rounded", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
 
         /// <summary>
         /// Whether the app has a usable Azure AI Language (cognitive) configuration.

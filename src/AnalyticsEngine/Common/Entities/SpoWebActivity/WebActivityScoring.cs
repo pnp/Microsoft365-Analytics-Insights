@@ -930,6 +930,7 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Visitors who are in the enabled directory - the numerator of reach.</summary>
         public int EnabledVisitors { get; set; }
 
+        [RoundedAs(FigureKind.Exact)]
         public int KnownUsers { get; set; }
         public int UniquePages { get; set; }
         public double BouncePct { get; set; }

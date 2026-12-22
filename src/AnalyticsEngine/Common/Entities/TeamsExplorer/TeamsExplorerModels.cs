@@ -19,6 +19,7 @@ namespace Common.Entities.TeamsExplorer
     /// <c>ReportsAPIController</c> makes per chart.
     /// </remarks>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
+    [RoundedAs(FigureKind.Exact)]
     public sealed class TeamsExplorerQueryInfo
     {
         /// <summary>Section identifier, matching the UI's lookup key.</summary>
@@ -58,6 +59,7 @@ namespace Common.Entities.TeamsExplorer
     /// a reader comparing "calls this week" with "chat messages this week" needs to be told that.
     /// </remarks>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
+    [RoundedAs(FigureKind.Exact)]
     public sealed class TeamsExplorerWindow
     {
         public int Days { get; set; }
@@ -93,9 +95,16 @@ namespace Common.Entities.TeamsExplorer
 
     /// <summary>Base class carrying the window and the per-section query diagnostics.</summary>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
-    public abstract class TeamsExplorerSection
+    public abstract class TeamsExplorerSection : IPeriodRounded
     {
         public TeamsExplorerWindow Window { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, the figures are rounded because the period is not
+        /// <see cref="TeamsExplorerQuery.DefaultWindowDays"/> (<see cref="PeriodRounding"/>). Sent only when true.
+        /// </summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
 
         public List<TeamsExplorerQueryInfo> Queries { get; set; } = new List<TeamsExplorerQueryInfo>();
 
@@ -105,6 +114,7 @@ namespace Common.Entities.TeamsExplorer
         /// as left out (<see cref="TeamsSmallGroups.WithoutSmallRowsOfList{T}"/>). Never sent.
         /// </summary>
         [JsonIgnore]
+        [RoundedAs(FigureKind.Exact)]
         public int ReadTop { get; set; }
 
         /// <summary>True when <paramref name="rows"/> filled <see cref="ReadTop"/>: the list may have been cut short, and more rows may exist.</summary>
@@ -117,9 +127,11 @@ namespace Common.Entities.TeamsExplorer
     {
         /// <summary>The value's name; <c>null</c> for the folded <see cref="Other"/> row.</summary>
         public string Name { get; set; }
+        [RoundedAs(FigureKind.OfItsList)]
         public long Count { get; set; }
 
         /// <summary>Share of the section's total, 0-100. Null where a share is meaningless.</summary>
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Count))]
         public double? SharePct { get; set; }
 
         /// <summary>
@@ -138,6 +150,7 @@ namespace Common.Entities.TeamsExplorer
         public string Key { get; set; }
         public string Label { get; set; }
         public long Count { get; set; }
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Count))]
         public double SharePct { get; set; }
 
         /// <summary>
@@ -426,6 +439,7 @@ namespace Common.Entities.TeamsExplorer
     public sealed class TeamsOverviewKpis
     {
         /// <summary>Directory users the reach percentage is measured against.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int? KnownUsers { get; set; } = 0;
 
         /// <summary>
@@ -435,6 +449,7 @@ namespace Common.Entities.TeamsExplorer
         /// </summary>
         public int? ActiveUsers { get; set; } = 0;
 
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ActiveUsers), Over = nameof(KnownUsers))]
         public double? ReachPct { get; set; } = 0;
 
         /// <summary>Messages posted in channels (posts + replies + team chat).</summary>
@@ -466,8 +481,10 @@ namespace Common.Entities.TeamsExplorer
         /// <summary>Calls recorded in the live window; null when withheld or unavailable.</summary>
         public long? Calls { get; set; } = 0;
 
+        [RoundedAs(FigureKind.Exact)]
         public int TotalTeams { get; set; }
         public int ActiveTeams { get; set; }
+        [RoundedAs(FigureKind.Exact)]
         public int TotalChannels { get; set; }
         public int ActiveChannels { get; set; }
 
@@ -558,6 +575,7 @@ namespace Common.Entities.TeamsExplorer
         /// Share of the measured people, 0-100. Null when <see cref="Withheld"/>, and on every slice when, for a reader without
         /// See PII, any slice is (<see cref="TeamsSmallGroups.WithoutSmallSegments"/>).
         /// </summary>
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Users))]
         public double? SharePct { get; set; } = 0;
 
         /// <summary>
@@ -589,7 +607,7 @@ namespace Common.Entities.TeamsExplorer
     }
 
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
-    public sealed class TeamsOverview : TeamsExplorerSection
+    public sealed class TeamsOverview : TeamsExplorerSection, IWordedFromFigures
     {
         public TeamsOverviewKpis Kpis { get; set; } = new TeamsOverviewKpis();
         public List<TeamsTrendPoint> Trend { get; set; } = new List<TeamsTrendPoint>();
@@ -627,6 +645,10 @@ namespace Common.Entities.TeamsExplorer
         [JsonIgnore]
         internal TeamsCallFindingFacts CallFinding { get; set; }
 
+        /// <summary>What <see cref="Judgements"/> are worded from. Never sent.</summary>
+        [JsonIgnore]
+        internal TeamsJudgementInputs JudgementInputs { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844, S4-1). It must have been built
         /// over the directory population (<see cref="TeamsExplorerQuery.WithDirectoryPopulation"/>) - the enabled people the
@@ -643,7 +665,7 @@ namespace Common.Entities.TeamsExplorer
         /// </list>
         /// The calls KPI is withheld when the live window is not known to be empty or to meet the attendee floor used
         /// by Meetings. Call-selected judgements require a qualifying nonempty window, and are worded without a share that is of
-        /// too few people (<see cref="TeamsCallWithholding.CallFinding"/>). Team counts are unchanged.
+        /// too few people (<see cref="TeamsCallWithholding.CallFindingInputs"/>). Team counts are unchanged.
         /// </summary>
         public TeamsOverview WithoutSmallGroups(int minimumPeople)
         {
@@ -652,9 +674,10 @@ namespace Common.Entities.TeamsExplorer
             var kpis = Kpis ?? new TeamsOverviewKpis();
             var usageWithheld = TeamsSmallGroups.IsFew(kpis.KnownUsers, minimumPeople) || TeamsSmallGroups.IsFew(kpis.ActiveUsers, minimumPeople);
             var callsWithheld = !TeamsSmallGroups.CanShowCallFigures(Kpis?.Calls, CallAttendees, minimumPeople);
-            var callFinding = callsWithheld || kpis.Calls == 0 || CallFinding == null
+            var callInputs = callsWithheld || kpis.Calls == 0 || CallFinding == null
                 ? null
-                : TeamsCallWithholding.CallFinding(CallFinding, minimumPeople);
+                : TeamsCallWithholding.CallFindingInputs(CallFinding, minimumPeople);
+            var callFinding = callInputs == null ? null : TeamsExplorerScoring.MeetingLoadFinding(callInputs);
 
             var copy = (TeamsOverview)MemberwiseClone();
             copy.MinimumGroupSize = minimumPeople;
@@ -670,7 +693,18 @@ namespace Common.Entities.TeamsExplorer
                 .Select(j => TeamsExplorerScoring.CallSelectedJudgementKeys.Contains(j.Key) ? callFinding : j)
                 .Where(j => j != null && (!usageWithheld || !TeamsExplorerScoring.UsageJudgementKeys.Contains(j.Key)))
                 .ToList();
+            copy.JudgementInputs = callInputs ?? JudgementInputs;
             return copy;
+        }
+
+        /// <summary>The same judgements, from the rounded figures: their sentences quote them.</summary>
+        void IWordedFromFigures.WordAgain(object exact)
+        {
+            string Subject(TeamsJudgement judgement) =>
+                TeamsExplorerScoring.CallSelectedJudgementKeys.Contains(judgement.Key) ? "calls" : judgement.Key;
+
+            var shown = new HashSet<string>((Judgements ?? new List<TeamsJudgement>()).Select(Subject));
+            Judgements = TeamsExplorerScoring.Judgements(JudgementInputs).Where(j => shown.Contains(Subject(j))).ToList();
         }
     }
 
@@ -711,9 +745,11 @@ namespace Common.Entities.TeamsExplorer
         public string Reason { get; set; }
 
         /// <summary>Days in the usage window.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int ExpectedDays { get; set; }
 
         /// <summary>Days in the usage window with a Teams usage report imported - any row at all, from anyone.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int ImportedDays { get; set; }
 
         /// <summary>Enabled people in scope holding a licence that includes Teams.</summary>
@@ -777,6 +813,7 @@ namespace Common.Entities.TeamsExplorer
         /// Mean DAU as a share of MAU, 0-100. The standard "stickiness" measure: 100% would mean
         /// everyone who uses Teams at all uses it every working day.
         /// </summary>
+        [RoundedAs(FigureKind.Percentage, Of = nameof(MeanDailyActiveUsers), Over = nameof(MonthlyActiveUsers))]
         public double? StickinessPct { get; set; } = 0;
 
         /// <summary>
@@ -808,12 +845,15 @@ namespace Common.Entities.TeamsExplorer
         public DateTime WeekStart { get; set; }
 
         /// <summary>Null when <see cref="Withheld"/>.</summary>
+        [RoundedAs(FigureKind.People)]
         public int? Power { get; set; } = 0;
 
         /// <summary>Null when <see cref="Withheld"/>.</summary>
+        [RoundedAs(FigureKind.People)]
         public int? Regular { get; set; } = 0;
 
         /// <summary>Null when <see cref="Withheld"/>.</summary>
+        [RoundedAs(FigureKind.People)]
         public int? Light { get; set; } = 0;
 
         /// <summary>
@@ -850,8 +890,10 @@ namespace Common.Entities.TeamsExplorer
         /// </summary>
         public bool Other { get; set; }
 
+        [RoundedAs(FigureKind.Exact)]
         public int KnownUsers { get; set; }
         public int ActiveUsers { get; set; }
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ActiveUsers), Over = nameof(KnownUsers))]
         public double ReachPct { get; set; }
         public double MessagesPerActiveUser { get; set; }
         public double MeetingsPerActiveUser { get; set; }
@@ -890,6 +932,7 @@ namespace Common.Entities.TeamsExplorer
         /// <see cref="Withheld"/>, and on every row when, for a reader without See PII, any row is
         /// (<see cref="TeamsSmallGroups.WithoutSmallPlatforms"/>).
         /// </summary>
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Users))]
         public double? SharePct { get; set; } = 0;
 
         /// <summary>
@@ -981,6 +1024,7 @@ namespace Common.Entities.TeamsExplorer
         /// How many groups were folded into the <see cref="TeamsDemographicRow.Other"/> row - or, when even all of
         /// them together are too few people, left out of <see cref="Breakdown"/> altogether. 0 when nothing was.
         /// </summary>
+        [RoundedAs(FigureKind.Exact)]
         public int OtherGroups { get; set; }
 
         /// <summary>
@@ -1174,9 +1218,11 @@ namespace Common.Entities.TeamsExplorer
     public sealed class TeamsHeatCell
     {
         /// <summary>0 = Monday ... 6 = Sunday. Computed with day arithmetic, so DATEFIRST-independent.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int DayOfWeek { get; set; }
 
         /// <summary>UTC hour, 0-23.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int Hour { get; set; }
 
         public long Calls { get; set; }
@@ -1207,9 +1253,11 @@ namespace Common.Entities.TeamsExplorer
     public sealed class TeamsMeetings : TeamsExplorerSection
     {
         /// <summary>First hour of the assumed working day (UTC), so the UI can state the assumption.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int WorkingDayStartHour { get; set; }
 
         /// <summary>First hour after the assumed working day (UTC).</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int WorkingDayEndHour { get; set; }
 
         public TeamsCallKpis Kpis { get; set; } = new TeamsCallKpis();
@@ -1239,6 +1287,7 @@ namespace Common.Entities.TeamsExplorer
         /// How many modalities were folded into the <see cref="TeamsBucketRow.Other"/> row of <see cref="ModalityMix"/> - or,
         /// when no modality had enough people, left out of it. 0 when none were.
         /// </summary>
+        [RoundedAs(FigureKind.Exact)]
         public int OtherModalities { get; set; }
 
         /// <summary>How many hours of the heatmap with calls are left out for a reader without See PII. Sent only when there are any.</summary>
@@ -1331,16 +1380,20 @@ namespace Common.Entities.TeamsExplorer
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public sealed class TeamsCollaborationKpis
     {
+        [RoundedAs(FigureKind.Exact)]
         public int TotalTeams { get; set; }
         public int ActiveTeams { get; set; }
         public int DormantTeams { get; set; }
 
         /// <summary>Teams with no row in <c>team_owners</c> - nobody can govern them.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int OwnerlessTeams { get; set; }
 
         /// <summary>Teams authorised for deep analytics, so channel content can be read at all.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int AuthorisedTeams { get; set; }
 
+        [RoundedAs(FigureKind.Exact)]
         public int TotalChannels { get; set; }
         public int ActiveChannels { get; set; }
 
@@ -1363,9 +1416,13 @@ namespace Common.Entities.TeamsExplorer
     {
         public int Id { get; set; }
         public string Name { get; set; }
+        [RoundedAs(FigureKind.Exact)]
         public int Members { get; set; }
+        [RoundedAs(FigureKind.Exact)]
         public int Owners { get; set; }
+        [RoundedAs(FigureKind.Exact)]
         public int Channels { get; set; }
+        [RoundedAs(FigureKind.Exact)]
         public int Tabs { get; set; }
         public long Messages { get; set; }
 
@@ -1388,6 +1445,7 @@ namespace Common.Entities.TeamsExplorer
         /// Scored-message weighted mean sentiment: 0 negative, 0.5 NEUTRAL, 1 positive.
         /// Null when this team has no usable sentiment in the window. Not a percentage.
         /// </summary>
+        [RoundedAs(FigureKind.Fraction)]
         public double? Sentiment { get; set; }
 
         /// <summary>Days in the window on which any channel in the team saw a message.</summary>
@@ -1413,6 +1471,7 @@ namespace Common.Entities.TeamsExplorer
         public int Id { get; set; }
         public string Name { get; set; }
         public string TeamName { get; set; }
+        [RoundedAs(FigureKind.Exact)]
         public int Tabs { get; set; }
         public long Messages { get; set; }
 
@@ -1448,6 +1507,7 @@ namespace Common.Entities.TeamsExplorer
         public int TeamMembers { get; set; }
 
         /// <summary>See <see cref="TeamsTeamRow.Sentiment"/> - 0.5 is neutral, not 50% positive.</summary>
+        [RoundedAs(FigureKind.Fraction)]
         public double? Sentiment { get; set; }
 
         public int ActiveDays { get; set; }
@@ -1469,7 +1529,9 @@ namespace Common.Entities.TeamsExplorer
         public TeamsCollaborationKpis Kpis { get; set; } = new TeamsCollaborationKpis();
         public List<TeamsTeamRow> Teams { get; set; } = new List<TeamsTeamRow>();
         public List<TeamsChannelRow> Channels { get; set; } = new List<TeamsChannelRow>();
+        [RoundedAs(FigureKind.Exact)]
         public List<TeamsNamedCountRow> OwnerlessTeams { get; set; } = new List<TeamsNamedCountRow>();
+        [RoundedAs(FigureKind.Exact)]
         public List<TeamsNamedCountRow> DormantTeams { get; set; } = new List<TeamsNamedCountRow>();
         public List<TeamsBucketRow> ReactionMix { get; set; } = new List<TeamsBucketRow>();
         public List<TeamsNamedCountRow> TabUsage { get; set; } = new List<TeamsNamedCountRow>();
@@ -1491,6 +1553,7 @@ namespace Common.Entities.TeamsExplorer
         /// How many reactions were folded into the <see cref="TeamsBucketRow.Other"/> row of <see cref="ReactionMix"/> - or,
         /// when no reaction was used by enough people, left out of it. 0 when none were.
         /// </summary>
+        [RoundedAs(FigureKind.Exact)]
         public int OtherReactions { get; set; }
 
         /// <summary>
@@ -1598,6 +1661,7 @@ namespace Common.Entities.TeamsExplorer
         public DateTime WeekStart { get; set; }
 
         /// <summary>Mean of scored messages on days with known counts, 0-1, where 0.5 is neutral.</summary>
+        [RoundedAs(FigureKind.Fraction)]
         public double? Sentiment { get; set; }
 
         /// <summary>Null for a reader without See PII, for whom no page shows it.</summary>
@@ -1627,6 +1691,7 @@ namespace Common.Entities.TeamsExplorer
     public sealed class TeamsSentimentRow
     {
         public string Name { get; set; }
+        [RoundedAs(FigureKind.Fraction)]
         public double Sentiment { get; set; }
         public long Messages { get; set; }
 
@@ -1769,6 +1834,7 @@ namespace Common.Entities.TeamsExplorer
 
         public List<TeamsPersonRow> Champions { get; set; } = new List<TeamsPersonRow>();
         public List<TeamsPersonRow> Dormant { get; set; } = new List<TeamsPersonRow>();
+        [RoundedAs(FigureKind.People)]
         public List<TeamsNamedCountRow> ChampionsByDepartment { get; set; } = new List<TeamsNamedCountRow>();
 
         /// <summary>
@@ -1788,6 +1854,7 @@ namespace Common.Entities.TeamsExplorer
         /// <see cref="ChampionsByDepartment"/> - or, when even all of them together are too few people, left out. 0 when
         /// none were.
         /// </summary>
+        [RoundedAs(FigureKind.Exact)]
         public int OtherChampionDepartments { get; set; }
 
         /// <summary>

@@ -226,6 +226,7 @@ namespace Common.Entities.SpoWebActivity
     /// returns a 500, so failures are captured here rather than thrown.
     /// </remarks>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
+    [RoundedAs(FigureKind.Exact)]
     public sealed class WebActivityQueryInfo
     {
         /// <summary>Section identifier, matching the UI's lookup key.</summary>
@@ -252,6 +253,7 @@ namespace Common.Entities.SpoWebActivity
 
     /// <summary>The reporting window every tab is built from.</summary>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
+    [RoundedAs(FigureKind.Exact)]
     public sealed class WebActivityWindow
     {
         public int Days { get; set; }
@@ -322,9 +324,16 @@ namespace Common.Entities.SpoWebActivity
 
     /// <summary>Base class carrying the window and the per-section query diagnostics.</summary>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
-    public abstract class WebActivitySection
+    public abstract class WebActivitySection : IPeriodRounded
     {
         public WebActivityWindow Window { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, the figures are rounded because the period is not
+        /// <see cref="WebActivityQuery.DefaultWindowDays"/> (<see cref="PeriodRounding"/>). Sent only when true.
+        /// </summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
 
         public List<WebActivityQueryInfo> Queries { get; set; } = new List<WebActivityQueryInfo>();
 
@@ -388,9 +397,11 @@ namespace Common.Entities.SpoWebActivity
     public sealed class WebActivityNamedCount
     {
         public string Name { get; set; }
+        [RoundedAs(FigureKind.OfItsList)]
         public long Count { get; set; }
 
         /// <summary>Share of the section's total, 0-100. Null where a share is meaningless.</summary>
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Count))]
         public double? SharePct { get; set; }
 
         /// <summary>
@@ -405,6 +416,7 @@ namespace Common.Entities.SpoWebActivity
         /// same thing can be matched to the row by more than a title another site may share (#844). Never sent.
         /// </summary>
         [JsonIgnore]
+        [RoundedAs(FigureKind.Exact)]
         public int? Key { get; set; }
     }
 
@@ -415,7 +427,9 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Stable ordering/identity key.</summary>
         public string Key { get; set; }
         public string Label { get; set; }
+        [RoundedAs(FigureKind.OfItsList)]
         public long Count { get; set; }
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Count))]
         public double SharePct { get; set; }
     }
 
@@ -474,6 +488,7 @@ namespace Common.Entities.SpoWebActivity
         /// the series to <see cref="WebActivityNamedCount.Key"/> (#844). Never sent.
         /// </summary>
         [JsonIgnore]
+        [RoundedAs(FigureKind.Exact)]
         public int? Key { get; set; }
 
         /// <summary>A point several are added up into: withheld, with no count, when the week is.</summary>
@@ -486,9 +501,11 @@ namespace Common.Entities.SpoWebActivity
     public sealed class WebActivityHeatCell
     {
         /// <summary>0 = Monday ... 6 = Sunday.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int Day { get; set; }
 
         /// <summary>0-23, in UTC - the timestamps are stored in UTC and are not converted.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int Hour { get; set; }
 
         public long PageViews { get; set; }
@@ -515,9 +532,11 @@ namespace Common.Entities.SpoWebActivity
         public int Visitors { get; set; }
 
         /// <summary>Enabled directory users, the denominator of <see cref="ReachPct"/>.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int KnownUsers { get; set; }
 
         /// <summary>Visitors in the enabled directory, as a share of it. Null when it cannot be measured.</summary>
+        [RoundedAs(FigureKind.Percentage, Over = nameof(KnownUsers))]
         public double? ReachPct { get; set; }
 
         /// <summary>
@@ -570,13 +589,14 @@ namespace Common.Entities.SpoWebActivity
 
     /// <summary>The Overview tab.</summary>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
-    public sealed class WebActivityOverview : WebActivitySection
+    public sealed class WebActivityOverview : WebActivitySection, IWordedFromFigures
     {
         public WebActivityOverviewKpis Kpis { get; set; } = new WebActivityOverviewKpis();
 
         public List<WebActivityTrendPoint> Trend { get; set; } = new List<WebActivityTrendPoint>();
 
         /// <summary>Visitors by how habitually they visit - the engagement mix.</summary>
+        [RoundedAs(FigureKind.People)]
         public List<WebActivityBucket> VisitorSegments { get; set; } = new List<WebActivityBucket>();
 
         /// <summary>Visits by number of pages seen, capped into bands.</summary>
@@ -587,6 +607,10 @@ namespace Common.Entities.SpoWebActivity
         public List<WebActivityNamedCount> TopSites { get; set; } = new List<WebActivityNamedCount>();
 
         public List<WebActivityJudgement> Judgements { get; set; } = new List<WebActivityJudgement>();
+
+        /// <summary>What <see cref="Judgements"/> are worded from. Never sent.</summary>
+        [JsonIgnore]
+        public WebActivityJudgementInputs JudgementInputs { get; set; }
 
         /// <summary>
         /// The fewest people a row of this section describes, for a reader without See PII; <c>null</c> when nothing is held
@@ -688,6 +712,13 @@ namespace Common.Entities.SpoWebActivity
             copy.WithheldSegments = segments;
             return copy;
         }
+
+        /// <summary>The same judgements, from the rounded figures: their sentences quote them.</summary>
+        void IWordedFromFigures.WordAgain(object exact)
+        {
+            var shown = new HashSet<string>(Judgements.Select(j => j.Key));
+            Judgements = WebActivityScoring.Judgements(JudgementInputs).Where(j => shown.Contains(j.Key)).ToList();
+        }
     }
 
     #endregion
@@ -704,9 +735,11 @@ namespace Common.Entities.SpoWebActivity
         public double VisitsPerVisitor { get; set; }
 
         /// <summary>Hour of day (UTC) of the earliest visit start in the window, or null when there were none.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int? EarliestVisitHour { get; set; }
 
         /// <summary>Hour of day (UTC) of the latest visit start in the window, or null when there were none.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public int? LatestVisitHour { get; set; }
 
         /// <summary>
@@ -715,6 +748,7 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public long? OutOfHoursVisits { get; set; }
 
+        [RoundedAs(FigureKind.Percentage, Of = nameof(OutOfHoursVisits), Over = nameof(Visits))]
         public double? OutOfHoursPct { get; set; }
 
         internal WebActivityVisitKpis Copy() => (WebActivityVisitKpis)MemberwiseClone();
@@ -1117,6 +1151,7 @@ namespace Common.Entities.SpoWebActivity
         public long Count { get; set; }
 
         /// <summary>Share of all steps taken out of the "from" page, 0-100.</summary>
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Count))]
         public double SharePct { get; set; }
 
         /// <summary>
@@ -1151,6 +1186,7 @@ namespace Common.Entities.SpoWebActivity
         public double? AveragePages { get; set; }
 
         /// <summary>Share of ALL paired visits, 0-100 - not of the truncated top N.</summary>
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Visits))]
         public double SharePct { get; set; }
 
         /// <summary>True when the visit ended on the page it began on.</summary>
@@ -1179,6 +1215,7 @@ namespace Common.Entities.SpoWebActivity
         public double PagesPerVisit { get; set; }
 
         /// <summary>Median pages per visit, which a long tail of deep visits cannot inflate.</summary>
+        [RoundedAs(FigureKind.Amount)]
         public int MedianPagesPerVisit { get; set; }
 
         /// <summary>
@@ -1439,6 +1476,7 @@ namespace Common.Entities.SpoWebActivity
         public long PageViews { get; set; }
         public long Visits { get; set; }
         public int Visitors { get; set; }
+        [RoundedAs(FigureKind.Percentage, Of = nameof(PageViews))]
         public double SharePct { get; set; }
     }
 
@@ -1587,6 +1625,7 @@ namespace Common.Entities.SpoWebActivity
         /// Published so the UI can state the real threshold instead of repeating a number that drifts
         /// the moment the constant is tuned - which it already did once.
         /// </remarks>
+        [RoundedAs(FigureKind.Exact)]
         public int DeadEndGraceSeconds { get; set; }
     }
 
@@ -1741,6 +1780,7 @@ namespace Common.Entities.SpoWebActivity
         public bool P95AtCeiling { get; set; }
 
         /// <summary>The ceiling the histogram folds slower loads into, in seconds.</summary>
+        [RoundedAs(FigureKind.Exact)]
         public double LoadCeilingSeconds { get; set; }
 
         /// <summary>All page views in the window - the denominator of every platform share.</summary>
@@ -1761,6 +1801,7 @@ namespace Common.Entities.SpoWebActivity
         public long PageViews { get; set; }
         public long Visits { get; set; }
         public int Visitors { get; set; }
+        [RoundedAs(FigureKind.Percentage, Of = nameof(PageViews))]
         public double SharePct { get; set; }
         public double? AverageLoadSeconds { get; set; }
         public double? AverageSecondsOnPage { get; set; }
