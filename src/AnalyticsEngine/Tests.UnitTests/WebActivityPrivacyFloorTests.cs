@@ -1572,6 +1572,67 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, store.Overview.WithheldSegments);
         }
 
+        /// <summary>
+        /// The periods overlap, so only the default one is exact for a reader without See PII (#844, S3-3). The store answers
+        /// every period with the same section, so what differs is the rounding.
+        /// </summary>
+        [TestMethod]
+        public async Task EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles()
+        {
+            var store = new FakeWebActivityStore();
+            await WithHost(store, new string[0], async host =>
+            {
+                await IsRounded<WebActivityOverview>(host, "overview");
+                await IsRounded<WebActivityVisits>(host, "visits");
+                await IsRounded<WebActivityPages>(host, "pages");
+                await IsRounded<WebActivityJourneys>(host, "journeys");
+                await IsRounded<WebActivityGeography>(host, "geography");
+                await IsRounded<WebActivitySearch>(host, "search");
+                await IsRounded<WebActivityTechnology>(host, "technology");
+
+                async Task<(string Name, string Text)> File(int days, bool seePii)
+                {
+                    host.Principal = seePii ? PortalTestHost.SignedIn(PortalRoles.SeePii) : PortalTestHost.SignedIn();
+                    using (var response = await host.Client.GetAsync("api/WebActivity/export/pages?days=" + days))
+                    {
+                        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                        return (response.Content.Headers.ContentDisposition.FileName, await response.Content.ReadAsStringAsync());
+                    }
+                }
+
+                var rounded = await File(90, seePii: false);
+                StringAssert.Contains(rounded.Name, "-rounded", "A file outlives the page, so its name says it.");
+                Assert.IsFalse((await File(28, seePii: false)).Name.Contains("-rounded") || (await File(90, seePii: true)).Name.Contains("-rounded"));
+                host.Principal = PortalTestHost.SignedIn();
+                var pages = JObject.Parse(await host.Client.GetStringAsync("api/WebActivity/pages?days=90"))["topPages"];
+                Assert.IsTrue(pages.Any());
+                foreach (var page in pages)
+                    StringAssert.Contains(rounded.Text, "," + (long)page["pageViews"] + ",", "The file has the figures the page has: " + page["title"]);
+            });
+        }
+
+        private static async Task IsRounded<T>(PortalTestHost host, string section) where T : WebActivitySection
+        {
+            async Task<T> Read(int days)
+            {
+                var json = await host.Client.GetStringAsync("api/WebActivity/" + section + "?days=" + days);
+                return JsonConvert.DeserializeObject<T>(json);
+            }
+
+            host.Principal = PortalTestHost.SignedIn();
+            var exact = await Read(28);
+            Assert.IsFalse(exact.Rounded, section + ": 28 days is the default period.");
+            foreach (var days in new[] { 7, 90, 180 })
+            {
+                var rounded = await Read(days);
+                Assert.IsTrue(rounded.Rounded, section + ": " + days + " days overlap the default period.");
+                Assert.IsTrue(RoundedReports.AssertRounded(exact, rounded) > 0, section + " has figures to round.");
+            }
+
+            host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+            Assert.IsFalse((await Read(90)).Rounded, section + ": a reader with See PII is given every period as it is.");
+        }
+
         private static async Task WithHost(FakeWebActivityStore store, IEnumerable<string> cacheKeys, Func<PortalTestHost, Task> test) =>
             await WithHost((IWebActivityStore)store, cacheKeys, test);
 

@@ -596,6 +596,68 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// The periods overlap, so only the default one is exact for a reader without See PII (#844, S3-3). Thirty-seven of 53
+        /// seat holders were active, seven of them on nine days and the others on seven.
+        /// </summary>
+        [TestMethod]
+        public async Task EveryInvestmentPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInTheWorkbook()
+        {
+            var directory = Directory(53);
+            var source = new FixedDirectory(directory);
+            var analysis = new CopilotAdoptionAnalysis
+            {
+                Summary = new CopilotAdoptionSummary { DataSources = new AdoptionDataSources { AuditAvailable = true } },
+                LicensedUsers = Enumerable.Range(1, 53)
+                    .Select(id => new LicensedUserAdoptionRow
+                    {
+                        UserId = id,
+                        UserPrincipalName = $"person{id}@contoso.example",
+                        ActiveDays = id <= 7 ? 9 : id <= 37 ? 7 : 0,
+                        Interactions = id <= 37 ? 11 : 0,
+                        ReclaimEligibility = CopilotAdoptionScoring.ReclaimEligibilityTiers.Certain,
+                        SignalSource = CopilotAdoptionScoring.SignalSourceAudit,
+                    }).ToList(),
+            };
+            var name = Guid.NewGuid().ToString("N");
+            using (var factsCache = new MemoryCache("investment-rounded-facts-" + name))
+            using (var resultsCache = new MemoryCache("investment-rounded-results-" + name))
+            {
+                var store = new CopilotInvestmentAssumptionsStore(new InMemoryKeyValueStore(), isDurable: true);
+                await store.SaveAsync(CopilotInvestmentCalculatorTests.Assumptions(), 0, "admin@contoso.example");
+                var service = new CopilotInvestmentReportService(
+                    new CopilotInvestmentFactsCache(new FakeFacts(Credits(), Studio()), factsCache), () => store,
+                    source, () => new ImportTaskSettings { Copilot = true, GraphUsersMetadata = true }, () => true, resultsCache);
+                var scopes = new ReportScopeResolver(GlobalFilterProviders.None, source);
+
+                async Task<(JObject Summary, string File, List<string> Workbook)> Read(int days, bool seePii)
+                {
+                    var controller = InvestmentController(scopes, service, seePii, analysis);
+                    var response = await (await controller.Summary(days)).ExecuteAsync(CancellationToken.None);
+                    var json = await response.Content.ReadAsStringAsync();
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, json);
+                    var workbook = await controller.ExportWorkbook(days, language: "es");
+                    return (JObject.Parse(json), workbook.Content.Headers.ContentDisposition.FileName,
+                        WorkbookTexts(await workbook.Content.ReadAsByteArrayAsync()));
+                }
+
+                var note = PortalCatalog.For("copilotInvestment", PortalLanguage.Spanish).Text("copilotInvestment.workbook.exec.roundedNote");
+                foreach (var (days, seePii, rounded) in new[] { (28, false, false), (90, false, true), (7, false, true), (90, true, false) })
+                {
+                    var read = await Read(days, seePii);
+                    var because = $"{days} days, See PII {seePii}: {read.Summary}";
+                    Assert.AreEqual(rounded, (bool?)read.Summary["rounded"] ?? false, because);
+                    Assert.AreEqual(rounded, read.File.Contains("-rounded"), read.File);
+                    Assert.AreEqual(rounded, read.Workbook.Contains(note), because);
+
+                    var evidence = read.Summary["evidence"];
+                    Assert.AreEqual(rounded ? 35 : 37, (int)evidence["activeHolders"], because);
+                    Assert.AreEqual(rounded ? 250 : 7 * 9 + 30 * 7, (int)evidence["totalActiveDays"], because);
+                    Assert.AreEqual(53, (int)read.Summary["investment"]["seats"]["holders"], "The licences held are the same in every period.");
+                }
+            }
+        }
+
         [TestMethod]
         public async Task TheBalanceTrend_WithholdsAReadingOfTooFewPeople_FromAReaderWithoutSeePii_OnBothReports()
         {
