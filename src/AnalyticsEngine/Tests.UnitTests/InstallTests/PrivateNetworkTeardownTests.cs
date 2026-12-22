@@ -708,7 +708,7 @@ namespace Tests.UnitTests.InstallTests
         {
             const string recordId = ZoneId + "/A/contoso-sql", linkId = ZoneId + "/virtualNetworkLinks/privatelink.database.windows.net-vnet-link";
             const string zone = "--subscription '00000000-0000-0000-0000-000000000000' --resource-group 'Contoso' --zone-name 'privatelink.database.windows.net'";
-            const string listRecords = "az network private-dns record-set list " + zone + " --output table";
+            const string listRecords = "az network private-dns record-set list " + zone + " --query '[].{Name:name,Type:type}' --output table";
             const string listLinks = "az network private-dns link vnet list " + zone + " --query '[].{Name:name,VirtualNetwork:virtualNetwork.id}' --output table";
             var manifest = new PrivateNetworkManifest();
             using (var handler = new NetworkingHandler("synthetic-foreign") { RecordPresent = true })

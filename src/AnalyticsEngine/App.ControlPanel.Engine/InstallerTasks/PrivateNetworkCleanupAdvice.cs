@@ -293,7 +293,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
 
         private static IEnumerable<string> ReadZone(ResourceIdentifier zone)
         {
-            yield return ListRecords + Scope(zone, "--zone-name") + " --output table";
+            // Without a query, the CLI refuses to show record sets as a table.
+            yield return ListRecords + Scope(zone, "--zone-name") + " --query '[].{Name:name,Type:type}' --output table";
             yield return ListLinks + Scope(zone, "--zone-name") +
                 " --query '[].{Name:name,VirtualNetwork:virtualNetwork.id}' --output table";
         }
