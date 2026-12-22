@@ -627,6 +627,23 @@ describe('ReportsPage', () => {
     expect(screen.queryByText(/Showing the last/)).not.toBeInTheDocument();
   });
 
+  it.each(['en', 'es'] as const)('explains why no Office apps totals can be shown (%s)', async (language) => {
+    await loadCatalog(language);
+    mockAreas.mockResolvedValue({ ...NO_AREAS, officeApps: true });
+    mockArea.mockResolvedValue({
+      ...areaData,
+      area: 'office-apps',
+      charts: [baseChart({ key: 'office-apps-popularity', categories: [], minimumGroupSize: 5 })],
+    });
+
+    renderReport('/insights/reports/office-apps', language);
+
+    expect(await screen.findByText(translateStatic(language, 'reports.withheld.officeAppsNone'))).toBeInTheDocument();
+    expect(screen.getByText(translateStatic(language, 'reports.withheld.officeApps').replace('{count}', '5'))).toBeInTheDocument();
+    expect(screen.queryByText(translateStatic(language, 'charts.empty.noDataForPeriod'))).not.toBeInTheDocument();
+    expect(screen.queryByText(translateStatic(language, 'reports.chart.noData'))).not.toBeInTheDocument();
+  });
+
   /** For a reader without See PII the server charts only agents five or more people used (#844), and says so. */
   it('says which agents a reader without See PII is shown', async () => {
     mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true });

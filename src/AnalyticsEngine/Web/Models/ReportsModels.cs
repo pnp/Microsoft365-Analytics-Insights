@@ -421,6 +421,36 @@ namespace Web.AnalyticsWeb.Models
             trimmed.WithheldItems = rankedTop ? 0 : leftOut;
             return trimmed;
         }
+
+        internal ReportChart WithoutRevealingMatrixGroups(int minimumPeople, ReportChart department, ReportChart domain)
+        {
+            if (Categories == null) return this;
+
+            var copy = (ReportChart)MemberwiseClone();
+            // Only repeat totals that the reader already has in each breakdown. A remainder could
+            // include suppressed cells or columns beyond the cap, and the queries can disagree.
+            copy.Categories = Categories.Where(app => app.Value >= minimumPeople
+                && MatrixPublishesTotal(department, app)
+                && MatrixPublishesTotal(domain, app)).ToList();
+            copy.MinimumGroupSize = minimumPeople;
+            copy.WithheldItems = 0;
+            return copy;
+        }
+
+        private static bool MatrixPublishesTotal(ReportChart breakdown, ReportCategory app)
+        {
+            var matrix = breakdown?.Matrix;
+            if (matrix == null || breakdown.Error != null || !breakdown.MinimumGroupSize.HasValue
+                || !matrix.Rows.Contains(app.Label)) return false;
+
+            var shown = 0d;
+            foreach (var cell in matrix.Cells.Where(c => c.Row == app.Label))
+            {
+                if (cell.Withheld || !cell.Value.HasValue) return false;
+                shown += cell.Value.Value;
+            }
+            return shown == app.Value;
+        }
     }
 
     /// <summary>How many of a period's records carry the score a chart averages (<see cref="ReportChart.Coverage"/>).</summary>
@@ -482,6 +512,16 @@ namespace Web.AnalyticsWeb.Models
         {
             var copy = (ReportAreaData)MemberwiseClone();
             copy.Charts = (Charts ?? new List<ReportChart>()).Select(c => c?.WithoutSmallGroups(minimumPeople)).ToList();
+            if (Area == "office-apps")
+            {
+                var popularity = copy.Charts.FindIndex(c => c?.Key == "office-apps-popularity");
+                if (popularity >= 0)
+                {
+                    copy.Charts[popularity] = copy.Charts[popularity].WithoutRevealingMatrixGroups(minimumPeople,
+                        copy.Charts.Find(c => c?.Key == "office-apps-by-department"),
+                        copy.Charts.Find(c => c?.Key == "office-apps-by-domain"));
+                }
+            }
             return copy;
         }
     }
