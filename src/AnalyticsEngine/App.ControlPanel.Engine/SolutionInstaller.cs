@@ -191,7 +191,7 @@ namespace App.ControlPanel.Engine
                         "Remove WEBJOBS_STOPPED and AnalyticsUpgradeWebJobsPreviousState from App Service application settings manually, then check both continuous WebJobs.",
                         ex.GetType().Name, ConfigureAzureComponentsTasks.DescribeWebJobsCleanupFailure(ex));
                 }
-                PrintFinalStatus(summary, cancelled);
+                PrintFinalStatus(summary, cancelled, azureBackeEndCreationJob?.ManualNetworkCleanup);
             }
         }
 
@@ -239,7 +239,7 @@ namespace App.ControlPanel.Engine
         /// Emit final completion line + structured summary block. Uses the underlying logger
         /// (not the summary-capturing wrapper) so summary lines aren't recursively captured.
         /// </summary>
-        private void PrintFinalStatus(InstallSummary summary, bool cancelled = false)
+        private void PrintFinalStatus(InstallSummary summary, bool cancelled, PrivateNetworkCleanupAdvice manualNetworkCleanup)
         {
             if (cancelled)
             {
@@ -254,6 +254,7 @@ namespace App.ControlPanel.Engine
                 _logger.LogInformation($"Completed with {summary.ErrorCount} error(s), {summary.WarningCount} warning(s). See summary below.");
             }
             summary.Print(_logger);
+            manualNetworkCleanup?.LogDetails(_logger);
         }
 
         /// <summary>

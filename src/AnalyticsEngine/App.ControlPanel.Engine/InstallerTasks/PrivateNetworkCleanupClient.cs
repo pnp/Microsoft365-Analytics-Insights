@@ -28,7 +28,7 @@ using System.Threading.Tasks;
 namespace App.ControlPanel.Engine.InstallerTasks
 {
     /// <summary>ARM adapter. No resource-group, subnet, VNet or whole-zone deletes.</summary>
-    public sealed class PrivateNetworkCleanupClient : IPrivateNetworkCleanupClient
+    public sealed partial class PrivateNetworkCleanupClient : IPrivateNetworkCleanupClient
     {
         private readonly ResourceGroupResource _group;
         private readonly PrivateNetworkManifest _manifest;
@@ -55,6 +55,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
         public async Task<PrivateNetworkReview> Review(CancellationToken ct)
         {
             var report = new PrivateNetworkReview { ResourceGroupId = _group.Id.ToString() };
+            var live = new LiveNetworking();
             var observed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             void Add(string id, string observation, IEnumerable<string> relationships = null)
             {
@@ -87,7 +88,9 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     "Connection states: " + string.Join(", ", connections.Select(c => c.PrivateLinkServiceConnectionState?.Status.ToString() ?? "Unknown")) +
                     ". Subresources: " + string.Join(", ", connections.SelectMany(c => c.GroupIds)) + ".",
                     targets.Concat(new[] { endpoint.Data.Subnet?.Id?.ToString() }));
-                foreach (var group in endpoint.GetPrivateDnsZoneGroups().GetAll(ct))
+                var groups = endpoint.GetPrivateDnsZoneGroups().GetAll(ct).ToList();
+                live.Endpoints.Add(new LiveEndpoint(endpoint, groups));
+                foreach (var group in groups)
                     Add(group.Id.ToString(), "Endpoint DNS zone group; review every linked zone and its shared users.",
                         group.Data.PrivateDnsZoneConfigs.Select(c => c.PrivateDnsZoneId?.ToString()).Concat(new[] { endpoint.Id.ToString() }));
             }
@@ -97,21 +100,32 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     !_manifest.Artifacts.Any(a => a.ZoneIds.Contains(zone.Id.ToString(), StringComparer.OrdinalIgnoreCase) ||
                         PrivateNetworkProvenance.Same(a.Id, zone.Id.ToString()))) continue;
                 Add(zone.Id.ToString(), "Private DNS zone retained; never delete the whole zone through this workflow.");
+                var liveZone = new LiveZone { Zone = zone };
+                live.Zones.Add(liveZone);
                 foreach (var record in zone.GetRecords(cancellationToken: ct))
+                {
+                    liveZone.Records.Add(record);
                     Add(record.Id.ToString(),
                         "DNS record in a potentially shared zone; current presence/name is not exclusive creator evidence.",
                         new[] { zone.Id.ToString() });
+                }
                 foreach (var link in zone.GetVirtualNetworkLinks().GetAll(cancellationToken: ct))
+                {
+                    liveZone.Links.Add(link);
                     Add(link.Id.ToString(), "VNet link in a potentially shared zone; review resolution impact before any separately approved change.",
                         new[] { zone.Id.ToString(), link.Data.VirtualNetworkId?.ToString() });
+                }
             }
             foreach (var target in _targets.Where(t => new ResourceIdentifier(t).ResourceType.ToString()
                 .Equals("Microsoft.Web/sites", StringComparison.OrdinalIgnoreCase)))
             {
                 var integration = await Read(new PrivateNetworkArtifact { Id = target, Kind = PrivateNetworkProvenance.Integration }, ct);
                 if (integration?.Artifact.SubnetId != null)
+                {
+                    live.Relationships.Add(integration.Artifact);
                     Add(target, "App Service outbound VNet integration; current association does not prove creator ownership.",
                         new[] { integration.Artifact.SubnetId });
+                }
             }
             foreach (var target in _targets.Where(t => new ResourceIdentifier(t).ResourceType.ToString()
                 .Equals("Microsoft.KeyVault/vaults", StringComparison.OrdinalIgnoreCase)))
@@ -124,17 +138,26 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     "; firewall default: " + rules?.DefaultAction + ". IP rules and policy are not changed.");
                 if (rules != null)
                     foreach (var rule in rules.VirtualNetworkRules)
-                        Add(target + "/virtualNetworkRules/" + Uri.EscapeDataString(rule.Id.ToString()),
-                            "Key Vault subnet rule; current association does not prove installer ownership.",
+                    {
+                        var ruleId = target + "/virtualNetworkRules/" + Uri.EscapeDataString(rule.Id.ToString());
+                        live.Relationships.Add(new PrivateNetworkArtifact
+                        {
+                            Id = ruleId, Kind = PrivateNetworkProvenance.VirtualNetworkRule, TargetId = target, SubnetId = rule.Id.ToString()
+                        });
+                        Add(ruleId, "Key Vault subnet rule; current association does not prove installer ownership.",
                             new[] { target, rule.Id.ToString() });
+                    }
             }
             foreach (var artifact in _manifest.Artifacts.Where(a => !a.Removed && !observed.Contains(a.Id) &&
                 (a.Kind == PrivateNetworkProvenance.Integration || a.Kind == PrivateNetworkProvenance.VirtualNetworkRule)))
             {
-                var live = await Read(artifact, ct);
-                if (live != null && !observed.Contains(artifact.Id))
+                var current = await Read(artifact, ct);
+                if (current != null && !observed.Contains(artifact.Id))
+                {
+                    if (current.Artifact.SubnetId != null) live.Relationships.Add(current.Artifact);
                     Add(artifact.Id, "Recorded integration/subnet rule; owner must review exact relationship before cleanup.",
-                        new[] { live.Artifact.TargetId, live.Artifact.SubnetId });
+                        new[] { current.Artifact.TargetId, current.Artifact.SubnetId });
+                }
             }
             foreach (var resource in _group.GetGenericResources(filter: LeftoverRedisResourceWarning.ResourceTypeFilter, cancellationToken: ct))
                 Add(resource.Id.ToString(), "Retired Redis provider: not reconfigured or deleted by this installer. " +
@@ -143,6 +166,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 Add(artifact.Id, "Recorded artifact was not observed in this resource-group inventory; " +
                     "do not treat absence as deletion approval or reset the saved journal.",
                     new[] { artifact.TargetId, artifact.SubnetId }.Concat(artifact.ZoneIds));
+            report.ManualCleanup = await DescribeManualCleanup(live, ct);
             ct.ThrowIfCancellationRequested();
             return report;
         }

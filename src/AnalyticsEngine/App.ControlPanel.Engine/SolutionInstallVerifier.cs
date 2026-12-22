@@ -10,6 +10,7 @@ using Azure.ResourceManager.AppService;
 using Azure.ResourceManager.Storage;
 using CloudInstallEngine.Azure;
 using CloudInstallEngine.Azure.InstallTasks;
+using CloudInstallEngine.Models;
 using Azure.ResourceManager.Resources;
 using Azure.ResourceManager.Sql;
 using Common.Entities;
@@ -108,6 +109,8 @@ namespace App.ControlPanel.Engine
             // storage. Read the storage account's firewall from ARM (control plane) rather than probing from
             // the admin's machine, whose network path is not the App Service's network path.
             await VerifyStorageCheckpointFirewall(testRg);
+
+            await VerifyPrivateNetworkLeftovers(testRg);
 
             // Key Vault data-plane reachability with the installer account (the exact call that failed
             // mid-install). Only runs when the vault already exists and installer credentials are present.
@@ -744,6 +747,20 @@ namespace App.ControlPanel.Engine
             {
                 _logger.LogWarning($"Could not read storage account '{Config.StorageAccountName}' firewall settings from ARM: {ex.Message}");
             }
+        }
+
+        /// <summary>Lists private networking a public deployment no longer needs. Read-only; doesn't change the configuration.</summary>
+        internal async Task VerifyPrivateNetworkLeftovers(ResourceGroupResource testRg)
+        {
+            if (testRg == null || Config.NetworkConfig?.Enabled == true) return;
+
+            var groupId = testRg.Id.ToString();
+            var manifest = Config.PrivateNetworking ?? new PrivateNetworkManifest();
+            var advice = manifest.ResourceGroupId != null && !PrivateNetworkProvenance.Same(manifest.ResourceGroupId, groupId)
+                ? PrivateNetworkCleanupAdvice.NotChecked(groupId, new InstallException("the saved networking record is for a different resource group"))
+                : await PrivateNetworkCleanupClient.FromConfig(testRg, manifest, Config).CheckManualCleanup(CancellationToken);
+            advice.LogHeadline(_logger, "below");
+            advice.LogDetails(_logger);
         }
 
         public static StorageCheckpointFirewallEvaluation EvaluateStorageCheckpointFirewall(
