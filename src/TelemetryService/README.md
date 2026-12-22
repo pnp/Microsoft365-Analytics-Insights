@@ -189,7 +189,8 @@ are what bound the cost of a request. See
   not just an IP column in request logs, and retain only aggregate evidence.
 - **What the limits do not do.** They bound cost; they cannot tell a forged
   report from a real one. Each accepted upload still adds a document to the
-  history container, which has no retention policy.
+  history container, which keeps it for up to one year (see
+  [History retention](../../infra/TelemetryService/drift/README.md#history-retention)).
 
 ### Application Insights
 
@@ -340,7 +341,7 @@ for container data usage and the largest reported logical partition.
 | `CosmosDb:AccountEndpoint` | yes | Cosmos account URL, e.g. `https://myaccount.documents.azure.com:443/`. The account uses AAD (key auth disabled) — `DefaultAzureCredential` is used. |
 | `CosmosDb:DatabaseName` | yes | Cosmos database to use. Must already exist: see the note below. |
 | `CosmosDb:ContainerNameCurrent` | yes | Container for the latest record per client (partition key `/AnonClientId`). |
-| `CosmosDb:ContainerNameHistory` | yes | Container for the append-only history (partition key `/AnonClientId`). |
+| `CosmosDb:ContainerNameHistory` | yes | Container for the append-only history (partition key `/AnonClientId`). The Bicep deployment sets a one-year time to live, so Cosmos deletes older records. |
 | `CosmosDb:ContainerNameAnnotations` | optional | Container for maintainer annotations (partition key `/id`). Defaults to `annotations`. Must not be the current container, whose documents every upload replaces. |
 | `AZURE_TENANT_ID` | optional | Set when your default Azure tenant differs from the Cosmos account's home tenant. |
 | `MaxDashboardItems` | optional | Cap on the number of client records the dashboard endpoints will pull in one request. Defaults to `5000`. When there are more clients, Cosmos selects the first records by anonymous client ID, not by upload time. Totals cover only that subset; the client list still displays it newest first. |
@@ -397,7 +398,7 @@ dotnet user-secrets set "CosmosDb:ContainerNameHistory" "History" --project Web.
 > ```pwsh
 > az cosmosdb sql database create -g <resource-group> -a <account> -n Telemetry
 > az cosmosdb sql container create -g <resource-group> -a <account> -d Telemetry -n Current -p /AnonClientId --partition-key-version 2
-> az cosmosdb sql container create -g <resource-group> -a <account> -d Telemetry -n History -p /AnonClientId --partition-key-version 2
+> az cosmosdb sql container create -g <resource-group> -a <account> -d Telemetry -n History -p /AnonClientId --partition-key-version 2 --ttl 31536000
 > az cosmosdb sql container create -g <resource-group> -a <account> -d Telemetry -n annotations -p /id --partition-key-version 2
 > ```
 

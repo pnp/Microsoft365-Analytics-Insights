@@ -43,6 +43,8 @@ var cosmosAccountName = take('cosmos${compactPrefix}${suffix}', 44)
 var cosmosDatabaseName = 'Telemetry'
 var currentContainerName = 'Current'
 var historyContainerName = 'History'
+// One year, the longest the maintainers keep uploaded history. Cosmos DB counts it from each record's last write.
+var historyRetentionSeconds = 365 * 24 * 60 * 60
 // Must match CosmosConfig.DefaultAnnotationsContainer in Web.Server/WebAppConfig.cs. The app setting below passes
 // it explicitly as well, so the two cannot silently disagree.
 var annotationsContainerName = 'annotations'
@@ -257,6 +259,7 @@ resource historyContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/co
   properties: {
     resource: {
       id: historyContainerName
+      defaultTtl: historyRetentionSeconds
       partitionKey: {
         paths: [
           '/AnonClientId'

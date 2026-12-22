@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "17837322147699678561"
+      "templateHash": "7240693213003600951"
     }
   },
   "parameters": {
@@ -197,7 +197,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.46.1.21595",
-              "templateHash": "10071038445631206797"
+              "templateHash": "16827830849868121491"
             }
           },
           "parameters": {
@@ -274,6 +274,7 @@
             "cosmosDatabaseName": "Telemetry",
             "currentContainerName": "Current",
             "historyContainerName": "History",
+            "historyRetentionSeconds": "[mul(mul(mul(365, 24), 60), 60)]",
             "annotationsContainerName": "annotations",
             "keyVaultName": "[take(format('kv{0}{1}', variables('compactPrefix'), variables('suffix')), 24)]",
             "telemetrySecretName": "telemetry-upload-signing-key",
@@ -510,6 +511,7 @@
               "properties": {
                 "resource": {
                   "id": "[variables('historyContainerName')]",
+                  "defaultTtl": "[variables('historyRetentionSeconds')]",
                   "partitionKey": {
                     "paths": [
                       "/AnonClientId"
