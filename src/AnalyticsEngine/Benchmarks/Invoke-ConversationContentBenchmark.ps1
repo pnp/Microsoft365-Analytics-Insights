@@ -6,7 +6,12 @@
 .DESCRIPTION
     Builds a synthetic Contoso tenant in its own database (ConversationContentBenchmark.sql), applies the
     REAL migration script (202612041500001_AddCopilotConversationContent.manual.sql) and measures what
-    capture costs, with capture off and on:
+    capture costs, with capture off and on.
+
+    M0, F11 and F7 states (a) to (c) measure that migration, so they run on the schema of its day, where
+    interaction ids are int. The script then upgrades the filled database with the REAL later scripts that
+    touch the content schema, the last being WidenCopilotInteractionIds (bigint interaction ids), and every
+    other measurement runs on that current schema. Migrations that don't touch it are only recorded.
 
       M0  applying the migration to a database with millions of interactions while a writer inserts, with
           and without a long-running reader (lock modes, blocking, duration);
@@ -26,9 +31,10 @@
     procedure in ConversationContentBenchmark.Capture.sql or an inline statement, never a shipped object):
 
       F7  the M4 aggregates and the purge paths (Clean Data By User for a heavy user, Clean Old Data's
-          interaction delete) in three states: (a) before the migration, (b) migrated with empty content
-          tables, (c) migrated with content. The parent deletes gain two cascading foreign keys, so (a) vs
-          (b) vs (c) shows the FK-check and cascade operators and what they cost;
+          interaction delete) in four states: (a) before the migration, (b) migrated with empty content
+          tables, (c) migrated with content, (d) the same content on the current schema. The parent deletes
+          gain two cascading foreign keys, so (a) vs (b) vs (c) shows the FK-check and cascade operators and
+          what they cost; (c) vs (d) shows what the later migrations change, 64-bit ids above all;
       F11 upgrade lock behaviour: a REPEATABLE READ reader holding locks on copilot_interactions while the
           migration runs (the Sch-M wait and the readers queued behind it), once shorter and once longer
           than the foreign key batch's 30 s limit (51150 / 1222, what is left behind), then a re-run;
@@ -44,8 +50,9 @@
       STATUS conversation_content.get_content_status, which the portal's Read action runs before every
           read_conversations page: narrow and wide periods, against no, a realistic and three large
           capture-gap histories (up to a year of gaps every 10 minutes), with the cached plan compiled
-          first for a narrow and then for a wide period. The procedure and capture_gaps' indexes are made
-          to match -MigrationScript's first, so a changed definition is measured by the same command.
+          first for a narrow and then for a wide period. The procedure is made to match its current
+          definition first (or -MigrationScript's, when that is given) and capture_gaps' indexes to match
+          -MigrationScript's, so a changed definition is measured by the same command.
 
     Reading the report: every table states its method. "Reads" are logical reads (in-row + LOB) from
     STATISTICS IO, the stable signal; "ms" is client elapsed time (median of warm runs; the cold run is
@@ -88,7 +95,7 @@
     runs last. COD (not in the default list) compares Clean Old Data's interaction delete as it shipped
     with the batched loop #968 replaces it with; it deletes and commits four days of history with content.
     STATUS (not in the default list) times get_content_status; it seeds synthetic capture gaps and deletes
-    them again, and first makes the procedure and capture_gaps' indexes match -MigrationScript's.
+    them again, and first makes the procedure and capture_gaps' indexes match the scripts (see above).
 
 .PARAMETER NoAdr
     Create the database without accelerated database recovery. Azure SQL Database always has it on, so
@@ -96,7 +103,8 @@
 
 .PARAMETER SkipFixture
     Reuse the database built by an earlier run (with -KeepDatabase). It must carry the fixture mark. This run
-    didn't create it, so it never drops it, with or without -KeepDatabase.
+    didn't create it, so it never drops it, with or without -KeepDatabase. One that is still on the older
+    schema is upgraded first; one that is already upgraded keeps its content, so M0 only probes locks.
 
 .PARAMETER CompareReadProc
     A second read procedure with read_conversations' parameters (e.g. an earlier build's body installed
@@ -140,10 +148,16 @@ if ($DatabaseName -notmatch '^[A-Za-z0-9_]+$') { throw "Use a simple database na
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $fixturePath = Join-Path $scriptRoot "ConversationContentBenchmark.sql"
 $capturePath = Join-Path $scriptRoot "ConversationContentBenchmark.Capture.sql"
+$migrationsRoot = (Resolve-Path (Join-Path $scriptRoot "..\Common\Entities\Migrations")).Path
+$contentMigration = '202612041500001_AddCopilotConversationContent'
+# STATUS measures the current get_content_status, which a later migration replaced, unless a script is given.
+$statusScript = $MigrationScript
 if (-not $MigrationScript) {
-    $MigrationScript = Join-Path $scriptRoot "..\Common\Entities\Migrations\202612041500001_AddCopilotConversationContent.manual.sql"
+    $MigrationScript = Join-Path $migrationsRoot "$contentMigration.manual.sql"
+    $statusScript = Join-Path $migrationsRoot "202612181000001_BoundConversationCaptureGapStatus.manual.sql"
 }
 $MigrationScript = (Resolve-Path $MigrationScript).Path
+$statusScript = (Resolve-Path $statusScript).Path
 $artifactRoot = Join-Path $scriptRoot "artifacts"
 New-Item -ItemType Directory -Path $artifactRoot -Force | Out-Null
 $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
@@ -532,7 +546,42 @@ $dbState = (Invoke-Rows $conn "SELECT is_accelerated_database_recovery_on AS adr
 Write-Report ("- Database: compatibility level {0}, {1} recovery, READ_COMMITTED_SNAPSHOT {2}, accelerated database recovery {3}{4}.`n" -f $dbState.compat, $dbState.recovery, $(if ($dbState.rcsi) { 'on' } else { 'off' }), $(if ($dbState.adr) { 'on' } else { 'off' }), $(if (-not $dbState.adr) { ' (Azure SQL Database always has it on; Express cannot enable it, so log and version-store figures here are without it)' } else { '' }))
 
 $contentExists = [int](Invoke-Scalar $conn "SELECT CASE WHEN OBJECT_ID(N'conversation_content.interaction_bodies') IS NULL THEN 0 ELSE 1 END") -eq 1
+# A reused database that already has later migrations (or some, if an upgrade stopped part-way) can't go back to before M27.
+$laterMigrationsApplied = [int](Invoke-Scalar $conn "SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId > @m" @{ m = $contentMigration }) -gt 0
 $nowUtc = [DateTime]::UtcNow
+
+function Get-InteractionIdType {
+    return [string](Invoke-Scalar $conn "SELECT TYPE_NAME(system_type_id) FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions') AND name = N'id'")
+}
+
+<# Brings the database from M27's schema to the current one: runs the real script of every later migration that
+   touches conversation_content, in order, and only records the others, whose tables the fixture doesn't have. #>
+function Update-ToCurrentSchema {
+    $done = @((Invoke-Rows $conn "SELECT MigrationId FROM dbo.__MigrationHistory").Rows | ForEach-Object { [string]$_.MigrationId })
+    $later = @(Get-ChildItem -Path $migrationsRoot -Filter '*.Designer.cs' | ForEach-Object { $_.Name -replace '\.Designer\.cs$', '' } |
+        Where-Object { $_ -match '^\d{15}_' -and $_ -gt $contentMigration -and $_ -notin $done } | Sort-Object)
+    if ($later.Count -gt 0) {
+        # The helpers use the content table types, which the widening replaces; they are created again afterwards.
+        Invoke-NonQuery $conn "DROP PROCEDURE IF EXISTS bench.simulate_capture, bench.expire_content_unordered, bench.capture_interaction_bodies_keys_first, bench.capture_interaction_bodies_shipped_copy;"
+    }
+    $ran = @()
+    foreach ($id in $later) {
+        $script = Join-Path $migrationsRoot "$id.manual.sql"
+        if ((Test-Path $script) -and (Select-String -Path $script -SimpleMatch 'conversation_content.' -Quiet)) {
+            Log "  applying $id"
+            $r = Invoke-SqlcmdFile $script
+            if ($r.ExitCode -ne 0) { throw "$id failed: $($r.Output)" }
+            if ([int](Invoke-Scalar $conn "SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = @m" @{ m = $id }) -ne 1) { throw "$id did not record itself: $($r.Output)" }
+            $ran += [pscustomobject]@{ Migration = $id; Seconds = [Math]::Round($r.ElapsedMs / 1000, 1) }
+        }
+        else {
+            Invoke-NonQuery $conn "INSERT dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion) VALUES (@m, N'Common.Entities.Migrations.Configuration', 0x00, N'6.4.4');" @{ m = $id }
+        }
+    }
+    $idType = Get-InteractionIdType
+    if ($idType -ne 'bigint') { throw "dbo.copilot_interactions.id is $idType after the upgrade; the measurements from here on need bigint." }
+    return , $ran
+}
 
 # ------------------------------------------------------------------------------------------------
 # M4 - the portal's aggregate queries over copilot_interactions (real SQL, copied from the sources named).
@@ -813,9 +862,11 @@ function Invoke-M0Pass([string]$Label, [int]$LongReaderSeconds) {
 
 if ('M0' -in $Measurements) {
     Log "M0: lock modes taken by the content tables' foreign keys"
-    if ([int](Invoke-Scalar $conn "SELECT CASE WHEN SCHEMA_ID(N'conversation_content') IS NULL THEN 0 ELSE 1 END") -eq 1) { Invoke-NonQuery $conn "EXEC bench.drop_content;" }
+    if (-not $laterMigrationsApplied -and [int](Invoke-Scalar $conn "SELECT CASE WHEN SCHEMA_ID(N'conversation_content') IS NULL THEN 0 ELSE 1 END") -eq 1) { Invoke-NonQuery $conn "EXEC bench.drop_content;" }
+    # A foreign key needs its parent's type: int before the ids are widened, bigint in a reused, upgraded database.
+    $idType = Get-InteractionIdType
     $tran = $conn.BeginTransaction()
-    Invoke-NonQuery $conn "CREATE TABLE bench.fk_probe (interaction_id int NOT NULL PRIMARY KEY, CONSTRAINT FK_bench_fk_probe FOREIGN KEY (interaction_id) REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE);" @{} $tran
+    Invoke-NonQuery $conn "CREATE TABLE bench.fk_probe (interaction_id $idType NOT NULL PRIMARY KEY, CONSTRAINT FK_bench_fk_probe FOREIGN KEY (interaction_id) REFERENCES dbo.copilot_interactions (id) ON DELETE CASCADE);" @{} $tran
     $locks = Invoke-Rows $conn "SELECT OBJECT_SCHEMA_NAME(o.id) + '.' + OBJECT_NAME(o.id) AS obj, o.request_mode, o.request_status FROM (SELECT CASE WHEN resource_type = N'OBJECT' THEN CONVERT(int, resource_associated_entity_id) END AS id, request_mode, request_status FROM sys.dm_tran_locks WHERE request_session_id = @@SPID AND resource_database_id = DB_ID()) AS o WHERE o.id IS NOT NULL AND OBJECT_NAME(o.id) IN (N'copilot_interactions', N'fk_probe');" @{} $tran
     $tran.Rollback()
     $lockText = (($locks.Rows | ForEach-Object { "$($_.obj): $($_.request_mode)" }) -join '; ')
@@ -964,8 +1015,6 @@ if ([int](Invoke-Scalar $conn "SELECT CASE WHEN SCHEMA_ID(N'conversation_content
     $apply = Invoke-SqlcmdFile $MigrationScript
     if ($apply.ExitCode -ne 0) { throw "Migration failed: $($apply.Output)" }
 }
-$helpers = Invoke-SqlcmdFile $capturePath
-if ($helpers.ExitCode -ne 0) { throw "Capture helpers failed: $($helpers.Output)" }
 if ([int64](Invoke-Scalar $conn "SELECT COUNT_BIG(*) FROM conversation_content.interaction_bodies") -eq 0) {
     Measure-State '(b) migrated, capture off, empty content tables'
     Log "Filling content (bench.fill_content)"
@@ -974,7 +1023,18 @@ if ([int64](Invoke-Scalar $conn "SELECT COUNT_BIG(*) FROM conversation_content.i
     Invoke-NonQuery $conn "CHECKPOINT;"
     Log ("Content filled in {0:N0} s" -f $sw.Elapsed.TotalSeconds)
 }
-Measure-State '(c) migrated, content held'
+if (-not $laterMigrationsApplied) { Measure-State '(c) migrated, content held' }
+
+Log "Upgrading to the current schema"
+$upgrade = Update-ToCurrentSchema
+# So that the measurements don't pay for writing out what the upgrade rebuilt.
+Invoke-NonQuery $conn "CHECKPOINT;"
+$raw.upgrade = $upgrade; Save-Raw
+if ($upgrade.Count) { Write-Report "- Upgraded with content held, seconds per script: $(($upgrade | ForEach-Object { "$($_.Migration) $($_.Seconds)" }) -join '; ')." }
+Write-Report "- Measured from here on: the current schema, with $(Get-InteractionIdType) interaction ids."
+$helpers = Invoke-SqlcmdFile $capturePath
+if ($helpers.ExitCode -ne 0) { throw "Capture helpers failed: $($helpers.Output)" }
+Measure-State '(d) current schema, content held'
 $bodyCount = [int64](Invoke-Scalar $conn "SELECT COUNT_BIG(*) FROM conversation_content.interaction_bodies")
 $summaryCount = [int64](Invoke-Scalar $conn "SELECT COUNT_BIG(*) FROM conversation_content.response_summaries")
 Write-Report ("- Content: {0:N0} bodies, {1:N0} summaries.`n" -f $bodyCount, $summaryCount)
@@ -1015,12 +1075,12 @@ FROM conversation_content.interaction_bodies GROUP BY kind ORDER BY kind;
 IF OBJECT_ID(N'bench.v_inrow') IS NOT NULL DROP TABLE bench.v_inrow;
 IF OBJECT_ID(N'bench.v_outrow') IS NOT NULL DROP TABLE bench.v_outrow;
 IF OBJECT_ID(N'bench.v_text') IS NOT NULL DROP TABLE bench.v_text;
-CREATE TABLE bench.v_inrow (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL, content_format tinyint NOT NULL, char_count int NOT NULL, body varbinary(max) NOT NULL, captured_utc datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME());
+CREATE TABLE bench.v_inrow (interaction_id bigint NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL, content_format tinyint NOT NULL, char_count int NOT NULL, body varbinary(max) NOT NULL, captured_utc datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME(), capture_version bigint NULL);
 CREATE INDEX IX_created_utc ON bench.v_inrow (created_utc);
-CREATE TABLE bench.v_outrow (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL, content_format tinyint NOT NULL, char_count int NOT NULL, body varbinary(max) NOT NULL, captured_utc datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME());
+CREATE TABLE bench.v_outrow (interaction_id bigint NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL, content_format tinyint NOT NULL, char_count int NOT NULL, body varbinary(max) NOT NULL, captured_utc datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME(), capture_version bigint NULL);
 CREATE INDEX IX_created_utc ON bench.v_outrow (created_utc);
 EXEC sp_tableoption N'bench.v_outrow', 'large value types out of row', 1;
-CREATE TABLE bench.v_text (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL, content_format tinyint NOT NULL, char_count int NOT NULL, body nvarchar(max) NOT NULL, captured_utc datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME());
+CREATE TABLE bench.v_text (interaction_id bigint NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL, content_format tinyint NOT NULL, char_count int NOT NULL, body nvarchar(max) NOT NULL, captured_utc datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME(), capture_version bigint NULL);
 CREATE INDEX IX_created_utc ON bench.v_text (created_utc);
 "@
     $variantResults = @()
@@ -1029,13 +1089,13 @@ CREATE INDEX IX_created_utc ON bench.v_text (created_utc);
         # Load the sample in 2,000-row transactions (as capture does) and measure the log of each.
         $logs = @(); $ms = @()
         $ids = Invoke-Rows $conn "SELECT MIN(interaction_id) AS lo, MAX(interaction_id) AS hi FROM (SELECT TOP (200000) interaction_id FROM conversation_content.interaction_bodies ORDER BY interaction_id) x;"
-        $lo = [int]$ids.Rows[0].lo; $hi = [int]$ids.Rows[0].hi
+        $lo = [long]$ids.Rows[0].lo; $hi = [long]$ids.Rows[0].hi
         $cursor = $lo - 1
         while ($cursor -lt $hi) {
             $tran = $conn.BeginTransaction()
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $cmd = New-Cmd $conn "INSERT bench.$v (interaction_id, created_utc, kind, content_format, char_count, body) SELECT TOP (2000) b.interaction_id, b.created_utc, b.kind, b.content_format, b.char_count, $bodyExpr FROM conversation_content.interaction_bodies b WHERE b.interaction_id > @c AND b.interaction_id <= @hi ORDER BY b.interaction_id; SELECT MAX(interaction_id) FROM bench.$v;" @{ c = $cursor; hi = $hi } $tran
-            $cursor = [int]$cmd.ExecuteScalar(); $cmd.Dispose()
+            $cursor = [long]$cmd.ExecuteScalar(); $cmd.Dispose()
             $sw.Stop()
             $logs += Get-TranLogBytes $conn $tran
             $ms += $sw.Elapsed.TotalMilliseconds
@@ -1052,7 +1112,7 @@ CREATE INDEX IX_created_utc ON bench.v_text (created_utc);
         }
         # Read: 200 consecutive interactions joined to their bodies with DECOMPRESS (the read_conversations shape).
         $readExpr = if ($v -eq 'v_text') { "b.body" } else { "CAST(DECOMPRESS(b.body) AS nvarchar(max))" }
-        $mid = [int](Invoke-Scalar $conn "SELECT interaction_id FROM bench.$v ORDER BY interaction_id OFFSET (SELECT COUNT(*) / 2 FROM bench.$v) ROWS FETCH NEXT 1 ROWS ONLY;")
+        $mid = [long](Invoke-Scalar $conn "SELECT interaction_id FROM bench.$v ORDER BY interaction_id OFFSET (SELECT COUNT(*) / 2 FROM bench.$v) ROWS FETCH NEXT 1 ROWS ONLY;")
         $read = Measure-Repeated $conn "SELECT TOP (200) i.id, $readExpr AS txt FROM dbo.copilot_interactions i LEFT JOIN bench.$v b ON b.interaction_id = i.id WHERE i.id >= @mid ORDER BY i.id OPTION (RECOMPILE);" @{ mid = $mid } -PlanMarker "bench"
         # Expiry: delete 2,000 of the oldest rows, by created_utc, as expire_content does; log and time per batch.
         $dlogs = @(); $dms = @()
@@ -1085,8 +1145,8 @@ CREATE INDEX IX_created_utc ON bench.v_text (created_utc);
 }
 
 # ------------------------------------------------------------------------------------------------
-# M4 + F7 - the portal aggregates and the purge paths in three states: (a) before the migration,
-# (b) migrated with empty content tables, (c) migrated with content held.
+# M4 + F7 - the portal aggregates and the purge paths in four states: (a) before the migration, (b) migrated
+# with empty content tables, (c) migrated with content held, (d) the same content on the current schema.
 # ------------------------------------------------------------------------------------------------
 if (('M4' -in $Measurements -or 'F7' -in $Measurements) -and $stateResults.Count -gt 0) {
     $states = @($stateResults | ForEach-Object { $_.State })
@@ -1136,20 +1196,20 @@ EXEC $Proc @reason_code = 1, @case_reference = N'BENCH-0001', @from_utc = @from,
 }
 function Get-ReadParams($Sc) {
     $p = @{ from = $Sc.From; to = $Sc.To; user = $Sc.User; kinds = [byte]$(if ($Sc.Kinds) { $Sc.Kinds } else { 7 }); max = $Sc.Max; afterUtc = $null; afterId = $null }
-    if ($Sc.After) { $p.afterUtc = [datetime]$Sc.After.utc; $p.afterId = [int]$Sc.After.id }
+    if ($Sc.After) { $p.afterUtc = [datetime]$Sc.After.utc; $p.afterId = [long]$Sc.After.id }
     return $p
 }
 function Get-KeysetAfter([datetime]$From, [datetime]$To, $User, [int]$Skip) {
     $t = Invoke-Rows $conn "SELECT created_utc, id FROM dbo.copilot_interactions i WHERE created_utc >= @from AND created_utc < @to AND (@user IS NULL OR user_id = @user) AND interaction_type_id IN (1, 2) ORDER BY created_utc, id OFFSET @skip ROWS FETCH NEXT 1 ROWS ONLY;" @{ from = $From; to = $To; user = $User; skip = $Skip }
     if ($t.Rows.Count -eq 0) { return $null }
-    return @{ utc = [datetime]$t.Rows[0].created_utc; id = [int]$t.Rows[0].id }
+    return @{ utc = [datetime]$t.Rows[0].created_utc; id = [long]$t.Rows[0].id }
 }
 # The ids returned, in order, and how many rows carry content: to prove two procedures return the same page.
 function Get-ResultIds([string]$Sql, [hashtable]$Params) {
     $cmd = New-Cmd $conn $Sql $Params
     $r = $cmd.ExecuteReader(); $sb = New-Object System.Text.StringBuilder; $n = 0; $content = 0
     while ($r.Read()) {
-        [void]$sb.Append($r.GetInt32(0)).Append(','); $n++
+        [void]$sb.Append($r.GetInt64(0)).Append(','); $n++
         if (-not $r.IsDBNull(9) -or -not $r.IsDBNull(11)) { $content++ }
     }
     $r.Close(); $cmd.Dispose()
@@ -1190,7 +1250,7 @@ $concurrentReadScript = {
         $p = $cmd.Parameters.Add('@kinds', [System.Data.SqlDbType]::TinyInt); $p.Value = 7
         $p = $cmd.Parameters.Add('@max', [System.Data.SqlDbType]::Int); $p.Value = $Max
         $p = $cmd.Parameters.Add('@afterUtc', [System.Data.SqlDbType]::DateTime); $p.Value = [DBNull]::Value
-        $p = $cmd.Parameters.Add('@afterId', [System.Data.SqlDbType]::Int); $p.Value = [DBNull]::Value
+        $p = $cmd.Parameters.Add('@afterId', [System.Data.SqlDbType]::BigInt); $p.Value = [DBNull]::Value
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $r = $cmd.ExecuteReader()
         do { while ($r.Read()) { for ($f = 0; $f -lt $r.FieldCount; $f++) { [void]$r.GetValue($f) } } } while ($r.NextResult())
@@ -1587,7 +1647,7 @@ DECLARE @slots int = (SELECT COUNT(*) FROM bench.body_pool WHERE kind = 1);
 DECLARE @ref nvarchar(450) = LOWER(CONVERT(nvarchar(36), NEWID()));
 INSERT dbo.copilot_interaction_sessions (session_ref, user_id) VALUES (@ref, 1);
 DECLARE @session int = SCOPE_IDENTITY();
-DECLARE @new TABLE (id int PRIMARY KEY, interaction_type_id int, created_utc datetime);
+DECLARE @new TABLE (id bigint PRIMARY KEY, interaction_type_id int, created_utc datetime);
 INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, request_id, interaction_type_id, app_class_id,
   conversation_type_id, locale_id, device_id, created_utc, body_char_count, body_word_count, attachment_count, link_count,
   mention_count, context_count, response_latency_ms, sentiment_score, language_id)
@@ -1747,7 +1807,7 @@ public static class CcbGzip
         $efMs = @(); $capMs = @(); $gzMs = @(); $logs = @()
         foreach ($k in 0..5) {
             # EF6 SaveChanges: one INSERT round trip per entity, inside one transaction.
-            $ids = New-Object System.Collections.Generic.List[int]
+            $ids = New-Object System.Collections.Generic.List[long]
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $tran = $conn.BeginTransaction()
             $cmd = $conn.CreateCommand(); $cmd.Transaction = $tran; $cmd.CommandText = $efInsert
@@ -1755,7 +1815,7 @@ public static class CcbGzip
             $p3 = $cmd.Parameters.Add("@3", [System.Data.SqlDbType]::NVarChar, 200); $p4 = $cmd.Parameters.Add("@4", [System.Data.SqlDbType]::Int); $p5 = $cmd.Parameters.Add("@5", [System.Data.SqlDbType]::DateTime); $p6 = $cmd.Parameters.Add("@6", [System.Data.SqlDbType]::Int)
             for ($j = 0; $j -lt $size; $j++) {
                 $p0.Value = [guid]::NewGuid().ToString(); $p1.Value = $sid; $p2.Value = $uid; $p3.Value = "r$k-$j"; $p4.Value = 1 + ($j % 2); $p5.Value = [DateTime]::UtcNow.AddMinutes(-10); $p6.Value = $texts[$j % $texts.Count].Length
-                $ids.Add([int]$cmd.ExecuteScalar())
+                $ids.Add([long]$cmd.ExecuteScalar())
             }
             $tran.Commit(); $sw.Stop()
             $efMs += $sw.Elapsed.TotalMilliseconds
@@ -1764,7 +1824,7 @@ public static class CcbGzip
             $gzOne = 0.0; $null = [CcbGzip]::CompressAll($chunkTexts, [System.IO.Compression.CompressionLevel]::Optimal, 1, [ref]$gzOne)
             $gzMs += $gzOne
             $dt = New-Object System.Data.DataTable
-            [void]$dt.Columns.Add("interaction_id", [int]); [void]$dt.Columns.Add("graph_created_utc", [DateTime]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
+            [void]$dt.Columns.Add("interaction_id", [long]); [void]$dt.Columns.Add("graph_created_utc", [DateTime]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
             $created = [DateTime]::UtcNow.AddMinutes(-10)
             for ($j = 0; $j -lt $size; $j++) {
                 $text = $chunkTexts[$j]
@@ -1839,8 +1899,8 @@ if ('F14' -in $Measurements) {
     # Fresh interactions to capture (the capture procedure only stores bodies for recent prompts and responses).
     Invoke-NonQuery $conn "DECLARE @i int, @c int, @n int; EXEC bench.simulate_capture @pairs = 110000, @capture = 0, @insert_ms = @i OUTPUT, @capture_ms = @c OUTPUT, @captured = @n OUTPUT;"
     $f14Session = [int](Invoke-Scalar $conn "SELECT MAX(id) FROM dbo.copilot_interaction_sessions")
-    $f14Ids = New-Object 'System.Collections.Generic.List[int]'
-    foreach ($row in (Invoke-Rows $conn "SELECT id FROM dbo.copilot_interactions WHERE session_id = @s ORDER BY id" @{ s = $f14Session }).Rows) { $f14Ids.Add([int]$row.id) }
+    $f14Ids = New-Object 'System.Collections.Generic.List[long]'
+    foreach ($row in (Invoke-Rows $conn "SELECT id FROM dbo.copilot_interactions WHERE session_id = @s ORDER BY id" @{ s = $f14Session }).Rows) { $f14Ids.Add([long]$row.id) }
     # Compressed body sizes: 98.9% 0.5-4 KB, 1% 50-200 KB, 0.1% 1-2 MB. Random bytes (gzip output does not compress further).
     $rng14 = New-Object System.Random 14
     function New-BytePool([int]$Count, [int]$Min, [int]$Max) {
@@ -1858,7 +1918,7 @@ if ('F14' -in $Measurements) {
         $hostProc.Refresh(); $priv0 = $hostProc.PrivateMemorySize64
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $dt = New-Object System.Data.DataTable
-        [void]$dt.Columns.Add("interaction_id", [int]); [void]$dt.Columns.Add("graph_created_utc", [DateTime]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
+        [void]$dt.Columns.Add("interaction_id", [long]); [void]$dt.Columns.Add("graph_created_utc", [DateTime]); [void]$dt.Columns.Add("content_format", [byte]); [void]$dt.Columns.Add("char_count", [int]); [void]$dt.Columns.Add("body", [byte[]])
         $created = [DateTime]::UtcNow.AddMinutes(-5)
         $bytes = [int64]0; $budget = [int64]$BudgetMb * 1MB; $big = 0; $largest = 0
         while ($script:next -lt $f14Ids.Count) {
@@ -2123,7 +2183,7 @@ if ('COD' -in $Measurements) {
 # read_conversations page (cursor pages included). Opt-in. Besides the capture_state singleton and the
 # oldest/newest content and audit rows, it sums the capture gaps that overlap the period, so capture_gaps
 # is what can grow: it is seeded with synthetic gaps (recorded_utc = 2000-01-01, which no real gap has),
-# deleted again at the end. The procedure and capture_gaps' indexes are made to match -MigrationScript's.
+# deleted again at the end. The procedure is made to match $statusScript's, capture_gaps' indexes -MigrationScript's.
 # ------------------------------------------------------------------------------------------------
 function Get-ScriptBatch([string]$Path, [string]$StartPattern) {
     $lines = @(Get-Content -Path $Path)
@@ -2199,11 +2259,11 @@ if ('STATUS' -in $Measurements) {
     Log "STATUS: get_content_status"
     $statusProc = 'conversation_content.get_content_status'
     if ($null -eq (Invoke-Scalar $conn "SELECT OBJECT_ID(N'$statusProc', N'P')")) { throw "STATUS needs $statusProc in the database: apply the migration first." }
-    $shippedStatus = Get-ScriptBatch $MigrationScript '^CREATE OR ALTER PROCEDURE conversation_content\.get_content_status\b'
-    if (-not $shippedStatus) { throw "STATUS: $(Split-Path -Leaf $MigrationScript) has no get_content_status." }
+    $shippedStatus = Get-ScriptBatch $statusScript '^CREATE OR ALTER PROCEDURE conversation_content\.get_content_status\b'
+    if (-not $shippedStatus) { throw "STATUS: $(Split-Path -Leaf $statusScript) has no get_content_status." }
     $installed = [string](Invoke-Scalar $conn "SELECT OBJECT_DEFINITION(OBJECT_ID(N'$statusProc'))")
-    if ((Get-ModuleBody $installed) -ceq (Get-ModuleBody $shippedStatus)) { $statusVersion = "identical to $(Split-Path -Leaf $MigrationScript)'s (header aside), left as it was" }
-    else { Invoke-NonQuery $conn $shippedStatus; $statusVersion = "DIFFERED from $(Split-Path -Leaf $MigrationScript)'s, so it was replaced with that definition before measuring" }
+    if ((Get-ModuleBody $installed) -ceq (Get-ModuleBody $shippedStatus)) { $statusVersion = "identical to $(Split-Path -Leaf $statusScript)'s (header aside), left as it was" }
+    else { Invoke-NonQuery $conn $shippedStatus; $statusVersion = "DIFFERED from $(Split-Path -Leaf $statusScript)'s, so it was replaced with that definition before measuring" }
     Log "  procedure $statusVersion"
     # capture_gaps' nonclustered indexes decide the plan, so they follow -MigrationScript too (dropped, created or
     # rebuilt to match), and one command re-measures a changed index as well as a changed procedure.
@@ -2353,8 +2413,8 @@ WHERE k.slot <= @per_cycle;
 # M7 - user purge and Clean Old Data, with and without content, under concurrent capture. Destructive.
 # ------------------------------------------------------------------------------------------------
 $purgeWindowSql = @"
-DECLARE @end int = (SELECT TOP (1) w.k FROM (SELECT TOP (@window) t.[id] AS k FROM dbo.copilot_interactions t WHERE t.[id] > @after ORDER BY t.[id]) w ORDER BY w.k DESC);
-IF @end IS NULL BEGIN SELECT CAST(NULL AS int) AS end_key, 0 AS affected, CAST(0 AS bigint) AS log_bytes; RETURN; END;
+DECLARE @end bigint = (SELECT TOP (1) w.k FROM (SELECT TOP (@window) t.[id] AS k FROM dbo.copilot_interactions t WHERE t.[id] > @after ORDER BY t.[id]) w ORDER BY w.k DESC);
+IF @end IS NULL BEGIN SELECT CAST(NULL AS bigint) AS end_key, 0 AS affected, CAST(0 AS bigint) AS log_bytes; RETURN; END;
 DECLARE @affected int = 0, @n int, @log bigint = 0;
 WHILE 1 = 1
 BEGIN
@@ -2377,7 +2437,7 @@ function Invoke-PurgeRun([int[]]$Users, [int]$Window, [string]$Label) {
     # Every run starts from a flushed buffer pool, so no run pays for the previous run's dirty pages
     # (the "without content" runs already got one from Remove-M7Content; the "with content" runs did not).
     Invoke-NonQuery $conn "CHECKPOINT;"
-    $after = 0; $windows = 0; $affected = 0; $winMs = @(); $winLog = @(); $stmtLog = [int64]0
+    $after = [long]0; $windows = 0; $affected = 0; $winMs = @(); $winLog = @(); $stmtLog = [int64]0
     $costBefore = Get-SessionCost $conn
     $probe = New-LoadProbe
     $total = [System.Diagnostics.Stopwatch]::StartNew()
@@ -2386,7 +2446,7 @@ function Invoke-PurgeRun([int[]]$Users, [int]$Window, [string]$Label) {
         $t = Invoke-Rows $conn $purgeWindowSql @{ window = $Window; after = $after; batch = 4000 }
         $sw.Stop()
         if ($t.Rows[0].end_key -is [DBNull]) { break }
-        $windows++; $affected += [int]$t.Rows[0].affected; $after = [int]$t.Rows[0].end_key
+        $windows++; $affected += [int]$t.Rows[0].affected; $after = [long]$t.Rows[0].end_key
         $winMs += $sw.Elapsed.TotalMilliseconds; $winLog += [int64]$t.Rows[0].log_bytes; $stmtLog += [int64]$t.Rows[0].log_bytes
     }
     $total.Stop()
