@@ -1,5 +1,6 @@
 using Common.Entities.CopilotAdoption;
 using Common.Entities.LeadershipCohort;
+using Common.Entities.State;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
@@ -269,6 +270,206 @@ namespace Tests.UnitTests
             Assert.AreEqual(LeadershipComparisonReasons.TooFewActive, reader.Reason);
             Assert.AreEqual(5, reader.MinimumCohort);
             Assert.AreEqual(LeadershipComparisonStatuses.Ok, few.Summary.LeadershipComparison.Status);
+        }
+
+        [TestMethod]
+        [DataRow(0, false)]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        [DataRow(10, false)]
+        [DataRow(15, false)]
+        [DataRow(16, true)]
+        [DataRow(19, true)]
+        [DataRow(20, false)]
+        public void TheLeadershipComparison_NeedsFiveActivePeople_InTheGroupAndOutsideIt(int activeLeaders, bool withheld)
+        {
+            var summary = Finalised(Population(20, 0));
+            summary.LeadershipComparison = new LeadershipAdoptionComparison
+            {
+                Status = LeadershipComparisonStatuses.Ok, MinimumCohort = 10, LicensedLeaders = 12,
+                ActiveLeaders = activeLeaders, LeaderAverageScore = 31.5, TenantAverageScore = 40, ScoreGap = -8.5,
+            };
+
+            var reader = summary.WithoutIndividualData().LeadershipComparison;
+
+            Assert.AreEqual(withheld ? LeadershipComparisonReasons.TooFewActive : null, reader.Reason);
+            Assert.AreEqual(withheld ? (double?)null : 31.5, reader.LeaderAverageScore);
+            Assert.AreEqual(withheld ? (int?)null : activeLeaders, reader.ActiveLeaders, "Which of the two it was is not said.");
+            Assert.AreEqual(31.5, summary.LeadershipComparison.LeaderAverageScore);
+        }
+
+        #endregion
+
+        #region Groups with seats enough to list and one to four active people
+
+        /// <summary>
+        /// Departments of 25 seat holders, each its own country and email domain: how many the audit log saw using Copilot,
+        /// how many Microsoft's usage report did, and how many of the first used an agent. <paramref name="extra"/> is added
+        /// to what each active person of the first department did, and changes no count of people.
+        /// </summary>
+        private static CopilotAdoptionAnalysis Departments(int extra, params (string Name, int Audited, int Reported, int AgentUsers)[] departments)
+        {
+            var analysis = Population(0, 0);
+            var summary = analysis.Summary;
+            summary.DataSources.M365UsageReportsAvailable = true;
+            summary.DataSources.WorkloadCoverage = UsageReportCoverageStore.Sources
+                .Select(source => new UsageReportCoverage { Source = source, Status = "complete" })
+                .ToList();
+            analysis.LicensedUsers.Clear();
+            foreach (var (name, audited, reported, agentUsers) in departments)
+            {
+                for (var i = 0; i < 25; i++)
+                {
+                    var used = i < audited + reported;
+                    var id = analysis.LicensedUsers.Count + 1;
+                    var domain = name.ToLowerInvariant() + ".contoso.com";
+                    var user = CopilotAdoptionScoring.Score(new LicensedUserUsageRow
+                    {
+                        UserId = id,
+                        UserPrincipalName = "seat" + id + "@" + domain,
+                        Department = name,
+                        Country = "Country of " + name,
+                        Interactions = used ? 20 + i + (name == departments[0].Name ? extra : 0) : 0,
+                        ActiveDays = used ? 4 + (name == departments[0].Name ? extra / 10 : 0) : 0,
+                        AppsUsed = used ? 1 : 0,
+                        AgentsUsed = i < agentUsers ? 1 : 0,
+                        LastInteractionUtc = used ? Now.AddDays(-3) : (DateTime?)null,
+                        FirstInteractionUtc = used ? Now.AddDays(-60) : (DateTime?)null,
+                    }, summary.FromUtc, Now, true, summary.Options);
+                    user.EmailDomain = domain;
+                    if (used && i >= audited) user.SignalSource = CopilotAdoptionScoring.SignalSourceUsageReport;
+                    analysis.LicensedUsers.Add(user);
+                    analysis.CoworkSignals.Add(new CoworkReadinessSignalRow
+                    {
+                        UserId = id,
+                        UserPrincipalName = user.UserPrincipalName,
+                        EmailDomain = domain,
+                        Department = name,
+                        TeamsMeetings = 3,
+                    });
+                }
+            }
+
+            summary.LicensedUsers = analysis.LicensedUsers.Count;
+            return analysis;
+        }
+
+        /// <summary>The groups each view shows an average for, by view.</summary>
+        private static Dictionary<string, List<string>> Shown(CopilotAdoptionSummary summary)
+        {
+            List<string> Names(IEnumerable<string> names) => names.Select(n => n.Replace("Country of ", "").Replace(".contoso.com", ""))
+                .Select(n => n.ToLowerInvariant()).OrderBy(n => n, StringComparer.Ordinal).ToList();
+            return new Dictionary<string, List<string>>
+            {
+                ["adoption"] = Names(summary.AdoptionByDepartment.Where(r => r.AverageAdoptionScore.HasValue).Select(r => r.Segment)),
+                ["habit"] = Names(summary.HabitByDepartment.Where(r => r.AverageAdoptionScore.HasValue).Select(r => r.Segment)),
+                ["country"] = Names(summary.AdoptionByCountry.Where(r => r.AverageAdoptionScore.HasValue).Select(r => r.Segment)),
+                ["rollup"] = Names(summary.AccountabilityRollup.Where(r => r.AverageAdoptionScore.HasValue).Select(r => r.Segment)),
+                ["domainScore"] = Names(summary.EmailDomains.Where(r => r.AverageAdoptionScore.HasValue).Select(r => r.Segment)),
+                ["domainInteractions"] = Names(summary.EmailDomains.Where(r => r.InteractionsPerLicensedUser.HasValue).Select(r => r.Segment)),
+                ["combined"] = Names(summary.CombinedByDepartment.Where(r => r.InteractionsPerLicensedUser.HasValue).Select(r => r.Segment)),
+                ["intensity"] = Names(summary.IntensityByDepartment.Select(r => r.Segment)),
+                ["fluency"] = Names(summary.CoworkByDepartment.Where(r => r.AverageFluency.HasValue).Select(r => r.Segment)),
+                ["quadrant"] = Names(summary.CoworkQuadrant.Select(r => r.Segment)),
+            };
+        }
+
+        private static void AssertShown(CopilotAdoptionSummary reader, string expected, params string[] views)
+        {
+            var shown = Shown(reader);
+            foreach (var view in views.Length > 0 ? views : shown.Keys.ToArray())
+                Assert.AreEqual(expected, string.Join(",", shown[view]), view);
+        }
+
+        [TestMethod]
+        [DataRow(1, "sales")]
+        [DataRow(4, "sales")]
+        [DataRow(5, "finance,legal,sales")]
+        [DataRow(20, "finance,legal,sales")]
+        public void AGroupsAverages_NeedFiveActivePeople_AndTheNextSmallestGoesWithThem(int active, string shown)
+        {
+            // Legal has 25 seats, so it is listed; its average times 25 is what its one to four active people did. Finance,
+            // the next smallest, goes too: the tenant's average less Finance and Sales would be Legal's.
+            var analysis = Departments(0, ("Legal", active, 0, active), ("Finance", 12, 0, 12), ("Sales", 24, 0, 24));
+            var summary = Finalised(analysis);
+            summary.AccountabilityRollup = summary.AdoptionByDepartment
+                .Select(r => new AccountabilityRollupRow { Segment = r.Segment, LicensedUsers = r.LicensedUsers, ActiveUsers = r.ActiveUsers, AverageAdoptionScore = r.AverageAdoptionScore })
+                .ToList();
+            summary.AccountabilityDimension = CopilotAdoptionAccountabilityDimensions.Department;
+            AssertShown(summary, "finance,legal,sales");
+            var before = JObject.FromObject(summary).ToString();
+
+            var reader = summary.WithoutIndividualData();
+
+            AssertShown(reader, shown);
+            Assert.AreEqual(shown == "sales", reader.SmallestGroupsWithheld?.Contains(CopilotAdoptionWithheldBreakdowns.FewActiveDepartments) == true);
+            Assert.AreEqual(before, JObject.FromObject(summary).ToString(), "The cached summary must never be edited for one reader.");
+
+            var legal = reader.AdoptionByDepartment.Single(r => r.Segment == "Legal");
+            Assert.AreEqual((25, active), (legal.LicensedUsers, legal.ActiveUsers), "How many people used Copilot is not what they did.");
+            Assert.AreEqual(3, reader.CoworkByDepartment.Count);
+
+            const string note = "The average score and the interactions per licence are blank";
+            Assert.AreEqual(shown == "sales", Text(analysis, seePii: false).Contains(note));
+            Assert.IsFalse(Text(analysis, seePii: true).Contains(note));
+        }
+
+        [TestMethod]
+        public void AGroupWithNobodyActive_KeepsItsZeros()
+        {
+            var reader = Finalised(Departments(0, ("Legal", 0, 0, 0), ("Finance", 12, 0, 0), ("Sales", 24, 0, 0))).WithoutIndividualData();
+
+            Assert.AreEqual(0d, reader.AdoptionByDepartment.Single(r => r.Segment == "Legal").AverageAdoptionScore);
+            Assert.AreEqual(0d, reader.AdoptionByCountry.Single(r => r.Segment == "Country of Legal").AverageAdoptionScore);
+            Assert.AreEqual(0d, reader.EmailDomains.Single(r => r.Segment == "legal.contoso.com").InteractionsPerLicensedUser);
+            Assert.AreEqual(0d, reader.CoworkByDepartment.Single(r => r.Segment == "Legal").AverageFluency);
+        }
+
+        [TestMethod]
+        [DataRow(1)]
+        [DataRow(4)]
+        public void WhatAGroupsFewActivePeopleDid_IsInNoRowAReaderWithoutSeePiiIsGiven(int active)
+        {
+            CopilotAdoptionSummary Summary(int extra) => Finalised(
+                Departments(extra, ("Legal", active, 0, 0), ("Finance", 12, 0, 0), ("Sales", 24, 0, 0)));
+            CopilotAdoptionSummary light = Summary(0), heavy = Summary(60);
+            bool InARow(string path) => path.Contains("epartment") || path.Contains("ountry") || path.StartsWith("emailDomains")
+                || path.StartsWith("coworkQuadrant");
+
+            Assert.IsTrue(Differences(light, heavy).Count(InARow) >= 8, "The control: with See PII every view of Legal differs.");
+            Assert.AreEqual("", string.Join(", ", Differences(light.WithoutIndividualData(), heavy.WithoutIndividualData()).Where(InARow)));
+        }
+
+        [TestMethod]
+        public void AFigure_IsWithheldForThePeopleBehindIt_NotForTheDepartment()
+        {
+            // Legal: two people the audit log saw and ten from Microsoft's report, so its score is about twelve and its
+            // interactions about two. Finance: the other way round, so only its intensity point - beside the score of
+            // everybody - would give the two back.
+            var reader = Finalised(Departments(0, ("Legal", 2, 10, 0), ("Finance", 10, 2, 0), ("Sales", 24, 0, 0), ("Support", 22, 0, 0)))
+                .WithoutIndividualData();
+
+            AssertShown(reader, "finance,legal,sales,support", "adoption", "habit", "country", "domainScore", "fluency", "quadrant");
+            AssertShown(reader, "sales,support", "combined", "domainInteractions", "intensity");
+
+            // Two of Legal's twelve used an agent, which raised their fluency: beside the score, it would say by how much.
+            reader = Finalised(Departments(0, ("Legal", 12, 0, 2), ("Finance", 10, 0, 6), ("Sales", 24, 0, 24))).WithoutIndividualData();
+
+            AssertShown(reader, "finance,legal,sales", "adoption", "combined", "intensity");
+            AssertShown(reader, "sales", "fluency", "quadrant");
+        }
+
+        [TestMethod]
+        public void ATenantsFewActivePeople_LeaveNoCoworkFluency()
+        {
+            var summary = Finalised(Departments(0, ("Legal", 3, 0, 0), ("Finance", 1, 0, 0)));
+            var reader = summary.WithoutIndividualData();
+
+            Assert.IsTrue(summary.CoworkAverageFluency > 0 && summary.CoworkQuadrant.Count == 2);
+            Assert.IsNull(reader.CoworkAverageFluency);
+            Assert.AreEqual(0, reader.CoworkQuadrant.Count);
+            Assert.IsFalse(reader.CoworkByDepartment.Any(r => r.AverageFluency.HasValue));
         }
 
         #endregion

@@ -912,6 +912,8 @@ export const copilotAdoption = {
     'One more department, the smallest listed, is left out as well as those with too few agent users to list, so that the tenant\u2019s agent interactions less the departments shown cannot reveal one of those.',
   // A figure hidden from a reader without See PII because one to four people are behind it (#844)
   'copilotAdoption.shared.fewPeople': 'Hidden: fewer than {min} people are behind this figure.',
+  'copilotAdoption.shared.smallestGroupWithheld.fewActiveDepartments':
+    'A department is also missing from this chart when too few people used Copilot in it to plot, or when its position would reveal the figures of one of those.',
   'copilotAdoption.shared.fewPeopleOrReveals': 'Hidden: fewer than {min} people are behind this figure, or it would reveal another figure that is.',
   'copilotAdoption.shared.smallestGroupWithheld.builderDepartments':
     'Agent builders are hidden for a department with too few of them to show, and for one more, the smallest shown, so that the tenant\u2019s builders less the departments shown cannot reveal a smaller count.',
@@ -1051,7 +1053,7 @@ export const copilotAdoption = {
   'copilotAdoption.leadership.reason.stateUnavailable': 'its settings storage could not be reached.',
   'copilotAdoption.leadership.reason.membershipChanging': 'the membership is being updated. Reload in a moment.',
   'copilotAdoption.leadership.reason.complementTooSmall': 'Hidden: fewer than {min} licensed people are outside the leadership group, so comparing it with the whole tenant would single them out.',
-  'copilotAdoption.leadership.reason.tooFewActive': 'Hidden: fewer than {min} licensed people used Copilot in this period.',
+  'copilotAdoption.leadership.reason.tooFewActive': 'Hidden: fewer than {min} licensed people used Copilot in this period, in the leadership group or outside it.',
   'copilotAdoption.leadership.points': '{value} pts',
   'copilotAdoption.leadership.cohort': '{licensed} licensed leaders, {active} of them active. Membership read on {date}.',
   'copilotAdoption.leadership.column.measure': 'Measure',

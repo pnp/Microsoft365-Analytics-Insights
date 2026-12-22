@@ -913,6 +913,8 @@ const copilotAdoption: Record<keyof typeof en, string> = {
     'Se omite un departamento más, el más pequeño de la lista, además de los que tienen demasiado pocos usuarios de agentes para mostrarse, para que las interacciones con agentes del inquilino menos los departamentos mostrados no revelen uno de ellos.',
   // Una cifra oculta a un lector sin See PII porque hay de una a cuatro personas detrás (#844)
   'copilotAdoption.shared.fewPeople': 'Oculto: hay menos de {min} personas detrás de esta cifra.',
+  'copilotAdoption.shared.smallestGroupWithheld.fewActiveDepartments':
+    'Un departamento tampoco aparece en este gráfico cuando muy pocas personas usaron Copilot en él para representarlo, o cuando su posición revelaría las cifras de uno de esos departamentos.',
   'copilotAdoption.shared.fewPeopleOrReveals': 'Oculto: hay menos de {min} personas detrás de esta cifra, o permitiría deducir otra que está en ese caso.',
   'copilotAdoption.shared.smallestGroupWithheld.builderDepartments':
     'Los creadores de agentes se ocultan en un departamento con demasiado pocos para mostrarse, y en uno más, el más pequeño de los mostrados, para que los creadores del inquilino menos los departamentos mostrados no revelen un recuento menor.',
@@ -1052,7 +1054,7 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.leadership.reason.stateUnavailable': 'no se pudo acceder a su almacenamiento de configuración.',
   'copilotAdoption.leadership.reason.membershipChanging': 'se está actualizando la pertenencia. Vuelva a cargar en un momento.',
   'copilotAdoption.leadership.reason.complementTooSmall': 'Oculto: menos de {min} personas con licencia quedan fuera del grupo directivo, por lo que compararlo con todo el inquilino permitiría identificarlas.',
-  'copilotAdoption.leadership.reason.tooFewActive': 'Oculto: menos de {min} personas con licencia usaron Copilot en este periodo.',
+  'copilotAdoption.leadership.reason.tooFewActive': 'Oculto: menos de {min} personas con licencia usaron Copilot en este periodo, en el grupo directivo o fuera de él.',
   'copilotAdoption.leadership.points': '{value} p. p.',
   'copilotAdoption.leadership.cohort': '{licensed} directivos con licencia, {active} de ellos activos. Pertenencia leída el {date}.',
   'copilotAdoption.leadership.column.measure': 'Medida',

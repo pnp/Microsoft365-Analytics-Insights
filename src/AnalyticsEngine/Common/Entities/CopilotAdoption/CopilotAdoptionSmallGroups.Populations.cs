@@ -47,6 +47,14 @@ namespace Common.Entities.CopilotAdoption
                     copy.ScoreProfiles = summary.ScoreProfiles.Where(p => !ReferenceEquals(p, champions)).ToList();
                     copy.ChampionProfileWithheld = true;
                 }
+
+                // The leaders' mean score is their active members' alone and, with the tenant's beside it, everybody else's.
+                var leaders = summary.LeadershipComparison?.ActiveLeaders;
+                if (leaders.HasValue
+                    && (SmallPopulations.IsSmall(leaders.Value, minPeople) || SmallPopulations.IsSmall(summary.ActiveUsers - leaders.Value, minPeople)))
+                {
+                    writable().LeadershipComparison = summary.LeadershipComparison.WithoutFewActivePeople(minPeople);
+                }
             }
 
             var unlicensed = summary.Unlicensed;
@@ -440,6 +448,169 @@ namespace Common.Entities.CopilotAdoption
             estimate.ByBand = Floor(bands, bandsWithheld);
             estimate.ByDepartment = Floor(departments, departmentsWithheld);
             writable().SeatHolderTimeSavedEstimate = estimate;
+        }
+
+        /// <summary>
+        /// The figures of a department, country, accountability group or email domain that only its active people make:
+        /// the average score, where an idle seat counts as nothing; the interactions per licence; the frequency and
+        /// intensity point; and the Cowork fluency, which starts from the score. A group with seats enough to list can have
+        /// one to four active people, and each of these times its seats is then those people's own (#844). They are withheld
+        /// there, and on the next smallest group while everybody's figure less the groups shown would be about that few.
+        /// </summary>
+        /// <remarks>
+        /// How many people have a seat, are active, have a habit or never used it stays: a count of people is not what any of
+        /// them did. The department views answer together, because a figure withheld in one is given back by another that
+        /// shows it, and so do the two by country. Run last: it reads the rows the other floors left.
+        /// </remarks>
+        internal static void WithholdAveragesOfFewActivePeople(CopilotAdoptionSummary summary, Func<CopilotAdoptionSummary> writable, int minPeople)
+        {
+            if (summary == null) return;
+
+            var dimension = CopilotAdoptionService.NormaliseAccountabilityDimension(summary.AccountabilityDimension);
+            var rollupByDepartment = dimension == CopilotAdoptionAccountabilityDimensions.Department;
+            var rollupByCountry = dimension == CopilotAdoptionAccountabilityDimensions.Country;
+            var nobody = Enumerable.Empty<(string, int)>();
+            var rollup = Groups(summary.AccountabilityRollup, r => r.Segment, r => r.ActiveUsers).ToList();
+
+            // Three populations by department: the active seat holders, those of them the audit log saw, whose interactions
+            // and intensity these are, and the ones Cowork readiness scored.
+            var active = PeopleByGroup(Groups(summary.AdoptionByDepartment, r => r.Segment, r => r.ActiveUsers)
+                .Concat(Groups(summary.HabitByDepartment, r => r.Segment, r => r.ActiveUsers))
+                .Concat(Groups(summary.IntensityByDepartment, r => r.Segment, r => r.ActiveUsers))
+                .Concat(rollupByDepartment ? rollup : nobody));
+            var audited = PeopleByGroup(Groups(summary.IntensityByDepartment, r => r.Segment, r => r.ActiveUsers)
+                .Concat(Groups(summary.CombinedByDepartment?.Where(r => r?.LicensedUsers != null), r => r.Segment, r => r.LicensedAuditActivePeople)));
+            var fluent = PeopleByGroup(Groups(summary.CoworkByDepartment, r => r.Segment, r => r.FluentPeople));
+            var usingAgents = PeopleByGroup(Groups(summary.CoworkByDepartment, r => r.Segment, r => r.AgentUplifts));
+
+            var scores = GroupsOfFewPeople(minPeople, null, (summary.ActiveUsers, active), (summary.CoworkFluentPeople, fluent));
+            var interactions = GroupsOfFewPeople(minPeople, null, (summary.AuditActiveUsers, audited));
+
+            // Fluency is the score plus an uplift for everybody who used an agent, so beside the score it counts them.
+            var fluency = GroupsOfFewPeople(minPeople, scores, (summary.CoworkAgentUplifts, usingAgents));
+            if (summary.LicensedActivityWithheld == true) fluency.UnionWith(fluent.Keys);
+
+            // An intensity point carries both the audited people's score and their interactions; beside the average score of
+            // everybody active it also gives the score of the few the audit log missed.
+            var intensity = Withheld();
+            intensity.UnionWith(scores);
+            intensity.UnionWith(interactions);
+            intensity.UnionWith(audited.Where(g => active.TryGetValue(g.Key, out var all) && SmallPopulations.IsSmall(all - g.Value, minPeople)).Select(g => g.Key));
+
+            var countries = GroupsOfFewPeople(minPeople, null, (summary.ActiveUsers, PeopleByGroup(
+                Groups(summary.AdoptionByCountry, r => r.Segment, r => r.ActiveUsers).Concat(rollupByCountry ? rollup : nobody))));
+            var units = rollupByDepartment ? scores
+                : rollupByCountry ? countries
+                : GroupsOfFewPeople(minPeople, null, (summary.ActiveUsers, PeopleByGroup(rollup)));
+
+            void Replace<T>(List<T> rows, Func<T, string> name, HashSet<string> withheld, Func<T, T> without, Action<CopilotAdoptionSummary, List<T>> set)
+            {
+                if (rows == null || !rows.Any(r => r != null && withheld.Contains(Key(name(r))))) return;
+                set(writable(), rows.Select(r => r != null && withheld.Contains(Key(name(r))) ? without(r) : r).ToList());
+            }
+
+            T WithoutScore<T>(T row) where T : AdoptionSegmentRow
+            {
+                var copy = (T)row.CloneSegment();
+                copy.AverageAdoptionScore = null;
+                return copy;
+            }
+
+            Replace(summary.AdoptionByDepartment, r => r.Segment, scores, WithoutScore, (copy, rows) => copy.AdoptionByDepartment = rows);
+            Replace(summary.HabitByDepartment, r => r.Segment, scores, WithoutScore, (copy, rows) => copy.HabitByDepartment = rows);
+            Replace(summary.AdoptionByCountry, r => r.Segment, countries, WithoutScore, (copy, rows) => copy.AdoptionByCountry = rows);
+            Replace(summary.AccountabilityRollup, r => r.Segment, units, WithoutScore, (copy, rows) => copy.AccountabilityRollup = rows);
+            Replace(summary.CombinedByDepartment, r => r.Segment, interactions, row =>
+            {
+                var copy = row.Clone();
+                copy.InteractionsPerLicensedUser = null;
+                return copy;
+            }, (copy, rows) => copy.CombinedByDepartment = rows);
+            Replace(summary.CoworkByDepartment, r => r.Segment, fluency, row =>
+            {
+                var copy = row.Clone();
+                copy.AverageFluency = null;
+                return copy;
+            }, (copy, rows) => copy.CoworkByDepartment = rows);
+
+            // A point has no place on a chart without the figure that is one of its axes, so it goes.
+            var points = Without(summary.IntensityByDepartment, r => r.Segment, intensity);
+            var quadrant = Without(summary.CoworkQuadrant, r => r.Segment, fluency);
+            if (!ReferenceEquals(points, summary.IntensityByDepartment) || !ReferenceEquals(quadrant, summary.CoworkQuadrant))
+            {
+                var copy = writable();
+                copy.IntensityByDepartment = points;
+                copy.CoworkQuadrant = quadrant;
+                copy.SmallestGroupsWithheld = (summary.SmallestGroupsWithheld ?? new List<string>())
+                    .Concat(new[] { CopilotAdoptionWithheldBreakdowns.FewActiveDepartments })
+                    .ToList();
+            }
+
+            if (summary.CoworkAverageFluency.HasValue
+                && (summary.LicensedActivityWithheld == true || SmallPopulations.IsSmall(summary.CoworkFluentPeople, minPeople)
+                    || SmallPopulations.IsSmall(summary.CoworkAgentUplifts, minPeople)))
+            {
+                writable().CoworkAverageFluency = null;
+            }
+
+            var domains = summary.EmailDomains?.Where(r => r?.LicensedUsers != null).ToList();
+            var domainScores = GroupsOfFewPeople(minPeople, null, (summary.ActiveUsers,
+                PeopleByGroup(Groups(domains, r => r.Segment, r => r.ActiveUsers ?? 0))));
+            var domainInteractions = GroupsOfFewPeople(minPeople, null, (summary.AuditActiveUsers,
+                PeopleByGroup(Groups(domains, r => r.Segment, r => r.LicensedAuditActivePeople))));
+            var domainRows = Withheld();
+            domainRows.UnionWith(domainScores);
+            domainRows.UnionWith(domainInteractions);
+            Replace(summary.EmailDomains, r => r.Segment, domainRows, row =>
+            {
+                var copy = row.Clone();
+                copy.MinimumPeople = minPeople;
+                if (domainScores.Contains(Key(row.Segment))) copy.AverageAdoptionScore = null;
+                if (domainInteractions.Contains(Key(row.Segment))) copy.InteractionsPerLicensedUser = null;
+                return copy;
+            }, (copy, rows) => copy.EmailDomains = rows);
+        }
+
+        /// <summary>The people behind each group's figures; the most of them when several views list the group.</summary>
+        private static Dictionary<string, int> PeopleByGroup(IEnumerable<(string Name, int People)> groups)
+        {
+            var people = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, count) in groups)
+            {
+                var key = Key(name);
+                if (!people.TryGetValue(key, out var known) || count > known) people[key] = count;
+            }
+
+            return people;
+        }
+
+        /// <summary>
+        /// The groups whose figures one to four people make, those in <paramref name="already"/>, and the next smallest while
+        /// a total less the groups shown would be about that few. The people of a total no group lists are part of what is
+        /// left, so a total whose groups are all listed and all large enough withholds nothing.
+        /// </summary>
+        private static HashSet<string> GroupsOfFewPeople(
+            int minPeople, HashSet<string> already, params (int Total, Dictionary<string, int> Listed)[] populations)
+        {
+            var names = populations.SelectMany(p => p.Listed.Keys)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToList();
+            var rows = names
+                .Select(name => populations.Select(p => p.Listed.TryGetValue(name, out var people) ? people : 0).ToArray())
+                .ToList();
+            var withheld = rows
+                .Select((row, i) => already?.Contains(names[i]) == true || row.Any(people => SmallPopulations.IsSmall(people, minPeople)))
+                .ToList();
+            rows.Add(populations.Select(p => Math.Max(0, p.Total - p.Listed.Values.Sum())).ToArray());
+            withheld.Add(true);
+
+            var flags = withheld.ToArray();
+            SmallPopulations.WithholdComplements(rows, flags, minPeople);
+            var groups = Withheld();
+            groups.UnionWith(names.Where((_, i) => flags[i]));
+            if (already != null) groups.UnionWith(already);
+            return groups;
         }
 
         #endregion

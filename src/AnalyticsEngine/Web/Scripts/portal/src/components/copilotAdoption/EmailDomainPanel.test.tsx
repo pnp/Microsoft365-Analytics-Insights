@@ -300,6 +300,19 @@ describe('EmailDomainPanel for a reader without See PII (#844)', () => {
     expect(screen.getByText(/One more domain is hidden in a column/)).toBeTruthy();
   });
 
+  it('shows a dash, never 0, for the averages of a domain where few seat holders used Copilot, beside its counts', () => {
+    renderPanel([
+      domain({ segment: 'contoso.com' }),
+      domain({ segment: 'fabrikam.com', licensedUsers: 25, activeUsers: 4, averageAdoptionScore: null, interactionsPerLicensedUser: null, minimumPeople: 5 }),
+    ]);
+
+    const fabrikam = within(rowFor('fabrikam.com'));
+    expect(fabrikam.getAllByTitle(/^Hidden: fewer than 5 people are behind this figure/).map((dash) => dash.textContent)).toEqual(['\u2014', '\u2014']);
+    expect(fabrikam.getByText('25')).toBeTruthy();
+    expect(fabrikam.queryByText('0')).toBeNull();
+    expect(within(rowFor('contoso.com')).queryByText('\u2014')).toBeNull();
+  });
+
   it('says the same in Spanish', async () => {
     await loadCatalog('es');
     renderWithProvider(<EmailDomainPanel summary={summaryWith(WITHHELD)} />, { language: 'es' });

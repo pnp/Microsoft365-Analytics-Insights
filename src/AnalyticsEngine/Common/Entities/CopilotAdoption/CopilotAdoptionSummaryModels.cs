@@ -324,8 +324,12 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("adoptionRatePct")]
         public double AdoptionRatePct { get; set; }
 
+        /// <summary>
+        /// Mean engagement score over every seat, an idle one scoring zero. Null - never 0 - only for a reader without
+        /// See PII, when one to four active people make it or it would give such a segment's back (#844).
+        /// </summary>
         [JsonProperty("averageAdoptionScore")]
-        public double AverageAdoptionScore { get; set; }
+        public double? AverageAdoptionScore { get; set; }
 
         /// <summary>
         /// The segment's unlicensed people recommended for a Copilot licence, counted over every recommended
@@ -395,6 +399,13 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>The agent estate's interactions by department.</summary>
         public const string AgentUseDepartments = "agentUseDepartments";
+
+        /// <summary>
+        /// The two charts that plot what a department's active people did, frequency against intensity and Cowork
+        /// readiness. Unlike the others this one also says that a department listed elsewhere is left out for having one
+        /// to four active people.
+        /// </summary>
+        public const string FewActiveDepartments = "fewActiveDepartments";
     }
 
     /// <summary>The licence estimates <see cref="CopilotAdoptionSummary.LicenceEstimatesWithheld"/> names (#844).</summary>
@@ -504,6 +515,10 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("adoptionRatePct")]
         public double? AdoptionRatePct { get; set; }
 
+        /// <summary>
+        /// Null on its own, with the seat holders' counts shown, as <see cref="AdoptionSegmentRow.AverageAdoptionScore"/>;
+        /// so is <see cref="InteractionsPerLicensedUser"/>.
+        /// </summary>
         [JsonProperty("averageAdoptionScore")]
         public double? AverageAdoptionScore { get; set; }
 
@@ -570,6 +585,10 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>The fewest people a figure on this row may describe, when any of them is withheld.</summary>
         [JsonProperty("minimumPeople", NullValueHandling = NullValueHandling.Ignore)]
         public int? MinimumPeople { get; set; }
+
+        /// <summary>The people behind <see cref="InteractionsPerLicensedUser"/>. Never serialised (#844).</summary>
+        [JsonIgnore]
+        internal int LicensedAuditActivePeople { get; set; }
 
         /// <summary>A copy, so a reader's trimmed summary never edits the cached row.</summary>
         internal AdoptionDomainRow Clone() => (AdoptionDomainRow)MemberwiseClone();
@@ -761,6 +780,8 @@ namespace Common.Entities.CopilotAdoption
                 copy.HabitByDepartment = habitByDepartment;
                 copy.OpportunityByDepartment = opportunityByDepartment;
             }
+
+            CopilotAdoptionSmallGroups.WithholdAveragesOfFewActivePeople(reader, Writable, minPeople);
 
             return reader;
         }
@@ -1180,6 +1201,16 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>Mean Copilot fluency across scored seat holders.</summary>
         [JsonProperty("coworkAverageFluency")]
         public double? CoworkAverageFluency { get; set; }
+
+        /// <summary>
+        /// The people behind <see cref="CoworkAverageFluency"/>, and those of them it was raised for because they used an
+        /// agent. Never serialised: what a reader without See PII is given is decided on them (#844).
+        /// </summary>
+        [JsonIgnore]
+        internal int CoworkFluentPeople { get; set; }
+
+        [JsonIgnore]
+        internal int CoworkAgentUplifts { get; set; }
 
         /// <summary>Every Cowork tier with its population, in report order.</summary>
         [JsonProperty("coworkTiers")]

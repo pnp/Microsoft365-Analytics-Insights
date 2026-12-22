@@ -56,7 +56,10 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("licensedActiveUsers")]
         public int? LicensedActiveUsers { get; set; }
 
-        /// <summary>Interactions per licensed seat, normalised to a month - including idle seats.</summary>
+        /// <summary>
+        /// Interactions per licensed seat, normalised to a month - including idle seats. Null on its own, with the seats
+        /// shown, for a reader without See PII when one to four people made them or they would give such a department's back.
+        /// </summary>
         [JsonProperty("interactionsPerLicensedUser")]
         public double? InteractionsPerLicensedUser { get; set; }
 
@@ -152,6 +155,10 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>The people behind the two agent-user shares. Never serialised: what a reader without See PII is given is decided on them (#844).</summary>
         [JsonIgnore]
         internal int LicensedAgentPeople { get; set; }
+
+        /// <summary>The people behind <see cref="InteractionsPerLicensedUser"/>, likewise.</summary>
+        [JsonIgnore]
+        internal int LicensedAuditActivePeople { get; set; }
 
         [JsonIgnore]
         internal int UnlicensedAgentPeople { get; set; }

@@ -38,7 +38,8 @@ export type WithheldBreakdown =
   | 'unlicensedDepartments'
   | 'agentDepartments'
   | 'builderDepartments'
-  | 'agentUseDepartments';
+  | 'agentUseDepartments'
+  | 'fewActiveDepartments';
 
 /** A licence type and whether the tool counted it as a Microsoft 365 Copilot seat. */
 export interface LicenceTypeClassification {
@@ -138,7 +139,8 @@ export interface AdoptionSegmentRow {
   habitualUsers: number;
   neverUsedUsers: number;
   adoptionRatePct: number;
-  averageAdoptionScore: number;
+  /** Null, never 0, when withheld from a reader without See PII: one to four active people make it, or it would give such a segment's back. */
+  averageAdoptionScore: number | null;
   /**
    * The department's unlicensed people recommended for a licence, over every candidate. Department rows only;
    * null when withheld (fewer than minSeatsPerSegment) or unknown - never a substitute zero. Optional only so
@@ -1190,7 +1192,8 @@ export interface CoworkSegmentRow {
   regularCoworkUsers: number;
   coworkAdoptionPct: number;
   averageCoordinationLoad: number | null;
-  averageFluency: number;
+  /** Null, never 0, when withheld from a reader without See PII, as `AdoptionSegmentRow.averageAdoptionScore`. */
+  averageFluency: number | null;
 }
 
 /**

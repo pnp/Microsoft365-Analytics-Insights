@@ -883,6 +883,25 @@ describe('CopilotAdoptionPage view split', () => {
     expect(screen.getByText(builders)).toBeVisible();
   });
 
+  it('shows dashes, never 0, for the averages of a department where few people used Copilot, and says why it is not plotted (#844)', async () => {
+    const base = summary();
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({
+      adoptionByDepartment: base.adoptionByDepartment.map((row) => ({ ...row, averageAdoptionScore: null })),
+      combinedByDepartment: base.combinedByDepartment.map((row) => ({ ...row, interactionsPerLicensedUser: null })),
+      intensityByDepartment: [],
+      smallestGroupsWithheld: ['fewActiveDepartments'],
+    }));
+    await renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Analyst view' }));
+    await screen.findByText('Usage frequency and intensity', {}, { timeout: 5000 });
+
+    // One score a department, and Finance's interactions per licence in the side-by-side table.
+    const dashes = screen.getAllByTitle(/^Hidden: fewer than 5 people are behind this figure/);
+    expect(dashes).toHaveLength(base.adoptionByDepartment.length + 1);
+    expect(dashes.every((dash) => dash.textContent === '\u2014')).toBe(true);
+    expect(screen.getByText(/^A department is also missing from this chart when too few people used Copilot in it/)).toBeVisible();
+  });
+
   it.each([
     { language: 'en', analyst: 'Analyst view', notice: 'This breakdown is hidden to protect small groups.' },
     { language: 'es', analyst: 'Vista de analista', notice: 'Este desglose se oculta para proteger a los grupos pequeños.' },

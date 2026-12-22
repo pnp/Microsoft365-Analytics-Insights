@@ -2109,7 +2109,7 @@ function AnalystTab({
         </Card>
       )}
 
-      {summary.intensityByDepartment.length > 0 && (
+      {(summary.intensityByDepartment.length > 0 || summary.smallestGroupsWithheld?.includes('fewActiveDepartments')) && (
         <Card>
           <div className={styles.cardHead}>
             <div>
@@ -2129,8 +2129,8 @@ function AnalystTab({
             />
           </div>
           <div className={styles.cardBody}>
-            <IntensityScatter points={summary.intensityByDepartment} options={o} />
-            <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments']} />
+            {summary.intensityByDepartment.length > 0 && <IntensityScatter points={summary.intensityByDepartment} options={o} />}
+            <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments', 'fewActiveDepartments']} />
           </div>
         </Card>
       )}

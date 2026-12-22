@@ -7,7 +7,7 @@ import {
 } from '@fluentui/react-icons';
 import { useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useT, type TFunction, type TranslationKey } from '../../i18n';
+import { formatNumber, useT, type TFunction, type TranslationKey } from '../../i18n';
 import { AdoptionBand } from '../../types/copilotAdoption';
 import type { AdoptionSegmentRow, ManagerModellingSegmentRow, WithheldBreakdown } from '../../types/copilotAdoption';
 import { ADOPTION_BANDS } from '../charts/GaugeRing';
@@ -375,6 +375,7 @@ export const SMALLEST_GROUP_WITHHELD_KEYS: Record<WithheldBreakdown, Translation
   agentDepartments: 'copilotAdoption.shared.smallestGroupWithheld.agentDepartments',
   builderDepartments: 'copilotAdoption.shared.smallestGroupWithheld.builderDepartments',
   agentUseDepartments: 'copilotAdoption.shared.smallestGroupWithheld.agentUseDepartments',
+  fewActiveDepartments: 'copilotAdoption.shared.smallestGroupWithheld.fewActiveDepartments',
 };
 
 /**
@@ -400,6 +401,13 @@ export function SmallestGroupWithheldNote({
       {named.map((breakdown) => t(SMALLEST_GROUP_WITHHELD_KEYS[breakdown])).join(' ')}
     </Text>
   );
+}
+
+/** A figure withheld from a reader without See PII, in a row whose other figures are shown: a dash that says why, never 0. */
+export function FewPeopleDash() {
+  const t = useT();
+  const text = t('copilotAdoption.shared.fewPeopleOrReveals', { min: formatNumber(PRIVACY_FLOOR) });
+  return <span title={text} aria-label={text}>{'\u2014'}</span>;
 }
 
 /** The engagement band as a coloured pill. */
@@ -558,7 +566,9 @@ export function SegmentTable({
               </div>
             </td>
             <td className={styles.td}>
-              <ScoreBar score={row.averageAdoptionScore} colour={scoreColour(row.averageAdoptionScore, bands)} />
+              {row.averageAdoptionScore === null
+                ? <FewPeopleDash />
+                : <ScoreBar score={row.averageAdoptionScore} colour={scoreColour(row.averageAdoptionScore, bands)} />}
             </td>
             {managers && <ManagerModellingCells row={managers.get(row.segment)} />}
           </tr>

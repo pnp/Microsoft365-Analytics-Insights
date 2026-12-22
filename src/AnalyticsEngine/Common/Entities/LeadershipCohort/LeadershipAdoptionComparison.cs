@@ -98,7 +98,8 @@ namespace Common.Entities.LeadershipCohort
 
         /// <summary>
         /// The comparison for a reader without See PII when one to <paramref name="minPeople"/> minus one licensed people used
-        /// Copilot (#844): both sides' rates and scores are then about those few. No figures and why, or this when it has none.
+        /// Copilot, in the whole tenant, among the leaders or outside them (#844): a score is then about those few. No figures
+        /// and why, or this when it has none. One reason for the three, so that it never says which of them it was.
         /// </summary>
         internal LeadershipAdoptionComparison WithoutFewActivePeople(int minPeople)
         {
@@ -163,7 +164,7 @@ namespace Common.Entities.LeadershipCohort
 
         /// <summary>
         /// With <see cref="LeadershipComparisonStatuses.Suppressed"/>, for a reader without See PII only: so few licensed
-        /// people used Copilot that either side's rates would describe them (#844).
+        /// people used Copilot, inside the cohort or outside it, that a score would describe them (#844).
         /// </summary>
         public const string TooFewActive = "tooFewActive";
 

@@ -2587,6 +2587,7 @@ namespace Common.Entities.CopilotAdoption
                     InteractionsPerLicensedUser = PerUserPerMonth(
                         seats.Where(u => !IsUsageReportSourced(u)).Sum(u => (double)u.Interactions),
                         seats.Count),
+                    LicensedAuditActivePeople = seats.Count(u => !IsUsageReportSourced(u) && CopilotAdoptionScoring.IsActive(u)),
 
                     UnlicensedActiveUsers = chat.Count,
                     RecommendedForLicence = recommended,
@@ -3414,6 +3415,8 @@ namespace Common.Entities.CopilotAdoption
                 ? (double?)Math.Round(averageLoad.Value, 1, MidpointRounding.AwayFromZero) : null;
             summary.CoworkAverageFluency = Math.Round(
                 rows.Average(r => r.FluencyScore), 1, MidpointRounding.AwayFromZero);
+            summary.CoworkFluentPeople = rows.Count(r => r.FluencyScore > 0);
+            summary.CoworkAgentUplifts = rows.Count(r => r.AgentsUsed > 0);
 
             summary.CoworkTiers = BuildCoworkTiers(rows, summary.DataSources.M365UsageReportsAvailable);
             summary.CoworkByDepartment = BuildCoworkSegments(rows);
@@ -3529,6 +3532,8 @@ namespace Common.Entities.CopilotAdoption
                             : null,
                         AverageFluency = Math.Round(
                             g.Average(r => r.FluencyScore), 1, MidpointRounding.AwayFromZero),
+                        FluentPeople = g.Count(r => r.FluencyScore > 0),
+                        AgentUplifts = g.Count(r => r.AgentsUsed > 0),
                     };
                 })
                 .OrderByDescending(s => s.PrimeCandidates)
@@ -3551,7 +3556,7 @@ namespace Common.Entities.CopilotAdoption
                     Segment = s.Segment,
                     LicensedUsers = s.LicensedUsers,
                     CoordinationLoadScore = s.AverageCoordinationLoad.Value,
-                    FluencyScore = s.AverageFluency,
+                    FluencyScore = s.AverageFluency.GetValueOrDefault(),
                     RegularCoworkUsers = s.RegularCoworkUsers,
                     PrimeCandidates = s.PrimeCandidates.Value,
                 })
@@ -3680,6 +3685,7 @@ namespace Common.Entities.CopilotAdoption
                         ? CopilotAdoptionScoring.Percentage(seats.Count(u => u.AgentsUsed > 0), seats.Count)
                         : (double?)null,
                     LicensedAgentPeople = seats.Count(u => u.AgentsUsed > 0),
+                    LicensedAuditActivePeople = seats.Count(u => !IsUsageReportSourced(u) && CopilotAdoptionScoring.IsActive(u)),
                     UnlicensedActiveUsers = unlicensedShown ? chat.Count : (int?)null,
                     InteractionsPerUnlicensedUser = unlicensedShown
                         ? PerUserPerMonth(chat.Sum(u => (double)u.Interactions), chat.Count)

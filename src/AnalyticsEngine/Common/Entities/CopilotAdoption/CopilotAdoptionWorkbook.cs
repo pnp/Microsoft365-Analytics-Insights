@@ -1088,6 +1088,8 @@ namespace Common.Entities.CopilotAdoption
                 "Guests are attributed to their HOME organisation, not to this tenant, so an invited "
                 + "partner appears under its own domain and is flagged External. Interactions per licence "
                 + "divides by every licence including idle ones, and is normalised to a month."));
+            if (domains.Any(d => d.LicensedUsers.HasValue && (!d.AverageAdoptionScore.HasValue || !d.InteractionsPerLicensedUser.HasValue)))
+                sheet.AddRow(FewPeopleNote("The average score and the interactions per licence are blank"));
             if (domains.Any(d => d.SeatHoldersWithheld != null || d.UnlicensedUsersWithheld != null
                 || d.LicenceCandidatesWithheld != null || d.CoworkPrimeCandidatesWithheld != null))
             {
@@ -1221,6 +1223,15 @@ namespace Common.Entities.CopilotAdoption
             if (smallestWithheld != null)
             {
                 sheet.AddRow(XlsxCell.Wrapped(smallestWithheld));
+                sheet.AddBlankRow();
+            }
+
+            if (summary.AdoptionByDepartment.Concat(summary.HabitByDepartment).Concat(summary.AdoptionByCountry).Any(r => !r.AverageAdoptionScore.HasValue)
+                || summary.CombinedByDepartment.Any(r => r.LicensedUsers.HasValue && !r.InteractionsPerLicensedUser.HasValue)
+                || summary.SmallestGroupsWithheld?.Contains(CopilotAdoptionWithheldBreakdowns.FewActiveDepartments) == true)
+            {
+                sheet.AddRow(FewPeopleNote("The average score and the interactions per licence are blank, and the row is missing from "
+                    + "the frequency and intensity table,"));
                 sheet.AddBlankRow();
             }
 
@@ -2239,6 +2250,8 @@ namespace Common.Entities.CopilotAdoption
                     + (summary.SmallestGroupsWithheld?.Contains(CopilotAdoptionWithheldBreakdowns.Departments) == true
                         ? " " + DepartmentLeftOutNote("seat holders")
                         : string.Empty)));
+                if (summary.CoworkByDepartment.Any(r => !r.AverageFluency.HasValue))
+                    sheet.AddRow(FewPeopleNote("The average fluency is blank, and the row is missing from the table of coordination load against fluency,"));
                 sheet.AddHeaderRow(
                     "Department", "Copilot seats", "Prime candidates", "Prime candidate %",
                     "Regular Cowork users", "Avg coordination load", "Avg fluency");
@@ -3596,7 +3609,7 @@ namespace Common.Entities.CopilotAdoption
                             "Not shown: fewer than {0} licensed users are outside the leadership group, so comparing it with the whole tenant would single them out.", leadership.MinimumCohort);
                     if (leadership.Reason == LeadershipCohort.LeadershipComparisonReasons.TooFewActive)
                         return string.Format(CultureInfo.InvariantCulture,
-                            "Not shown: fewer than {0} licensed people used Copilot in this period.", leadership.MinimumCohort);
+                            "Not shown: fewer than {0} licensed people used Copilot in this period, in the leadership group or outside it.", leadership.MinimumCohort);
                     return string.Format(CultureInfo.InvariantCulture,
                         "Not shown: fewer than {0} licensed leaders, too few to report without singling people out.", leadership.MinimumCohort);
                 case LeadershipCohort.LeadershipComparisonStatuses.PendingRefresh:

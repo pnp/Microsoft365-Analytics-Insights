@@ -8,7 +8,7 @@ import { formatNumber, plural, useT, type TFunction, type TranslationKey } from 
 import { concentrationLabel } from './serverText';
 import { formatCount, formatPct } from '../shared/KpiGrid';
 import { serverPlaceholderText } from '../shared/serverPlaceholder';
-import { useAdoptionTableStyles } from './adoptionShared';
+import { PRIVACY_FLOOR, useAdoptionTableStyles } from './adoptionShared';
 
 /**
  * An agent counts as having spread beyond its home team once people in this many departments use it (#647).
@@ -367,6 +367,9 @@ export function CombinedSegmentTable({
                 ? complementWithheld
                 : r.agentFiguresWithheld ? withheld : undefined;
               const buildersTitle = buildersWithheld(r);
+              const licensedAverageTitle = r.interactionsPerLicensedUser === null
+                ? t('copilotAdoption.shared.fewPeopleOrReveals', { min: formatCount(PRIVACY_FLOOR) })
+                : undefined;
               const agentShareTitle = r.agentUserPctWithheld
                 ? t('copilotAdoption.combinedViews.segment.agentShares.withheld', { count: formatCount(r.minimumPeople ?? WITHHELD_FLOOR) })
                 : undefined;
@@ -375,7 +378,7 @@ export function CombinedSegmentTable({
                   <td className={table.td}>{serverPlaceholderText(t, r.segment)}</td>
                   <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle}>{formatOptionalCount(r.licensedUsers)}</td>
                   <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle}>{formatOptionalCount(r.licensedActiveUsers)}</td>
-                  <td className={styles.heat} title={licensedTitle}>
+                  <td className={styles.heat} title={licensedTitle ?? licensedAverageTitle}>
                     <span
                       style={{
                         ...shade(r.interactionsPerLicensedUser, maxLicensed, '#0f6cbd'),
