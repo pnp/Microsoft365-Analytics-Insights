@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { renderWithProvider } from '../../test/renderWithProvider';
+import { timelineSeries } from './MetricsByWeekChart';
 import ResultsMatrix, { DEPARTMENTS_PER_PAGE } from './ResultsMatrix';
 import type { ActivityAnalysisMetric, ActivityAnalysisQuery, ActivityAnalysisReport } from '../../types/activityAnalysis';
 
@@ -87,5 +88,69 @@ describe('ResultsMatrix - a long department list', () => {
     expect(screen.getByText(department(1))).toBeInTheDocument();
     expect(screen.getByText(department(DEPARTMENTS_PER_PAGE))).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('ResultsMatrix - sums withheld from a reader without See PII', () => {
+  const REASON = 'Withheld: fewer than 5 people had any, or it would reveal another withheld total';
+  const NOTE = /^A dash means the total is withheld/;
+
+  /** Departments 1 to 6, where the first two sums and the total are withheld as the server sends them. */
+  function withheldReport(): ActivityAnalysisReport {
+    const base = report(6);
+    base.departments[0].values[0].sum = null;
+    base.departments[1].values[0].sum = null;
+    base.total.values[0].sum = null;
+    return base;
+  }
+
+  const rowNames = () => screen.getAllByRole('rowheader').map((r) => r.textContent);
+
+  it('shows a dash that says why, never a zero, and still shows how many people had any', () => {
+    renderWithProvider(<ResultsMatrix report={withheldReport()} query={QUERY} metrics={METRICS} />, { access: { administration: false, seePii: false } });
+
+    for (const name of [department(1), department(2), 'Total']) {
+      const row = screen.getByRole('rowheader', { name }).closest('tr')!;
+      expect(within(row).getByRole('img', { name: REASON })).toHaveTextContent('\u2014');
+    }
+    const second = within(screen.getByRole('rowheader', { name: department(2) }).closest('tr')!).getAllByRole('cell');
+    expect(second.map((c) => c.textContent)).toEqual(['2', '\u2014', '2']);
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it('lists the departments with a withheld sum after the rest in either direction', () => {
+    renderWithProvider(<ResultsMatrix report={withheldReport()} query={QUERY} metrics={METRICS} />, { access: { administration: false, seePii: false } });
+    const withheld = [department(1), department(2), 'Total'];
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sum' }));
+    expect(rowNames()).toEqual([department(6), department(5), department(4), department(3), ...withheld]);
+    fireEvent.click(screen.getByRole('button', { name: 'Sum' }));
+    expect(rowNames()).toEqual([department(3), department(4), department(5), department(6), ...withheld]);
+  });
+
+  it('says nothing about withheld totals when there are none', () => {
+    renderWithProvider(<ResultsMatrix report={report(6)} query={QUERY} metrics={METRICS} />, { access: { administration: false, seePii: false } });
+
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: REASON })).not.toBeInTheDocument();
+  });
+});
+
+describe('timelineSeries', () => {
+  const weekly = {
+    weekStarts: ['2026-09-07', '2026-09-14', '2026-09-21'],
+    series: [{ metric: 'teams.calls', sum: [40, null, 0], activePeople: [9, 2, 0] }],
+  };
+
+  it('leaves a gap marked as withheld for a week whose total is, and keeps a true zero', () => {
+    expect(timelineSeries(weekly, METRICS, 'sum', (key) => key)[0].points).toEqual([
+      { weekStart: '2026-09-07', value: 40 },
+      { weekStart: '2026-09-14', value: null, withheld: true },
+      { weekStart: '2026-09-21', value: 0 },
+    ]);
+  });
+
+  it('still shows how many people were active that week', () => {
+    expect(timelineSeries(weekly, METRICS, 'activePeople', (key) => key)[0].points.map((p) => p.value)).toEqual([9, 2, 0]);
   });
 });

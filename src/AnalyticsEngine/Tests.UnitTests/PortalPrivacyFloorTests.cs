@@ -123,21 +123,29 @@ namespace Tests.UnitTests
             ["ActivityAnalysisAPIController.Report"] = Floored(
                     "Companies and departments of fewer than 5 people are folded into one unnamed row, the smallest named groups "
                     + "joining it when the fold is itself 1-4 people; when 1-4 people match, every figure but the counts is "
-                    + "suppressed; no range bounds, each being one person's total.")
+                    + "suppressed; no range bounds, each being one person's total. A metric's sum with 1-4 active people behind it - "
+                    + "in a department, a week or the total - is null, with the next smallest department or week when a total "
+                    + "less the rest would give it back.")
                 .By(typeof(ActivityAnalysisEvaluation), nameof(ActivityAnalysisEvaluation.BuildReport))
                 .ProvenBy(
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.AReaderWithoutSeePii_GetsSmallGroupsFolded_AndAHandfulOfPeopleSuppressed)),
-                    Test<ActivityAnalysisReadModelTests>(nameof(ActivityAnalysisReadModelTests.ReaderWithoutSeePii_NeverGetsAFoldedRowOfAHandfulOfPeople_TheSmallestNamedGroupsJoinIt)))
+                    Test<ActivityAnalysisReadModelTests>(nameof(ActivityAnalysisReadModelTests.ReaderWithoutSeePii_NeverGetsAFoldedRowOfAHandfulOfPeople_TheSmallestNamedGroupsJoinIt)),
+                    Test<ActivityAnalysisReadModelTests>(nameof(ActivityAnalysisReadModelTests.ReaderWithoutSeePii_IsNotGivenADepartmentsSum_WhenFewerThanFiveOfItsPeopleAreBehindIt)),
+                    Test<ActivityAnalysisReadModelTests>(nameof(ActivityAnalysisReadModelTests.ReaderWithoutSeePii_IsNotGivenATotal_WhenFewerThanFivePeopleAreBehindIt_AndNobodyIsATrueZero)),
+                    Test<ActivityAnalysisReadModelTests>(nameof(ActivityAnalysisReadModelTests.ReaderWithoutSeePii_IsNotGivenAWeeksSum_WhenFewerThanFivePeopleAreBehindIt)))
                 .Refusing("userFilter, licences, ranges",
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.ThePeopleFilter_NeedsSeePii)),
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.LicenceAndActivityFilters_NeedSeePii))),
 
             ["ActivityAnalysisAPIController.Export"] = Floored(
                     "Exports the same floored aggregate report as the screen, with no named-person rows, licence populations or range maxima; "
-                    + "a suppressed report has only its scope and counts, never activity figures.")
+                    + "a suppressed report has only its scope and counts, never activity figures, and a sum withheld on the "
+                    + "screen says so in its cell.")
                 .By(typeof(ActivityAnalysisEvaluation), nameof(ActivityAnalysisEvaluation.BuildReport))
                 .By(typeof(ActivityAnalysisWorkbook), nameof(ActivityAnalysisWorkbook.Build))
-                .ProvenBy(Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_WithoutSeePii_FoldsGroupsAndSuppressesSmallPopulations)))
+                .ProvenBy(
+                    Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_WithoutSeePii_FoldsGroupsAndSuppressesSmallPopulations)),
+                    Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_WithoutSeePii_SaysWhichSumsAreWithheld_InTheReadersLanguage)))
                 .Refusing("userFilter, licences, ranges",
                     Test<ActivityAnalysisApiTests>(nameof(ActivityAnalysisApiTests.Export_RefusesEveryNarrowingWithoutSeePii))),
 

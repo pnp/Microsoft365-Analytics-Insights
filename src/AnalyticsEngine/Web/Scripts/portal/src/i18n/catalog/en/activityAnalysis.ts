@@ -177,6 +177,14 @@ export const activityAnalysis = {
   'activityAnalysis.suppressed.title': 'Figures hidden',
   'activityAnalysis.suppressed.body':
     'Fewer than 5 people have recorded activity in this period, so the figures are hidden to protect their privacy. Try a longer period.',
+  'activityAnalysis.withheld.value': 'Withheld',
+  'activityAnalysis.withheld.reason': 'Withheld: fewer than 5 people had any, or it would reveal another withheld total',
+  'activityAnalysis.withheld.matrixNote':
+    'A dash means the total is withheld: fewer than 5 people had any of that activity, or the total would reveal one that is withheld. The number of people is still shown.',
+  'activityAnalysis.withheld.weeklyNote':
+    'Gaps are weeks whose total is withheld: fewer than 5 people had any of that activity, or the total would reveal one that is withheld. The number of active people is still shown.',
+  'activityAnalysis.withheld.workbook':
+    'Fewer than 5 people had any of that activity, or the total would reveal one that is withheld. The number of people is still shown.',
 
   'activityAnalysis.print.scope': 'Period: {period}. Metrics: {metrics}.',
   'activityAnalysis.print.filters': 'Filtered by: {filters}.',

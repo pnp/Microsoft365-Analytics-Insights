@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Button, Card, Text, makeStyles } from '@fluentui/react-components';
+import { Button, Card, Text, makeStyles, tokens } from '@fluentui/react-components';
 import { useT } from '../../i18n';
 import type { ActivityAnalysisMetric, ActivityAnalysisReport } from '../../types/activityAnalysis';
 import type { ReportSeries } from '../../types/reports';
@@ -31,6 +31,9 @@ const useStyles = makeStyles({
     display: 'flex',
     gap: '4px',
   },
+  note: {
+    color: tokens.colorNeutralForeground3,
+  },
 });
 
 export type TimelineMode = 'sum' | 'activePeople';
@@ -53,10 +56,15 @@ export function timelineSeries(
 ): ReportSeries[] {
   return report.series.map((series) => {
     const metric = metrics.get(series.metric);
-    const values = mode === 'sum' ? series.sum.map((v) => roundForChart(displayValue(metric, v))) : series.activePeople;
     return {
       name: labelFor(series.metric, metric, mode),
-      points: report.weekStarts.map((weekStart, i) => ({ weekStart, value: values[i] ?? 0 })),
+      points: report.weekStarts.map((weekStart, i) => {
+        if (mode === 'activePeople') return { weekStart, value: series.activePeople[i] ?? 0 };
+        const sum = series.sum[i];
+        // Withheld from this reader (#844): a gap that says so, never a zero.
+        if (sum === null) return { weekStart, value: null, withheld: true };
+        return { weekStart, value: roundForChart(displayValue(metric, sum ?? 0)) };
+      }),
     };
   });
 }
@@ -80,6 +88,7 @@ export default function MetricsByWeekChart({
     [report, metrics, mode, t],
   );
 
+  const withheld = mode === 'sum' && report.series.some((s) => s.sum.includes(null));
   const modeLabel = mode === 'sum' ? t('activityAnalysis.chart.timeline.mode.sum') : t('activityAnalysis.chart.timeline.mode.activePeople');
 
   return (
@@ -117,6 +126,11 @@ export default function MetricsByWeekChart({
         </div>
       </div>
       <TimeSeriesChart series={series} valueLabel={series.length === 1 ? series[0].name : modeLabel} height={320} />
+      {withheld && (
+        <Text size={200} className={styles.note}>
+          {t('activityAnalysis.withheld.weeklyNote')}
+        </Text>
+      )}
     </Card>
   );
 }
