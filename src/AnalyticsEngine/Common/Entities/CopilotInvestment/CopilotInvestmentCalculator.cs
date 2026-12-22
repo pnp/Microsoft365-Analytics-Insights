@@ -64,7 +64,7 @@ namespace Common.Entities.CopilotInvestment
             summary.Policies = Policies(input);
             summary.TenantBalances = TenantBalances(input);
             summary.Actions = Actions(input, context, summary);
-            summary.Findings = Findings(input, context, summary);
+            summary.Findings = Findings(summary, context.SeatPrice, context.Minutes?.Base);
             summary.Trust = Trust(input, context, summary);
             summary.People = context.Rows;
             return summary;

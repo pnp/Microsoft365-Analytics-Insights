@@ -3868,9 +3868,10 @@ namespace Common.Entities.CopilotAdoption
         /// Summary properties the Snapshot facts sheet leaves out on purpose, by key, because each has a
         /// sheet of its own: <c>options</c> is the Settings sheet, and <c>diagnostics</c> is Run
         /// diagnostics, whose keys vary from run to run - the one thing Snapshot facts must never do.
-        /// The independently refreshed leadership comparison has its own Leadership comparison sheet.
+        /// The independently refreshed leadership comparison has its own Leadership comparison sheet, and
+        /// <c>rounded</c> is a note on the first one.
         /// </summary>
-        private static readonly string[] SnapshotFactsExcludedKeys = { "options", "diagnostics", "leadershipComparison" };
+        private static readonly string[] SnapshotFactsExcludedKeys = { "options", "diagnostics", "leadershipComparison", "rounded" };
 
         /// <summary>
         /// How many objects deep the reflected sheets follow nested objects, so a key is at most

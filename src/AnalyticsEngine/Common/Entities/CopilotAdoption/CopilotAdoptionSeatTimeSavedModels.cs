@@ -55,6 +55,7 @@ namespace Common.Entities.CopilotAdoption
         public SeatHolderTimeSavedCredits Credits { get; set; } = new SeatHolderTimeSavedCredits();
 
         [JsonProperty("hoursPerMonthLow")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(HoursPerMonthHigh))]
         public double HoursPerMonthLow { get; set; }
 
         [JsonProperty("hoursPerMonthHigh")]
@@ -116,6 +117,7 @@ namespace Common.Entities.CopilotAdoption
         public double? ObservedUncreditedActions { get; set; }
 
         [JsonProperty("hoursPerMonthLow")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(HoursPerMonthHigh))]
         public double? HoursPerMonthLow { get; set; }
 
         [JsonProperty("hoursPerMonthHigh")]

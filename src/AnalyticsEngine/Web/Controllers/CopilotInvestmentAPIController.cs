@@ -97,7 +97,7 @@ namespace Web.AnalyticsWeb.Controllers
                 if (report == null) return ResponseMessage(StillBuilding());
                 object body = report;
                 if (!CanSeeIndividuals())
-                    body = (object)report.SuppressSmallView(ReportScopeResolver.MinimumPeopleWithoutSeePii) ?? report.WithoutIndividualData();
+                    body = (object)report.SuppressSmallView(ReportScopeResolver.MinimumPeopleWithoutSeePii) ?? report.ForReaderWithoutSeePii();
 
                 var response = Request.CreateResponse(HttpStatusCode.OK, body);
                 // The shared report stays in the server cache; its visibility is decided separately for each request.
@@ -202,14 +202,15 @@ namespace Web.AnalyticsWeb.Controllers
                 }
 
                 var suppressed = includePeople ? null : report.SuppressSmallView(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+                var visible = includePeople || suppressed != null ? report : report.ForReaderWithoutSeePii();
                 var bytes = suppressed != null
                     ? CopilotInvestmentWorkbook.BuildSuppressed(suppressed, lang)
-                    : CopilotInvestmentWorkbook.Build(includePeople ? report : report.WithoutIndividualData(), includePeople, BuildConstants.BuildLabel, lang);
+                    : CopilotInvestmentWorkbook.Build(visible, includePeople, BuildConstants.BuildLabel, lang);
                 var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
                 response.Content.Headers.ContentType = new MediaTypeHeaderValue(CopilotInvestmentWorkbook.ContentType);
                 response.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment")
                 {
-                    FileName = CopilotInvestmentWorkbook.FileName(report, lang),
+                    FileName = CopilotInvestmentWorkbook.FileName(visible, lang),
                 };
                 response.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true, Private = true };
                 return response;

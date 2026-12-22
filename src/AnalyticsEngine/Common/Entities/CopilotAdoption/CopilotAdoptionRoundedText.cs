@@ -7,8 +7,8 @@ using System.Text.RegularExpressions;
 namespace Common.Entities.CopilotAdoption
 {
     /// <summary>
-    /// The sentences of a Copilot adoption summary that quote its figures, worded again from the rounded ones
-    /// (<see cref="PeriodRounding"/>): one left as it was would give the figure beside it back.
+    /// What a rounded Copilot adoption summary (<see cref="PeriodRounding"/>) works out again from its rounded figures: the
+    /// sentences that quote them, since one left as it was would give the figure beside it back, and the dormant seat holders.
     /// </summary>
     internal static class CopilotAdoptionRoundedText
     {
@@ -24,6 +24,13 @@ namespace Common.Entities.CopilotAdoption
 
         internal static void Apply(CopilotAdoptionSummary rounded, CopilotAdoptionSummary exact)
         {
+            // Active, never used and dormant add up to the seat holders, so the third is what is left of them.
+            if (exact.DormantUsers > 0)
+            {
+                rounded.DormantUsers = (int)Math.Max(PeriodRounding.People(1),
+                    PeriodRounding.Rest(rounded.ScoredUsers - rounded.ActiveUsers - rounded.NeverUsedUsers));
+            }
+
             WordAgentHealth(rounded, exact);
 
             RequoteWarnings(rounded, rounded.Warnings, rounded.WarningDetails);

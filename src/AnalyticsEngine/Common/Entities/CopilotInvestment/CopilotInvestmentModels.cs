@@ -17,7 +17,7 @@ namespace Common.Entities.CopilotInvestment
     /// <para><b>Money is modelled.</b> Every amount comes from an administrator's (or the reader's own what-if)
     /// price or hourly cost applied to observed counts. None is an invoice; none is a measured saving.</para>
     /// </remarks>
-    public sealed class CopilotInvestmentSummary
+    public sealed class CopilotInvestmentSummary : IPeriodRounded, IWordedFromFigures
     {
         [JsonProperty("generatedUtc")]
         public DateTime GeneratedUtc { get; set; }
@@ -33,10 +33,12 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>Working days the window holds, on the Copilot Adoption report's own definition.</summary>
         [JsonProperty("weekdays")]
+        [RoundedAs(FigureKind.Exact)]
         public double Weekdays { get; set; }
 
         /// <summary>The window as a share of an average month (365.2425 / 12 days).</summary>
         [JsonProperty("monthsInWindow")]
+        [RoundedAs(FigureKind.Exact)]
         public double MonthsInWindow { get; set; }
 
         [JsonProperty("filtered")]
@@ -118,6 +120,10 @@ namespace Common.Entities.CopilotInvestment
         /// <summary>True when per-person rows were left out because the reader lacks See PII.</summary>
         [JsonProperty("individualDataHidden")]
         public bool IndividualDataHidden { get; set; }
+
+        /// <summary>True when the figures are rounded for a reader without See PII. Sent only when true.</summary>
+        [JsonProperty("rounded", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
 
         /// <summary>The people behind every figure. Never serialised in the summary: served by the See PII people endpoint.</summary>
         [JsonIgnore]
@@ -206,6 +212,19 @@ namespace Common.Entities.CopilotInvestment
             return copy;
         }
 
+        /// <summary>The period whose figures every reader is given as they are; the page opens on it.</summary>
+        internal const int DefaultWindowDays = 28;
+
+        /// <summary>
+        /// The report for a reader without See PII: <see cref="WithoutIndividualData"/>, and rounded (<see cref="PeriodRounding"/>)
+        /// in every period but the default, because subtracting two overlapping periods could show what a few people did (#844).
+        /// The page and the workbook are both this.
+        /// </summary>
+        public CopilotInvestmentSummary ForReaderWithoutSeePii() =>
+            PeriodRounding.ForPeriod(WithoutIndividualData(), WindowDays == DefaultWindowDays);
+
+        void IWordedFromFigures.WordAgain(object exact) => CopilotInvestmentRoundedFigures.Apply(this, (CopilotInvestmentSummary)exact);
+
         /// <summary>
         /// A copy carrying one request's filter echoes and descriptions. Readers who cover the same people share a cached
         /// summary, but what the administrator's filter may show differs between them (people's names are withheld from a
@@ -275,6 +294,7 @@ namespace Common.Entities.CopilotInvestment
             && dimension != UserFilterDimensions.UserType && UserFilterDimensions.IsWellFormed(dimension);
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentAssumptionsView
     {
         /// <summary><c>complete</c>, <c>partial</c>, <c>missing</c> or <c>unavailable</c> (the store could not be read).</summary>
@@ -343,6 +363,7 @@ namespace Common.Entities.CopilotInvestment
         public bool UsageReportAvailable { get; set; }
 
         [JsonProperty("usageReportDate")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? UsageReportDate { get; set; }
 
         [JsonProperty("figuresIncomplete")]
@@ -353,6 +374,7 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>Seat holders in this view the adoption analysis did not score because of its row cap.</summary>
         [JsonProperty("holdersNotAnalysed")]
+        [RoundedAs(FigureKind.Exact)]
         public int HoldersNotAnalysed { get; set; }
 
         [JsonProperty("auditSignalHolders")]
@@ -362,9 +384,11 @@ namespace Common.Entities.CopilotInvestment
         public int UsageReportSignalHolders { get; set; }
 
         [JsonProperty("analysisGeneratedUtc")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? AnalysisGeneratedUtc { get; set; }
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentCreditSource
     {
         [JsonProperty("tablesPresent")]
@@ -468,6 +492,7 @@ namespace Common.Entities.CopilotInvestment
         public string FailureCode { get; set; }
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentStudioSource
     {
         [JsonProperty("hasData")]
@@ -563,6 +588,7 @@ namespace Common.Entities.CopilotInvestment
     {
         /// <summary>Every seat holder in scope: analysed, measured only in another period, and not analysed.</summary>
         [JsonProperty("holders")]
+        [RoundedAs(FigureKind.Exact)]
         public int Holders { get; set; }
 
         /// <summary>The holders whose activity was measured in this window: the population the return is about.</summary>
@@ -575,6 +601,7 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>Holders the adoption analysis did not score (its per-run cap).</summary>
         [JsonProperty("notAnalysedHolders")]
+        [RoundedAs(FigureKind.Exact)]
         public int NotAnalysedHolders { get; set; }
 
         /// <summary><c>licenceHistory</c>, <c>currentAssignments</c> or <c>mixed</c>.</summary>
@@ -582,15 +609,19 @@ namespace Common.Entities.CopilotInvestment
         public string Basis { get; set; }
 
         [JsonProperty("seatDays")]
+        [RoundedAs(FigureKind.Exact)]
         public double SeatDays { get; set; }
 
         [JsonProperty("monthlyRunRate")]
+        [RoundedAs(FigureKind.Exact)]
         public double? MonthlyRunRate { get; set; }
 
         [JsonProperty("windowCost")]
+        [RoundedAs(FigureKind.Exact)]
         public double? WindowCost { get; set; }
 
         [JsonProperty("analysedWindowCost")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(AnalysedHolders))]
         public double? AnalysedWindowCost { get; set; }
 
         /// <summary>The analysed holders' seat cost a month, divided by those of them with any Copilot activity. Seats only.</summary>
@@ -598,6 +629,7 @@ namespace Common.Entities.CopilotInvestment
         public double? CostPerActiveHolderMonthly { get; set; }
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentStudioSpend
     {
         /// <summary>Always null: Copilot Studio credits can no longer be attributed to people.</summary>
@@ -696,6 +728,7 @@ namespace Common.Entities.CopilotInvestment
     }
 
     /// <summary>Latest preview balances. A balance in the source's own (unverified) period, never spend.</summary>
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentCreditBalances
     {
         [JsonProperty("observedUsers")]
@@ -770,6 +803,7 @@ namespace Common.Entities.CopilotInvestment
     public sealed class CopilotInvestmentEvidence
     {
         [JsonProperty("holders")]
+        [RoundedAs(FigureKind.Exact)]
         public int Holders { get; set; }
 
         [JsonProperty("analysedHolders")]
@@ -779,12 +813,15 @@ namespace Common.Entities.CopilotInvestment
         public int ActiveHolders { get; set; }
 
         [JsonProperty("activeShare")]
+        [RoundedAs(FigureKind.Fraction, Of = nameof(ActiveHolders), Over = nameof(AnalysedHolders))]
         public double? ActiveShare { get; set; }
 
         [JsonProperty("idleHolders")]
+        [RoundedAs(FigureKind.Rest, Of = nameof(ActiveHolders), Over = nameof(AnalysedHolders))]
         public int IdleHolders { get; set; }
 
         [JsonProperty("idleTooNewToJudge")]
+        [RoundedAs(FigureKind.People)]
         public int IdleTooNewToJudge { get; set; }
 
         [JsonProperty("totalActiveDays")]
@@ -804,6 +841,7 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>Share of available working days an average active holder used Copilot on.</summary>
         [JsonProperty("habitShare")]
+        [RoundedAs(FigureKind.Fraction)]
         public double? HabitShare { get; set; }
 
         [JsonProperty("multiAppHolders")]
@@ -861,6 +899,7 @@ namespace Common.Entities.CopilotInvestment
         public double MinDaysPerMonth { get; set; }
 
         [JsonProperty("maxDaysPerMonth")]
+        [RoundedAs(FigureKind.Exact)]
         public double? MaxDaysPerMonth { get; set; }
 
         [JsonProperty("holders")]
@@ -906,9 +945,11 @@ namespace Common.Entities.CopilotInvestment
         public string Scenario { get; set; }
 
         [JsonProperty("minutesPerActiveDay")]
+        [RoundedAs(FigureKind.Exact)]
         public double MinutesPerActiveDay { get; set; }
 
         [JsonProperty("realisation")]
+        [RoundedAs(FigureKind.Exact)]
         public double Realisation { get; set; }
 
         [JsonProperty("assistedHours")]
@@ -949,10 +990,12 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>Active days a month one seat needs at the base assumptions.</summary>
         [JsonProperty("activeDaysPerMonthPerSeat")]
+        [RoundedAs(FigureKind.Exact)]
         public double? ActiveDaysPerMonthPerSeat { get; set; }
 
         /// <summary>Realised minutes per working day one seat needs at base realisation.</summary>
         [JsonProperty("minutesPerWeekdayPerSeat")]
+        [RoundedAs(FigureKind.Exact)]
         public double? MinutesPerWeekdayPerSeat { get; set; }
 
         [JsonProperty("holdersAtOrAbove")]
@@ -1017,6 +1060,7 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>The modelled value of one active day on the base assumptions.</summary>
         [JsonProperty("valuePerActiveDay")]
+        [RoundedAs(FigureKind.Exact)]
         public double? ValuePerActiveDay { get; set; }
 
         /// <summary>The extra active seat-days a month that would close a shortfall on the base assumptions.</summary>
@@ -1034,13 +1078,16 @@ namespace Common.Entities.CopilotInvestment
         public double? MinutesNeeded { get; set; }
 
         [JsonProperty("minutesAssumed")]
+        [RoundedAs(FigureKind.Exact)]
         public double? MinutesAssumed { get; set; }
 
         /// <summary>Idle seats that are safe to reclaim, and the seat cost a month they would free.</summary>
         [JsonProperty("reclaimable")]
+        [RoundedAs(FigureKind.People)]
         public int Reclaimable { get; set; }
 
         [JsonProperty("reclaimMonthly")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(Reclaimable))]
         public double? ReclaimMonthly { get; set; }
 
         [JsonProperty("roiAfterReclaim")]
@@ -1048,16 +1095,19 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>People without a seat already active on at least the seat-only break-even days a month.</summary>
         [JsonProperty("evidencedWithoutSeat")]
+        [RoundedAs(FigureKind.People)]
         public int EvidencedWithoutSeat { get; set; }
 
         /// <summary>How many of them reclaimed seats could cover, and the seats - and cost a month - still to buy.</summary>
         [JsonProperty("reassignable")]
+        [RoundedAs(FigureKind.People)]
         public int Reassignable { get; set; }
 
         [JsonProperty("netNewSeats")]
         public int NetNewSeats { get; set; }
 
         [JsonProperty("netNewMonthly")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(NetNewSeats))]
         public double? NetNewMonthly { get; set; }
 
         internal CopilotInvestmentPath Copy() => (CopilotInvestmentPath)MemberwiseClone();
@@ -1075,6 +1125,7 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>The current seat holders the weekly counts are a share of.</summary>
         [JsonProperty("seatHolders")]
+        [RoundedAs(FigureKind.Exact)]
         public int SeatHolders { get; set; }
 
         [JsonProperty("weeks")]
@@ -1177,6 +1228,7 @@ namespace Common.Entities.CopilotInvestment
         public double? Cost { get; set; }
 
         [JsonProperty("valueBase")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(ActiveDays))]
         public double? ValueBase { get; set; }
 
         [JsonProperty("roiBase")]
@@ -1377,15 +1429,18 @@ namespace Common.Entities.CopilotInvestment
         public int ActiveHolders { get; set; }
 
         [JsonProperty("idleHolders")]
+        [RoundedAs(FigureKind.Rest, Of = nameof(ActiveHolders), Over = nameof(Holders))]
         public int IdleHolders { get; set; }
 
         [JsonProperty("activeShare")]
+        [RoundedAs(FigureKind.Fraction, Of = nameof(ActiveHolders), Over = nameof(Holders))]
         public double? ActiveShare { get; set; }
 
         [JsonProperty("activeDaysPerHolderMonthly")]
         public double? ActiveDaysPerHolderMonthly { get; set; }
 
         [JsonProperty("cost")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(Holders))]
         public double? Cost { get; set; }
 
         [JsonProperty("valueBase")]
@@ -1395,9 +1450,11 @@ namespace Common.Entities.CopilotInvestment
         public double? RoiBase { get; set; }
 
         [JsonProperty("credits")]
+        [RoundedAs(FigureKind.Exact)]
         public double Credits { get; set; }
 
         [JsonProperty("creditConsumers")]
+        [RoundedAs(FigureKind.Exact)]
         public int CreditConsumers { get; set; }
 
         /// <summary>Always null: Copilot Studio credits can no longer be attributed to people (Microsoft's usage reports bill per agent).</summary>
@@ -1432,6 +1489,7 @@ namespace Common.Entities.CopilotInvestment
         public CopilotInvestmentDistribution ActiveDays { get; set; }
 
         [JsonProperty("credits")]
+        [RoundedAs(FigureKind.Exact)]
         public CopilotInvestmentDistribution Credits { get; set; }
 
         /// <summary>
@@ -1446,6 +1504,7 @@ namespace Common.Entities.CopilotInvestment
         public double? QuadrantMedianCredits { get; set; }
 
         [JsonProperty("quadrantDaysPerMonth")]
+        [RoundedAs(FigureKind.Exact)]
         public double QuadrantDaysPerMonth { get; set; }
 
         /// <summary>
@@ -1475,20 +1534,25 @@ namespace Common.Entities.CopilotInvestment
     public sealed class CopilotInvestmentDistribution
     {
         [JsonProperty("population")]
+        [RoundedAs(FigureKind.People)]
         public int Population { get; set; }
 
         [JsonProperty("topShare")]
+        [RoundedAs(FigureKind.Fraction)]
         public double TopShare { get; set; }
 
         /// <summary>The share of the population <see cref="TopShare"/> is measured over, 0 to 1.</summary>
         [JsonProperty("topFraction")]
+        [RoundedAs(FigureKind.Exact)]
         public double TopFraction { get; set; }
 
         [JsonProperty("gini")]
+        [RoundedAs(FigureKind.Fraction)]
         public double Gini { get; set; }
 
         /// <summary>Cumulative share of the total held by the bottom 0%, 10%, ... 100% of the population.</summary>
         [JsonProperty("lorenz")]
+        [RoundedAs(FigureKind.Fraction)]
         public List<double> Lorenz { get; set; } = new List<double>();
 
         /// <summary>
@@ -1553,13 +1617,16 @@ namespace Common.Entities.CopilotInvestment
         public bool StudioWithheld { get; set; }
 
         [JsonProperty("creditUsers")]
+        [RoundedAs(FigureKind.Exact)]
         public int CreditUsers { get; set; }
 
         /// <summary>Null when <see cref="CreditsWithheld"/>.</summary>
         [JsonProperty("credits")]
+        [RoundedAs(FigureKind.Exact)]
         public double? Credits { get; set; }
 
         [JsonProperty("creditBalanceValue")]
+        [RoundedAs(FigureKind.Exact)]
         public double? CreditBalanceValue { get; set; }
 
         /// <summary>As <see cref="StudioWithheld"/>, for <see cref="Credits"/> and <see cref="CreditBalanceValue"/>.</summary>
@@ -1572,6 +1639,7 @@ namespace Common.Entities.CopilotInvestment
 
         /// <summary>People whose latest balance would cost at least a seat IF it were one month of use (unverified).</summary>
         [JsonProperty("balanceAboveSeatPriceIfMonthly")]
+        [RoundedAs(FigureKind.Exact)]
         public int? BalanceAboveSeatPriceIfMonthly { get; set; }
 
         [JsonProperty("evidencedCandidates")]
@@ -1583,6 +1651,7 @@ namespace Common.Entities.CopilotInvestment
         internal CopilotInvestmentMetered Copy() => (CopilotInvestmentMetered)MemberwiseClone();
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentServiceRow
     {
         /// <summary>The source's service id, exactly as returned - never merged with a differently-cased one.</summary>
@@ -1663,6 +1732,7 @@ namespace Common.Entities.CopilotInvestment
         public string Unit { get; set; }
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentPolicyRow
     {
         [JsonProperty("id")]
@@ -1705,6 +1775,7 @@ namespace Common.Entities.CopilotInvestment
         public string State { get; set; }
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public sealed class CopilotInvestmentTenantBalanceRow
     {
         /// <summary>
@@ -1978,6 +2049,7 @@ namespace Common.Entities.CopilotInvestment
         public string Area { get; set; }
 
         [JsonProperty("values")]
+        [RoundedAs(FigureKind.Exact)]
         public Dictionary<string, double?> Values { get; set; } = new Dictionary<string, double?>(StringComparer.Ordinal);
     }
 

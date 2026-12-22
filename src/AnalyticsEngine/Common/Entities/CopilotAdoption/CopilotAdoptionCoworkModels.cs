@@ -584,12 +584,14 @@ namespace Common.Entities.CopilotAdoption
         /// Copilot: the high end at the conservative share of the assumptions.
         /// </summary>
         [JsonProperty("hoursPerMonthLow")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(ProjectedCoworkTasks))]
         public double HoursPerMonthLow { get; set; }
 
         /// <summary>
         /// High end of the modelled monthly hours: each kind of work x its share x its minutes.
         /// </summary>
         [JsonProperty("hoursPerMonthHigh")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(ProjectedCoworkTasks))]
         public double HoursPerMonthHigh { get; set; }
 
         // Deliberately no monetary figure, and no monetary figure anywhere else in this report either.

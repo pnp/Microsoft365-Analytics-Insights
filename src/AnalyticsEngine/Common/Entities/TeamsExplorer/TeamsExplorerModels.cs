@@ -1383,6 +1383,7 @@ namespace Common.Entities.TeamsExplorer
         [RoundedAs(FigureKind.Exact)]
         public int TotalTeams { get; set; }
         public int ActiveTeams { get; set; }
+        [RoundedAs(FigureKind.Rest, Of = nameof(ActiveTeams), Over = nameof(TotalTeams))]
         public int DormantTeams { get; set; }
 
         /// <summary>Teams with no row in <c>team_owners</c> - nobody can govern them.</summary>

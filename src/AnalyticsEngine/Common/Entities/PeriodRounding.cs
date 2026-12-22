@@ -36,6 +36,19 @@ namespace Common.Entities
         /// <summary>The day somebody did something: the Monday of its week. For a number of days, whole weeks.</summary>
         Week,
 
+        /// <summary>
+        /// The people left of <see cref="RoundedAsAttribute.Over"/> without <see cref="RoundedAsAttribute.Of"/>, worked out from
+        /// those two once rounded, to the nearest 5. Rounded on its own it would narrow the other part down: of 31 people, 18
+        /// (20) and 13 (15) can only be 18 and 13.
+        /// </summary>
+        Rest,
+
+        /// <summary>
+        /// An amount that is <see cref="RoundedAsAttribute.Of"/> times something known, such as a price: what it is for the
+        /// rounded one, to two figures. Rounded on its own, each such amount would narrow down the number they all come from.
+        /// </summary>
+        Scaled,
+
         /// <summary>The value of a row that several lists share: what the property holding the list says, or its name.</summary>
         OfItsList,
     }
@@ -181,6 +194,24 @@ namespace Common.Entities
             return percentage < 0 ? -rounded : rounded;
         }
 
+        /// <summary>See <see cref="FigureKind.Rest"/>: what is left of two rounded numbers of people, to the nearest 5, and 0 when nothing is.</summary>
+        internal static double Rest(double left) => left <= 0 ? 0 : PeopleStep * Math.Round(left / PeopleStep, MidpointRounding.AwayFromZero);
+
+        /// <summary>See <see cref="FigureKind.Scaled"/>: an amount in proportion to <paramref name="exact"/>, for <paramref name="rounded"/> instead.</summary>
+        internal static double Scaled(double amount, double exact, double rounded) =>
+            exact == 0 ? Amount(amount) : TwoFigures(amount * rounded / exact);
+
+        /// <summary>An amount worked out from rounded ones to two figures, so that it does not look more exact than they are.</summary>
+        internal static double TwoFigures(double amount)
+        {
+            if (amount == 0 || double.IsNaN(amount) || double.IsInfinity(amount)) return amount;
+            var digits = 1 - (int)Math.Floor(Math.Log10(Math.Abs(amount)));
+            if (digits > 15 || digits < -20) return amount;
+            return digits >= 0
+                ? Math.Round(amount, digits, MidpointRounding.AwayFromZero)
+                : (double)(Math.Round((decimal)amount / PowerOfTen(-digits), 0, MidpointRounding.AwayFromZero) * PowerOfTen(-digits));
+        }
+
         /// <summary>The Monday of the week of <paramref name="date"/>.</summary>
         public static DateTime Week(DateTime date) => date.Date.AddDays(-(((int)date.DayOfWeek + 6) % 7));
 
@@ -280,10 +311,19 @@ namespace Common.Entities
         {
             var whole = plan.Kind == FigureKind.Fraction ? 1d : 100d;
             var share = Convert.ToDouble(value);
-            if (share == 0) return value;
+            if (share == 0 && plan.Kind != FigureKind.Rest) return value;
 
             var part = Number(plan.Of, source);
             var total = Number(plan.Over, source);
+            if (plan.Kind == FigureKind.Rest)
+            {
+                var left = Round(total ?? 0, KindOf(plan.Over, plan.Over.PropertyType)) - Round(part ?? 0, KindOf(plan.Of, plan.Of.PropertyType));
+                return ConvertTo(Rest(left), value.GetType());
+            }
+            if (plan.Kind == FigureKind.Scaled)
+            {
+                return ConvertTo(part == null ? Amount(share) : Scaled(share, part.Value, Round(part.Value, KindOf(plan.Of, plan.Of.PropertyType))), value.GetType());
+            }
             if (part == null && total == null) return ConvertTo(Round(share, plan.Kind), value.GetType());
 
             FigureKind KindOfCount(PropertyInfo count, PropertyInfo other)

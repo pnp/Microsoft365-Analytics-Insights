@@ -477,7 +477,9 @@ namespace Common.Entities.CopilotInvestment
             return actions;
         }
 
-        private static List<CopilotInvestmentFinding> Findings(CopilotInvestmentInput input, Context context, CopilotInvestmentSummary summary)
+        /// <param name="seatPrice">The price of a seat a month the summary was calculated with.</param>
+        /// <param name="assumedMinutes">The minutes an active day is assumed to save, on the base assumptions.</param>
+        internal static List<CopilotInvestmentFinding> Findings(CopilotInvestmentSummary summary, double? seatPrice, double? assumedMinutes)
         {
             var findings = new List<CopilotInvestmentFinding>();
             var seats = summary.Investment.Seats;
@@ -488,7 +490,7 @@ namespace Common.Entities.CopilotInvestment
             else if (seats.MonthlyRunRate.HasValue)
             {
                 findings.Add(Finding(CopilotInvestmentFindingCodes.RunRate, "neutral",
-                    ("monthly", seats.MonthlyRunRate), ("holders", seats.Holders), ("price", context.SeatPrice),
+                    ("monthly", seats.MonthlyRunRate), ("holders", seats.Holders), ("price", seatPrice),
                     ("costPerActive", seats.CostPerActiveHolderMonthly)));
             }
 
@@ -508,7 +510,7 @@ namespace Common.Entities.CopilotInvestment
                 {
                     var margin = breakEven.MarginOfSafety ?? -1;
                     findings.Add(Finding(CopilotInvestmentFindingCodes.BreakEven, margin >= 0.25 ? "good" : margin >= 0 ? "warning" : "critical",
-                        ("minutes", breakEven.MinutesPerActiveDay), ("assumed", context.Minutes.Base), ("margin", breakEven.MarginOfSafety),
+                        ("minutes", breakEven.MinutesPerActiveDay), ("assumed", assumedMinutes), ("margin", breakEven.MarginOfSafety),
                         ("daysPerMonth", breakEven.ActiveDaysPerMonthPerSeat), ("shareAtOrAbove", breakEven.ShareAtOrAbove)));
                 }
             }

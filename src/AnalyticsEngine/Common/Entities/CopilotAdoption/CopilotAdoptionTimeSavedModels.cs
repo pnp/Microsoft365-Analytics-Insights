@@ -66,6 +66,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Low end of the modelled monthly hours: the high end at the conservative share.</summary>
         [JsonProperty("hoursPerMonthLow")]
+        [RoundedAs(FigureKind.Scaled, Of = nameof(HoursPerMonthHigh))]
         public double HoursPerMonthLow { get; set; }
 
         /// <summary>High end of the modelled monthly hours: every volume x its minutes-saved assumption.</summary>
