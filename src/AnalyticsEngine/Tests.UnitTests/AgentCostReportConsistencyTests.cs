@@ -692,7 +692,8 @@ namespace Tests.UnitTests
                 CollectionAssert.AreEqual(held.Select(asShown).ToList(), days.OrderBy(d => d.Date).Select(asShown).ToList(), period);
 
                 var facts = await investment.GetStudioFactsAsync(start, end, CancellationToken.None);
-                Assert.AreEqual(held.Sum(d => d.ShownCredits), facts.TenantShownCredits.Value, 1e-9, period);
+                Assert.AreEqual(held.Sum(d => d.ShownCredits), facts.TenantShownCredits ?? 0, 1e-9, period);
+                Assert.AreEqual(held.Sum(d => d.WithheldLines), facts.TenantWithheldLines, period);
             }
         }
 
