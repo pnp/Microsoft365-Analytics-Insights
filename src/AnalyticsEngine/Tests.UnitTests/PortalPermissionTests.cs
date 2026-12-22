@@ -132,8 +132,8 @@ namespace Tests.UnitTests
             ["CopilotSpendAPIController.ExportWorkbook"] = Any,        // trims the people sheet
 
             ["DlpAPIController.Availability"] = Any,
-            ["DlpAPIController.Summary"] = Any,                        // trims the top-users table; drops agent, policy and label rows of fewer than 5 people without See PII
-            ["DlpAPIController.Governance"] = Any,                     // tenant-level rates and model/plugin names only
+            ["DlpAPIController.Summary"] = Any,                        // trims the top-users table; withholds rows and counts about fewer than 5 people without See PII
+            ["DlpAPIController.Governance"] = Any,                     // tenant-level rates and model/plugin names only; a total about fewer than 5 people withheld without See PII
 
             // Every reader is shown the administrator's filter that narrows their reports. Reading, previewing
             // or changing the definition needs See PII as well as Administration: its value picker lists

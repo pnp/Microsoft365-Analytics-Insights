@@ -2,6 +2,7 @@ extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models;
+using AnalyticsWeb::Web.AnalyticsWeb.Models.Dlp;
 using Common.Entities.ActivityAnalysis;
 using Common.Entities.AgentProfile;
 using Common.Entities.CopilotAdoption;
@@ -529,7 +530,10 @@ namespace Tests.UnitTests
                     + "affected fewer than 5 people are left out of the aggregate-only build. Whenever a table "
                     + "leaves one out or goes on past the 20 rows it lists (each ranking is read one row longer to tell), "
                     + "the smallest row listed goes too, so the KPI totals less the rows listed always "
-                    + "hold a row of 5 or more people. The top-users and per-agent policy breakdown queries are not run.")
+                    + "hold a row of 5 or more people. The top-users and per-agent policy breakdown queries are not run. A source "
+                    + "with fewer than 5 people behind it is withheld whole, and otherwise each blocked or audited count - the KPI "
+                    + "tiles, each row's and each day's - is held to the floor on its own people, with the listed count of the fewest "
+                    + "people withheld beside a small one, or beside matches of 1-4 people that name no agent, policy or label.")
                 .By(typeof(DlpAPIController), nameof(DlpAPIController.WithoutSmallGroups))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .ProvenBy(
@@ -538,18 +542,27 @@ namespace Tests.UnitTests
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_NoTotalLessTheRowsListedIsOneSmallRow_AndWithSeePiiEveryRowIsListed)),
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_ATableWithOneSmallRowPastItsTwentyRows_LeavesOutItsSmallestRowListed)),
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.SummaryExecutesEveryQueryAndCountsBlockedSeparatelyFromAudited)))
-                .WithKnownGap("#866 review, not fixed: two tables that split the matches alike (one label per policy) "
-                    + "can leave out different smallest rows. Closing it is a disclosure-control design, not a per-table rule.")
+                .WithAcceptedResidual(Accepted + "two tables that split the matches alike (one label per policy) can leave out "
+                    + "different smallest rows (#866 review). Closing it is a disclosure-control design, not a per-table rule.")
                 .By(typeof(DlpAPIController), nameof(DlpAPIController.WithholdSmallSources))
                 .ProvenBy(Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_WithholdsANonemptySourceWithFewerThanFiveDistinctPeople)))
-                .WithKnownGap("When a source meets the minimum for the whole window, a verdict or a day may still describe "
-                    + "fewer than five people. The source floor does not floor each verdict or date independently.")
-                .WithKnownGap("#844 (S3-3): the withholding holds within one response, not across the 7-, 28-, 90- and 180-day "
-                    + "windows a reader can request, which all end today: a row two windows list differs between them by the days "
-                    + "between, which can be one to four people's."),
-            ["DlpAPIController.Governance"] = NoGroupedFigures(
-                "Jailbreak and XPIA rates and the labelled share of resources over the reader's whole scope, and interactions per "
-                + "Microsoft AI model and system plugin: Microsoft's catalogue, not a group of people."),
+                .ProvenBy(
+                    Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.WithoutSmallGroups_WithholdsAVerdictOfFewPeople_InARowOfMany_AndWhatWouldGiveItBack)),
+                    Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_WithholdsTheBlockedFigures_WhenOneToFourPeopleWereBlocked)))
+                .WithKnownGap(OverlappingPeriods),
+            ["DlpAPIController.Governance"] = Floored(
+                    "Rates and shares over the reader's whole scope. Each total - interactions, those with a flag reported or raised, "
+                    + "with a labelled resource, with a model or a plugin named - is withheld when fewer than 5 people are behind it, "
+                    + "with the rate or list worked out from it; all of them when fewer than 5 people used Copilot at all.")
+                .By(typeof(DlpGovernanceSummary), nameof(DlpGovernanceSummary.WithoutFewPeople))
+                .ProvenBy(
+                    Test<DlpGovernanceTests>(nameof(DlpGovernanceTests.WithoutFewPeople_WithholdsEachTotalOnItsOwnPeople_AndNeverAZero)),
+                    Test<DlpGovernanceTests>(nameof(DlpGovernanceTests.WithoutFewPeople_WithholdsTheWholeSection_WhenFewerThanFivePeopleUsedCopilot)),
+                    Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Governance_WithoutSeePii_WithholdsTheSignalsOfOneToFourPeople)))
+                .WithAcceptedResidual(MicrosoftAppBreakdowns)
+                .WithAcceptedResidual(Accepted + "the interactions a flag was not reported on, or not raised on, and the resources with "
+                    + "no label, are what is left of a total and can be a few people's. They say that nothing was recorded.")
+                .WithKnownGap(OverlappingPeriods),
 
             ["GlobalFilterAPIController.Effective"] = NoGroupedFigures(
                     "The administrator's filter as it applies to the reader, how many people it leaves them (a count, no activity) "
