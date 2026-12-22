@@ -683,6 +683,8 @@ export interface MeetingWorkloadEvidence {
  * fixture or a server that predates them still type-checks.
  */
 export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures> {
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
   meetingWorkload?: MeetingWorkloadEvidence | null;
   diagnostics?: {
     generationId?: string;

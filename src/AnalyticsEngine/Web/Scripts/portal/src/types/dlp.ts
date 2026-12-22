@@ -42,6 +42,8 @@ export interface DlpTrendPoint {
 }
 
 export interface DlpSummary {
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
   fromUtc: string;
   toUtc: string;
 
@@ -127,6 +129,8 @@ export interface DlpGovernanceMixRow {
  * a count about fewer than five people is null: withheld, never zero.
  */
 export interface DlpGovernanceSummary {
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
   fromUtc: string;
   toUtc: string;
   /** Sent, as true, only when the whole section is withheld. */

@@ -34,6 +34,7 @@ import { usePortalAccess } from '../access';
 import PiiHiddenNote from '../components/shared/PiiHiddenNote';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import { useGlobalFilter } from '../components/globalFilter/GlobalFilterProvider';
+import { RoundedFiguresNote } from '../components/RoundedFiguresNote';
 
 const WINDOWS = [
   { days: 7, labelKey: 'dlp.period.last7Days' },
@@ -688,6 +689,10 @@ export default function DlpPage() {
         <div style={{ textAlign: 'center', padding: '32px' }}>
           <Spinner size={64} label={t('dlp.loading')} />
         </div>
+      )}
+
+      {!loading && (
+        <RoundedFiguresNote rounded={summary?.rounded || governance?.rounded} exactPeriod={t('dlp.period.last28Days')} />
       )}
 
       {!loading && summary && (

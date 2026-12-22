@@ -101,6 +101,8 @@ export interface WebActivityHeatCell {
 
 /** Fields every section carries. */
 export interface WebActivitySection {
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
   window: WebActivityWindow;
   queries: WebActivityQueryInfo[];
   /** For a reader without See PII, the fewest people a figure may describe; null (or absent) when nothing is held back. */

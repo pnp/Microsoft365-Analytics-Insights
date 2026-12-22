@@ -65,6 +65,8 @@ const common: Record<keyof typeof en, string> = {
   'common.notes.show.one': 'Acerca de estas cifras (1 nota)',
   'common.notes.show.other': 'Acerca de estas cifras ({count} notas)',
   'common.notes.hide': 'Ocultar estas notas',
+  'common.rounded.note':
+    'Las cifras de este periodo están redondeadas porque su acceso no incluye los datos de personas concretas, por lo que puede que no cuadren exactamente. Elija "{period}" para ver las cifras exactas.',
 
   // Bot\u00f3n Imprimir
   'common.print.preparing': 'Preparando\u2026',

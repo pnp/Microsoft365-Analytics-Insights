@@ -24,6 +24,7 @@ import CollaborationPanel from '../components/teamsExplorer/CollaborationPanel';
 import ConversationsPanel from '../components/teamsExplorer/ConversationsPanel';
 import PeoplePanel from '../components/teamsExplorer/PeoplePanel';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
+import { RoundedFiguresNote } from '../components/RoundedFiguresNote';
 import {
   downloadTeamsExport,
   fetchTeamsAdoption,
@@ -309,6 +310,8 @@ export default function TeamsExplorerPage() {
         )}
 
         {loading && !hasData && <Spinner label={t('teamsExplorer.page.loading')} />}
+
+        {hasData && <RoundedFiguresNote rounded={hasData.rounded} exactPeriod={t('teamsExplorer.page.window.last28Days')} />}
 
         {selectedTab === 'overview' && overview && <OverviewPanel data={overview} />}
 

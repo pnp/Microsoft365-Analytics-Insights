@@ -26,6 +26,7 @@ import { KpiGrid, type KpiDefinition } from '../components/shared/KpiGrid';
 import { serverPlaceholderText } from '../components/shared/serverPlaceholder';
 import { agentOriginLabel } from '../components/copilotAdoption/serverText';
 import { DASH, formatCount, formatCredits, formatDay } from '../components/agentCosts/agentCostShared';
+import { RoundedFiguresNote } from '../components/RoundedFiguresNote';
 import {
   fetchAgentProfileCosts,
   fetchAgentProfilePeople,
@@ -454,6 +455,7 @@ function UsageFigures({ summary }: { summary: AgentProfileSummary }) {
 
   return (
     <>
+      <RoundedFiguresNote rounded={summary.rounded} exactPeriod={t(WINDOW_LABEL_KEYS[DEFAULT_AGENT_PROFILE_WINDOW])} />
       <KpiGrid items={kpis} />
       {spine.length > 0 && (
         <div className={styles.section}>

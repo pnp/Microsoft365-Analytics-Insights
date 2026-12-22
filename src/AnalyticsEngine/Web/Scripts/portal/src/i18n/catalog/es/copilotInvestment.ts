@@ -935,6 +935,9 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.workbook.exec.personData': 'Datos por persona',
   'copilotInvestment.workbook.exec.personDataIncluded': 'Incluidos',
   'copilotInvestment.workbook.exec.personDataExcluded': 'No incluidos (requiere el permiso Ver PII)',
+  'copilotInvestment.workbook.exec.rounded': 'Cifras redondeadas',
+  'copilotInvestment.workbook.exec.roundedNote':
+    'Las cifras de este periodo están redondeadas porque quien lo exportó no puede ver los datos de personas concretas, por lo que puede que no cuadren exactamente. El periodo de {days} días tiene las cifras exactas.',
   'copilotInvestment.workbook.exec.money': 'Dinero',
   'copilotInvestment.workbook.exec.moneyNote':
     'Cada importe se modela a partir de los precios y el coste por hora de la hoja de supuestos. Ninguno es una factura ni un ahorro medido.',

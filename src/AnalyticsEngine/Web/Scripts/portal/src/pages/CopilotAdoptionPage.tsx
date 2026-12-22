@@ -129,6 +129,7 @@ import {
   withDimensionValue,
 } from '../components/userFilter/userFilterModel';
 import { notify } from '../components/toast';
+import { RoundedFiguresNote } from '../components/RoundedFiguresNote';
 import { EMPTY_USER_FILTER, type UserFilter, type UserFilterDimension } from '../types/userFilter';
 import { usePortalAccess } from '../access';
 
@@ -932,6 +933,7 @@ function CopilotAdoptionView({
           {summary && (
             <div className={styles.stack} data-print="flow" inert={summaryLoading || undefined}>
               <WorkloadCoverageNotice coverage={summary.dataSources.workloadCoverage} />
+              <RoundedFiguresNote rounded={summary.rounded} exactPeriod={t('copilotAdoption.page.window.last28Days')} />
               {summary.figuresIncomplete && (
                 <MessageBar intent="error">
                   <MessageBarBody>

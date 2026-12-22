@@ -48,6 +48,8 @@ export type TeamsWindow = {
 export type TeamsSection = {
   window: TeamsWindow;
   queries: TeamsQueryInfo[];
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
 };
 
 export type TeamsNamedCount = {

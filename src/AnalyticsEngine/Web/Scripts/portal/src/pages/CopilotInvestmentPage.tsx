@@ -53,6 +53,7 @@ import PeoplePanel, { DEFAULT_PEOPLE_FILTERS } from '../components/copilotInvest
 import MethodPanel from '../components/copilotInvestment/MethodPanel';
 import WhatIfDialog, { countOverrides } from '../components/copilotInvestment/WhatIfDialog';
 import { AVAILABILITY_NOTE_KEYS, FIELD_LABEL_KEYS, formatShortDate } from '../components/copilotInvestment/investmentShared';
+import { RoundedFiguresNote } from '../components/RoundedFiguresNote';
 
 type InvestmentTab = 'executive' | 'value' | 'organisation' | 'credits' | 'people' | 'method';
 
@@ -387,6 +388,7 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
 
       {current && (
         <div data-print="flow">
+          <RoundedFiguresNote rounded={current.rounded} exactPeriod={t('copilotInvestment.period.last28')} />
           {activeTab === 'executive' && (
             <ExecutivePanel
               summary={current}

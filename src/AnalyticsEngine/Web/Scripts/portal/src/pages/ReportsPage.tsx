@@ -28,6 +28,7 @@ import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import PromptCategoryReport from '../components/PromptCategoryReport';
 import PromptSentimentLegend from '../components/PromptSentimentLegend';
 import ReportAreasProvider, { useReportAreas } from '../components/ReportAreasProvider';
+import { RoundedFiguresNote } from '../components/RoundedFiguresNote';
 import { REPORT_PAGES, PROMPT_CHART_KEYS, reportImportLabelKey, reportMonths, reportPageEnabled, reportPath, type ReportPageDefinition } from '../reportNavigation';
 import { EN_CATALOG, formatDateParts, formatNumber, parseApiDate, plural, useT, useTNode, type TFunction, type TranslationKey } from '../i18n';
 
@@ -668,6 +669,8 @@ function ReportAreaView({
           </MessageBarBody>
         </MessageBar>
       )}
+
+      <RoundedFiguresNote rounded={data.rounded} exactPeriod={t('reports.period.last3Months')} />
 
       {area === 'copilot' && prompts && data.cognitiveConfigured === false && (
         <MessageBar intent="info">

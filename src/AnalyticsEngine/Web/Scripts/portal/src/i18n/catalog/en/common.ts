@@ -69,6 +69,8 @@ export const common = {
   'common.notes.show.one': 'About these figures (1 note)',
   'common.notes.show.other': 'About these figures ({count} notes)',
   'common.notes.hide': 'Hide these notes',
+  'common.rounded.note':
+    'Figures for this period are rounded because your access does not include details about individual people, so they may not add up exactly. Choose "{period}" for exact figures.',
 
   // Print button
   'common.print.preparing': 'Preparing\u2026',

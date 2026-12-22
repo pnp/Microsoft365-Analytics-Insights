@@ -475,6 +475,8 @@ export interface InvestmentTrust {
 }
 
 export interface CopilotInvestmentSummary {
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
   generatedUtc: string;
   fromUtc: string;
   toUtc: string;

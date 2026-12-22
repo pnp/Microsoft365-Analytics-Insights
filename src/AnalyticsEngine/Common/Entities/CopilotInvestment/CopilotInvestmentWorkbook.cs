@@ -3,6 +3,7 @@ using Common.Entities.Xlsx;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 
 namespace Common.Entities.CopilotInvestment
@@ -29,9 +30,12 @@ namespace Common.Entities.CopilotInvestment
         public static string FileName(CopilotInvestmentSummary summary, PortalLanguage language = PortalLanguage.English)
         {
             if (summary == null) throw new ArgumentNullException(nameof(summary));
-            return new Words(language).W("fileName",
+            var name = new Words(language).W("fileName",
                 ("date", summary.GeneratedUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
                 ("days", summary.WindowDays.ToString(CultureInfo.InvariantCulture)));
+            return summary.Rounded
+                ? Path.GetFileNameWithoutExtension(name) + PeriodRounding.FileNameSuffix + Path.GetExtension(name)
+                : name;
         }
 
         /// <param name="language">The reader's language; English for a caller that does not say.</param>
@@ -91,6 +95,9 @@ namespace Common.Entities.CopilotInvestment
             sheet.AddRow(words.W("exec.confidence"), words.Label(Words.TrustLevel, summary.Trust.Level), null,
                 XlsxCell.Wrapped(string.Join(" ", summary.Trust.Reasons.Select(r => TrustText(r, words)))));
             sheet.AddRow(words.W("exec.personData"), includeIndividualData ? words.W("exec.personDataIncluded") : words.W("exec.personDataExcluded"));
+            if (summary.Rounded)
+                sheet.AddRow(words.W("exec.rounded"), null, null,
+                    XlsxCell.Wrapped(words.W("exec.roundedNote", ("days", words.Count(CopilotInvestmentSummary.DefaultWindowDays)))));
             sheet.AddRow(words.W("exec.money"), null, null, words.W("exec.moneyNote"));
             sheet.AddBlankRow();
 

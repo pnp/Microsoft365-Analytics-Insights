@@ -149,6 +149,8 @@ export interface ReportChartCoverage {
 
 /** The set of charts for one report area over the requested window. */
 export interface ReportAreaData {
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
   area: string;
   months: number;
   fromWeek: string;

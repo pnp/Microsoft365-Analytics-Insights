@@ -26,6 +26,7 @@ import SearchPanel from '../components/webActivity/SearchPanel';
 import TechnologyPanel from '../components/webActivity/TechnologyPanel';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import { WithheldSection } from '../components/webActivity/webActivityShared';
+import { RoundedFiguresNote } from '../components/RoundedFiguresNote';
 import {
   downloadWebActivityExport,
   fetchWebActivityAvailability,
@@ -359,6 +360,10 @@ export default function WebActivityPage() {
         )}
 
         {loading && !hasData && <Spinner label={t('webActivity.page.loading')} />}
+
+        {hasData && !withheldSection && (
+          <RoundedFiguresNote rounded={hasData.rounded} exactPeriod={t('webActivity.page.window.last28Days')} />
+        )}
 
         {withheldSection && <WithheldSection section={withheldSection} />}
 

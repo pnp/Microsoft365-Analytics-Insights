@@ -47,6 +47,8 @@ export interface AgentProfileDepartment {
 }
 
 export interface AgentProfileSummary {
+  /** Sent, as true, only when every figure is rounded: a reader without See PII, in any period but the default one. */
+  rounded?: boolean;
   agent: AgentProfileAgent;
   from: string;
   to: string;

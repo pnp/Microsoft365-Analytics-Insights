@@ -908,6 +908,9 @@ export const copilotInvestment = {
   'copilotInvestment.workbook.exec.personData': 'Per-person data',
   'copilotInvestment.workbook.exec.personDataIncluded': 'Included',
   'copilotInvestment.workbook.exec.personDataExcluded': 'Not included (needs the See PII permission)',
+  'copilotInvestment.workbook.exec.rounded': 'Rounded figures',
+  'copilotInvestment.workbook.exec.roundedNote':
+    'Figures for this period are rounded because the reader who exported it cannot see details about individual people, so they may not add up exactly. The {days}-day period has exact figures.',
   'copilotInvestment.workbook.exec.money': 'Money',
   'copilotInvestment.workbook.exec.moneyNote':
     'Every amount is modelled from the prices and hourly cost in the Assumptions sheet. None is an invoice or a measured saving.',
