@@ -165,15 +165,21 @@ namespace Tests.UnitTests
     {
         private static readonly double[] RoundNumbers = { 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8 };
 
+        /// <summary>The report whose money follows from its rounded people and days, to two figures.</summary>
+        private const string WorkedOutAgain = nameof(Common.Entities.CopilotInvestment.CopilotInvestmentSummary);
+
         internal static T Filled<T>() => (T)Filled(typeof(T));
 
-        /// <summary>A report whose every number is 47 (and a bit), in every list two rows: a number no rounding leaves as it is.</summary>
+        /// <summary>
+        /// A report whose every number is 47 (and a bit), in every list two rows: a number no rounding leaves as it is. So are
+        /// the numbers of people it keeps to itself, or a floor would withhold it all.
+        /// </summary>
         internal static object Filled(Type type) => Fill(type, new Stack<Type>());
 
         /// <summary>
         /// Fails when a figure of <paramref name="rounded"/> is not a round number, or one the report calls exact has changed.
-        /// Shares and rests worked out from other figures are only checked to be whole numbers of percent. Returns how many
-        /// figures were rounded.
+        /// Shares and rests worked out from other figures are only checked to be whole numbers of percent, and the money of
+        /// <see cref="WorkedOutAgain"/> to have two figures. Returns how many figures were rounded.
         /// </summary>
         internal static int AssertRounded(object exact, object rounded, string path = null)
         {
@@ -205,10 +211,12 @@ namespace Tests.UnitTests
                     }
 
                     if (b == null) continue;
+                    // Exact, or a number of people, as the report says for its whole period (IRoundedByContent).
+                    if (kind == FigureKind.OfItsList && Convert.ToDouble(a) == Convert.ToDouble(b)) continue;
                     count++;
                     if (b is DateTime day) Assert.AreEqual(DayOfWeek.Monday, day.DayOfWeek, here);
                     else if (kind == FigureKind.Week) Assert.AreEqual(0, Convert.ToDouble(b) % 7, here);
-                    else if (kind == FigureKind.Scaled) Assert.AreEqual(PeriodRounding.TwoFigures(Convert.ToDouble(b)), Convert.ToDouble(b), here);
+                    else if (kind == FigureKind.Scaled || (kind == FigureKind.Amount && path.StartsWith(WorkedOutAgain, StringComparison.Ordinal))) Assert.AreEqual(PeriodRounding.TwoFigures(Convert.ToDouble(b)), Convert.ToDouble(b), here);
                     else if (declared?.Of == null && declared?.Over == null)
                         Assert.IsTrue(IsRound(Convert.ToDouble(b), kind), $"{here} is {b}, from {a}: not a round number.");
                     else
@@ -272,7 +280,13 @@ namespace Tests.UnitTests
                 if (value.GetConstructor(Type.EmptyTypes) == null) return null;
                 var filled = Activator.CreateInstance(value);
                 foreach (var property in value.GetProperties().Where(p => p.CanWrite && p.GetIndexParameters().Length == 0 && p.Name != nameof(IPeriodRounded.Rounded)))
-                    property.SetValue(filled, Fill(property.PropertyType, parents));
+                {
+                    var isFraction = (Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType) == typeof(double)
+                        && PeriodRounding.KindOf(property, property.PropertyType) == FigureKind.Fraction;
+                    property.SetValue(filled, isFraction ? 0.473 : Fill(property.PropertyType, parents));
+                }
+                foreach (var people in value.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic).Where(p => p.CanWrite && p.PropertyType == typeof(long)))
+                    people.SetValue(filled, 47L);
                 return filled;
             }
             finally

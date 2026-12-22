@@ -2619,10 +2619,13 @@ namespace Tests.UnitTests
             return keys;
         }
 
-        /// <summary>The Snapshot facts keys: the whole summary, less the parts that have sheets of their own.</summary>
+        /// <summary>
+        /// The Snapshot facts keys: the whole summary, less the parts that have sheets of their own and the flag for rounded
+        /// figures, which the workbook says in words and which is no figure to compare.
+        /// </summary>
         private static List<string> ExpectedSnapshotFactKeys()
         {
-            return ExpectedFactKeys(typeof(CopilotAdoptionSummary), "options", "diagnostics", "leadershipComparison");
+            return ExpectedFactKeys(typeof(CopilotAdoptionSummary), "options", "diagnostics", "leadershipComparison", "rounded");
         }
 
         private static void CollectExpectedFactKeys(

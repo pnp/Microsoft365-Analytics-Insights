@@ -572,6 +572,7 @@ namespace Tests.UnitTests
             var area = new ReportAreaData
             {
                 Area = "office-apps",
+                Months = 3,
                 Charts = new List<ReportChart>
                 {
                     popularity,

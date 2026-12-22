@@ -294,7 +294,7 @@ namespace Tests.UnitTests
                 _ => new ReportsAPIController(
                     new ReportScopeResolver(GlobalFilterProviders.None, CachedUserDirectorySource.Default), () => false,
                     new Contexts(db.ConnectionString), cache)))
-            using (var response = await host.Client.GetAsync($"api/Reports/{area}?months=1"))
+            using (var response = await host.Client.GetAsync($"api/Reports/{area}?months=3"))
             {
                 var json = await response.Content.ReadAsStringAsync();
                 Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, json);

@@ -196,7 +196,8 @@ namespace Tests.UnitTests
                 if (!seen.Add(type)) continue;
 
                 var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                    .Where(p => p.GetIndexParameters().Length == 0);
+                    .Where(p => p.GetIndexParameters().Length == 0)
+                    .Where(p => p.GetCustomAttribute<JsonIgnoreAttribute>() == null);
 
                 foreach (var property in properties)
                 {

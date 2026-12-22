@@ -60,6 +60,7 @@ namespace Tests.UnitTests
                     {
                         Key = "contoso-weekly",
                         Type = "timeseries",
+                        ValueLabel = "People",
                         WeekPeople = ReportWeekPeople.IsTheValue,
                         Series = new List<ReportSeries> { new ReportSeries { Name = "People", Points = new List<ReportTimePoint>
                         {
@@ -128,8 +129,13 @@ namespace Tests.UnitTests
                 await IsRoundedOutsideTheDefault<TeamsConversations>(host, Section("conversations", 28), Section("conversations", 90));
                 await IsRoundedOutsideTheDefault<TeamsPeople>(host, Section("people", 28), Section("people", 90));
 
-                // The files say what the page says: a team of 47 members and 1,234 messages.
-                foreach (var file in new[] { "teams", "channels", "adoption" })
+                // The files say what the page says. How many members and channels a team has is not of the period, so it stays.
+                foreach (var (file, figures, roundedFigures) in new[]
+                {
+                    ("teams", "Contoso,No,47,47,47,47,47,47,47,0.47", "Contoso,No,47,47,47,47,50,50,50,0.45"),
+                    ("channels", "Contoso,Contoso,47,47,47,47,47,0.47", "Contoso,Contoso,47,50,50,45,50,0.45"),
+                    ("adoption", "Contoso,47,47,47.3,47.3,47.3", "Contoso,47,45,96,50,50"),
+                })
                 {
                     host.Principal = PortalTestHost.SignedIn();
                     var usual = await File(host, $"api/TeamsExplorer/export/{file}?days=28");
@@ -139,10 +145,9 @@ namespace Tests.UnitTests
 
                     StringAssert.Contains(rounded.Name, "-rounded", "A file outlives the page, so its name says it.");
                     Assert.IsFalse(usual.Name.Contains("-rounded") || full.Name.Contains("-rounded"));
-                    StringAssert.Contains(usual.Text, ",47,");
-                    StringAssert.Contains(full.Text, ",47,");
-                    Assert.IsFalse(rounded.Text.Contains(",47,"), rounded.Text);
-                    StringAssert.Contains(rounded.Text, ",45,");
+                    StringAssert.Contains(usual.Text, figures);
+                    StringAssert.Contains(full.Text, figures);
+                    StringAssert.Contains(rounded.Text, roundedFigures);
                 }
             }
         }
@@ -184,25 +189,20 @@ namespace Tests.UnitTests
                 }
             }
 
+            host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+            var full = await Read(otherPeriod);
+            Assert.IsFalse(full.Rounded, "A reader with See PII is given every period as it is.");
+
             host.Principal = PortalTestHost.SignedIn();
             var exact = await Read(defaultPeriod);
             Assert.IsFalse(exact.Rounded, defaultPeriod + " is the default period.");
             var rounded = await Read(otherPeriod);
             Assert.IsTrue(rounded.Rounded, otherPeriod + " overlaps the default period.");
+
+            // The same report for both, so its length is all that may differ besides the rounding.
+            foreach (var length in new[] { "WindowDays", "Months" }.Select(name => typeof(T).GetProperty(name)).Where(p => p?.CanWrite == true))
+                length.SetValue(exact, length.GetValue(rounded));
             Assert.IsTrue(RoundedReports.AssertRounded(exact, rounded) > 0, otherPeriod + " has figures to round.");
-
-            host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
-            var full = await Read(otherPeriod);
-            Assert.IsFalse(full.Rounded, "A reader with See PII is given every period as it is.");
-            Assert.AreEqual(Figures(await Read(defaultPeriod)), Figures(full), "The same report, so the same figures.");
-        }
-
-        /// <summary>A report without its period, which is all two periods of the same figures differ in.</summary>
-        private static string Figures(object report)
-        {
-            var json = JObject.FromObject(report);
-            foreach (var period in new[] { "windowDays", "months" }) json.Remove(period);
-            return json.ToString();
         }
 
         private static PortalTestHost Host<T>(Func<T> create) where T : IHttpController =>

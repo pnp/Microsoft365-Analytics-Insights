@@ -619,19 +619,19 @@ namespace Tests.UnitTests
                         SignalSource = CopilotAdoptionScoring.SignalSourceAudit,
                     }).ToList(),
             };
-            var name = Guid.NewGuid().ToString("N");
-            using (var factsCache = new MemoryCache("investment-rounded-facts-" + name))
-            using (var resultsCache = new MemoryCache("investment-rounded-results-" + name))
+            using (var factsCache = new MemoryCache("investment-rounded-facts-" + Guid.NewGuid().ToString("N")))
             {
                 var store = new CopilotInvestmentAssumptionsStore(new InMemoryKeyValueStore(), isDurable: true);
                 await store.SaveAsync(CopilotInvestmentCalculatorTests.Assumptions(), 0, "admin@contoso.example");
-                var service = new CopilotInvestmentReportService(
-                    new CopilotInvestmentFactsCache(new FakeFacts(Credits(), Studio()), factsCache), () => store,
-                    source, () => new ImportTaskSettings { Copilot = true, GraphUsersMetadata = true }, () => true, resultsCache);
                 var scopes = new ReportScopeResolver(GlobalFilterProviders.None, source);
 
                 async Task<(JObject Summary, string File, List<string> Workbook)> Read(int days, bool seePii)
                 {
+                    // A report is kept by the evidence it was made from, and here every period has the same evidence.
+                    var service = new CopilotInvestmentReportService(
+                        new CopilotInvestmentFactsCache(new FakeFacts(Credits(), Studio()), factsCache), () => store,
+                        source, () => new ImportTaskSettings { Copilot = true, GraphUsersMetadata = true }, () => true,
+                        new MemoryCache("investment-rounded-results-" + Guid.NewGuid().ToString("N")));
                     var controller = InvestmentController(scopes, service, seePii, analysis);
                     var response = await (await controller.Summary(days)).ExecuteAsync(CancellationToken.None);
                     var json = await response.Content.ReadAsStringAsync();
@@ -641,7 +641,7 @@ namespace Tests.UnitTests
                         WorkbookTexts(await workbook.Content.ReadAsByteArrayAsync()));
                 }
 
-                var note = PortalCatalog.For("copilotInvestment", PortalLanguage.Spanish).Text("copilotInvestment.workbook.exec.roundedNote");
+                var note = PortalCatalog.For("copilotInvestment", PortalLanguage.Spanish).Text("copilotInvestment.workbook.exec.roundedNote").Replace("{days}", "28");
                 foreach (var (days, seePii, rounded) in new[] { (28, false, false), (90, false, true), (7, false, true), (90, true, false) })
                 {
                     var read = await Read(days, seePii);
