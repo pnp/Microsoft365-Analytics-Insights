@@ -9,10 +9,10 @@ added, removed or renumbered, and every key, index, foreign key, permission and 
 PLAN A MAINTENANCE WINDOW. Stop the web-jobs and the portal first, and start the matching new versions afterwards: the
 versions before this one cannot read 64-bit IDs. For most of the run the interaction tables cannot be written to, and for part of it they
 cannot be read.
-Time: measured on Azure SQL with 1 million synthetic interactions (900 MB of tables and indexes), 36 minutes on S2 and
-6 minutes on P2. Allow in proportion to the number of rows. The speed at which the tier may write its log sets the pace, so
-a higher tier for the length of the upgrade shortens it. It wrote 4.6 GB of log and used up to half as much space again
-as the tables. An empty or small database takes seconds.
+Time: measured on Azure SQL with 1 million synthetic interactions (900 MB of tables and indexes), 15 minutes on S2 and
+2.5 minutes on P2. Allow in proportion to the number of rows. The speed at which the tier may write its log sets the pace,
+so a higher tier for the length of the upgrade shortens it. It wrote 1.8 GB of log and used up to a fifth as much space
+again as the tables. An empty or small database takes seconds.
 If it stops part way, run it again: it carries on from where it stopped. Until it finishes, writes to the interaction
 tables fail with a message that names this upgrade. Safe to re-run after it has finished.
 */
@@ -169,7 +169,7 @@ WHERE EXISTS (SELECT 1 FROM sys.index_columns ic JOIN @columns c ON c.object_id 
 ORDER BY t.table_name, i.index_id;
 -- The option is new in SQL Server 2019, so older versions must not see the column name.
 IF COLUMNPROPERTY(OBJECT_ID(N'sys.indexes'), N'optimize_for_sequential_key', 'ColumnId') IS NOT NULL
- EXEC sys.sp_executesql N'UPDATE w SET create_sql = REPLACE(w.create_sql, N''/*more*/'', N'', OPTIMIZE_FOR_SEQUENTIAL_KEY = ON/*more*/'')
+ EXEC sys.sp_executesql N'UPDATE w SET create_sql = REPLACE(w.create_sql, N''/*more*/'', N'', OPTIMIZE_FOR_SEQUENTIAL_KEY = ON'')
 FROM dbo.copilot_interaction_id_upgrade w JOIN sys.indexes i ON i.object_id = OBJECT_ID(w.table_name) AND i.name = w.object_name
 WHERE w.kind IN (''CONSTRAINT'', ''INDEX'') AND i.optimize_for_sequential_key = 1 AND w.create_sql NOT LIKE N''%OPTIMIZE_FOR_SEQUENTIAL_KEY%'';';
 
@@ -209,7 +209,7 @@ GO
 GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
-DECLARE @target sysname = N'bigint', @table nvarchar(300), @sql nvarchar(max), @done bit, @error nvarchar(1500);
+DECLARE @target sysname = N'bigint', @table nvarchar(300), @sql nvarchar(max), @error nvarchar(1500);
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL OR @target <> N'bigint'
  RETURN;
 -- Changing int to bigint in a table with ROW compression is metadata-only. This step only saves time, so a failure is
@@ -227,18 +227,6 @@ BEGIN
  FETCH NEXT FROM compress INTO @table;
  IF @@FETCH_STATUS <> 0 BREAK;
  RAISERROR(N'WidenCopilotInteractionIds: compressing the rows of %s.', 0, 1, @table) WITH NOWAIT;
- SET @done = 0;
- IF CAST(SERVERPROPERTY(N'EngineEdition') AS int) IN (3, 5, 8)
- BEGIN TRY
-  SET @sql = N'ALTER TABLE ' + @table + N' REBUILD WITH (DATA_COMPRESSION = ROW, ONLINE = ON);';
-  EXEC sys.sp_executesql @sql;
-  SET @done = 1;
- END TRY
- BEGIN CATCH
-  SET @error = ERROR_MESSAGE();
-  RAISERROR(N'WidenCopilotInteractionIds: not possible online (%s), so doing it offline.', 0, 1, @error) WITH NOWAIT;
- END CATCH;
- IF @done = 0
  BEGIN TRY
   SET @sql = N'ALTER TABLE ' + @table + N' REBUILD WITH (DATA_COMPRESSION = ROW);';
   EXEC sys.sp_executesql @sql;
@@ -346,7 +334,7 @@ GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @kind varchar(10), @table nvarchar(300), @name sysname, @compression nvarchar(60), @disabled bit, @create nvarchar(max), @sql nvarchar(max),
- @step int, @done bit, @message nvarchar(2048), @error nvarchar(1500);
+ @step int, @message nvarchar(2048);
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
  RETURN;
 -- Clustered keys first, then the original compression of the tables that kept theirs, then the other indexes.
@@ -363,7 +351,7 @@ BEGIN
  IF @@FETCH_STATUS <> 0 BREAK;
  SET @sql = NULL;
  IF @kind = 'TABLE' AND EXISTS (SELECT 1 FROM sys.partitions p WHERE p.object_id = OBJECT_ID(@table) AND p.index_id IN (0, 1) AND p.data_compression_desc <> @compression)
-  SELECT @sql = N'ALTER TABLE ' + @table + N' REBUILD WITH (DATA_COMPRESSION = ' + @compression + N'/*more*/)', @message = N'restoring the ' + @compression + N' compression of ' + @table;
+  SELECT @sql = N'ALTER TABLE ' + @table + N' REBUILD WITH (DATA_COMPRESSION = ' + @compression + N')', @message = N'restoring the ' + @compression + N' compression of ' + @table;
  IF @kind IN ('CONSTRAINT', 'INDEX') AND NOT EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = OBJECT_ID(@table) AND i.name = @name)
   SELECT @sql = @create, @message = N'creating ' + QUOTENAME(@name) + N' on ' + @table;
  IF @kind = 'STATISTICS' AND NOT EXISTS (SELECT 1 FROM sys.stats s WHERE s.object_id = OBJECT_ID(@table) AND s.name = @name)
@@ -372,19 +360,7 @@ BEGIN
  BEGIN
   SET @message = N'WidenCopilotInteractionIds: ' + @message + N'.';
   RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
-  SET @done = 0;
-  IF @step < 4 AND CAST(SERVERPROPERTY(N'EngineEdition') AS int) IN (3, 5, 8)
-  BEGIN TRY
-   SET @create = REPLACE(@sql, N'/*more*/', N', ONLINE = ON');
-   EXEC sys.sp_executesql @create;
-   SET @done = 1;
-  END TRY
-  BEGIN CATCH
-   SET @error = ERROR_MESSAGE();
-   RAISERROR(N'WidenCopilotInteractionIds: not possible online (%s), so doing it offline.', 0, 1, @error) WITH NOWAIT;
-  END CATCH;
-  IF @done = 0
-   EXEC sys.sp_executesql @sql;
+  EXEC sys.sp_executesql @sql;
  END;
  IF @disabled = 1 AND EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = OBJECT_ID(@table) AND i.name = @name AND i.is_disabled = 0)
  BEGIN
