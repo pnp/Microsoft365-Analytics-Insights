@@ -852,11 +852,11 @@ GROUP BY k.[Key]";
         /// of day and types of call - for the reader without See PII they are floored for (#844). Run for no other reader.
         /// </summary>
         /// <remarks>
-        /// One read of the window's calls and one of their sessions, reduced once to the different combinations of a person, an
-        /// hour of the week, a type, a size and a length, so each kind counts the people of that smaller set. Hours are numbered
-        /// from 1900-01-01, a Monday, so an hour's number is the day of the week x 24 + the hour, in step with
-        /// <see cref="CallHeatmap"/>. A call's size counts every session on it, as <see cref="CallSizes"/> does, while its people
-        /// are those in scope, as <see cref="CallKpis"/> counts attendees.
+        /// The window's calls are read once, each with its number of sessions, then their sessions once, a narrow row for each,
+        /// and every kind counts the people of that set. Counting the sessions with the calls keeps a windowed count, which
+        /// spools every session, out of the second statement. Hours are numbered from 1900-01-01, a Monday, so an hour's number
+        /// is the day of the week x 24 + the hour, in step with <see cref="CallHeatmap"/>. A call's size counts every session on
+        /// it, as <see cref="CallSizes"/> does, while its people are those in scope, as <see cref="CallKpis"/> counts attendees.
         /// </remarks>
         public static string CallPeople()
         {
@@ -868,20 +868,21 @@ GROUP BY k.[Key]";
 
             return $@"
 SET NOCOUNT ON;
-SELECT c.id AS CallId, DATEDIFF(HOUR, 0, c.[start]) % 168 AS Cell, {CallMinutes} AS Minutes, {type} AS CallType
+SELECT c.id AS CallId, DATEDIFF(HOUR, 0, c.[start]) % 168 AS Cell, {CallMinutes} AS Minutes, {type} AS CallType,
+       (SELECT COUNT_BIG(*) FROM dbo.call_sessions AS s WHERE s.call_record_id = c.id) AS Sessions
 INTO #people_calls
 FROM dbo.call_records AS c
 LEFT JOIN dbo.call_types AS ct ON ct.id = c.call_type_id
 WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
 OPTION (RECOMPILE);
 
-SELECT DISTINCT
+SELECT
     s.attendee_user_id AS UserId, s.Cell, s.CallType,
     {TeamsCallBuckets.KeySql(TeamsCallBuckets.Size, "s.Sessions")} AS SizeKey,
     {TeamsCallBuckets.KeySql(TeamsCallBuckets.Duration, "s.Minutes")} AS DurationKey
 INTO #people
 FROM (
-    SELECT a.attendee_user_id, k.Cell, k.CallType, k.Minutes, COUNT_BIG(*) OVER (PARTITION BY a.call_record_id) AS Sessions
+    SELECT a.attendee_user_id, k.Cell, k.CallType, k.Minutes, k.Sessions
     FROM #people_calls AS k
     INNER JOIN dbo.call_sessions AS a ON a.call_record_id = k.CallId
 ) AS s
