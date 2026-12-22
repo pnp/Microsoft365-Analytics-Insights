@@ -33,7 +33,7 @@ namespace Tests.UnitTests
     /// grouped figures served without a floor. A narrowing parameter the action refuses without See PII is listed with the
     /// test that proves the refusal.</para>
     /// <para>A floored action can carry an <b>accepted residual</b>: something its figures can still say about a few people
-    /// that the maintainer has decided to keep, with the decision. A known gap is one that nobody has decided on. It is
+    /// that was decided to be kept, with who decided it. A known gap is one that nobody has decided on. It is
     /// reported in this test's output and does not fail it, and stays visible here until it is fixed or accepted.</para>
     /// <para>Actions that need Administration or See PII are out of scope: a reader without See PII cannot call them, and
     /// with roles switched off (<c>EnforcePortalRoles=false</c>) every reader holds See PII.</para>
@@ -41,8 +41,11 @@ namespace Tests.UnitTests
     [TestClass]
     public class PortalPrivacyFloorTests
     {
-        /// <summary>How an accepted residual opens: the maintainer's decision that closed #844's open questions.</summary>
-        private const string Accepted = "Accepted (#844, maintainer decision 2026-12-22): ";
+        /// <summary>
+        /// How an accepted residual opens. The maintainer left #844's open questions to Copilot, which decided them; they are
+        /// open to change in review.
+        /// </summary>
+        private const string Accepted = "Accepted (#844, decided 2026-12-22 under the maintainer's delegation): ";
 
         private static readonly Regex AcceptedBy = new Regex(@"^Accepted \(#\d+, [^)]+\): \S");
 
@@ -795,7 +798,8 @@ namespace Tests.UnitTests
                     "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "
                     + "activity tables and when an import last refreshed a figure - facts about the whole dataset, not about "
                     + "any group of people - the build label and the enabled imports; the administration fields are left out. "
-                    + "Accepted (#844, maintainer decision 2026-12-22), stated here because this class takes no residual: facts "
+                    + "Accepted (#844, decided 2026-12-22 under the maintainer's delegation), stated here because this class takes "
+                    + "no residual: facts "
                     + "about the whole dataset are kept (#872, judgement call 1), though in a pilot of a handful of people the "
                     + "earliest and newest record days are theirs. They name nobody and give no amount.")
                 .ProvenBy(
