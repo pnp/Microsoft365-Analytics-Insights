@@ -95,8 +95,20 @@ namespace Common.Entities.Entities.Copilot
     /// see the remarks on <see cref="CopilotInteractionSession"/> for why no body text is stored.
     /// </summary>
     [Table("copilot_interactions")]
-    public class CopilotInteraction : AbstractEFEntity
+    public class CopilotInteraction
     {
+        /// <summary>
+        /// A <c>bigint</c> rather than the shared <see cref="AbstractEFEntity"/> key: a large tenant adds enough
+        /// interactions to use up an <c>int</c> identity (issue #964).
+        /// </summary>
+        [Key]
+        [Column("id")]
+        public long ID { get; set; }
+
+        public bool IsSavedToDB => ID != 0;
+
+        public override string ToString() => $"{nameof(CopilotInteraction)}: {nameof(ID)}={ID}";
+
         /// <summary>
         /// Graph <c>id</c> for the interaction. Only guaranteed unique within a session, hence the unique
         /// index on (<c>session_id</c>, <c>graph_interaction_id</c>) rather than on this column alone.
@@ -219,7 +231,7 @@ namespace Common.Entities.Entities.Copilot
     {
         [ForeignKey(nameof(Interaction))]
         [Column("interaction_id")]
-        public int InteractionId { get; set; }
+        public long InteractionId { get; set; }
         public CopilotInteraction Interaction { get; set; } = null;
 
         [ForeignKey(nameof(KeyWord))]
