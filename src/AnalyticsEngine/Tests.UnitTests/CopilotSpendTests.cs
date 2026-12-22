@@ -531,6 +531,45 @@ namespace Tests.UnitTests
             Assert.IsFalse(summary.Studio.CreditsWithheld || summary.Balances.CreditsWithheld || summary.Studio.Days.Any(d => d.Withheld));
         }
 
+        [DataTestMethod]
+        [DataRow(0, 0, false)]
+        [DataRow(1, 0, true)]
+        [DataRow(4, 0, true)]
+        [DataRow(5, 0, false)]
+        [DataRow(20, 0, false)]
+        [DataRow(20, 1, true)]
+        public void ThePoolsConsumption_OfOneToFourAccounts_IsWithheldFromAReaderWithoutSeePii_OnThePageAndInTheWorkbook(
+            int consumers, int unmatched, bool withheld)
+        {
+            var consumed = 1234.5 * (consumers + unmatched);
+            var input = Input();
+            input.Credits.Users.Clear();
+            input.Credits.Users.AddRange(Enumerable.Range(1, consumers).Select(id => Balance(id, 1234.5)));
+            input.Credits.Users.AddRange(Enumerable.Range(0, unmatched).Select(_ => Balance(null, 1234.5)));
+            input.Credits.Users.Add(Balance(90, 0));
+            input.Credits.Context.TenantBalances[0] = new CostTenantBalance
+            {
+                BillingMethod = "prepaidCredits", PurchasedQuantity = 90000, ConsumedQuantity = consumed, RemainingQuantity = 90000 - consumed,
+                Unit = CopilotInvestmentSql.CreditUnit,
+            };
+            var summary = CopilotSpendCalculator.Calculate(input);
+
+            var pool = summary.WithoutIndividualData().Balances.TenantBalances.Single();
+            Assert.AreEqual(withheld, pool.Withheld);
+            Assert.AreEqual(withheld ? (double?)null : consumed, pool.Consumed, "Nobody's consumption is a zero, not a secret.");
+            Assert.AreEqual(withheld ? (double?)null : 90000 - consumed, pool.Remaining, "Purchased less remaining is the consumption.");
+            Assert.AreEqual(90000d, pool.Purchased);
+
+            var cells = CopilotInvestmentWorkbookLanguageTests.Sheets(CopilotSpendWorkbook.Build(summary.WithoutIndividualData(), false, "test", PortalLanguage.English))
+                .SelectMany(s => s.Cells).Select(c => c.Value).ToList();
+            CollectionAssert.Contains(cells, "90000");
+            Assert.AreEqual(!withheld, cells.Contains((90000 - consumed).ToString(System.Globalization.CultureInfo.InvariantCulture)), "The workbook says what the page does.");
+
+            var cached = summary.Balances.TenantBalances.Single();
+            Assert.AreEqual(consumed, cached.Consumed, "A reader with See PII is given the pool as it was.");
+            Assert.IsFalse(JsonConvert.SerializeObject(cached).Contains("withheld"));
+        }
+
         [TestMethod]
         public void ADayOfTooFewPeople_IsWithheldFromAReaderWithoutSeePii_WithADayThatKeepsItFromBeingWorkedOut()
         {
