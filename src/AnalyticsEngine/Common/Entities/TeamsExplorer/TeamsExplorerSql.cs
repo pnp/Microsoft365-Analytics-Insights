@@ -369,15 +369,55 @@ SELECT
         /// Call volume and out-of-hours share in the live window, with the same attendee population as
         /// <see cref="CallKpis"/> when needed for the floor. The privileged view only reads call records.
         /// </summary>
+        /// <remarks>
+        /// The attendees are counted in one read of the sessions, reduced to a row per person: all of them, those of a call
+        /// outside working hours, those of one within them, and those of one outside them before the night, which the finding
+        /// worded from the share is floored for (#844).
+        /// </remarks>
         public static string OverviewCalls(bool includeAttendees = false)
         {
-            return $@"
+            if (!includeAttendees)
+            {
+                return $@"
 SELECT
     COUNT_BIG(*)                                  AS Calls,
     ISNULL(SUM({OutOfHours("c.[start]")}), 0)     AS OutOfHoursCalls,
-    {(includeAttendees ? CallAttendeeCount() : "CAST(NULL AS int)")} AS DistinctAttendees
+    CAST(NULL AS int) AS DistinctAttendees,
+    CAST(NULL AS int) AS OutOfHoursAttendees,
+    CAST(NULL AS int) AS InHoursAttendees,
+    CAST(NULL AS int) AS OutOfHoursBeforeNightAttendees
 FROM dbo.call_records AS c
 WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+OPTION (RECOMPILE);";
+            }
+
+            var beforeNight = string.Format(
+                CultureInfo.InvariantCulture, "CASE WHEN DATEPART(HOUR, c.[start]) <= {0} THEN {1} ELSE 0 END",
+                TeamsCallBuckets.LastHourBeforeNight, OutOfHours("c.[start]"));
+
+            return $@"
+SELECT k.Calls, k.OutOfHoursCalls, p.DistinctAttendees, p.OutOfHoursAttendees, p.InHoursAttendees, p.OutOfHoursBeforeNightAttendees
+FROM (
+    SELECT COUNT_BIG(*) AS Calls, ISNULL(SUM({OutOfHours("c.[start]")}), 0) AS OutOfHoursCalls
+    FROM dbo.call_records AS c
+    WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+) AS k
+CROSS JOIN (
+    SELECT COUNT(*)                          AS DistinctAttendees,
+           ISNULL(SUM(a.OutOfHours), 0)      AS OutOfHoursAttendees,
+           ISNULL(SUM(a.InHours), 0)         AS InHoursAttendees,
+           ISNULL(SUM(a.BeforeNight), 0)     AS OutOfHoursBeforeNightAttendees
+    FROM (
+        SELECT s.attendee_user_id,
+               MAX({OutOfHours("c.[start]")})     AS OutOfHours,
+               MAX(1 - {OutOfHours("c.[start]")}) AS InHours,
+               MAX({beforeNight})                 AS BeforeNight
+        FROM dbo.call_sessions AS s
+        INNER JOIN dbo.call_records AS c ON c.id = s.call_record_id
+        WHERE c.[start] >= @from AND c.[start] < @to{CallScope}{AttendeeScope}
+        GROUP BY s.attendee_user_id
+    ) AS a
+) AS p
 OPTION (RECOMPILE);";
         }
 
@@ -798,6 +838,104 @@ GROUP BY m.[name]
 ORDER BY [Count] DESC
 OPTION (RECOMPILE);";
 
+        /// <summary>A call's whole minutes, as <see cref="CallDurations"/> groups them.</summary>
+        private const string CallMinutes =
+            "CASE WHEN DATEDIFF(SECOND, c.[start], c.[end]) < 0 THEN 0 ELSE DATEDIFF(SECOND, c.[start], c.[end]) / 60 END";
+
+        private static string CountCallPeople(string kind, string key, string where = "1 = 1") => $@"
+SELECT N'{kind}' AS Kind, k.[Key], COUNT(*) AS People
+FROM (SELECT DISTINCT p.UserId, {key} AS [Key] FROM #people AS p WHERE {where}) AS k
+GROUP BY k.[Key]";
+
+        /// <summary>
+        /// The different people behind each of the Meetings tab's figures that name no group - the hours, sizes, lengths, times
+        /// of day and types of call - for the reader without See PII they are floored for (#844). Run for no other reader.
+        /// </summary>
+        /// <remarks>
+        /// One read of the window's calls and one of their sessions, reduced once to the different combinations of a person, an
+        /// hour of the week, a type, a size and a length, so each kind counts the people of that smaller set. Hours are numbered
+        /// from 1900-01-01, a Monday, so an hour's number is the day of the week x 24 + the hour, in step with
+        /// <see cref="CallHeatmap"/>. A call's size counts every session on it, as <see cref="CallSizes"/> does, while its people
+        /// are those in scope, as <see cref="CallKpis"/> counts attendees.
+        /// </remarks>
+        public static string CallPeople()
+        {
+            var hour = "p.Cell % 24";
+            var outOfHours = $"({hour} < @workStart OR {hour} >= @workEnd OR p.Cell / 24 >= 5)";
+            var type = $"CASE WHEN ct.[name] LIKE N'group%' THEN N'{TeamsCallPeople.Group}' WHEN ct.[name] LIKE N'peer%' THEN N'{TeamsCallPeople.Peer}'"
+                + $" ELSE N'{TeamsCallPeople.OtherType}' END";
+            var beforeNight = hour + " <= " + TeamsCallBuckets.LastHourBeforeNight.ToString(CultureInfo.InvariantCulture);
+
+            return $@"
+SET NOCOUNT ON;
+SELECT c.id AS CallId, DATEDIFF(HOUR, 0, c.[start]) % 168 AS Cell, {CallMinutes} AS Minutes, {type} AS CallType
+INTO #people_calls
+FROM dbo.call_records AS c
+LEFT JOIN dbo.call_types AS ct ON ct.id = c.call_type_id
+WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+OPTION (RECOMPILE);
+
+SELECT DISTINCT
+    s.attendee_user_id AS UserId, s.Cell, s.CallType,
+    {TeamsCallBuckets.KeySql(TeamsCallBuckets.Size, "s.Sessions")} AS SizeKey,
+    {TeamsCallBuckets.KeySql(TeamsCallBuckets.Duration, "s.Minutes")} AS DurationKey
+INTO #people
+FROM (
+    SELECT a.attendee_user_id, k.Cell, k.CallType, k.Minutes, COUNT_BIG(*) OVER (PARTITION BY a.call_record_id) AS Sessions
+    FROM #people_calls AS k
+    INNER JOIN dbo.call_sessions AS a ON a.call_record_id = k.CallId
+) AS s
+WHERE 1 = 1{AttendeeScope}
+OPTION (RECOMPILE);
+"
+                + string.Join("\r\nUNION ALL", new[]
+                {
+                    CountCallPeople(TeamsCallPeople.Cell, "CAST(p.Cell AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.Size, "CAST(p.SizeKey AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.Duration, "CAST(p.DurationKey AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.Period, TeamsCallBuckets.KeySql(TeamsCallBuckets.Period, hour)),
+                    CountCallPeople(TeamsCallPeople.Type, "CAST(p.CallType AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.When, $"CASE WHEN {outOfHours} THEN N'{TeamsCallPeople.OutOfHours}' ELSE N'{TeamsCallPeople.InHours}' END"),
+                    CountCallPeople(TeamsCallPeople.When, $"CASE WHEN p.Cell / 24 >= 5 THEN N'{TeamsCallPeople.Weekend}' ELSE N'{TeamsCallPeople.Weekday}' END"),
+                    CountCallPeople(TeamsCallPeople.When, $"N'{TeamsCallPeople.WeekdayOutOfHours}'", $"p.Cell / 24 < 5 AND {outOfHours}"),
+                    CountCallPeople(TeamsCallPeople.When, $"N'{TeamsCallPeople.OutOfHoursBeforeNight}'", $"{beforeNight} AND {outOfHours}"),
+                })
+                + "\r\nOPTION (RECOMPILE);";
+        }
+
+        /// <summary>
+        /// The different people behind the call feedback - whoever left it - and the failures - everyone on a call that failed -
+        /// in all and for each rating, reason and stage, as <see cref="CallFeedbackRatings"/> and <see cref="CallFailures"/> group
+        /// them. For the reader without See PII they are floored for (#844), and no other.
+        /// </summary>
+        public static string CallQualityPeople() => $@"
+SELECT CASE WHEN GROUPING(s.Rating) = 1 THEN N'{TeamsCallPeople.Feedback}' ELSE N'{TeamsCallPeople.Rating}' END AS Kind,
+       ISNULL(s.Rating, N'') AS [Key], COUNT(DISTINCT s.attendee_user_id) AS People
+FROM (
+    SELECT f.user_id AS attendee_user_id, ISNULL(NULLIF(LTRIM(RTRIM(f.rating)), N''), N'(none)') AS Rating
+    FROM dbo.call_feedback AS f
+    INNER JOIN dbo.call_records AS c ON c.id = f.call_id
+    WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+) AS s
+WHERE 1 = 1{AttendeeScope}
+GROUP BY GROUPING SETS ((s.Rating), ())
+UNION ALL
+SELECT CASE WHEN GROUPING(s.Reason) = 0 THEN N'{TeamsCallPeople.FailureReason}' WHEN GROUPING(s.Stage) = 0 THEN N'{TeamsCallPeople.FailureStage}'
+            ELSE N'{TeamsCallPeople.Failure}' END,
+       COALESCE(s.Reason, s.Stage, N''), COUNT(DISTINCT s.attendee_user_id)
+FROM (
+    SELECT a.attendee_user_id,
+           ISNULL(NULLIF(LTRIM(RTRIM(fa.reason)), N''), N'(not stated)') AS Reason,
+           ISNULL(NULLIF(LTRIM(RTRIM(fa.stage)),  N''), N'(not stated)') AS Stage
+    FROM dbo.call_failures AS fa
+    INNER JOIN dbo.call_records AS c ON c.id = fa.call_id
+    INNER JOIN dbo.call_sessions AS a ON a.call_record_id = c.id
+    WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+) AS s
+WHERE 1 = 1{AttendeeScope}
+GROUP BY GROUPING SETS ((s.Reason), (s.Stage), ())
+OPTION (RECOMPILE);";
+
         /// <summary>People who organise the most meetings.</summary>
         public const string TopOrganisers = @"
 SELECT TOP (@top) u.user_name AS Name, COUNT_BIG(*) AS [Count]
@@ -877,10 +1015,13 @@ SELECT
         FROM dbo.teams_channel_stats_log AS s
         WHERE s.[date] >= @from AND s.[date] < @to
     ) AS ChannelMessages,
-    (
-        SELECT COUNT_BIG(*) FROM dbo.teams_user_channel_reactions AS r
-        WHERE r.[date] >= @from AND r.[date] < @to
-    ) AS Reactions
+    re.Reactions                                                      AS Reactions,
+    re.ReactingPeople                                                 AS ReactingPeople
+FROM (
+    SELECT COUNT_BIG(*) AS Reactions, COUNT(DISTINCT r.user_id) AS ReactingPeople
+    FROM dbo.teams_user_channel_reactions AS r
+    WHERE r.[date] >= @from AND r.[date] < @to
+) AS re
 OPTION (RECOMPILE);" + TenantWide;
 
         /// <summary>
@@ -1162,18 +1303,23 @@ OPTION (RECOMPILE);" + TenantWide;
 
         /// <summary>
         /// Weekly sentiment, weighted by scored message count as the importer weights it when it
-        /// merges a day's scores, so the chart agrees with the stored per-day figure.
+        /// merges a day's scores, so the chart agrees with the stored per-day figure. With the members of the largest team
+        /// scored that week, for the floor a reader without See PII is held to (see <see cref="SentimentByTeam"/>).
         /// </summary>
         public static string SentimentTrend()
         {
             var week = WeekBucket("s.[date]");
 
             return $@"
+WITH {LatestTeamMembers}
 SELECT
     {week} AS WeekStart,
     {WeightedSentiment} AS Sentiment,
-    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages
+    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages,
+    ISNULL(MAX(CASE WHEN {HasUsableSentiment} THEN mem.Members ELSE 0 END), 0) AS Members
 FROM dbo.teams_channel_stats_log AS s
+LEFT JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
+LEFT JOIN Members AS mem ON mem.team_id = ch.team_id
 WHERE s.[date] >= @from AND s.[date] < @to
 GROUP BY {week}
 ORDER BY WeekStart

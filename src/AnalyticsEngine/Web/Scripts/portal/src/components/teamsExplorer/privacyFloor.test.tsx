@@ -339,6 +339,53 @@ describe('Teams Explorer meetings for a reader without See PII', () => {
     expect(screen.queryByText(MEETINGS_WEEKS_NOTE_EN)).not.toBeInTheDocument();
   });
 
+  const FEW = {
+    kpis: { ...meetings().kpis!, groupCalls: null, peerToPeerCalls: null, afterHoursPct: null, weekendPct: null, organiserConcentrationPct: null },
+    sizeDistribution: [
+      { key: '3-5', label: '3-5', count: 60, sharePct: 63.8 },
+      { key: null, label: null, count: 34, sharePct: 36.2, other: true },
+    ],
+    durationDistribution: [],
+    withheldCells: 3,
+    quality: { feedbackCount: null, failureCount: 12, ratings: [], failureReasons: [{ key: null, label: null, count: 12, sharePct: 100, other: true }], failureStages: [] },
+  } satisfies Partial<TeamsMeetings>;
+
+  it('shows a dash for each share of a few people, combines the rows of a few and says how many hours are left blank', () => {
+    renderWithProvider(<MeetingsPanel data={meetings(FEW)} callsAvailable showPii={false} />);
+
+    expect(screen.getByRole('img', { name: /^Withheld: fewer than 5 people are behind this figure, or it would reveal another/ })).toHaveTextContent('\u2014');
+    expect(screen.getByRole('img', { name: 'Withheld: the busiest tenth of organisers is fewer than 5 people' })).toBeInTheDocument();
+    expect(screen.getByText('Call types hidden to protect privacy')).toBeInTheDocument();
+    expect(screen.getByText('Weekend share hidden to protect privacy')).toBeInTheDocument();
+    expect(screen.queryByText(/^0 group/)).not.toBeInTheDocument();
+    expect(screen.getByText('Every row has fewer than 5 people, so they are hidden to protect their privacy.')).toBeInTheDocument();
+    expect(screen.getAllByText('Rows with fewer than 5 people are combined into one so that nobody can be singled out.')).toHaveLength(2);
+    expect(screen.getByText('Feedback is hidden to protect privacy: fewer than 5 people left any.')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Call failure reasons' })).toHaveTextContent('All others, combined');
+    expect(screen.getByText(/3 hours with calls are left blank to protect privacy/)).toBeInTheDocument();
+    expect(screen.queryByText(/could not be counted this time/)).not.toBeInTheDocument();
+  });
+
+  it('says so in Spanish too, and when the people could not be counted', async () => {
+    await loadCatalog('es');
+    renderWithProvider(
+      <MeetingsPanel
+        data={meetings({
+          ...FEW,
+          queries: [{ key: 'calls-people', sql: null, durationMs: 1, rowCount: 0, error: 'x' } as unknown as TeamsMeetings['queries'][number]],
+        })}
+        callsAvailable
+        showPii={false}
+      />,
+      { language: 'es' },
+    );
+
+    expect(await screen.findByText(/^Algunas cifras de esta pestaña se ocultan/, undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText('Tipos de llamada ocultos para proteger la privacidad')).toBeInTheDocument();
+    expect(screen.getByText(/3 horas con llamadas se dejan en blanco/)).toBeInTheDocument();
+    expect(screen.getByRole('table')).toHaveTextContent('Todas las demás, combinadas');
+  });
+
   it('says nothing about blank weeks to a reader with See PII', () => {
     renderWithProvider(
       <MeetingsPanel
@@ -356,5 +403,7 @@ describe('Teams Explorer meetings for a reader without See PII', () => {
 
     expect(screen.queryByText(MEETINGS_WEEKS_NOTE_EN)).not.toBeInTheDocument();
     expect(screen.queryByText(/left blank/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/hidden to protect/i)).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('img', { name: /Withheld/ })).toHaveLength(0);
   });
 });

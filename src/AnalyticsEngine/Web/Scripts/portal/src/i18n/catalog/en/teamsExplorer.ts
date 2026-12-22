@@ -42,6 +42,7 @@ export const teamsExplorer = {
     'To protect privacy, these figures count only people whose accounts are enabled in the directory and leave out groups of fewer than {count} people, so their totals can differ slightly from what someone with the See PII permission sees.',
   'teamsExplorer.privacy.withheld': 'Withheld: fewer than {count} people',
   'teamsExplorer.privacy.withheldHint': 'Hidden to protect privacy',
+  'teamsExplorer.privacy.withheldOrReveals': 'Withheld: fewer than {count} people are behind this figure, or it would reveal another figure that is',
 
   'teamsExplorer.source.usageReports': 'Microsoft 365 usage reports.',
   'teamsExplorer.source.graphCallRecords': 'Graph call-records change notifications (the Teams calls import).',
@@ -305,6 +306,7 @@ export const teamsExplorer = {
   'teamsExplorer.meetings.source.graphCallRecordsSessions': 'Graph call records and their per-attendee sessions.',
   'teamsExplorer.meetings.kpi.calls.label': 'Calls',
   'teamsExplorer.meetings.kpi.calls.hint': '{group} group, {peer} one-to-one',
+  'teamsExplorer.meetings.kpi.calls.typesWithheld': 'Call types hidden to protect privacy',
   'teamsExplorer.meetings.kpi.calls.what': 'Calls and meetings whose records arrived from Microsoft Graph in this period.',
   'teamsExplorer.meetings.kpi.attendeeHours.label': 'Attendee hours',
   'teamsExplorer.meetings.kpi.attendeeHours.hint': '{hours} of wall-clock meeting time',
@@ -316,10 +318,12 @@ export const teamsExplorer = {
   'teamsExplorer.meetings.kpi.averageAttendees.what': 'The average number of recorded sessions per call, not the number of people. A person can contribute more than one session.',
   'teamsExplorer.meetings.kpi.outOfHours.label': 'Out of hours',
   'teamsExplorer.meetings.kpi.outOfHours.hint': '{pct} at the weekend',
+  'teamsExplorer.meetings.kpi.outOfHours.weekendWithheld': 'Weekend share hidden to protect privacy',
   'teamsExplorer.meetings.kpi.outOfHours.what': 'Calls starting outside {workingHours}, or on a Saturday or Sunday.',
   'teamsExplorer.meetings.kpi.outOfHours.formula': 'out-of-hours calls / all calls x 100',
   'teamsExplorer.meetings.kpi.organiserConcentration.label': 'Organiser concentration',
   'teamsExplorer.meetings.kpi.organiserConcentration.hint': 'Share of meetings run by the busiest tenth of organisers',
+  'teamsExplorer.meetings.kpi.organiserConcentration.withheld': 'Withheld: the busiest tenth of organisers is fewer than {count} people',
   'teamsExplorer.meetings.kpi.organiserConcentration.what': 'How much of the meeting organisation is carried by a small group.',
   'teamsExplorer.meetings.kpi.organiserConcentration.how': 'With perfectly even contribution this reads 10%. The closer it is to 100%, the more the meeting load depends on a handful of people - normal for a coordination function, a bottleneck anywhere else.',
   'teamsExplorer.meetings.kpi.organiserConcentration.formula': 'meetings organised by the top 10% of organisers / all meetings x 100',
@@ -343,6 +347,17 @@ export const teamsExplorer = {
   'teamsExplorer.meetings.whenMeetingsHappen.description': 'Calls by day of week and hour, in UTC.',
   'teamsExplorer.meetings.valueLabel.calls': 'calls',
   'teamsExplorer.meetings.whenMeetingsHappen.footnote': 'Assumed working day: {workingHours}.',
+  'teamsExplorer.meetings.whenMeetingsHappen.leftOut.one':
+    'One hour with calls is left blank to protect privacy, so that no hour of fewer than {minimum} people can be seen or worked out from the totals.',
+  'teamsExplorer.meetings.whenMeetingsHappen.leftOut.other':
+    '{count} hours with calls are left blank to protect privacy, so that no hour of fewer than {minimum} people can be seen or worked out from the totals.',
+  'teamsExplorer.meetings.peopleNotCounted':
+    'Some figures on this tab are hidden to protect privacy: the number of people behind them could not be counted this time. Refresh to try again.',
+  'teamsExplorer.meetings.buckets.other': 'All others, combined',
+  'teamsExplorer.meetings.buckets.otherNote':
+    'Rows with fewer than {count} people are combined into one so that nobody can be singled out.',
+  'teamsExplorer.meetings.buckets.allSmall':
+    'Every row has fewer than {count} people, so they are hidden to protect their privacy.',
   'teamsExplorer.meetings.meetingSize.title': 'Calls by session count',
   'teamsExplorer.meetings.meetingSize.description': 'Calls grouped by how many sessions their records contain, including calls with no recorded sessions.',
   'teamsExplorer.meetings.meetingLength.title': 'Meeting length',
@@ -374,6 +389,9 @@ export const teamsExplorer = {
   'teamsExplorer.meetings.callExperience.note': 'Absence of feedback is not evidence of quality. Treat these as a floor on problems, never as a measure of the call experience.',
   'teamsExplorer.meetings.callExperience.feedbackSubmissions': '{count} feedback submissions',
   'teamsExplorer.meetings.valueLabel.submissions': 'submissions',
+  'teamsExplorer.meetings.callExperience.feedbackWithheld': 'Feedback is hidden to protect privacy: fewer than {count} people left any.',
+  'teamsExplorer.meetings.callExperience.failuresWithheld':
+    'Call failures are hidden to protect privacy: fewer than {count} people were on the calls that failed.',
   'teamsExplorer.meetings.callExperience.recordedCallFailures': '{count} recorded call failures',
   'teamsExplorer.meetings.callExperience.failureReasonsAria': 'Call failure reasons',
   'teamsExplorer.meetings.callExperience.column.reason': 'Reason',
@@ -397,6 +415,7 @@ export const teamsExplorer = {
   'teamsExplorer.collaboration.kpi.ownerlessTeams.source': 'Teams deep analytics (team owners).',
   'teamsExplorer.collaboration.kpi.activeChannels.label': 'Active channels',
   'teamsExplorer.collaboration.kpi.activeChannels.hint': '{count} messages',
+  'teamsExplorer.collaboration.kpi.activeChannels.messagesWithheld': 'Messages hidden to protect privacy',
   'teamsExplorer.collaboration.kpi.activeChannels.what': 'Channels with at least one message in the period, out of all known channels.',
   'teamsExplorer.collaboration.kpi.reactions.label': 'Reactions',
   'teamsExplorer.collaboration.kpi.reactions.hint': 'Emoji responses to channel posts',
@@ -456,6 +475,8 @@ export const teamsExplorer = {
     'Hidden to protect privacy: key phrases are taken from what people wrote, and nothing recorded says how many people wrote each one.',
   'teamsExplorer.conversations.sentimentOverTime.title': 'Sentiment over time',
   'teamsExplorer.conversations.sentimentOverTime.description': 'Weighted by the number of scored messages, week by week.',
+  'teamsExplorer.conversations.sentimentOverTime.withheld':
+    'A week is hidden to protect privacy when every team with scored messages had fewer than {count} members.',
   'teamsExplorer.conversations.sentimentOverTime.empty': 'No sentiment data available for this period.',
   'teamsExplorer.conversations.languages.title': 'Languages in use',
   'teamsExplorer.conversations.languages.description': 'What the organisation actually writes in.',

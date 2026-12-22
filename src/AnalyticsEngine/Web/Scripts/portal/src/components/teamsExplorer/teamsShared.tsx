@@ -258,9 +258,11 @@ export function translatedBucketsToCategories(
   t: TFunction,
   group: TeamsMeetingBucketGroup,
   buckets: TeamsBucket[],
+  otherLabel = '',
 ): ReportCategory[] {
   const keys: Record<string, TranslationKey> = TEAMS_MEETING_BUCKET_LABEL_KEYS[group];
   return buckets.map((bucket) => {
+    if (bucket.other) return { label: otherLabel, value: bucket.count };
     const key = bucket.key == null ? undefined : keys[bucket.key];
     return { label: key ? t(key) : bucket.label ?? '', value: bucket.count };
   });

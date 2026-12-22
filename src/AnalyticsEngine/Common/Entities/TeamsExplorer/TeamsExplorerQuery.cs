@@ -176,7 +176,8 @@ namespace Common.Entities.TeamsExplorer
         /// S4-1). Read as written, the overview's totals and trend, the rhythm, the lifecycle, the engagement trend and the
         /// people per platform also count the activity of accounts disabled since, which the breakdown never contains, so a
         /// total less the breakdown's rows was those accounts' own: one person's, when one was disabled. A reader with See PII
-        /// keeps the figures as they always were, and the two are cached apart (<see cref="CacheKey"/>).
+        /// keeps the figures as they always were, and the two are cached apart (<see cref="CacheKey"/>). The Meetings section,
+        /// whose figures come from call records and not the usage reports, is read with the people behind each figure as well.
         /// </summary>
         public TeamsExplorerQuery WithDirectoryPopulation()
         {

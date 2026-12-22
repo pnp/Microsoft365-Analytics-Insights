@@ -90,8 +90,14 @@ namespace Common.Entities.CopilotInvestment
         /// <param name="people">For each figure, the different people behind it.</param>
         /// <param name="withheld">For each figure, whether it is withheld; one withheld to protect another is set here.</param>
         /// <param name="lines">The figures, by index, that each total the reader can get adds up.</param>
-        public static void WithholdAcrossTotals(IReadOnlyList<int> people, bool[] withheld, IReadOnlyList<IReadOnlyList<int>> lines, int minPeople)
+        /// <returns>
+        /// The lines, by index, with nothing left to withhold though part of their total is given by another: what is left of
+        /// the total is not known to be of <paramref name="minPeople"/> people, so the total itself must not be given. A line
+        /// withheld whole is not one of them: what is left is its total, which its own people decide.
+        /// </returns>
+        public static IReadOnlyList<int> WithholdAcrossTotals(IReadOnlyList<int> people, bool[] withheld, IReadOnlyList<IReadOnlyList<int>> lines, int minPeople)
         {
+            var uncovered = new List<int>();
             var given = new bool[people.Count];
             foreach (var line in lines)
             {
@@ -110,13 +116,17 @@ namespace Common.Entities.CopilotInvestment
             do
             {
                 added = false;
-                foreach (var line in lines)
+                uncovered.Clear();
+                for (var at = 0; at < lines.Count; at++)
                 {
+                    var line = lines[at];
                     var exposed = 0;
                     var enough = false;
+                    var partGiven = false;
                     var next = -1;
                     foreach (var i in line)
                     {
+                        partGiven |= given[i];
                         if (people[i] <= 0 || given[i]) continue;
                         if (withheld[i])
                         {
@@ -128,11 +138,17 @@ namespace Common.Entities.CopilotInvestment
                             next = i;
                         }
                     }
-                    if (exposed == 0 || (exposed > 1 && enough) || next < 0) continue;
+                    if (exposed == 0 || (exposed > 1 && enough)) continue;
+                    if (next < 0)
+                    {
+                        if (partGiven) uncovered.Add(at);
+                        continue;
+                    }
                     withheld[next] = true;
                     added = true;
                 }
             } while (added);
+            return uncovered;
         }
 
         /// <summary>

@@ -6,10 +6,10 @@ using Common.Entities.TeamsExplorer;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.Caching;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace Tests.UnitTests
@@ -80,6 +80,12 @@ namespace Tests.UnitTests
                 // sum (51) and no week's count can be taken from it. The calls by type are window totals with no weekly series.
                 Assert.AreEqual(30, (int)kpis["attendees"]);
                 Assert.AreEqual((long)kpis["calls"], (long)kpis["groupCalls"] + (long)kpis["peerToPeerCalls"]);
+
+                // Nine people met outside working hours, and five at the weekend; four did on a weekday, whose calls would be the
+                // difference of the two shares. A tenth of twelve organisers is two people.
+                Assert.AreEqual(10d, (double)kpis["afterHoursPct"]);
+                Assert.AreEqual(JTokenType.Null, kpis["weekendPct"].Type);
+                Assert.AreEqual(JTokenType.Null, kpis["organiserConcentrationPct"].Type);
                 Assert.AreEqual(0, ((JArray)json["topOrganisers"]).Count + ((JArray)json["topAttendees"]).Count);
             }
         }
@@ -108,10 +114,13 @@ namespace Tests.UnitTests
                         else
                         {
                             Assert.AreEqual(2, json["trend"].Count(p => (bool?)p["withheld"] == true), because);
+                            Assert.IsNull(json["people"], "The people behind each figure only decide; they are never sent.");
+                            Assert.IsNull(json["organisers"]);
                         }
                     }
 
-                    Assert.AreEqual(1, store.MeetingsCalls, "One cached section, trimmed for a reader without See PII on the way out.");
+                    CollectionAssert.AreEquivalent(new[] { true, false }, store.Populations.ToArray(),
+                        "One cached section for each kind of reader: only one is read with the people behind each figure.");
                 }
             }
         }
@@ -152,7 +161,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual((long)calls, (long)json["kpis"]["calls"]);
                 Assert.AreEqual(attendees, (int)json["kpis"]["attendees"]);
                 Assert.AreEqual(calls > 0 ? 1 : 0, ((JArray)json["trend"]).Count);
-                Assert.AreEqual(1, store.MeetingsCalls, "Both responses used the same cached source.");
+                CollectionAssert.AreEqual(new[] { true, false }, store.Populations.ToArray());
             }
         }
 
@@ -254,6 +263,178 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow(0, false)]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        [DataRow(20, false)]
+        public void Meetings_AFigureOfFewerThanFivePeople_IsWithheld_AndOneOfNobodyIsStillZero(int few, bool withheld)
+        {
+            var model = Counted(few);
+            var reader = model.WithoutSmallGroups(Floor);
+
+            Assert.AreEqual(withheld ? (double?)null : model.Kpis.AfterHoursPct, reader.Kpis.AfterHoursPct);
+            Assert.AreEqual(withheld ? (double?)null : model.Kpis.WeekendPct, reader.Kpis.WeekendPct);
+            Assert.AreEqual(withheld ? (long?)null : model.Kpis.GroupCalls, reader.Kpis.GroupCalls);
+            Assert.AreEqual(withheld ? (long?)null : model.Kpis.PeerToPeerCalls, reader.Kpis.PeerToPeerCalls);
+            Assert.AreEqual(withheld ? (long?)null : few * 2, reader.Quality.FeedbackCount);
+            Assert.AreEqual(withheld ? (long?)null : few * 2, reader.Quality.FailureCount);
+            Assert.AreEqual(withheld || few == 0 ? 0 : 1, reader.Quality.Ratings.Count);
+            Assert.AreEqual(withheld || few == 0 ? 0 : 1, reader.Quality.FailureReasons.Count + reader.Quality.FailureStages.Count);
+            Assert.AreEqual(model.Kpis.Calls, reader.Kpis.Calls, "The whole window has forty attendees.");
+            Assert.AreEqual(model.Kpis.Attendees, reader.Kpis.Attendees);
+
+            foreach (var rows in new[] { reader.SizeDistribution, reader.PeriodOfDay })
+            {
+                Assert.AreEqual(withheld, rows.Any(r => r.Other));
+                Assert.AreEqual(model.Kpis.Calls, rows.Sum(r => r.Count), "The buckets still add up to the calls.");
+                Assert.IsTrue(rows.Where(r => r.Other).All(r => r.Count > few * 2), "The rest is never only the few people's.");
+            }
+            Assert.AreEqual(withheld, reader.WithheldCells > 0);
+            Assert.AreEqual(model.Heatmap.Count, reader.Heatmap.Count + reader.WithheldCells);
+
+            var json = JObject.FromObject(reader);
+            Assert.AreEqual(withheld, json["withheldCells"] != null, "Sent only when there are any.");
+            Assert.AreEqual(few * 2, model.Quality.FeedbackCount, "The cached section is never edited.");
+            Assert.IsTrue(model.SizeDistribution.All(r => r.People == null));
+
+            model.People = null;
+            var uncounted = model.WithoutSmallGroups(Floor);
+            Assert.IsNull(uncounted.Kpis.AfterHoursPct);
+            Assert.IsNull(uncounted.Kpis.GroupCalls);
+            Assert.AreEqual(0, uncounted.Heatmap.Count + uncounted.SizeDistribution.Count + uncounted.PeriodOfDay.Count,
+                "Without the counts, nothing is known to be of five people.");
+        }
+
+        [TestMethod]
+        public void Meetings_NoTotalLessTheHoursShown_IsFewerThanFivePeoples()
+        {
+            var random = new Random(8441);
+            for (var trial = 0; trial < 1000; trial++)
+            {
+                var hours = Enumerable.Range(0, random.Next(1, 14)).Select(_ => random.Next(0, 168)).Distinct().ToList();
+                var model = new TeamsMeetings { Organisers = 50, People = new TeamsCallPeople() };
+                foreach (var hour in hours)
+                {
+                    model.Heatmap.Add(new TeamsHeatCell { DayOfWeek = hour / 24, Hour = hour % 24, Calls = 1 << model.Heatmap.Count });
+                    model.People.Set(TeamsCallPeople.Cell, hour.ToString(), random.Next(0, 3) == 0 ? random.Next(1, 5) : random.Next(5, 40));
+                }
+
+                // The least people each figure can be of: those of its busiest hour.
+                int Behind(IEnumerable<TeamsHeatCell> cells) => cells.Select(c => model.People.Behind(c)).DefaultIfEmpty(0).Max();
+                bool OutOfHours(TeamsHeatCell c) => c.DayOfWeek >= 5 || c.Hour < 8 || c.Hour >= 18;
+                bool Weekend(TeamsHeatCell c) => c.DayOfWeek >= 5;
+                void When(string when, Func<TeamsHeatCell, bool> of) => model.People.Set(TeamsCallPeople.When, when, Behind(model.Heatmap.Where(of)));
+                When(TeamsCallPeople.OutOfHours, OutOfHours);
+                When(TeamsCallPeople.InHours, c => !OutOfHours(c));
+                When(TeamsCallPeople.Weekend, Weekend);
+                When(TeamsCallPeople.Weekday, c => !Weekend(c));
+                When(TeamsCallPeople.WeekdayOutOfHours, c => OutOfHours(c) && !Weekend(c));
+                When(TeamsCallPeople.OutOfHoursBeforeNight, c => OutOfHours(c) && c.Hour <= 20);
+                var total = model.Heatmap.Sum(c => c.Calls);
+                foreach (var period in TeamsCallBuckets.Period)
+                {
+                    var cells = model.Heatmap.Where(c => TeamsCallBuckets.KeyOf(TeamsCallBuckets.Period, c.Hour) == period.Key).ToList();
+                    model.PeriodOfDay.Add(new TeamsBucketRow { Key = period.Key, Label = period.Label, Count = cells.Sum(c => c.Calls) });
+                    model.People.Set(TeamsCallPeople.Period, period.Key, Behind(cells));
+                }
+                model.Kpis = new TeamsCallKpis
+                {
+                    Calls = total, Attendees = 60,
+                    AfterHoursPct = 100.0 * model.Heatmap.Where(OutOfHours).Sum(c => c.Calls) / total,
+                    WeekendPct = 100.0 * model.Heatmap.Where(Weekend).Sum(c => c.Calls) / total,
+                };
+
+                var reader = model.WithoutSmallGroups(Floor);
+                var because = "trial " + trial + ": " + string.Join(", ", model.Heatmap.Select(c =>
+                    c.DayOfWeek + "/" + c.Hour + "h " + model.People.Behind(c) + " people" + (reader.Heatmap.Contains(c) ? "" : " (withheld)")));
+                Assert.IsTrue(reader.Heatmap.All(c => model.People.Behind(c) >= Floor), because);
+
+                // Each total the reader has, and the hours it is made of.
+                var totals = new List<Func<TeamsHeatCell, bool>> { c => true };
+                if (reader.Kpis.AfterHoursPct != null) { totals.Add(OutOfHours); totals.Add(c => !OutOfHours(c)); }
+                if (reader.Kpis.WeekendPct != null) { totals.Add(Weekend); totals.Add(c => !Weekend(c)); }
+                if (reader.Kpis.AfterHoursPct != null && reader.Kpis.WeekendPct != null) totals.Add(c => OutOfHours(c) && !Weekend(c));
+                foreach (var shown in reader.PeriodOfDay.Where(p => !p.Other && p.Count > 0))
+                {
+                    totals.Add(c => TeamsCallBuckets.KeyOf(TeamsCallBuckets.Period, c.Hour) == shown.Key);
+                }
+                foreach (var of in totals)
+                {
+                    var left = model.Heatmap.Where(of).Where(c => !reader.Heatmap.Contains(c)).ToList();
+                    if (left.Count == model.Heatmap.Count(of)) continue; // The total itself, which its own people decide.
+                    Assert.IsTrue(left.Count != 1 || model.People.Behind(left[0]) >= Floor, because + ": one withheld hour is left of a total.");
+                    Assert.IsTrue(left.Count == 0 || Behind(left) >= Floor, because + ": only hours of a few people are left of a total.");
+                }
+            }
+        }
+
+        /// <summary>
+        /// A window of forty attendees in which <paramref name="few"/> people made all the calls of two, at the weekend and on a
+        /// weekday evening, one to one, and left the feedback and were on the calls that failed.
+        /// </summary>
+        private static TeamsMeetings Counted(int few)
+        {
+            var calls = few * 2;
+            var meetings = new TeamsMeetings
+            {
+                Organisers = 60,
+                Kpis = new TeamsCallKpis
+                {
+                    Calls = 200 + 2 * calls, Attendees = 40, GroupCalls = 200, PeerToPeerCalls = 2 * calls,
+                    AfterHoursPct = 200.0 * calls / (200 + 2 * calls), WeekendPct = 100.0 * calls / (200 + 2 * calls), OrganiserConcentrationPct = 30,
+                },
+                People = new TeamsCallPeople(),
+            };
+            void Cell(int day, int hour, long count, int people)
+            {
+                if (count == 0) return;
+                meetings.Heatmap.Add(new TeamsHeatCell { DayOfWeek = day, Hour = hour, Calls = count });
+                meetings.People.Set(TeamsCallPeople.Cell, (day * 24 + hour).ToString(), people);
+            }
+            Cell(0, 10, 80, 40);
+            Cell(1, 10, 60, 30);
+            Cell(2, 14, 40, 25);
+            Cell(3, 14, 20, 20);
+            Cell(4, 19, calls, few);
+            Cell(5, 11, calls, few);
+
+            void Row(List<TeamsBucketRow> rows, string kind, string key, long count, int people)
+            {
+                rows.Add(new TeamsBucketRow { Key = key, Label = key, Count = count });
+                if (count > 0) meetings.People.Set(kind, key, people);
+            }
+            Row(meetings.SizeDistribution, TeamsCallPeople.Size, "1", 0, 0);
+            Row(meetings.SizeDistribution, TeamsCallPeople.Size, "2", 2 * calls, few);
+            Row(meetings.SizeDistribution, TeamsCallPeople.Size, "3-5", 150, 40);
+            Row(meetings.SizeDistribution, TeamsCallPeople.Size, "6-10", 50, 22);
+            Row(meetings.PeriodOfDay, TeamsCallPeople.Period, "early", 0, 0);
+            Row(meetings.PeriodOfDay, TeamsCallPeople.Period, "late-morning", 140 + calls, 40);
+            Row(meetings.PeriodOfDay, TeamsCallPeople.Period, "afternoon", 60, 33);
+            Row(meetings.PeriodOfDay, TeamsCallPeople.Period, "evening", calls, few);
+            Row(meetings.PeriodOfDay, TeamsCallPeople.Period, "night", 0, 0);
+            if (few > 0)
+            {
+                Row(meetings.Quality.Ratings, TeamsCallPeople.Rating, "poor", calls, few);
+                Row(meetings.Quality.FailureReasons, TeamsCallPeople.FailureReason, "MediaTimeout", calls, few);
+                meetings.Quality.FeedbackCount = calls;
+                meetings.Quality.FailureCount = calls;
+                meetings.People.Set(TeamsCallPeople.Feedback, string.Empty, few).Set(TeamsCallPeople.Failure, string.Empty, few);
+            }
+
+            meetings.People
+                .Set(TeamsCallPeople.Type, TeamsCallPeople.Group, 40)
+                .Set(TeamsCallPeople.Type, TeamsCallPeople.Peer, few)
+                .Set(TeamsCallPeople.When, TeamsCallPeople.InHours, 40)
+                .Set(TeamsCallPeople.When, TeamsCallPeople.Weekday, 40);
+            foreach (var when in new[] { TeamsCallPeople.OutOfHours, TeamsCallPeople.Weekend, TeamsCallPeople.WeekdayOutOfHours, TeamsCallPeople.OutOfHoursBeforeNight })
+            {
+                meetings.People.Set(TeamsCallPeople.When, when, few);
+            }
+            return meetings;
+        }
+
         private static TeamsCallTrendPoint Point(DateTime weekStart, long calls, int attendees) =>
             new TeamsCallTrendPoint { WeekStart = weekStart, Calls = calls, Minutes = calls * 30, Attendees = attendees };
 
@@ -268,15 +449,15 @@ namespace Tests.UnitTests
         private sealed class MeetingsStore : ITeamsExplorerStore
         {
             private readonly TeamsMeetings _model;
-            private int _meetingsCalls;
 
             internal MeetingsStore(TeamsMeetings model = null) => _model = model;
 
-            internal int MeetingsCalls => Volatile.Read(ref _meetingsCalls);
+            /// <summary>For each read, whether it was the one with the people behind each figure.</summary>
+            internal ConcurrentQueue<bool> Populations { get; } = new ConcurrentQueue<bool>();
 
             public Task<TeamsMeetings> GetMeetingsAsync(TeamsExplorerQuery query)
             {
-                Interlocked.Increment(ref _meetingsCalls);
+                Populations.Enqueue(query.DirectoryPopulation);
                 return Task.FromResult(_model ?? Meetings());
             }
 
@@ -286,6 +467,16 @@ namespace Tests.UnitTests
                 {
                     WorkingDayStartHour = 8,
                     WorkingDayEndHour = 18,
+                    Organisers = 12,
+                    People = new TeamsCallPeople()
+                        .Set(TeamsCallPeople.Size, "3-5", 30)
+                        .Set(TeamsCallPeople.Type, TeamsCallPeople.Group, 28)
+                        .Set(TeamsCallPeople.Type, TeamsCallPeople.Peer, 16)
+                        .Set(TeamsCallPeople.When, TeamsCallPeople.OutOfHours, 9)
+                        .Set(TeamsCallPeople.When, TeamsCallPeople.InHours, 30)
+                        .Set(TeamsCallPeople.When, TeamsCallPeople.Weekend, 5)
+                        .Set(TeamsCallPeople.When, TeamsCallPeople.Weekday, 30)
+                        .Set(TeamsCallPeople.When, TeamsCallPeople.WeekdayOutOfHours, 4),
                     Kpis = new TeamsCallKpis
                     {
                         Calls = 94,

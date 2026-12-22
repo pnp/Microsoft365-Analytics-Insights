@@ -250,10 +250,30 @@ describe('ConversationsPanel', () => {
     expect(screen.queryByText(/are not listed/)).not.toBeInTheDocument();
   });
 
+  it('says which weeks of sentiment are withheld, rather than that there is no sentiment', () => {
+    const withheld = { weekStart: '2026-02-23T00:00:00Z', sentiment: null, messages: null, withheld: true };
+    const note = /A week is hidden to protect privacy when every team with scored messages had fewer than 5 members/;
+    const { unmount } = renderWithProvider(
+      <ConversationsPanel data={conversations({ minimumGroupSize: 5, scoredChannelDays: null, sentimentTrend: [withheld] })} />,
+    );
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.queryByText('No sentiment data available for this period.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/scored channel/i)).not.toBeInTheDocument();
+    unmount();
+
+    renderWithProvider(
+      <ConversationsPanel
+        data={conversations({ minimumGroupSize: 5, sentimentTrend: [withheld, { weekStart: '2026-03-02T00:00:00Z', sentiment: 0.5, messages: null }] })}
+      />,
+    );
+    expect(screen.getByText(note)).toHaveTextContent(/0\.5 is neutral/);
+  });
+
   it('says nothing is held back from a reader with See PII', () => {
     renderWithProvider(<ConversationsPanel data={conversations()} />);
 
     expect(screen.queryByText(/Hidden to protect privacy/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/A week is hidden/)).not.toBeInTheDocument();
     expect(screen.queryByText(/are not listed/)).not.toBeInTheDocument();
   });
 });

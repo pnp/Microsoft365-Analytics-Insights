@@ -518,8 +518,8 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, meetings.Kpis.PeerToPeerCalls);
 
             // The 22:00 call is outside 08:00-18:00; the 10:00 one is not, and both are on a weekday.
-            Assert.AreEqual(50, meetings.Kpis.AfterHoursPct, 0.001);
-            Assert.AreEqual(0, meetings.Kpis.WeekendPct, 0.001);
+            Assert.AreEqual(50, meetings.Kpis.AfterHoursPct.Value, 0.001);
+            Assert.AreEqual(0, meetings.Kpis.WeekendPct.Value, 0.001);
 
             // Two distinct people joined a call.
             Assert.AreEqual(2, meetings.Kpis.Attendees);
@@ -600,6 +600,92 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task CallPeople_CountsTheDifferentPeopleBehindEachFigure_AsTheFiguresAreGrouped()
+        {
+            // A week of its own, long before the shared fixture's.
+            var monday = CallDay.AddDays(-112 - ((int)CallDay.DayOfWeek + 6) % 7);
+            var window = TeamsExplorerQuery.Create(7, monday.AddDays(6));
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
+            {
+                var people = new[] { "ada", "grace", "alan", "katherine" }
+                    .Select(name => name + "@contoso.com").Select(upn => db.users.Single(u => u.UserPrincipalName == upn)).ToArray();
+                User ada = people[0], grace = people[1], alan = people[2];
+                var group = db.CallTypes.Single(t => t.Name == "groupCall");
+                var peer = db.CallTypes.Single(t => t.Name == "peerToPeer");
+                var neither = db.CallTypes.Add(new CallType { Name = "unknown" });
+                db.SaveChanges();
+
+                CallRecord Call(CallType type, DateTime start, int minutes, params User[] sessions)
+                {
+                    var call = db.CallRecords.Add(new CallRecord
+                    {
+                        GraphID = Guid.NewGuid().ToString(), OrganizerID = ada.ID, CallTypeID = type.ID,
+                        StartDateTime = start, EndDateTime = start.AddMinutes(minutes),
+                    });
+                    db.SaveChanges();
+                    db.CallSessions.AddRange(sessions.Select((user, i) => new CallSession
+                    {
+                        CallRecordID = call.ID, AttendeeUserID = user.ID, Start = start.AddSeconds(i), End = call.EndDateTime,
+                    }));
+                    return call;
+                }
+
+                var everyone = Call(group, monday.AddHours(8), 5, people);
+                Call(peer, monday.AddDays(5).AddHours(11), 4, ada, grace);
+                Call(neither, monday.AddHours(18), 61, alan);
+                var rejoined = Call(group, monday.AddHours(23), 45, ada, ada);
+
+                db.CallFeedback.Add(new CallFeedback { CallID = everyone.ID, UserID = grace.ID, Rating = "good", Text = "synthetic" });
+                db.CallFeedback.Add(new CallFeedback { CallID = everyone.ID, UserID = alan.ID, Rating = "good", Text = "synthetic" });
+                db.CallFeedback.Add(new CallFeedback { CallID = everyone.ID, UserID = ada.ID, Rating = " ", Text = "synthetic" });
+                db.CallFailures.Add(new CallFailureReasonLookup { CallID = everyone.ID, Reason = "MediaTimeout", Stage = "midcall" });
+                db.CallFailures.Add(new CallFailureReasonLookup { CallID = rejoined.ID, Reason = null, Stage = "callSetup" });
+                db.SaveChanges();
+            }
+
+            var privileged = await NewStore().GetMeetingsAsync(window);
+            Assert.AreEqual(11, privileged.Queries.Count, "A See PII reader's section runs the queries it always ran.");
+            Assert.IsNull(privileged.People);
+
+            var meetings = await NewStore().GetMeetingsAsync(window.WithDirectoryPopulation());
+            CollectionAssert.AreEqual(new string[0], meetings.Queries.Where(q => q.Error != null).Select(q => q.Key + ": " + q.Error).ToArray());
+            Assert.AreEqual(4L, meetings.Kpis.Calls);
+
+            void Expect(TeamsMeetings of, string kind, string figures) =>
+                Assert.AreEqual(figures, string.Join(", ", figures.Split(new[] { ", " }, StringSplitOptions.None)
+                    .Select(f => f.Substring(0, f.LastIndexOf(' '))).Select(key => key + " " + of.People.Behind(kind, key, true))), kind);
+
+            Expect(meetings, TeamsCallPeople.Cell, "8 4, 131 2, 18 1, 23 1");
+            Expect(meetings, TeamsCallPeople.Size, "3-5 4, 2 2, 1 1");
+            Expect(meetings, TeamsCallPeople.Duration, "5-15 4, <5 2, 30-60 1, 60-120 1");
+            Expect(meetings, TeamsCallPeople.Period, "early 4, late-morning 2, evening 1, night 1");
+            Expect(meetings, TeamsCallPeople.Type, "group 4, peer 2, other 1");
+            Expect(meetings, TeamsCallPeople.When,
+                "outOfHours 3, inHours 4, weekend 2, weekday 4, weekdayOutOfHours 2, outOfHoursBeforeNight 3");
+            Expect(meetings, TeamsCallPeople.Feedback, " 3");
+            Expect(meetings, TeamsCallPeople.Rating, "good 2, (none) 1");
+            Expect(meetings, TeamsCallPeople.Failure, " 4");
+            Expect(meetings, TeamsCallPeople.FailureReason, "MediaTimeout 4, (not stated) 1");
+            Expect(meetings, TeamsCallPeople.FailureStage, "midcall 4, callSetup 1");
+
+            // Every figure the store groups has a counted key, so none is withheld only because the two were grouped apart.
+            CollectionAssert.AreEquivalent(new[] { 4, 2, 1, 1 }, meetings.Heatmap.Select(c => meetings.People.Behind(c)).ToArray());
+            foreach (var row in meetings.SizeDistribution.Where(b => b.Count > 0)) Assert.IsTrue("3-5 2 1".Split(' ').Contains(row.Key), row.Key);
+
+            // A reader scoped to one person: the size still counts every session, the people only that one.
+            var scoped = await NewStore().GetMeetingsAsync(window
+                .WithUserScope(ReportUserScope.ForUsers(new[] { await FindUserIdAsync("katherine@contoso.com") })).WithDirectoryPopulation());
+            Expect(scoped, TeamsCallPeople.Size, "3-5 1");
+            Expect(scoped, TeamsCallPeople.When, "inHours 1");
+
+            var overview = await NewStore().GetOverviewAsync(window.WithDirectoryPopulation(), new TeamsExplorerSources { Calls = true });
+            Assert.AreEqual(4, overview.CallAttendees);
+            Assert.AreEqual(4L, overview.Kpis.Calls);
+            Assert.AreEqual("3 4 3 1", string.Join(" ", overview.CallFinding.OutOfHoursAttendees, overview.CallFinding.InHoursAttendees,
+                overview.CallFinding.OutOfHoursBeforeNightAttendees, overview.CallFinding.Organisers));
+        }
+
+        [TestMethod]
         public async Task AttendeePresenceDetectsLateJoining()
         {
             var meetings = await NewStore().GetMeetingsAsync(NewQuery());
@@ -628,6 +714,8 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, collaboration.Kpis.AuthorisedTeams);
             Assert.AreEqual(1, collaboration.Kpis.ActiveTeams);
             Assert.AreEqual(2, collaboration.Kpis.OwnerlessTeams);
+            Assert.AreEqual(1, collaboration.Kpis.Reactions);
+            Assert.AreEqual(1, collaboration.Kpis.ReactingPeople, "The privacy floor asks how many people reacted.");
 
             var dormant = collaboration.DormantTeams.Select(t => t.Name).ToList();
             CollectionAssert.Contains(dormant, "Contoso Dormant");
@@ -687,6 +775,8 @@ namespace Tests.UnitTests
             Assert.AreEqual(200, trend[0].Messages);
             Assert.AreEqual(0.25, trend[1].Sentiment.Value, 0.0001);
             Assert.AreEqual(190, trend[1].Messages);
+            Assert.AreEqual(0, trend[0].Members, "No team was scored that week.");
+            Assert.AreEqual(2, trend[1].Members, "The privacy floor asks how large the largest team scored that week is.");
 
             var collaboration = await store.GetCollaborationAsync(NewQuery());
             var teamLeaderboard = collaboration.Teams.Single(t => t.Name == GreekTeamName);

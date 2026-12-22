@@ -25,6 +25,7 @@ import {
   WindowNote,
   WithheldDash,
   bucketsToCategories,
+  figureOrWithheld,
   formatCount,
   queryFor,
   sentimentScaleNote,
@@ -73,6 +74,9 @@ export default function CollaborationPanel({
   const tNode = useTNode();
   const sentimentScaleNoteText = sentimentScaleNote(t);
   const { kpis } = data;
+  const minimumGroupSize = data.minimumGroupSize ?? null;
+  const minimumText = formatCount(minimumGroupSize ?? 5);
+  const reactionsWithheldText = t('teamsExplorer.collaboration.reactionsWithheld', { count: minimumText });
 
   const kpiItems: KpiDefinition[] = [
     {
@@ -117,7 +121,10 @@ export default function CollaborationPanel({
       key: 'channels',
       label: t('teamsExplorer.collaboration.kpi.activeChannels.label'),
       value: `${formatCount(kpis.activeChannels)} / ${formatCount(kpis.totalChannels)}`,
-      hint: t('teamsExplorer.collaboration.kpi.activeChannels.hint', { count: formatCount(kpis.channelMessages) }),
+      hint:
+        kpis.channelMessages == null
+          ? t('teamsExplorer.collaboration.kpi.activeChannels.messagesWithheld')
+          : t('teamsExplorer.collaboration.kpi.activeChannels.hint', { count: formatCount(kpis.channelMessages) }),
       info: {
         what: t('teamsExplorer.collaboration.kpi.activeChannels.what'),
         source: t('teamsExplorer.collaboration.source.dailyChannelStatistics'),
@@ -126,7 +133,7 @@ export default function CollaborationPanel({
     {
       key: 'reactions',
       label: t('teamsExplorer.collaboration.kpi.reactions.label'),
-      value: formatCount(kpis.reactions),
+      value: figureOrWithheld(kpis.reactions, formatCount, reactionsWithheldText),
       hint: t('teamsExplorer.collaboration.kpi.reactions.hint'),
       info: {
         what: t('teamsExplorer.collaboration.kpi.reactions.what'),
@@ -146,9 +153,6 @@ export default function CollaborationPanel({
 
   // Without See PII, teams (and their channels) of too few members come back left out, reactions one to four people
   // made come back withheld, rarely-used reactions combined and the tab list withheld. Each says so rather than read as 0.
-  const minimumGroupSize = data.minimumGroupSize ?? null;
-  const minimumText = formatCount(minimumGroupSize ?? 5);
-  const reactionsWithheldText = t('teamsExplorer.collaboration.reactionsWithheld', { count: minimumText });
   const teamsNote =
     minimumGroupSize != null
       ? `${sentimentScaleNoteText} ${t('teamsExplorer.collaboration.teamLeaderboard.withheldNote', { count: minimumText })}`

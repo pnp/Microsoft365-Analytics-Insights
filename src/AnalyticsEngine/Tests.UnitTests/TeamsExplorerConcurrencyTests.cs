@@ -174,11 +174,11 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// Readers with and without See PII who open Meetings together share the one build, and each is still sent what they
-        /// may see: the trim is applied to a copy after the shared build, never to what is cached.
+        /// Readers who open Meetings together share one build for each kind of reader - a reader without See PII's also counts
+        /// the people behind each figure (#844) - and each is sent what they may see.
         /// </summary>
         [TestMethod]
-        public async Task Meetings_ReadersArrivingTogether_ShareOneBuild_AndEachGetsTheirOwnView()
+        public async Task Meetings_ReadersArrivingTogether_ShareOneBuildPerKindOfReader_AndEachGetsTheirOwnView()
         {
             var store = new GatedMeetingsStore();
             using (var cache = new MemoryCache("teamsExplorerMeetings"))
@@ -198,7 +198,7 @@ namespace Tests.UnitTests
                 store.Release.SetResult(true);
                 var responses = await Task.WhenAll(requests);
 
-                Assert.AreEqual(1, store.Builds, "One build for every reader who missed the cache together.");
+                Assert.AreEqual(2, store.Builds, "One build for the readers of each kind who missed the cache together.");
                 var bodies = await Task.WhenAll(responses.Select(r => r.Content.ReadAsStringAsync()));
                 Assert.IsTrue(responses.All(r => r.StatusCode == HttpStatusCode.OK));
                 Assert.AreEqual(1, ((JArray)JObject.Parse(bodies[0])["topOrganisers"]).Count, "A See PII reader gets the named leaderboard.");

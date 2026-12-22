@@ -193,7 +193,7 @@ namespace Tests.UnitTests
             ["TeamsExplorerAPIController.Availability"] = Any,
             ["TeamsExplorerAPIController.Overview"] = Any,             // reads the breakdown's population without See PII; withholds weeks, segments and KPIs of 1-4 people
             ["TeamsExplorerAPIController.Adoption"] = Any,             // folds breakdown groups of fewer than 5 people without See PII, reads its population, withholds rhythm, lifecycle, segments and platforms of 1-4
-            ["TeamsExplorerAPIController.Meetings"] = Any,             // trims the named leaderboards; withholds weeks of fewer than 5 attendees with the quietest week shown, distributions and modalities of fewer than 5 people
+            ["TeamsExplorerAPIController.Meetings"] = Any,             // trims the named leaderboards; withholds weeks of fewer than 5 attendees with the quietest week shown, and every distribution, share and count of fewer than 5 people
             ["TeamsExplorerAPIController.Collaboration"] = Any,        // drops teams and channels of teams with fewer than 5 members, withholds reactions of 1-4 people and the tab list, folds rare reactions
             ["TeamsExplorerAPIController.Conversations"] = Any,        // withholds key phrases and languages; drops the sentiment of teams with fewer than 5 members
             ["TeamsExplorerAPIController.People"] = Any,               // trims the champion and dormant lists; folds departments of fewer than 5 power users
@@ -1044,6 +1044,7 @@ namespace Tests.UnitTests
             var store = new FakeTeamsStore();
             var query = TeamsExplorerQuery.Create(28, DateTime.UtcNow, TeamsExplorerQuery.DefaultGrouping, 37);
             MemoryCache.Default.Remove(query.CacheKey("meetings"));
+            MemoryCache.Default.Remove(query.WithDirectoryPopulation().CacheKey("meetings"));
             try
             {
                 using (var host = new PortalTestHost(
@@ -1063,12 +1064,13 @@ namespace Tests.UnitTests
                     var full = JObject.Parse(await host.Client.GetStringAsync("api/TeamsExplorer/meetings?days=28&top=37"));
                     Assert.AreEqual("organiser@contoso.com", (string)full["topOrganisers"][0]["name"]);
                     Assert.AreEqual("attendee@contoso.com", (string)full["topAttendees"][0]["name"]);
-                    Assert.AreEqual(1, store.MeetingsCalls, "The second reader must have been served from the cache.");
+                    Assert.AreEqual(2, store.MeetingsCalls, "Read once for each kind of reader: only one needs the people behind each figure counted.");
                 }
             }
             finally
             {
                 MemoryCache.Default.Remove(query.CacheKey("meetings"));
+                MemoryCache.Default.Remove(query.WithDirectoryPopulation().CacheKey("meetings"));
             }
         }
 
@@ -1078,6 +1080,7 @@ namespace Tests.UnitTests
             var store = new FakeTeamsStore();
             var query = TeamsExplorerQuery.Create(28, DateTime.UtcNow, TeamsExplorerQuery.DefaultGrouping, 38);
             MemoryCache.Default.Remove(query.CacheKey("meetings"));
+            MemoryCache.Default.Remove(query.WithDirectoryPopulation().CacheKey("meetings"));
             try
             {
                 using (var host = new PortalTestHost(
@@ -1120,12 +1123,13 @@ namespace Tests.UnitTests
                     Assert.AreEqual(15, (long)full["trend"][2]["calls"]);
                     Assert.AreEqual(3, ((JArray)full["modalityMix"]).Count);
                     Assert.AreEqual(JTokenType.Null, full["minimumGroupSize"].Type);
-                    Assert.AreEqual(1, store.MeetingsCalls, "The second reader must have been served from the cache.");
+                    Assert.AreEqual(2, store.MeetingsCalls, "Read once for each kind of reader: only one needs the people behind each figure counted.");
                 }
             }
             finally
             {
                 MemoryCache.Default.Remove(query.CacheKey("meetings"));
+                MemoryCache.Default.Remove(query.WithDirectoryPopulation().CacheKey("meetings"));
             }
         }
 
@@ -1159,6 +1163,8 @@ namespace Tests.UnitTests
             var five = new TeamsMeetings { Kpis = new TeamsCallKpis { Calls = 6, Attendees = 5 } };
             five.Heatmap.Add(new TeamsHeatCell { DayOfWeek = 6, Hour = 3, Calls = 6 });
             Assert.IsFalse(five.WithoutSmallGroups(5).DistributionsWithheld);
+            Assert.AreEqual(0, five.WithoutSmallGroups(5).Heatmap.Count, "An hour whose people were not counted is treated as a few people's.");
+            five.People = new TeamsCallPeople().Set(TeamsCallPeople.Cell, "147", 5);
             Assert.AreEqual(1, five.WithoutSmallGroups(5).Heatmap.Count);
 
             var zero = new TeamsMeetings().WithoutSmallGroups(5);
@@ -2508,6 +2514,7 @@ namespace Tests.UnitTests
                 meetings.Trend.Add(new TeamsCallTrendPoint { WeekStart = new DateTime(2026, 10, 12), Calls = 10, Minutes = 300, Attendees = 2 });
                 meetings.Trend.Add(new TeamsCallTrendPoint { WeekStart = new DateTime(2026, 10, 19), Calls = 15, Minutes = 450, Attendees = 7 });
                 meetings.SizeDistribution.Add(new TeamsBucketRow { Key = "2", Label = "2", Count = 10, SharePct = 100 });
+                meetings.People = new TeamsCallPeople().Set(TeamsCallPeople.Size, "2", 12);
                 meetings.ModalityMix.AddRange(new[]
                 {
                     new TeamsBucketRow { Key = "audio", Label = "audio", Count = 50, People = 12 },
@@ -2525,7 +2532,7 @@ namespace Tests.UnitTests
             {
                 Interlocked.Increment(ref CollaborationCalls);
                 var collaboration = new TeamsCollaboration { ReadTop = query.Top };
-                collaboration.Kpis = new TeamsCollaborationKpis { TotalTeams = 4, Reactions = 196 };
+                collaboration.Kpis = new TeamsCollaborationKpis { TotalTeams = 4, Reactions = 196, ReactingPeople = 35 };
                 collaboration.Teams.AddRange(new[]
                 {
                     new TeamsTeamRow { Id = 1, Name = "Contoso Big Team", Members = 40, Messages = 900, Reactions = 120, ReactingUsers = 25 },
@@ -2557,7 +2564,7 @@ namespace Tests.UnitTests
                 var conversations = new TeamsConversations { CognitiveAvailable = true, ScoredChannelDays = 12, ReadTop = query.Top };
                 conversations.Keywords.Add(new TeamsNamedCountRow { Name = "contoso secret project", Count = 3 });
                 conversations.Languages.Add(new TeamsNamedCountRow { Name = "Ελληνικά", Count = 2 });
-                conversations.SentimentTrend.Add(new TeamsSentimentPoint { WeekStart = new DateTime(2026, 10, 5), Sentiment = 0.6, Messages = 1600 });
+                conversations.SentimentTrend.Add(new TeamsSentimentPoint { WeekStart = new DateTime(2026, 10, 5), Sentiment = 0.6, Messages = 1600, Members = 40 });
                 conversations.SentimentByTeam.AddRange(new[]
                 {
                     new TeamsSentimentRow { Name = "Contoso Big Team", Sentiment = 0.7, Messages = 900, Members = 40 },
