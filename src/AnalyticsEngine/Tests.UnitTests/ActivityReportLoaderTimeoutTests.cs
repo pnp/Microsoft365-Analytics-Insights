@@ -104,17 +104,21 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(false)]
-        [DataRow(true)]
-        public async Task ActivityReportWebLoader_TimeoutIsIncompleteAndRedacted(bool exhaustBudget)
+        [DataRow("attempt")]
+        [DataRow("retry-budget")]
+        [DataRow("response-headers")]
+        public async Task ActivityReportWebLoader_TimeoutIsIncompleteAndRedacted(string reason)
         {
             const string url = "https://manage.office.com/api/v1.0/contoso-tenant/activity/feed/audit/contoso-blob";
             var clock = NewClock();
+            var exhaustBudget = reason == "retry-budget";
             var pausedRetry = exhaustBudget ? new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9") : null;
-            var handler = (HttpMessageHandler)pausedRetry ?? new TimeoutHttpMessageHandler();
+            var handler = pausedRetry ?? (reason == "attempt" ? new TimeoutHttpMessageHandler()
+                : (HttpMessageHandler)new AutoThrottleHttpClientTests.PacedHandler(clock, secondsToHeaders: null));
             var log = new RecordingLogger();
             using (var httpClient = NewAutoClient(handler, clock, retryBudgetSeconds: 10, maxRetries: exhaustBudget ? 2 : 1))
             {
+                httpClient.ResponseHeadersTimeoutSeconds = 5;
                 var loader = new ActivityReportWebLoader(httpClient, log, Guid.Empty.ToString());
                 var call = loader.Load(new ActivityReportInfo { ContentUri = new Uri(url) });
 
@@ -131,21 +135,25 @@ namespace Tests.UnitTests
                 Assert.AreEqual(1, loader.ReportDownloadErrorCount);
             }
 
-            AssertRedactedActivityTimeout(log, "content", url, exhaustBudget);
+            AssertRedactedActivityTimeout(log, "content", url, reason);
         }
 
         [DataTestMethod]
-        [DataRow(false)]
-        [DataRow(true)]
-        public async Task WebContentMetaDataLoader_TimeoutIsCountedAndRedacted(bool exhaustBudget)
+        [DataRow("attempt")]
+        [DataRow("retry-budget")]
+        [DataRow("response-headers")]
+        public async Task WebContentMetaDataLoader_TimeoutIsCountedAndRedacted(string reason)
         {
             const string url = "https://manage.office.com/api/v1.0/contoso-tenant/activity/feed/subscriptions/content?page=contoso-token";
             var clock = NewClock();
+            var exhaustBudget = reason == "retry-budget";
             var pausedRetry = exhaustBudget ? new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9") : null;
-            var handler = (HttpMessageHandler)pausedRetry ?? new TimeoutHttpMessageHandler();
+            var handler = pausedRetry ?? (reason == "attempt" ? new TimeoutHttpMessageHandler()
+                : (HttpMessageHandler)new AutoThrottleHttpClientTests.PacedHandler(clock, secondsToHeaders: null));
             var log = new RecordingLogger();
             using (var httpClient = NewConfidentialClient(handler, clock, retryBudgetSeconds: 10, maxRetries: exhaustBudget ? 2 : 1))
             {
+                httpClient.ResponseHeadersTimeoutSeconds = 5;
                 var loader = new WebContentMetaDataLoader(log, httpClient, NewConfig());
                 var call = loader.DownloadMetadata(url, batchId: 42);
 
@@ -156,16 +164,16 @@ namespace Tests.UnitTests
                 Assert.AreEqual(1, loader.MetadataDownloadErrorCount);
             }
 
-            AssertRedactedActivityTimeout(log, "metadata", url, exhaustBudget);
+            AssertRedactedActivityTimeout(log, "metadata", url, reason);
         }
 
-        private static void AssertRedactedActivityTimeout(RecordingLogger log, string operation, string url, bool exhaustBudget)
+        private static void AssertRedactedActivityTimeout(RecordingLogger log, string operation, string url, string reason)
         {
             var error = log.Entries.Single(e => e.Level == LogLevel.Error);
             Assert.IsFalse((error.Message + error.Exception).Contains("contoso-"));
             StringAssert.Contains(error.Message, $"Timed out downloading activity {operation}");
             StringAssert.Contains(error.Message, GraphEndpointTemplate.Redact(url));
-            StringAssert.Contains(error.Message, exhaustBudget ? "retry-budget" : "attempt");
+            StringAssert.Contains(error.Message, $"reason={reason}.");
         }
 
         [TestMethod]

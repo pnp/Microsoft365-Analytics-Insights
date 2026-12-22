@@ -29,6 +29,8 @@ namespace Tests.UnitTests
         private const string ImportAggressiveness = "ImportAggressiveness";
         private const string MaxAuditReportLoadConcurrency = "MaxAuditReportLoadConcurrency";
         private const string MaxSqlCommitConcurrency = "MaxSqlCommitConcurrency";
+        private const string HttpResponseHeadersTimeoutSeconds = nameof(AppConfig.HttpResponseHeadersTimeoutSeconds);
+        private const string HttpResponseStallTimeoutSeconds = nameof(AppConfig.HttpResponseStallTimeoutSeconds);
         private const string ImportCyclePauseMinutes = "ImportCyclePauseMinutes";
         private const string GraphMetadataImportIntervalHours = "GraphMetadataImportIntervalHours";
         private const string GraphTeamsImportIntervalHours = "GraphTeamsImportIntervalHours";
@@ -60,6 +62,8 @@ namespace Tests.UnitTests
             ImportAggressiveness,
             MaxAuditReportLoadConcurrency,
             MaxSqlCommitConcurrency,
+            HttpResponseHeadersTimeoutSeconds,
+            HttpResponseStallTimeoutSeconds,
             ImportCyclePauseMinutes,
             GraphMetadataImportIntervalHours,
             GraphTeamsImportIntervalHours,
@@ -109,6 +113,22 @@ namespace Tests.UnitTests
                 // both empty and missing as "no value" via its TryParse path.
                 ConfigurationManager.AppSettings.Set(kvp.Key, kvp.Value ?? string.Empty);
             }
+        }
+
+        [DataTestMethod]
+        [DataRow("900", "45", 900, 45)]
+        [DataRow("", "", 600, 300)]
+        [DataRow("-1", "0", 600, 300)]
+        [DataRow("ten minutes", "garbage", 600, 300)]
+        public void HttpTimeLimits_ReadAsSet_AndKeepTheirDefaultsForUnusableValues(string headers, string stall, int expectedHeaders, int expectedStall)
+        {
+            ConfigurationManager.AppSettings.Set(HttpResponseHeadersTimeoutSeconds, headers);
+            ConfigurationManager.AppSettings.Set(HttpResponseStallTimeoutSeconds, stall);
+
+            var cfg = new AppConfig();
+
+            Assert.AreEqual(expectedHeaders, cfg.HttpResponseHeadersTimeoutSeconds);
+            Assert.AreEqual(expectedStall, cfg.HttpResponseStallTimeoutSeconds);
         }
 
         [TestMethod]

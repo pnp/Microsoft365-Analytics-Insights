@@ -88,11 +88,10 @@ namespace WebJob.Office365ActivityImporter.Engine.ActivityAPI
                         nextPageUri = response.Headers.GetValues(NEXT_PAGE_PARAM).First();
                     }
                 }
-                catch (Exception ex) when (ex is TaskCanceledException || ex is AutoThrottleHttpClient.HttpRetryBudgetExpiredException)
+                catch (Exception ex) when (AutoThrottleHttpClient.GetTimeoutReason(ex) != null)
                 {
                     Interlocked.Increment(ref _metadataDownloadErrors);
-                    var reason = ex is TaskCanceledException ? "attempt" : "retry-budget";
-                    _logger.LogError($"Timed out downloading activity metadata: endpoint={GraphEndpointTemplate.Redact(currentUri)}; reason={reason}. Will try again on next cycle.");
+                    _logger.LogError($"Timed out downloading activity metadata: endpoint={GraphEndpointTemplate.Redact(currentUri)}; reason={AutoThrottleHttpClient.GetTimeoutReason(ex)}. Will try again on next cycle.");
                     break;
                 }
                 catch (HttpRequestException ex)

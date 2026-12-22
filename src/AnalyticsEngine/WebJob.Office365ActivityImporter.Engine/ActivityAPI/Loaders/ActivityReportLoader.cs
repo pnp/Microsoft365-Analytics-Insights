@@ -102,11 +102,10 @@ namespace WebJob.Office365ActivityImporter.Engine.ActivityAPI.Loaders
             {
                 response = await _httpClient.GetAsyncWithThrottleRetries(newUri, _logger);
             }
-            catch (Exception ex) when (ex is TaskCanceledException || ex is AutoThrottleHttpClient.HttpRetryBudgetExpiredException)
+            catch (Exception ex) when (AutoThrottleHttpClient.GetTimeoutReason(ex) != null)
             {
                 Interlocked.Increment(ref _reportDownloadErrors);
-                var reason = ex is TaskCanceledException ? "attempt" : "retry-budget";
-                _logger.LogError($"Timed out downloading activity content: endpoint={GraphEndpointTemplate.Redact(newUri)}; reason={reason}. Will try again on next cycle.");
+                _logger.LogError($"Timed out downloading activity content: endpoint={GraphEndpointTemplate.Redact(newUri)}; reason={AutoThrottleHttpClient.GetTimeoutReason(ex)}. Will try again on next cycle.");
                 return new WebActivityReportSet { DownloadComplete = false };
             }
             catch (HttpRequestException ex)

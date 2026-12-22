@@ -55,7 +55,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         {
             if (streamReader == null) throw new ArgumentNullException(nameof(streamReader));
 
-            return await ReadStreamedResponseWithThrottleRetries(url, async callResponse =>
+            using (var callResponse = await this.GetAsyncWithThrottleRetries(url, HttpCompletionOption.ResponseHeadersRead, base._logger))
             {
                 if (!callResponse.IsSuccessStatusCode)
                 {
@@ -75,7 +75,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                 {
                     return await streamReader(stream);
                 }
-            });
+            }
         }
 
         public Task<T> GetAsyncWithThrottleRetries<T>(string url, Action<string> jsonStringAction) =>

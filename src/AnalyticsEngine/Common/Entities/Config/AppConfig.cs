@@ -199,6 +199,11 @@ namespace Common.Entities.Config
                 ? maxSqlCommitConcurrency
                 : preset.MaxSqlCommitConcurrency;
 
+            // Time limits on the importer's own HTTP calls: the wait for a response to begin, and the longest gap while its body
+            // arrives. Not preset-derived: how long Microsoft's services take doesn't depend on how hard we import.
+            this.HttpResponseHeadersTimeoutSeconds = ReadIntSetting(nameof(HttpResponseHeadersTimeoutSeconds), DataUtils.Http.HttpResponseTimeLimits.DefaultHeadersTimeoutSeconds, minimum: 1);
+            this.HttpResponseStallTimeoutSeconds = ReadIntSetting(nameof(HttpResponseStallTimeoutSeconds), DataUtils.Http.HttpResponseTimeLimits.DefaultStallTimeoutSeconds, minimum: 1);
+
             // Minutes the WebJob waits between import cycles (was a hardcoded 10). Preset-derived unless
             // explicitly set & > 0.
             this.ImportCyclePauseMinutes = int.TryParse(ConfigurationManager.AppSettings.Get("ImportCyclePauseMinutes"), out var importCyclePauseMinutes)
@@ -630,6 +635,19 @@ namespace Common.Entities.Config
         /// <c>InsertBatchConcurrency.MaxConcurrentThreads</c>.
         /// </summary>
         public int MaxSqlCommitConcurrency { get; set; } = 20;
+
+        /// <summary>
+        /// Longest wait, in seconds, for one attempt of an importer HTTP call to begin answering. Default 600, unless the
+        /// <c>HttpResponseHeadersTimeoutSeconds</c> AppSetting is set &amp; &gt; 0. Applied at WebJob startup via
+        /// <c>HttpResponseTimeLimits</c>; <c>AutoThrottleHttpClient</c> says how the limits work together.
+        /// </summary>
+        public int HttpResponseHeadersTimeoutSeconds { get; set; } = DataUtils.Http.HttpResponseTimeLimits.DefaultHeadersTimeoutSeconds;
+
+        /// <summary>
+        /// Longest gap, in seconds, with no data arriving while a response is downloaded, however long the whole download takes.
+        /// Default 300, unless the <c>HttpResponseStallTimeoutSeconds</c> AppSetting is set &amp; &gt; 0.
+        /// </summary>
+        public int HttpResponseStallTimeoutSeconds { get; set; } = DataUtils.Http.HttpResponseTimeLimits.DefaultStallTimeoutSeconds;
 
         /// <summary>
         /// Minutes the WebJob waits between import cycles. Preset-derived (High/Balanced=10, Gentle=20)
