@@ -142,6 +142,9 @@ namespace Common.Entities.TeamsExplorer
         /// </summary>
         public static readonly IReadOnlyCollection<string> UsageJudgementKeys = new[] { "reach", "open-collaboration", "meeting-load" };
 
+        // Even the usage-report fallback is selected using the two call-record figures.
+        internal static readonly IReadOnlyCollection<string> CallSelectedJudgementKeys = new[] { "after-hours", "organiser-concentration", "meeting-load" };
+
         /// <summary>
         /// Working days (Mon-Fri) in a half-open UTC window. This is the denominator for the segment
         /// thresholds.

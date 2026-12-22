@@ -122,6 +122,21 @@ const READER_NOTE_ES =
   'Para proteger la privacidad, estas cifras solo cuentan a las personas cuya cuenta está habilitada en el directorio y omiten los grupos de menos de 5 personas, así que sus totales pueden diferir ligeramente de los que ve alguien con el permiso Ver PII.';
 
 describe('Teams Explorer overview for a reader without See PII', () => {
+  it.each([
+    ['en', 'Call figures are hidden unless at least 5 people can be confirmed as attendees.'],
+    ['es', 'Las cifras de llamadas se ocultan si no se puede confirmar la asistencia de al menos 5 personas.'],
+  ] as const)('explains the withheld calls tile in %s without hiding the separate usage figures', async (language, notice) => {
+    await loadCatalog(language);
+    const data = overview();
+    data.kpis.calls = null;
+    renderWithProvider(<OverviewPanel data={data} />, { language });
+
+    expect(screen.getByRole('img', { name: notice })).toBeInTheDocument();
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.getByText('12 / 30')).toBeInTheDocument();
+    expect(screen.getAllByText(language === 'en' ? '33.3%' : '33,3%').length).toBeGreaterThan(0);
+  });
+
   it('says its figures leave out small groups, blanks the withheld weeks and segments, and never draws them as zero', () => {
     const { container } = renderWithProvider(<OverviewPanel data={overview()} />);
 

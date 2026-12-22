@@ -363,8 +363,9 @@ const teamsExplorer: Record<keyof typeof en, string> = {
     'Cada modalidad la usaron menos de {count} personas, así que este gráfico se oculta para proteger su privacidad.',
   'teamsExplorer.meetings.withheld.weeksNote':
     'Las semanas en las que menos de {count} personas asistieron a llamadas se dejan en blanco para que no se pueda identificar a nadie, junto con la semana más tranquila de las demás, para que ninguna pueda deducirse de los totales.',
-  'teamsExplorer.meetings.withheld.distributions':
-    'Menos de {count} personas asistieron a las llamadas de esta vista, así que el desglose de sus reuniones se oculta para proteger su privacidad.',
+  'teamsExplorer.privacy.callsWithheld':
+    'Las cifras de llamadas se ocultan si no se puede confirmar la asistencia de al menos {count} personas.',
+  'teamsExplorer.shared.callFiguresUnavailable': 'Las cifras de llamadas no están disponibles.',
   'teamsExplorer.meetings.topOrganisers.title': 'Principales organizadores',
   'teamsExplorer.meetings.topOrganisers.description': 'Quién dirige las reuniones.',
   'teamsExplorer.meetings.valueLabel.meetings': 'reuniones',

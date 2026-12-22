@@ -526,6 +526,39 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task CallHeadlinesAndJudgements_WithholdTheSameSmallWindowInOverviewAndMeetings()
+        {
+            var store = NewStore();
+            var query = NewQuery();
+            var sources = new TeamsExplorerSources { Calls = true };
+            var meetings = await store.GetMeetingsAsync(query);
+            var privileged = await store.GetOverviewAsync(query, sources);
+            var reader = (await store.GetOverviewAsync(query.WithDirectoryPopulation(), sources)).WithoutSmallGroups(5);
+            Assert.AreEqual(2L, meetings.Kpis.Calls);
+            Assert.AreEqual(2L, (long?)privileged.Kpis.Calls);
+            Assert.IsTrue(privileged.Judgements.Any(j => j.Key == "after-hours"));
+            Assert.IsNull(meetings.WithoutSmallGroups(5).Kpis);
+            Assert.IsNull(reader.Kpis.Calls);
+            Assert.IsFalse(reader.Judgements.Any(j => j.Key == "after-hours" || j.Key == "organiser-concentration"));
+
+            var oneAttendee = await store.GetOverviewAsync(
+                query.WithUserScope(ReportUserScope.ForUsers(new[] { await FindUserIdAsync("ada@contoso.com") }))
+                    .WithDirectoryPopulation(),
+                sources);
+            Assert.AreEqual(1L, (long?)oneAttendee.Kpis.Calls);
+            Assert.IsNull(oneAttendee.WithoutSmallGroups(2).Kpis.Calls,
+                "The in-scope organiser's out-of-scope attendee cannot qualify the window.");
+            var unscoped = await store.GetOverviewAsync(query.WithDirectoryPopulation(), sources);
+            Assert.AreEqual(2L, (long?)unscoped.WithoutSmallGroups(2).Kpis.Calls);
+            Assert.AreEqual(2L, meetings.WithoutSmallGroups(2).Kpis.Calls);
+
+            var empty = TeamsExplorerQuery.Create(7, CallDay.AddDays(-30));
+            Assert.AreEqual(0L, (long?)(await store.GetOverviewAsync(empty.WithDirectoryPopulation(), sources))
+                .WithoutSmallGroups(5).Kpis.Calls);
+            Assert.AreEqual(0L, (await store.GetMeetingsAsync(empty)).WithoutSmallGroups(5).Kpis.Calls);
+        }
+
+        [TestMethod]
         public async Task CallSessionBucketsCountCallsWithoutSessionsAndRepeatAttendeeSessions()
         {
             // Use an earlier window so these calls don't affect the normal report fixture.
@@ -732,15 +765,7 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task UnderARestrictedScope_EverySectionRunsAndNarrowsThePeopleFigures()
         {
-            int ada;
-            using (var connection = new SqlConnection(_database.ConnectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = "SELECT id FROM dbo.users WHERE user_name = 'ada@contoso.com'";
-                ada = Convert.ToInt32(command.ExecuteScalar());
-            }
-
+            var ada = await FindUserIdAsync("ada@contoso.com");
             var store = NewStore();
             var query = NewQuery().WithUserScope(ReportUserScope.ForUsers(new[] { ada }));
 
@@ -780,6 +805,18 @@ namespace Tests.UnitTests
             Assert.IsFalse(
                 collaboration.Queries.Any(q => q.Sql.Contains("DECLARE @scopeUsers")),
                 "Team-level figures are tenant-wide by design and must not claim to be narrowed.");
+        }
+
+        private static async Task<int> FindUserIdAsync(string upn)
+        {
+            using (var connection = new SqlConnection(_database.ConnectionString))
+            using (var command = connection.CreateCommand())
+            {
+                await connection.OpenAsync();
+                command.CommandText = "SELECT id FROM dbo.users WHERE user_name = @upn";
+                command.Parameters.Add(new SqlParameter("@upn", upn));
+                return Convert.ToInt32(await command.ExecuteScalarAsync());
+            }
         }
 
         #endregion

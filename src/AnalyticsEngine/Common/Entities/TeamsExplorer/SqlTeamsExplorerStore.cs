@@ -166,7 +166,8 @@ namespace Common.Entities.TeamsExplorer
             var championDays = TeamsExplorerScoring.MinimumPowerDays(window.WorkingDays);
 
             var usageTask = RunAsync<OverviewUsageRow>("overview-usage", TeamsExplorerSql.OverviewUsage, query, championDays);
-            var callsTask = RunAsync<CallCountRow>("overview-calls", TeamsExplorerSql.OverviewCalls(), query, championDays);
+            var callsTask = RunAsync<CallCountRow>(
+                "overview-calls", TeamsExplorerSql.OverviewCalls(includeAttendees: query.DirectoryPopulation), query, championDays);
             var teamsTask = RunAsync<CollaborationKpiRow>("overview-teams", TeamsExplorerSql.CollaborationKpis, query, championDays);
             // A reader without See PII is served the trend over the directory population, in the shape that measured cheaper.
             var trendSql = query.DirectoryPopulation ? TeamsExplorerSql.OverviewTrendOverDirectory() : TeamsExplorerSql.OverviewTrend();
@@ -191,7 +192,7 @@ namespace Common.Entities.TeamsExplorer
             });
 
             var usageRow = usage.Rows.FirstOrDefault() ?? new OverviewUsageRow();
-            var callRow = calls.Rows.FirstOrDefault() ?? new CallCountRow();
+            var callRow = calls.Rows.FirstOrDefault();
             var teamRow = teams.Rows.FirstOrDefault() ?? new CollaborationKpiRow();
 
             var chatTotal = usageRow.ChannelMessages + usageRow.PrivateMessages;
@@ -201,6 +202,7 @@ namespace Common.Entities.TeamsExplorer
                 ? (double)usageRow.ActiveUserMeetingsAttended / usageRow.ActiveUsers
                 : 0;
 
+            model.CallAttendees = callRow?.DistinctAttendees;
             model.Kpis = new TeamsOverviewKpis
             {
                 KnownUsers = usageRow.KnownUsers,
@@ -215,7 +217,7 @@ namespace Common.Entities.TeamsExplorer
                 AudioHours = audioHours,
                 VideoSharePct = TeamsExplorerScoring.Percentage(usageRow.VideoSeconds, usageRow.AudioSeconds),
                 ScreenShareSharePct = TeamsExplorerScoring.Percentage(usageRow.ScreenShareSeconds, usageRow.AudioSeconds),
-                Calls = callRow.Calls,
+                Calls = callRow?.Calls,
                 TotalTeams = teamRow.TotalTeams,
                 ActiveTeams = teamRow.ActiveTeams,
                 TotalChannels = teamRow.TotalChannels,
@@ -232,14 +234,14 @@ namespace Common.Entities.TeamsExplorer
                 KnownUsers = usageRow.KnownUsers,
                 OpenCollaborationPct = openCollaborationPct,
                 MeetingsPerActiveUser = meetingsPerActiveUser,
-                AfterHoursPct = TeamsExplorerScoring.Percentage(callRow.OutOfHoursCalls, callRow.Calls),
+                AfterHoursPct = callRow == null ? 0 : TeamsExplorerScoring.Percentage(callRow.OutOfHoursCalls, callRow.Calls),
                 OrganiserConcentrationPct =
                     TeamsExplorerScoring.TopDecileShare(organiserTask.Result.Rows.Select(r => r.Calls)),
                 ActiveTeams = teamRow.ActiveTeams,
                 TotalTeams = teamRow.TotalTeams,
                 OwnerlessTeams = teamRow.OwnerlessTeams,
                 UsageReportsAvailable = sources.UsageReports,
-                CallsAvailable = sources.Calls,
+                CallsAvailable = sources.Calls && callRow != null,
                 TeamsAnalyticsAvailable = sources.TeamsAnalytics,
             });
 
@@ -536,9 +538,9 @@ namespace Common.Entities.TeamsExplorer
                 ratingTask.Result.Info, failureTask.Result.Info,
             });
 
-            var kpi = kpiTask.Result.Rows.FirstOrDefault() ?? new CallKpiRow();
+            var kpi = kpiTask.Result.Rows.FirstOrDefault();
 
-            model.Kpis = new TeamsCallKpis
+            model.Kpis = kpi == null ? null : new TeamsCallKpis
             {
                 Calls = kpi.Calls,
                 GroupCalls = kpi.GroupCalls,

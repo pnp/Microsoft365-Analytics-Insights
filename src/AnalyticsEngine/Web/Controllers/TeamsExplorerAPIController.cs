@@ -149,7 +149,8 @@ namespace Web.AnalyticsWeb.Controllers
                 query = query.WithDirectoryPopulation();
                 forReader = o => o.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
             }
-            return await CachedAsync("overview", query, () => _store.GetOverviewAsync(query, ReadSources()), forReader).ConfigureAwait(false);
+            return await CachedAsync("overview", query, () => _store.GetOverviewAsync(query, ReadSources()), forReader,
+                privateResponse: true).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/adoption?days=28&groupBy=department
@@ -186,7 +187,8 @@ namespace Web.AnalyticsWeb.Controllers
             Func<TeamsMeetings, TeamsMeetings> forReader = null;
             if (!PortalAccess.Evaluate(Request, User).SeePii)
                 forReader = m => m.WithoutIndividualData().WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
-            return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader).ConfigureAwait(false);
+            return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader,
+                privateResponse: true).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/collaboration?days=28
@@ -463,11 +465,17 @@ namespace Web.AnalyticsWeb.Controllers
             string section,
             TeamsExplorerQuery query,
             Func<Task<T>> build,
-            Func<T, T> forReader = null)
+            Func<T, T> forReader = null,
+            bool privateResponse = false)
             where T : class
         {
             var model = await SharedBuild(_cache, query.CacheKey(section), build, TimeSpan.FromSeconds(CacheSeconds)).ConfigureAwait(false);
-            return Ok(forReader == null ? model : forReader(model));
+            var visible = forReader == null ? model : forReader(model);
+            if (!privateResponse) return Ok(visible);
+
+            var response = Request.CreateResponse(HttpStatusCode.OK, visible);
+            response.Headers.CacheControl = new CacheControlHeaderValue { Private = true, NoStore = true };
+            return ResponseMessage(response);
         }
 
         /// <summary>
