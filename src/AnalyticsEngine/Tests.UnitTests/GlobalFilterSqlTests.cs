@@ -429,7 +429,9 @@ INSERT INTO dbo.copilot_interaction_keywords SELECT id, 1 FROM dbo.copilot_inter
                         privilegedRead = await ReadAndCountQueries(months, PortalRoles.SeePii);
                         restrictedRead = await ReadAndCountQueries(months);
                     }
-                    Assert.AreEqual(restrictedRead.Queries + 2, privilegedRead.Queries, "Only See PII runs the two ranking queries.");
+                    Assert.AreEqual(4 + 2, privilegedRead.Queries, "Only See PII runs the two ranking queries.");
+                    Assert.AreEqual(4 + 2, restrictedRead.Queries,
+                        "Only a reader held to the small-group floor runs the two that count the people behind the weeks.");
 
                     var privileged = privilegedRead.Payload;
                     var standard = restrictedRead.Payload;
@@ -452,7 +454,21 @@ INSERT INTO dbo.copilot_interaction_keywords SELECT id, 1 FROM dbo.copilot_inter
                         standard.Charts.Select(c => c.Key).ToArray(), "Neither ranking nor any chart-level metadata may be present.");
                     Assert.IsTrue(standard.Charts.All(c => c.Error == null), "The remaining charts must still load.");
                     Assert.IsTrue(standard.PromptBreakdownsWithheld);
-                    Assert.AreEqual((long)expected, standard.Charts.Last().Coverage.Scored);
+                    var sentiment = standard.Charts.Last();
+                    Assert.AreEqual((long)expected, privileged.Charts.Single(c => c.Key == "copilot-sentiment").Coverage.Scored);
+                    if (expected > 0 && expected < 5)
+                    {
+                        Assert.IsNull(sentiment.Coverage, "A handful of people's prompts are not counted for this reader.");
+                        Assert.IsTrue(sentiment.PeriodWithheld);
+                    }
+                    else
+                    {
+                        Assert.AreEqual((long)expected, sentiment.Coverage.Scored);
+                    }
+                    Assert.IsFalse(sentiment.PeopleUnchecked, "The query that counts them must run.");
+                    Assert.IsTrue(sentiment.Series.Single().Points.All(p => p.Value == null),
+                        "No week here has five people, even when the period does.");
+                    Assert.AreEqual(expected > 0, sentiment.Series.Single().Points.Any(p => p.Withheld));
                     Assert.AreEqual(JsonConvert.SerializeObject(standard),
                         JsonConvert.SerializeObject(cached.Payload), "Other portal roles do not grant the rankings.");
                 }

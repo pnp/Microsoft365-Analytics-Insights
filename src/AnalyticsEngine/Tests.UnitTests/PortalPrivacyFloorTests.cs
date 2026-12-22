@@ -17,6 +17,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Tests.UnitTests
 {
@@ -26,18 +27,24 @@ namespace Tests.UnitTests
     /// <see cref="PortalPermissionTests"/> records who may call each one.
     /// </summary>
     /// <remarks>
-    /// <para>Each action is one of: <b>no grouped figures</b> (status, settings, names, or totals over the reader's whole
-    /// scope, which the administrator's filter never lets be 1-4 people for this reader); <b>floored</b>, naming the code
-    /// that applies the floor and the tests that prove it; or a <b>known gap</b>, grouped figures served without a floor.
-    /// A narrowing parameter the action refuses without See PII is listed with the test that proves the refusal.</para>
-    /// <para>A known gap is reported in this test's output and does not fail it: it is a decision for the maintainer, kept
-    /// visible here until it is fixed and the entry is reclassified as floored.</para>
+    /// <para>Each action is one of: <b>no grouped figures</b> (status, settings, names, or figures with no person behind
+    /// them); <b>floored</b>, naming the code that applies the floor and the tests that prove it; or a <b>known gap</b>,
+    /// grouped figures served without a floor. A narrowing parameter the action refuses without See PII is listed with the
+    /// test that proves the refusal.</para>
+    /// <para>A floored action can carry an <b>accepted residual</b>: something its figures can still say about a few people
+    /// that the maintainer has decided to keep, with the decision. A known gap is one that nobody has decided on. It is
+    /// reported in this test's output and does not fail it, and stays visible here until it is fixed or accepted.</para>
     /// <para>Actions that need Administration or See PII are out of scope: a reader without See PII cannot call them, and
     /// with roles switched off (<c>EnforcePortalRoles=false</c>) every reader holds See PII.</para>
     /// </remarks>
     [TestClass]
     public class PortalPrivacyFloorTests
     {
+        /// <summary>How an accepted residual opens: the maintainer's decision that closed #844's open questions.</summary>
+        private const string Accepted = "Accepted (#844, maintainer decision 2026-12-22): ";
+
+        private static readonly Regex AcceptedBy = new Regex(@"^Accepted \(#\d+, [^)]+\): \S");
+
         private const string AdoptionFurtherFindings =
             "#844: found while closing the department breakdowns, and left for a decision. The side-by-side table's agent "
             + "figures are floored on a department's active users, not on its agent users, so a department where one to four "
@@ -59,6 +66,21 @@ namespace Tests.UnitTests
         private const string SpendFewConsumers =
             "#844: the tenant-wide pool balances and the per-agent ledger in a tenant with only a few consumers; #866: the Studio "
             + "note's unmatchedCredits (charges no user matched) is not withheld.";
+
+        /// <summary>#872's judgement call 2.</summary>
+        private const string MicrosoftAppBreakdowns = Accepted
+            + "a breakdown by Microsoft app, platform or AI model is of Microsoft's catalogue, not of a group of people (#872, "
+            + "judgement call 2), once five or more people are behind the figures it breaks down.";
+
+        /// <summary>#872's judgement call 3.</summary>
+        private const string PeopleWithoutActivity = Accepted
+            + "a count of people less a smaller count of people inside it gives how many had no activity of some kind, never what "
+            + "anyone did (#872, judgement call 3). Flooring it would blank most weeks of any stable population.";
+
+        /// <summary>Decided, and fixed by the change that follows the one that floored the whole-scope totals.</summary>
+        private const string OverlappingReportWindows =
+            "#844 (S3-3), decided 2026-12-22 and next to be fixed: the 1- to 6-month windows a reader can choose all end this week, "
+            + "so one window's figures less another's are those of the weeks between. Every window but the default is to be rounded.";
 
         private const string AgentInventoryFewPeople =
             "#982 (final critique round 3, C2; left for a decision): the Copilot adoption agent inventory, whose figures are "
@@ -576,57 +598,134 @@ namespace Tests.UnitTests
             ["ReportsAPIController.Copilot"] = Floored(
                     "Neither the prompt key phrases nor the detected languages are queried or returned without See PII, "
                     + "regardless of group size, window, or cache history. The permission notice does not depend on report data. "
-                    + "The other charts still cover the reader's whole scope; sentiment coverage counts prompts, not people.")
+                    + "A week of the interactions, active users or sentiment mean with 1-4 people behind it is withheld from a "
+                    + "copy (null, withheld: true), never 0, and with an interactions week the smallest week still shown, because "
+                    + "the hosts chart adds the period up. The hosts chart and the sentiment coverage are withheld when 1-4 people "
+                    + "are behind the whole period.")
                 .By(typeof(ReportsAPIController), nameof(ReportsAPIController.Copilot))
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
                 .ProvenBy(
                     Test<GlobalFilterSqlTests>(nameof(GlobalFilterSqlTests.CopilotPromptBreakdowns_RequireSeePii_RegardlessOfPopulationWindowOrCacheOrder)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.EveryActivityArea_WithholdsAWeekOfOneToFourPeople_FromAReaderWithoutSeePii)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AScopeOfFourPeople_GetsNoFigures_AndSomebodySeenInSeveralWeeksIsCountedOnce)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeekOfActivity_IsShownOnlyWithFiveOrMorePeopleBehindIt)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeeklyHeadcount_IsItsOwnPeople)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.OneSmallWeek_TakesTheSmallestShownWeekWithIt_WhereTheAreaAlsoGivesTheTotal)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.PeopleThatCouldNotBeCounted_WithholdTheWeek_AndSaySo)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AChartOfTheWholePeriod_NeedsFivePeopleBehindThePeriod)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.PromptSentiment_NeedsFivePeopleWithAScoredPrompt_ForItsMeanAndItsCoverage)),
                     ScopeIsNeverAHandful())
-                .WithKnownGap("Judgement call 1 (#872): weekly interactions, active users, the sentiment mean and the sentiment "
-                    + "chart's scored-of-total prompt counts are whole-scope totals with no people count; when the imported "
-                    + "population itself is a handful of people (a pilot group) they describe that handful."),
+                .WithAcceptedResidual(MicrosoftAppBreakdowns)
+                .WithAcceptedResidual(PeopleWithoutActivity)
+                .WithAcceptedResidual(Accepted + "the sentiment coverage of a period five or more people prompted in gives how many "
+                    + "prompts have no score, which can be a few people's. It is a count of prompts the scoring missed, not of "
+                    + "what anyone did.")
+                .WithKnownGap(OverlappingReportWindows),
             ["ReportsAPIController.CopilotAgents"] = Floored(
                     "Each agent's distinct people are counted in SQL. For this reader the top 1-20 agents are the most used of "
                     + "those five or more people used: an agent of fewer is left out of both charts, its total and its weekly "
                     + "line, and the next agent takes its place. How many were left out is never said, so neither changing the "
-                    + "number of agents nor the agentName filter tells where a small agent ranks or whether one by that name exists.")
+                    + "number of agents nor the agentName filter tells where a small agent ranks or whether one by that name exists. "
+                    + "A week in which 1-4 people used a shown agent is withheld from its line with the smallest week still shown, "
+                    + "so the agent's total less its weeks never gives it back.")
                 .By(typeof(ReportsAPIController), nameof(ReportsAPIController.BuildCopilotAgentsQuery))
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
                 .ProvenBy(
                     Test<CopilotAgentsReportSqlTests>(nameof(CopilotAgentsReportSqlTests.TheAgentsQuery_CountsTheDistinctPeopleBehindEachAgent_AndRanksAgentsOfFewerThanFiveApart)),
                     Test<CopilotAgentsReportSqlTests>(nameof(CopilotAgentsReportSqlTests.AReaderWithoutSeePii_GetsTheTopAgentsOfFiveOrMorePeople_AndASeePiiReaderTheTopAgents)),
-                    Test<CopilotAgentsReportSqlTests>(nameof(CopilotAgentsReportSqlTests.AReaderWithoutSeePii_NarrowingToAnAgentOfFewerThanFive_GetsWhatANameMatchingNothingGets)))
-                .WithKnownGap("#844 (S3-3): a week of an agent that five or more people used across the window can be one to four "
-                    + "people's use, and the 1- to 6-month windows all end this week, so one window's total less another's is "
-                    + "the weeks between (the few-consumers class of judgement call 1)."),
-            ["ReportsAPIController.Usage"] = NoGroupedFigures(
-                    "Weekly active users per Microsoft 365 workload over the reader's whole scope.")
-                .ProvenBy(ScopeIsNeverAHandful()),
-            ["ReportsAPIController.SpoAudit"] = NoGroupedFigures(
-                    "Weekly SharePoint and OneDrive operations, and the ten most common operation types, over the reader's whole scope.")
-                .ProvenBy(ScopeIsNeverAHandful()),
-            ["ReportsAPIController.WebTraffic"] = NoGroupedFigures(
-                    "Weekly page views and unique visitors over the reader's whole scope.")
-                .ProvenBy(ScopeIsNeverAHandful()),
-            ["ReportsAPIController.Calls"] = NoGroupedFigures(
-                    "Weekly Teams calls and call minutes over the reader's whole scope.")
-                .ProvenBy(ScopeIsNeverAHandful()),
-            ["ReportsAPIController.Emails"] = NoGroupedFigures(
-                    "Weekly sent emails over the reader's whole scope.")
-                .ProvenBy(ScopeIsNeverAHandful()),
+                    Test<CopilotAgentsReportSqlTests>(nameof(CopilotAgentsReportSqlTests.AReaderWithoutSeePii_NarrowingToAnAgentOfFewerThanFive_GetsWhatANameMatchingNothingGets)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.OneSmallWeek_TakesTheSmallestShownWeekWithIt_WhereTheAreaAlsoGivesTheTotal)))
+                .WithAcceptedResidual(Accepted + "a week's Copilot interactions (the Copilot report) less the shown agents' executions "
+                    + "that week are everyone else's use together, which in a week when almost all use was of the shown agents can "
+                    + "be a few people's. The two reports count different things (an interaction can run no agent, or several), so "
+                    + "the difference is not a figure either one gives.")
+                .WithKnownGap(OverlappingReportWindows),
+            ["ReportsAPIController.Usage"] = Floored(
+                    "Weekly active users per Microsoft 365 workload over the reader's whole scope. The figure is its own people "
+                    + "count, so a week of 1-4 active users is withheld from a copy (null, withheld: true), never 0.")
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.EveryActivityArea_WithholdsAWeekOfOneToFourPeople_FromAReaderWithoutSeePii)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AScopeOfFourPeople_GetsNoFigures_AndSomebodySeenInSeveralWeeksIsCountedOnce)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeeklyHeadcount_IsItsOwnPeople)),
+                    ScopeIsNeverAHandful())
+                .WithAcceptedResidual(PeopleWithoutActivity)
+                .WithKnownGap(OverlappingReportWindows),
+            ["ReportsAPIController.SpoAudit"] = Floored(
+                    "Weekly SharePoint and OneDrive operations, and the ten most common operation types, over the reader's whole "
+                    + "scope. A week 1-4 people made the operations of is withheld from a copy, and with it the smallest week still "
+                    + "shown, because the operation types add the period up; the types are withheld when 1-4 people are behind the period.")
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.EveryActivityArea_WithholdsAWeekOfOneToFourPeople_FromAReaderWithoutSeePii)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AScopeOfFourPeople_GetsNoFigures_AndSomebodySeenInSeveralWeeksIsCountedOnce)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeekOfActivity_IsShownOnlyWithFiveOrMorePeopleBehindIt)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.OneSmallWeek_TakesTheSmallestShownWeekWithIt_WhereTheAreaAlsoGivesTheTotal)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.PeopleThatCouldNotBeCounted_WithholdTheWeek_AndSaySo)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AChartOfTheWholePeriod_NeedsFivePeopleBehindThePeriod)),
+                    ScopeIsNeverAHandful())
+                .WithAcceptedResidual(Accepted + "an operation type (FileAccessed, FileModified and so on) is Microsoft's catalogue, not "
+                    + "a group of people, so a type is not floored on the people behind it while five or more are behind the period "
+                    + "(#872, judgement call 2).")
+                .WithKnownGap(OverlappingReportWindows),
+            ["ReportsAPIController.WebTraffic"] = Floored(
+                    "Weekly page views and unique visitors over the reader's whole scope. A week of 1-4 visitors is withheld from a "
+                    + "copy of both charts.")
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.EveryActivityArea_WithholdsAWeekOfOneToFourPeople_FromAReaderWithoutSeePii)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AScopeOfFourPeople_GetsNoFigures_AndSomebodySeenInSeveralWeeksIsCountedOnce)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeekOfActivity_IsShownOnlyWithFiveOrMorePeopleBehindIt)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeeklyHeadcount_IsItsOwnPeople)),
+                    ScopeIsNeverAHandful())
+                .WithAcceptedResidual(PeopleWithoutActivity)
+                .WithKnownGap(OverlappingReportWindows),
+            ["ReportsAPIController.Calls"] = Floored(
+                    "Weekly Teams calls and call minutes over the reader's whole scope. A week whose calls 1-4 people organised is "
+                    + "withheld from a copy of both charts.")
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.EveryActivityArea_WithholdsAWeekOfOneToFourPeople_FromAReaderWithoutSeePii)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AScopeOfFourPeople_GetsNoFigures_AndSomebodySeenInSeveralWeeksIsCountedOnce)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeekOfActivity_IsShownOnlyWithFiveOrMorePeopleBehindIt)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.PeopleThatCouldNotBeCounted_WithholdTheWeek_AndSaySo)),
+                    ScopeIsNeverAHandful())
+                .WithKnownGap(OverlappingReportWindows),
+            ["ReportsAPIController.Emails"] = Floored(
+                    "Weekly sent emails over the reader's whole scope. A week whose emails 1-4 people sent is withheld from a copy.")
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
+                .ProvenBy(
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.EveryActivityArea_WithholdsAWeekOfOneToFourPeople_FromAReaderWithoutSeePii)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AScopeOfFourPeople_GetsNoFigures_AndSomebodySeenInSeveralWeeksIsCountedOnce)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeekOfActivity_IsShownOnlyWithFiveOrMorePeopleBehindIt)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.PeopleThatCouldNotBeCounted_WithholdTheWeek_AndSaySo)),
+                    ScopeIsNeverAHandful())
+                .WithKnownGap(OverlappingReportWindows),
             ["ReportsAPIController.OfficeApps"] = Floored(
                     "Department and email-domain columns of fewer than 5 people are left out of a copy and cells of 1-4 people "
-                    + "withheld. Popularity totals are shown only when they count at least 5 people and are already fully "
-                    + "published in both breakdowns. The department adoption rate leaves out departments of fewer than 5 "
-                    + "people for every reader; the other charts count people per Microsoft app, platform or number of apps used.")
+                    + "withheld, as are the app and platform grid's. Popularity totals are shown only when they count at least 5 "
+                    + "people and are already fully published in both breakdowns. A week, platform or number of apps of 1-4 people "
+                    + "is withheld; the bars that split people between them (the number of apps used) lose their smallest shown bar "
+                    + "with a small one, and every share, and an app 1-4 people used has no Copilot take-up rate.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutRevealingMatrixGroups))
                 .ProvenBy(
                     Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy)),
-                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.OfficeAppPopularity_WithholdsTotalsNotExplainedByBothPublishedBreakdowns)))
-                .WithKnownGap("#844 S4: the rule coordinates the popularity totals with the two matrices in one response, "
-                    + "not complementary figures in the other charts or across overlapping windows or successive snapshots."),
+                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.OfficeAppPopularity_WithholdsTotalsNotExplainedByBothPublishedBreakdowns)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.EveryActivityArea_WithholdsAWeekOfOneToFourPeople_FromAReaderWithoutSeePii)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeeklyHeadcount_IsItsOwnPeople)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.BarsThatSplitPeopleBetweenThem_LoseTheSmallestShownBarWithASmallOne_AndTheirShares)),
+                    Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AGridOfAppsByPlatform_WithholdsItsSmallCells_AndKeepsItsColumns)))
+                .WithAcceptedResidual(MicrosoftAppBreakdowns)
+                .WithAcceptedResidual(PeopleWithoutActivity)
+                .WithAcceptedResidual(Accepted + "the department adoption rate is a percentage of the people in a department of five "
+                    + "or more, so with a department's size it gives how many of them used Office apps, or did not.")
+                .WithAcceptedResidual(Accepted + "the popularity totals are coordinated with the two breakdowns, not with the platform, "
+                    + "app-count and take-up charts: each of those is floored on its own people, and a difference between two of "
+                    + "them counts people who use one app or platform and not another.")
+                .WithKnownGap(OverlappingReportWindows),
 
             ["SystemStatusAPIController.Get"] = NoGroupedFigures(
                     "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "
@@ -1093,6 +1192,12 @@ namespace Tests.UnitTests
                 {
                     if (decision.FlooredBy.Count > 0) problems.Add(key + ": names code that applies a floor, so classify it as Floored.");
                     if (decision.KnownGaps.Count > 0) problems.Add(key + ": a gap beside a floor belongs on a Floored entry.");
+                    if (decision.AcceptedResiduals.Count > 0) problems.Add(key + ": a residual beside a floor belongs on a Floored entry.");
+                }
+
+                foreach (var residual in decision.AcceptedResiduals.Where(r => !AcceptedBy.IsMatch(r)))
+                {
+                    problems.Add(key + ": an accepted residual says who accepted it and when: " + residual);
                 }
 
                 foreach (var (type, member) in decision.FlooredBy)
@@ -1137,7 +1242,7 @@ namespace Tests.UnitTests
             return null;
         }
 
-        /// <summary>The classification and every known gap, for the test output: gaps are decisions, not failures.</summary>
+        /// <summary>The classification, every known gap and every accepted residual, for the test output.</summary>
         private static string Summary()
         {
             var text = new StringBuilder();
@@ -1147,24 +1252,30 @@ namespace Tests.UnitTests
                 text.AppendLine("  " + kind + ": " + Registry.Count(e => e.Value.Kind == kind));
             }
 
-            text.AppendLine("Known gaps: grouped figures served without a floor.");
+            text.AppendLine("Known gaps, not decided: grouped figures served without a floor.");
             foreach (var entry in Registry.Where(e => e.Value.Kind == FloorClass.KnownGap).OrderBy(e => e.Key, StringComparer.Ordinal))
             {
                 text.AppendLine("  " + entry.Key + ": " + entry.Value.Reason);
             }
 
-            text.AppendLine("Known gaps beside a floor.");
-            var besideAFloor = Registry
-                .SelectMany(e => e.Value.KnownGaps.Select(gap => (Gap: gap, Action: e.Key)))
-                .GroupBy(g => g.Gap, StringComparer.Ordinal)
-                .OrderBy(g => g.Min(x => x.Action), StringComparer.Ordinal);
-            foreach (var gap in besideAFloor)
-            {
-                text.AppendLine("  " + gap.Key);
-                text.AppendLine("    " + string.Join(", ", gap.Select(x => x.Action).OrderBy(a => a, StringComparer.Ordinal)));
-            }
-
+            text.AppendLine("Known gaps beside a floor, not decided.");
+            AppendBesideAFloor(text, d => d.KnownGaps);
+            text.AppendLine("Accepted residuals beside a floor.");
+            AppendBesideAFloor(text, d => d.AcceptedResiduals);
             return text.ToString();
+        }
+
+        private static void AppendBesideAFloor(StringBuilder text, Func<FloorDecision, IEnumerable<string>> notes)
+        {
+            var byNote = Registry
+                .SelectMany(e => notes(e.Value).Select(note => (Note: note, Action: e.Key)))
+                .GroupBy(g => g.Note, StringComparer.Ordinal)
+                .OrderBy(g => g.Min(x => x.Action), StringComparer.Ordinal);
+            foreach (var note in byNote)
+            {
+                text.AppendLine("  " + note.Key);
+                text.AppendLine("    " + string.Join(", ", note.Select(x => x.Action).OrderBy(a => a, StringComparer.Ordinal)));
+            }
         }
 
         #endregion
@@ -1173,7 +1284,7 @@ namespace Tests.UnitTests
 
         private enum FloorClass
         {
-            /// <summary>Status, settings, names, or totals over the reader's whole scope: no figure about a group of people.</summary>
+            /// <summary>Status, settings, names, or figures with no person behind them: no figure about a group of people.</summary>
             NoGroupedFigures,
 
             /// <summary>Grouped figures, floored for a reader without See PII by the named code, as the named tests prove.</summary>
@@ -1246,8 +1357,11 @@ namespace Tests.UnitTests
 
             internal List<Refusal> Refusals { get; } = new List<Refusal>();
 
-            /// <summary>What a floored action still serves without a floor.</summary>
+            /// <summary>What a floored action still serves without a floor, and nobody has decided on.</summary>
             internal List<string> KnownGaps { get; } = new List<string>();
+
+            /// <summary>What a floored action's figures can still say about a few people, kept by decision.</summary>
+            internal List<string> AcceptedResiduals { get; } = new List<string>();
 
             /// <summary>The code that applies the floor: a method, or the field holding the SQL that does.</summary>
             internal FloorDecision By(Type type, string member)
@@ -1271,6 +1385,12 @@ namespace Tests.UnitTests
             internal FloorDecision WithKnownGap(string gap)
             {
                 KnownGaps.Add(gap);
+                return this;
+            }
+
+            internal FloorDecision WithAcceptedResidual(string residual)
+            {
+                AcceptedResiduals.Add(residual);
                 return this;
             }
         }

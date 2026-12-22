@@ -252,7 +252,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// landed the suite, and is Copilot reaching the apps we actually work in. The second answers
         /// an adoption analyst's - where exactly is the gap, and who do I go and talk to.
         /// </remarks>
-        private static List<Task<ReportChart>> OfficeAppsCharts(DateTime from, List<DateTime> weekSpine)
+        private List<Task<ReportChart>> OfficeAppsCharts(DateTime from, List<DateTime> weekSpine)
         {
             var config = new AppConfig();
             var settings = config.ImportJobSettings ?? new ImportTaskSettings();
@@ -278,20 +278,20 @@ namespace Web.AnalyticsWeb.Controllers
                     "Distinct people using each app, week by week. The current part-week is left off because the Microsoft usage report for it has not finished arriving.",
                     "People",
                     QueryNamedWeeksAsync(AppWeeklyQuery(), from),
-                    DisplaySql(AppWeeklyQuery(), from), weekSpine)),
+                    DisplaySql(AppWeeklyQuery(), from), weekSpine, SetHeadcountSeries)),
 
                 Gated("office-apps-breadth", "How much of the suite people use",
                     () => WithValueSuffix(RunCategoryAsync("office-apps-breadth",
                     "How much of the suite people use",
                     "How many different Office apps each person used in the period. A workforce clustered on one or two apps has bought a suite and is using a product - that gap is usually the cheapest adoption win available.",
-                    "People", AppBreadthQuery(), from), null, showShare: true)),
+                    "People", AppBreadthQuery(), from, barsCountPeople: true), null, showShare: true)),
 
                 // ---- Platforms: where the work happens ---------------------------------------
                 Gated("office-apps-platform-mix", "Platforms people work on",
                     () => RunCategoryAsync("office-apps-platform-mix",
                     "Platforms people work on",
                     "People who connected from each platform at least once. Most people appear under more than one.",
-                    "People", PlatformPopularityQuery(), from)),
+                    "People", PlatformPopularityQuery(), from, barsCountPeople: true)),
 
                 Gated("office-apps-platform-trend", "Platform users each week",
                     () => RunGroupedTimeSeriesAsync("office-apps-platform-trend",
@@ -299,7 +299,7 @@ namespace Web.AnalyticsWeb.Controllers
                     "Distinct people on each platform, week by week. A rising web or mobile line against a flat desktop line is the shift to browser and phone working, and it changes what your endpoint and licensing assumptions should be.",
                     "People",
                     QueryNamedWeeksAsync(PlatformWeeklyQuery(), from),
-                    DisplaySql(PlatformWeeklyQuery(), from), weekSpine)),
+                    DisplaySql(PlatformWeeklyQuery(), from), weekSpine, SetHeadcountSeries)),
 
                 Gated("office-apps-platform-matrix", "Which apps are used on which platforms",
                     () => RunMatrixAsync("office-apps-platform-matrix",
@@ -340,7 +340,7 @@ namespace Web.AnalyticsWeb.Controllers
                     () => RunCategoryAsync("office-apps-web-only",
                     "People who only ever use the browser version",
                     "People who used an app on the web and never on Windows, Mac or mobile in the period. Often unmanaged or personal devices, VDI users, or people who simply never had the desktop app installed - each of which needs a different response.",
-                    "People", WebOnlyQuery(), from)),
+                    "People", WebOnlyQuery(), from, barsCountPeople: true)),
 
                 // ---- Copilot ------------------------------------------------------------------
                 CopilotAttachChart(from, copilotUsageImported),
@@ -433,7 +433,7 @@ namespace Web.AnalyticsWeb.Controllers
             {
                 var chart = await WithValueSuffix(
                     RunCategoryAsync(key, title, description,
-                        "Take-up", CopilotAttachRateQuery(), from), "%").ConfigureAwait(false);
+                        "Take-up", CopilotAttachRateQuery(), from, countsPeople: true), "%").ConfigureAwait(false);
 
                 if (chart.Error != null) return chart;
 
@@ -938,6 +938,10 @@ namespace Web.AnalyticsWeb.Controllers
         /// per-app last-activity date is the right collapse: the dates only move forwards, so the
         /// latest one answers "did they use Copilot in this app during the window".
         /// </para>
+        /// <para>
+        /// <c>People</c> is each rate's denominator, never sent: a reader without See PII is not given the take-up among
+        /// one to four people (#844).
+        /// </para>
         /// </remarks>
         internal static string CopilotAttachRateQuery()
         {
@@ -977,7 +981,8 @@ namespace Web.AnalyticsWeb.Controllers
                 "    WHERE copilot.LastActivity >= @from\r\n" +
                 ")\r\n" +
                 "SELECT au.AppName AS Label,\r\n" +
-                "       CAST(ROUND(100.0 * COUNT(cu.user_id) / COUNT(*), 1) AS float) AS Value\r\n" +
+                "       CAST(ROUND(100.0 * COUNT(cu.user_id) / COUNT(*), 1) AS float) AS Value,\r\n" +
+                "       COUNT(*) AS People\r\n" +
                 "FROM AppUsers AS au\r\n" +
                 "LEFT JOIN CopilotUsers AS cu\r\n" +
                 "    ON cu.AppName = au.AppName AND cu.user_id = au.user_id\r\n" +
@@ -999,9 +1004,9 @@ namespace Web.AnalyticsWeb.Controllers
         /// parameter a query never mentions is legal but misleading, so this area gets its own
         /// overload rather than binding a permanently-null one.
         /// </remarks>
-        private static async Task<List<NamedWeekValueRow>> QueryNamedWeeksAsync(string body, DateTime from)
+        private async Task<List<NamedWeekValueRow>> QueryNamedWeeksAsync(string body, DateTime from)
         {
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = _contexts.Create())
             {
                 db.Database.CommandTimeout = QueryTimeoutSecs;
                 return await db.Database

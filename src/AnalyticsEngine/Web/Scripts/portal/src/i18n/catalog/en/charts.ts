@@ -62,6 +62,7 @@ export const charts = {
   // Time series chart
   'charts.timeSeries.ariaLabel': '{valueLabel} per week',
   'charts.timeSeries.noData': 'No data',
+  'charts.timeSeries.withheld': 'Withheld',
   'charts.timeSeries.atLeast': 'at least {value}',
   'charts.timeSeries.lowerBoundNote': 'Hollow diamonds mark incomplete weeks. The value shown is a lower bound.',
   'charts.timeSeries.weeklyValues': 'Weekly values',

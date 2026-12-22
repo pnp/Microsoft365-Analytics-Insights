@@ -696,4 +696,35 @@ describe('ReportsPage', () => {
     expect(screen.queryByText(translateStatic(language, 'charts.empty.noDataForPeriod'))).not.toBeInTheDocument();
     expect(screen.queryByText(translateStatic(language, 'reports.chart.noData'))).not.toBeInTheDocument();
   });
+
+  const week = (weekStart: string, value: number | null, withheld?: boolean) =>
+    ({ weekStart, value, ...(withheld ? { withheld } : {}) });
+
+  /** #844: the server sends a gap and a fact, and the page must say it is not an absence of activity. */
+  it.each((['en', 'es'] as const).flatMap(language => ([
+    ['some weeks', { key: 'usage-active', type: 'timeseries', minimumGroupSize: 5, series: [{ name: 'Teams', points: [week('2026-01-05T00:00:00Z', 20), week('2026-01-12T00:00:00Z', null, true)] }] },
+      'reports.withheld.weeks'],
+    ['every week', { key: 'usage-active', type: 'timeseries', minimumGroupSize: 5, series: [{ name: 'Teams', points: [week('2026-01-05T00:00:00Z', null, true)] }] },
+      'reports.withheld.weeksNone'],
+    ['a whole period', { key: 'spo-by-type', type: 'bar', minimumGroupSize: 5, categories: [], periodWithheld: true },
+      'reports.withheld.period'],
+    ['an uncounted period', { key: 'spo-by-type', type: 'bar', minimumGroupSize: 5, categories: [], periodWithheld: true, peopleUnchecked: true },
+      'reports.withheld.unchecked'],
+    ['some bars', { key: 'office-apps-platforms', type: 'bar', minimumGroupSize: 5, withheldItems: 1, categories: [{ label: 'Windows', value: 20 }] },
+      'reports.withheld.bars'],
+    ['every bar', { key: 'office-apps-platforms', type: 'bar', minimumGroupSize: 5, withheldItems: 2, categories: [] },
+      'reports.withheld.barsNone'],
+  ] as const).map(([what, chart, key]) => [language, what, chart, key] as const)))(
+    'explains in %s that %s is withheld, once, and never as no data', async (language, _what, chart, key) => {
+      await loadCatalog(language);
+      mockAreas.mockResolvedValue({ ...NO_AREAS, usage: true });
+      mockArea.mockResolvedValue({ ...areaData, area: 'usage', charts: [baseChart(chart as unknown as Partial<ReportChart>)] });
+
+      renderReport('/insights/reports/usage', language);
+
+      expect(await screen.findAllByText(translateStatic(language, key).replaceAll('{count}', '5'))).toHaveLength(1);
+      expect(screen.queryByText(translateStatic(language, 'charts.empty.noDataForPeriod'))).not.toBeInTheDocument();
+      expect(screen.queryByText(translateStatic(language, 'reports.chart.noData'))).not.toBeInTheDocument();
+      expect(screen.queryByText(translateStatic(language, 'reports.withheld.prompts').replaceAll('{count}', '5'))).not.toBeInTheDocument();
+    });
 });

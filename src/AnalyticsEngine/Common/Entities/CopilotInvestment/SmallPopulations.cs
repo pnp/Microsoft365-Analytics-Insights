@@ -3,10 +3,10 @@ using System.Collections.Generic;
 namespace Common.Entities.CopilotInvestment
 {
     /// <summary>
-    /// Withholding figures that describe too few people from a reader without See PII, shared by the Copilot Spend and Copilot
-    /// Investment reports. The callers pass the portal's floor (<c>ReportScopeResolver.MinimumPeopleWithoutSeePii</c>, 5).
+    /// Withholding figures that describe too few people from a reader without See PII, shared by the Copilot Spend, Copilot
+    /// Investment and Reports pages. The callers pass the portal's floor (<c>ReportScopeResolver.MinimumPeopleWithoutSeePii</c>, 5).
     /// </summary>
-    internal static class SmallPopulations
+    public static class SmallPopulations
     {
         /// <summary>The portal's floor for a reader without See PII, as <c>ReportScopeResolver.MinimumPeopleWithoutSeePii</c>.</summary>
         public const int MinPeopleWithoutSeePii = 5;
