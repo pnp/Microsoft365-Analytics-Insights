@@ -181,10 +181,13 @@ are what bound the cost of a request. See
   Each server process counts requests against `HttpContext.Connection.RemoteIpAddress`,
   as supplied by the host. Missing addresses share one partition, and the upload
   policy does not read forwarding headers.
-  Windows App Service caller attribution has not been verified. If genuine
-  importers see `429`, determine whether different callers share a limiter
-  partition before changing `MaxUploadsPerAddressPerHour`. Raising the limit
-  increases the upload cost the service will accept; it does not fix attribution.
+  On Windows App Service this is the caller's own address: in a test on a
+  disposable single-instance app, callers at two addresses each had their own
+  limit, and a forged `X-Forwarded-For` header did not get round it. A proxy such
+  as Front Door in front of the app was not tested. If genuine importers see
+  `429`, determine whether different callers share a limiter partition before
+  changing `MaxUploadsPerAddressPerHour`. Raising the limit increases the upload
+  cost the service will accept; it does not fix attribution.
   Verify the application's limiter partitions on the target hosting topology,
   not just an IP column in request logs, and retain only aggregate evidence.
 - **What the limits do not do.** They bound cost; they cannot tell a forged
