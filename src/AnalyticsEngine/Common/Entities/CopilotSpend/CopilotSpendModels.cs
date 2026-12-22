@@ -1204,7 +1204,7 @@ namespace Common.Entities.CopilotSpend
     public sealed class CopilotSpendRecentPrompt
     {
         [JsonIgnore]
-        public int InteractionId { get; set; }
+        public long InteractionId { get; set; }
 
         [JsonProperty("createdUtc")]
         public DateTime CreatedUtc { get; set; }

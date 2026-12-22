@@ -145,8 +145,9 @@ namespace App.ControlPanel.Engine
             catch (Exception ex)
             {
                 var sqlError = ex as Microsoft.Data.SqlClient.SqlException;
-                log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=Failed elapsedMs={elapsed.ElapsedMilliseconds} exceptionType={ex.GetType().Name} sqlError={sqlError?.Number}.");
-                var advice = MigrationFailureAdvice.For(ex);
+                var failed = MigrationFailureAdvice.FailedOutcome(migration);
+                log?.Invoke($"[{DateTime.UtcNow:O}] {failed} elapsedMs={elapsed.ElapsedMilliseconds} exceptionType={ex.GetType().Name} sqlError={sqlError?.Number}.");
+                var advice = MigrationFailureAdvice.For(ex) ?? MigrationFailureAdvice.For(failed);
                 if (advice != null) log?.Invoke($"[{DateTime.UtcNow:O}] MigrationAdvice: migration={migration} {advice}");
                 throw;
             }

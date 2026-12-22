@@ -631,9 +631,9 @@ WHERE n.MigrationId = N'{ThreadPageMigrationId}' AND n.Model = p.Model;"));
         }
 
         /// <summary>Each interaction's id, keyed to its seeded name (a1, b3 and so on).</summary>
-        private static Dictionary<int, string> ThreadGraphIds(ScratchDatabase db) =>
+        private static Dictionary<long, string> ThreadGraphIds(ScratchDatabase db) =>
             ThreadsQuery(db, "SELECT id, graph_interaction_id FROM dbo.copilot_interactions").Rows.Cast<DataRow>()
-                .ToDictionary(row => Convert.ToInt32(row["id"]), row => (string)row["graph_interaction_id"]);
+                .ToDictionary(row => Convert.ToInt64(row["id"]), row => (string)row["graph_interaction_id"]);
 
         private static DateTime ThreadCreatedUtc(ScratchDatabase db, string graphId) =>
             (DateTime)db.Scalar($"SELECT created_utc FROM dbo.copilot_interactions WHERE graph_interaction_id = N'{graphId}'");
@@ -642,7 +642,7 @@ WHERE n.MigrationId = N'{ThreadPageMigrationId}' AND n.Model = p.Model;"));
 
         private static string Letters(IEnumerable<ConversationThreadRow> threads) => string.Join(",", threads.Select(t => Letter(t.SessionId)));
 
-        private static string MatchIds(Dictionary<int, string> ids, IEnumerable<ConversationThreadMatchRow> matches) =>
+        private static string MatchIds(Dictionary<long, string> ids, IEnumerable<ConversationThreadMatchRow> matches) =>
             string.Join(",", matches.Select(m => ids[m.InteractionId]));
 
         private static string RequestIds(IEnumerable<ConversationThreadMessageRow> rows) => string.Join(",", rows.Select(r => r.RequestId));
@@ -688,7 +688,7 @@ WHERE n.MigrationId = N'{ThreadPageMigrationId}' AND n.Model = p.Model;"));
             var now = DateTime.UtcNow;
             var pages = new List<ConversationThreadListResult>();
             DateTime? after = null;
-            int? afterId = null;
+            long? afterId = null;
             while (true)
             {
                 var page = ListThreads(db, request =>
@@ -712,7 +712,7 @@ WHERE n.MigrationId = N'{ThreadPageMigrationId}' AND n.Model = p.Model;"));
         {
             var pages = new List<ConversationThreadReadResult>();
             DateTime? after = null;
-            int? afterId = null;
+            long? afterId = null;
             while (true)
             {
                 var page = ReadThread(db, sessionId, request =>
@@ -742,6 +742,7 @@ WHERE n.MigrationId = N'{ThreadPageMigrationId}' AND n.Model = p.Model;"));
             switch (name)
             {
                 case "audit_id":
+                case "resume_after_interaction_id":
                     parameter = command.Parameters.Add("@" + name, SqlDbType.BigInt);
                     break;
                 case "more_available":

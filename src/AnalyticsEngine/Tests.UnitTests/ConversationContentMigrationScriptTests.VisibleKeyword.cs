@@ -94,7 +94,7 @@ CREATE TABLE dbo.teams_user_channel_reactions (id int NOT NULL PRIMARY KEY);");
                 {
                     var page = Search(item.Search, true);
                     var match = ConversationThreadText.Threads(page, item.Search, null).Single().Match;
-                    Assert.AreEqual(item.Id, match.InteractionId, item.Search);
+                    Assert.AreEqual(ConversationInteractionId.ToWire(item.Id), match.InteractionId, item.Search);
                     Assert.AreEqual(item.Text, match.Text, item.Search);
                     Assert.IsFalse(page.Matches.Single(m => m.InteractionId == item.Id).Certain);
                 }
@@ -148,7 +148,7 @@ CREATE TABLE dbo.teams_user_channel_reactions (id int NOT NULL PRIMARY KEY);");
                     r.AfterInteractionId = first.ResumeAfterInteractionId;
                     r.CaptureVersion = first.CaptureVersion;
                 });
-                Assert.AreEqual(older, ConversationThreadText.Threads(next, "contoso needle", null).Single().Match.InteractionId);
+                Assert.AreEqual(ConversationInteractionId.ToWire(older), ConversationThreadText.Threads(next, "contoso needle", null).Single().Match.InteractionId);
                 Assert.IsFalse(next.MoreAvailable);
             }
         }
@@ -221,7 +221,7 @@ EXEC conversation_content.capture_interaction_bodies @bodies, @captured OUTPUT;
 IF @captured <> 1 THROW 50000, N'The backdated test body was not captured.', 1;");
                     var next = await Search(cursor);
                     var thread = ((JArray)next["threads"]).Single();
-                    Assert.AreEqual(older, (int)thread["match"]["interactionId"], "The newer, backdated capture is not in this search.");
+                    Assert.AreEqual(ConversationInteractionId.ToWire(older), (string)thread["match"]["interactionId"], "The newer, backdated capture is not in this search.");
                     Assert.AreEqual("contoso needle", (string)thread["match"]["text"]);
                     Assert.IsNull((string)thread["userPrincipalName"]);
                     Assert.IsFalse((bool)next["moreAvailable"]);

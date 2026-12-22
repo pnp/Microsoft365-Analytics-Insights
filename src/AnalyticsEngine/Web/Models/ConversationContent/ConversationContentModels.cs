@@ -380,6 +380,15 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         }
     }
 
+    /// <summary>
+    /// The interaction ID as the browser gets it: text, because it is a 64-bit number and JavaScript rounds numbers above
+    /// 2^53. Compare it, or show it; never calculate with it.
+    /// </summary>
+    internal static class ConversationInteractionId
+    {
+        internal static string ToWire(long interactionId) => interactionId.ToString(CultureInfo.InvariantCulture);
+    }
+
     /// <summary>Page boundary: the <c>created_utc</c> ticks and interaction id of the last message a page kept
     /// (<see cref="ConversationReadResult.ResumeAfterCreatedUtc"/>).</summary>
     internal static class ConversationCursor
@@ -389,22 +398,25 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         private static readonly long MinimumTicks = new DateTime(1753, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
         private static readonly long MaximumTicks = new DateTime(9999, 12, 31, 23, 59, 59, 997, DateTimeKind.Utc).Ticks;
 
-        internal static string Format(DateTime createdUtc, int interactionId) =>
+        /// <summary>Three 19-digit numbers and the two dots between them.</summary>
+        private const int MaximumLength = 59;
+
+        internal static string Format(DateTime createdUtc, long interactionId) =>
             createdUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "." + interactionId.ToString(CultureInfo.InvariantCulture);
 
-        internal static string FormatList(DateTime createdUtc, int interactionId, long? captureVersion) =>
+        internal static string FormatList(DateTime createdUtc, long interactionId, long? captureVersion) =>
             Format(createdUtc, interactionId) + (captureVersion.HasValue
                 ? "." + captureVersion.Value.ToString(CultureInfo.InvariantCulture)
                 : string.Empty);
 
-        internal static bool TryParseList(string cursor, out DateTime? createdUtc, out int? interactionId, out long? captureVersion)
+        internal static bool TryParseList(string cursor, out DateTime? createdUtc, out long? interactionId, out long? captureVersion)
         {
             createdUtc = null;
             interactionId = null;
             captureVersion = null;
             if (string.IsNullOrWhiteSpace(cursor)) return true;
             cursor = cursor.Trim();
-            if (cursor.Length > 52) return false;
+            if (cursor.Length > MaximumLength) return false;
             var separator = cursor.LastIndexOf('.');
             if (separator <= 0 || cursor.IndexOf('.') == separator)
                 return TryParse(cursor, out createdUtc, out interactionId);
@@ -415,7 +427,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             return true;
         }
 
-        internal static bool TryParse(string cursor, out DateTime? createdUtc, out int? interactionId)
+        internal static bool TryParse(string cursor, out DateTime? createdUtc, out long? interactionId)
         {
             createdUtc = null;
             interactionId = null;
@@ -424,7 +436,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
             var parts = cursor.Trim().Split('.');
             if (parts.Length != 2
                 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
-                || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                || !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
                 || ticks < MinimumTicks || ticks > MaximumTicks || id <= 0)
             {
                 return false;
@@ -633,7 +645,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     internal sealed class ConversationMessageModel
     {
         [JsonProperty("interactionId")]
-        public int InteractionId { get; set; }
+        public string InteractionId { get; set; }
 
         [JsonProperty("createdUtc")]
         public DateTime CreatedUtc { get; set; }
@@ -699,7 +711,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
     internal sealed class ConversationOpeningModel
     {
         [JsonProperty("interactionId")]
-        public int? InteractionId { get; set; }
+        public string InteractionId { get; set; }
 
         /// <summary>prompt or response.</summary>
         [JsonProperty("kind")]
@@ -731,7 +743,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         public string App { get; set; }
 
         [JsonProperty("interactionId")]
-        public int InteractionId { get; set; }
+        public string InteractionId { get; set; }
 
         [JsonProperty("createdUtc")]
         public DateTime CreatedUtc { get; set; }
@@ -866,7 +878,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         public string App { get; set; }
 
         [JsonProperty("interactionId")]
-        public int InteractionId { get; set; }
+        public string InteractionId { get; set; }
 
         [JsonProperty("createdUtc")]
         public DateTime CreatedUtc { get; set; }

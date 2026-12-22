@@ -29,6 +29,7 @@ ALTER ROLE db_datareader ADD MEMBER ContosoRuntimeReader;");
                     var fresh = await probe.ProbeDatabaseAsync();
                     Assert.IsTrue(fresh.Reachable, fresh.Error);
                     Assert.AreEqual(1, fresh.CopilotInteractionIdentity, "IDENT_CURRENT reports the seed before the first insert.");
+                    Assert.AreEqual(int.MaxValue, fresh.CopilotInteractionIdentityMaximum, "A database that hasn't been upgraded still has the 32-bit limit.");
                 }
                 finally
                 {
@@ -80,6 +81,21 @@ INSERT dbo.copilot_interactions DEFAULT VALUES;");
 
                     Assert.IsTrue(result.Reachable, result.Error);
                     Assert.AreEqual(int.MaxValue, result.CopilotInteractionIdentity);
+                    Assert.AreEqual(int.MaxValue, result.CopilotInteractionIdentityMaximum);
+
+                    // The upgrade that widens the column is what gives the room back; no ID is changed.
+                    await ExecuteAsync(connection, "REVERT;");
+                    db.Execute(@"DECLARE @key sysname = (SELECT name FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.copilot_interactions'));
+EXEC(N'ALTER TABLE dbo.copilot_interactions DROP CONSTRAINT ' + @key + N';
+ALTER TABLE dbo.copilot_interactions ALTER COLUMN id bigint NOT NULL;
+ALTER TABLE dbo.copilot_interactions ADD PRIMARY KEY (id);');
+INSERT dbo.copilot_interactions DEFAULT VALUES;");
+                    await ExecuteAsync(connection, "EXECUTE AS USER = 'ContosoRuntimeReader';");
+                    var widened = await new SqlHealthDataSource(new BorrowedConnectionFactory(connection)).ProbeDatabaseAsync();
+
+                    Assert.IsTrue(widened.Reachable, widened.Error);
+                    Assert.AreEqual(int.MaxValue + 1L, widened.CopilotInteractionIdentity);
+                    Assert.AreEqual(long.MaxValue, widened.CopilotInteractionIdentityMaximum);
                 }
                 finally
                 {
@@ -115,8 +131,8 @@ CREATE USER ContosoNoAccess WITHOUT LOGIN;");
                 db.Execute("DBCC CHECKIDENT('dbo.copilot_interactions', RESEED, -2147483648) WITH NO_INFOMSGS;");
                 await AssertUnknownAsync(probe, "negative reseed");
 
-                db.Execute("DROP TABLE dbo.copilot_interactions; CREATE TABLE dbo.copilot_interactions (id bigint IDENTITY(1,1) PRIMARY KEY);");
-                await AssertUnknownAsync(probe, "bigint identity");
+                db.Execute("DROP TABLE dbo.copilot_interactions; CREATE TABLE dbo.copilot_interactions (id decimal(19,0) IDENTITY(1,1) PRIMARY KEY);");
+                await AssertUnknownAsync(probe, "an identity type this product never creates");
             }
         }
 
