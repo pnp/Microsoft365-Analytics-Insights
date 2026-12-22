@@ -230,22 +230,21 @@ Never put local credentials or machine settings in tracked release configuration
 
 * **LocalDB.** Use `Run-IsolatedSqlTests.ps1` for local SQL runs. It copies the
   built assembly and generated configuration into a private directory under
-  `bin`, leaving the original untouched. Each VSTest run creates its own
-  analytics and fake subscriptions catalogs with `AUTO_CLOSE OFF`, applies
-  the analytics migrations and drops both catalogs on normal completion.
-  By default they use `(localdb)\MSSQLLocalDB`; use the generated configuration
-  or `-LocalDbInstance` to select another LocalDB instance. Don't enable MSTest
-  in-assembly parallelization: legacy classes share the catalog within one run.
-  A forcibly terminated test host can leave its `UT_Run_…` and `UT_Office_…`
-  catalogs behind; the next run uses new names.
-* **Instance-wide dependencies.** Separate runs can share one instance if
-  they don't use the same global `##` staging tables in `tempdb`. This
-  includes the SQL save paths of the audit and App Insights importers, and
-  the global-table fixtures in `DataUtilsTests` and `InsertBatchOverWidthTests`.
-  Run those tests serially on a given instance, or use a separate instance for
-  each run. For example, create one with `sqllocaldb create ContosoTests -s`
-  and pass `-LocalDbInstance ContosoTests` to the runner. The runner does not
-  isolate Azurite or live services.
+  `bin`, leaving the original untouched. By default, it uses `SqlLocalDB.exe`
+  to create a private instance per run, isolating global `##` staging tables
+  as well as catalogs. Each run creates uniquely named analytics and fake
+  subscriptions catalogs with `AUTO_CLOSE OFF` and applies the analytics
+  migrations. After VSTest exits, the runner drops any remaining catalogs on
+  its own instance and deletes it, even if the tests failed. Forcibly killing
+  the runner can leave an instance and its catalogs behind.
+  Don't enable MSTest in-assembly parallelization: legacy classes share the
+  catalog within one run.
+* **Existing LocalDB instance.** Pass `-LocalDbInstance ContosoTests` to use
+  one you manage. The test host cleans up its own catalogs, but the runner
+  never sweeps, stops or deletes a supplied instance. Serialize work that uses
+  its global `##` tables (including the audit and App Insights SQL save paths
+  and the fixtures in `DataUtilsTests` and `InsertBatchOverWidthTests`).
+  The runner does not isolate Azurite or live services.
   The opt-in `ActivityApiDbStressTests` select their own destination; run those
   serially unless each run is given a separate instance via `STRESS_CONN`.
 * **Direct VSTest/Test Explorer.** Pure unit-test filters can still run directly
