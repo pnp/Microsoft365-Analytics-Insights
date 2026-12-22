@@ -104,7 +104,7 @@ ELSE
                 args["candidate_stream"] = false;
                 var direct = ListThreadsRaw(db, args, "u_reader");
                 Assert.AreEqual(0, direct.Number, direct.Message);
-                Assert.AreEqual(first.Matches.Single().InteractionId, direct.Tables[1].Rows.Cast<DataRow>().Single()["interaction_id"],
+                Assert.AreEqual(first.Matches.Single().InteractionId, Convert.ToInt64(direct.Tables[1].Rows.Cast<DataRow>().Single()["interaction_id"]),
                     "An explicit direct SQL call still stops at the first SQL-certain match.");
                 Assert.AreEqual(51111, ListThreadsRaw(db, args, "u_writer").Number);
             }

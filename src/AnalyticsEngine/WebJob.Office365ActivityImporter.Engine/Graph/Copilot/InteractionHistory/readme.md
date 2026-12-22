@@ -455,7 +455,7 @@ ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
 They read through the governed procedure, from SSMS or sqlcmd:
 
 ```sql
-DECLARE @more bit, @retained_from datetime2(7), @resume_created datetime, @resume_id int;
+DECLARE @more bit, @retained_from datetime2(7), @resume_created datetime, @resume_id bigint;
 EXEC conversation_content.read_conversations
     @from_utc = '2024-01-01', @to_utc = '2027-01-01',
     @user_id = 42,                     -- optional: dbo.users.id
@@ -714,6 +714,23 @@ Older versions recorded the following, without message text:
   schema-only upgrade of a deployment that uses Microsoft Entra authentication, also add the App Service's identity
   to `conversation_content_service` (see [Who can read it](#who-can-read-it)).
 
+* **The upgrade to 64-bit IDs** (`202612221200001_WidenCopilotInteractionIds`) changes `dbo.copilot_interactions.id`
+  and every column, table type and procedure that holds the same ID from `int` to `bigint`. It adds, removes and
+  renumbers no row. It rebuilds indexes, so its time grows with the number of interactions, and it locks the
+  interaction tables for most of that time.
+  * The installer stops the web-jobs and the portal first. For a manual run, stop them yourself, and start the
+    matching new version afterwards: older importers and portals can't read 64-bit IDs.
+  * It works outside a transaction and can be interrupted at any point. What it still has to create is kept in
+    `dbo.copilot_interaction_id_upgrade`, so a second run carries on from there. Don't drop that table or the
+    `TR_..._id_upgrade` triggers by hand: the upgrade removes them when it finishes.
+  * Until it finishes, writes to the interaction tables fail with 51232, which names the upgrade. This stops an older
+    importer from adding rows to a half-upgraded database.
+  * 51230 means that it found something it could not put back exactly as it was, such as a custom foreign key or a
+    schema-bound view. The message names the object, and nothing has been changed. 51100 means that the identity
+    lacks CONTROL; nothing has been changed then either.
+  * Any other error, most often a full log or a database at its size limit: fix that and run the upgrade again.
+  * `Down()` returns to `int`, and refuses with 51233 once an ID is too large for one.
+
 ### User purge
 
 Both content tables reference `dbo.copilot_interactions` with `ON DELETE CASCADE`. So everything that deletes a
@@ -969,9 +986,10 @@ other builds. Real prompts and responses compress differently, so treat them as 
 * **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is 12 million stored messages and 6 million
   summaries: about 15 GB (12 million × 1,277 bytes). At the design's upper bound, 200,000 people at the same rate,
   it is about 307 GB. Size the database for your volume.
-* **Id range.** `copilot_interactions.id` is an `int`, and the content tables key on it. Starting from empty, it
-  runs out in about a year and a half at 4 million interactions a day, and in about nine months at 8 million
-  (issue #964).
+* **Id range.** `copilot_interactions.id` is a `bigint`, and the content tables key on it, so it does not run out in
+  practice. Before the `202612221200001_WidenCopilotInteractionIds` upgrade it was an `int`, which runs out in about a
+  year and a half at 4 million interactions a day (issue #964). The Health page shows how much of the range is used,
+  whichever type the column has.
 
 ## Retention
 

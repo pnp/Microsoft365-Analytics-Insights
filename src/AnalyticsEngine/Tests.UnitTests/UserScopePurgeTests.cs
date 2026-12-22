@@ -128,7 +128,7 @@ SET @outsiderMail = SCOPE_IDENTITY();
 INSERT INTO dbo.sent_email_recipients (sent_email_id, recipient_address_id) VALUES (@pilotMail, @address), (@outsiderMail, @address);
 
 -- Copilot prompt phrases: one both of them used, one only the outsider did.
-DECLARE @pilotChats int, @outsiderChats int, @pilotPrompt int, @outsiderPrompt int, @sharedPhrase int, @outsiderPhrase int;
+DECLARE @pilotChats int, @outsiderChats int, @pilotPrompt bigint, @outsiderPrompt bigint, @sharedPhrase int, @outsiderPhrase int;
 INSERT INTO dbo.copilot_interaction_sessions (session_ref, user_id) VALUES (@token + '-pilot', @pilot); SET @pilotChats = SCOPE_IDENTITY();
 INSERT INTO dbo.copilot_interaction_sessions (session_ref, user_id) VALUES (@token + '-outsider', @outsider); SET @outsiderChats = SCOPE_IDENTITY();
 INSERT INTO dbo.copilot_interactions (graph_interaction_id, session_id, user_id, created_utc, body_char_count, body_word_count, attachment_count, link_count, mention_count, context_count)
@@ -473,6 +473,45 @@ INSERT INTO dbo.outlook_user_activity_log (user_id, [date], email_send_count, em
             finally
             {
                 await CleanupAsync(seed);
+            }
+        }
+
+        /// <summary>The purge walks each table by its key, one window at a time, so it must carry keys that neither an int
+        /// nor a float can hold.</summary>
+        [TestMethod]
+        public async Task Purge_RemovesInteractions_WhoseIdsAreLargerThanAnInt_AndLeavesTheNeighbouringId()
+        {
+            const long wideId = 9007199254740993;
+            Seed seed = null;
+            var identity = await ScalarAsync("SELECT CONVERT(bigint, IDENT_CURRENT(N'dbo.copilot_interactions'))");
+            try
+            {
+                await ExecuteAsync($"DBCC CHECKIDENT (N'dbo.copilot_interactions', RESEED, {wideId}) WITH NO_INFOMSGS;");
+                seed = await SeedAsync();
+                await ExecuteAsync($@"
+INSERT INTO dbo.copilot_prompt_taxonomies (version, categories_json) VALUES (N'{seed.Token}', N'[]');
+INSERT INTO dbo.copilot_prompt_classifications (interaction_id, category_id, taxonomy_version, human_mode)
+SELECT id, N'synthetic', N'{seed.Token}', N'directing' FROM dbo.copilot_interactions WHERE user_id IN ({seed.Pilot}, {seed.Outsider});
+INSERT INTO conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 1, 1, 0, 0x FROM dbo.copilot_interactions WHERE user_id IN ({seed.Pilot}, {seed.Outsider});");
+                Assert.AreEqual(2, await CountAsync("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE id >= @id", ("@id", wideId)));
+                var jobId = await StartJobWithCandidatesAsync(seed.Outsider);
+
+                var engine = NewEngine();
+                engine.BatchSizeOverride = 1;
+                Assert.AreEqual(UserScopePurgeRunOutcome.Completed, await engine.RunAsync(jobId, scopeProvider: null));
+
+                await AssertPurgedAsync(seed);
+                foreach (var table in new[] { "dbo.copilot_interaction_keywords", "dbo.copilot_prompt_classifications", "conversation_content.interaction_bodies" })
+                    Assert.AreEqual(1, await CountAsync($@"SELECT COUNT(*) FROM {table} c JOIN dbo.copilot_interactions i ON i.id = c.interaction_id
+WHERE c.interaction_id >= @id AND i.user_id = @pilot", ("@id", wideId), ("@pilot", seed.Pilot)), table + " keeps the pilot's row...");
+                Assert.AreEqual(1, await CountAsync("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE id >= @id", ("@id", wideId)), "...and only the pilot's.");
+            }
+            finally
+            {
+                await CleanupAsync(seed);
+                if (seed != null) await ExecuteAsync($"DELETE FROM dbo.copilot_prompt_taxonomies WHERE version = N'{seed.Token}';");
+                await ExecuteAsync($"DBCC CHECKIDENT (N'dbo.copilot_interactions', RESEED, {identity}) WITH NO_INFOMSGS;");
             }
         }
 

@@ -1064,7 +1064,7 @@ END CATCH;";
                             EarlierNotKept = reader["earlier_not_kept"] is bool earlier && earlier,
                             ListedCreatedUtc = DateTime.SpecifyKind(Value<DateTime>(reader, "listed_created_utc"), DateTimeKind.Utc),
                             ListedInteractionId = InteractionId(reader, "listed_interaction_id"),
-                            PreviewInteractionId = reader["preview_interaction_id"] is DBNull ? (long?)null : InteractionId(reader, "preview_interaction_id"),
+                            PreviewInteractionId = NullableInteractionId(reader, "preview_interaction_id"),
                             PreviewKind = (ConversationInteractionKind?)Nullable<byte>(reader, "preview_kind"),
                             PreviewFormat = (ConversationContentFormat?)Nullable<byte>(reader, "preview_format"),
                         };
@@ -1310,6 +1310,13 @@ END CATCH;";
         /// <summary>The procedures return a bigint, but an int until the database upgrade that widens the ID has run. The
         /// portal can meet both, so it reads either.</summary>
         private static long InteractionId(SqlDataReader reader, string column) => Convert.ToInt64(reader[column]);
+
+        private static long? NullableInteractionId(SqlDataReader reader, string column)
+        {
+            // Read once: the readers are sequential.
+            var value = reader[column];
+            return value is DBNull ? (long?)null : Convert.ToInt64(value);
+        }
 
         private static T? Nullable<T>(SqlDataReader reader, string column) where T : struct =>
             reader[column] is T value ? value : (T?)null;

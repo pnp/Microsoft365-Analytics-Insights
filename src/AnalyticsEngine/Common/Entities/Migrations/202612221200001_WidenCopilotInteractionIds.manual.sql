@@ -31,6 +31,7 @@ END;
 GO
 
 -- Step 1 of 17: record what has to be created again.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @target sysname = N'bigint', @problem nvarchar(1500), @message nvarchar(2048), @sql nvarchar(max);
@@ -200,6 +201,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 2 of 17: compress the rows of the narrow tables.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @target sysname = N'bigint', @table nvarchar(300), @sql nvarchar(max), @done bit, @error nvarchar(1500);
@@ -249,6 +251,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 3 of 17: stop writes until the last step.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @table nvarchar(300), @name sysname, @sql nvarchar(max);
@@ -280,6 +283,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 4 of 17: change the columns.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @target sysname = N'bigint', @kind varchar(10), @table nvarchar(300), @name sysname, @nullability nvarchar(10), @sql nvarchar(max), @message nvarchar(2048);
@@ -333,6 +337,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 5 of 17: create the keys and indexes again.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @kind varchar(10), @table nvarchar(300), @name sysname, @compression nvarchar(60), @disabled bit, @create nvarchar(max), @sql nvarchar(max),
@@ -390,6 +395,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 6 of 17: create the foreign keys again.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @table nvarchar(300), @name sysname, @sql nvarchar(max), @message nvarchar(2048);
@@ -416,6 +422,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 7 of 17: replace the table types.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @target sysname = N'bigint', @name sysname, @rest nvarchar(400), @current sysname, @type_id int, @old_name sysname, @full_name nvarchar(300), @grants nvarchar(max), @sql nvarchar(max);
@@ -462,6 +469,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 8 of 17: find_uncaptured.
+GO
 CREATE OR ALTER PROCEDURE conversation_content.find_uncaptured
  @ids conversation_content.interaction_id_list READONLY
 AS
@@ -562,6 +570,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 9 of 17: capture_interaction_bodies.
+GO
 CREATE OR ALTER PROCEDURE conversation_content.capture_interaction_bodies
  @bodies conversation_content.interaction_body_list READONLY,
  @captured int = NULL OUTPUT
@@ -611,6 +620,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 10 of 17: capture_response_summaries.
+GO
 CREATE OR ALTER PROCEDURE conversation_content.capture_response_summaries
  @summaries conversation_content.response_summary_list READONLY,
  @captured int = NULL OUTPUT,
@@ -661,6 +671,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 11 of 17: read_conversations.
+GO
 CREATE OR ALTER PROCEDURE conversation_content.read_conversations
  @reason_code tinyint = NULL,
  @from_utc datetime,
@@ -851,6 +862,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 12 of 17: list_threads.
+GO
 CREATE OR ALTER PROCEDURE conversation_content.list_threads
  @reason_code tinyint = NULL,
  @from_utc datetime,
@@ -1387,6 +1399,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 13 of 17: read_thread.
+GO
 CREATE OR ALTER PROCEDURE conversation_content.read_thread
  @reason_code tinyint = NULL,
  @session_id int,
@@ -1572,6 +1585,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 14 of 17: validate_install.
+GO
 CREATE OR ALTER PROCEDURE conversation_content.validate_install
 AS
 BEGIN
@@ -1812,6 +1826,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 15 of 17: drop the old table types.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @sql nvarchar(max) = N'';
@@ -1827,6 +1842,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 16 of 17: check the result and allow writes.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @target sysname = N'bigint', @problem nvarchar(1500), @message nvarchar(2048), @sql nvarchar(max) = N'';
@@ -1865,6 +1881,7 @@ IF @@ERROR <> 0 SET NOEXEC ON;
 GO
 
 -- Step 17 of 17: check the conversation content objects.
+GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 EXEC conversation_content.validate_install;

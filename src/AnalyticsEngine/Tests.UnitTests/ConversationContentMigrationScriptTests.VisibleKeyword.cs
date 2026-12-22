@@ -239,7 +239,7 @@ IF @captured <> 1 THROW 50000, N'The backdated test body was not captured.', 1;"
             }
         }
 
-        private static int AddKeywordBody(ScratchDatabase db, string graphId, DateTime at, ConversationContentFormat format,
+        private static long AddKeywordBody(ScratchDatabase db, string graphId, DateTime at, ConversationContentFormat format,
             string body, int session = 6, int app = 3)
         {
             using (var connection = new SqlConnection(db.ConnectionString))
@@ -248,7 +248,7 @@ IF @captured <> 1 THROW 50000, N'The backdated test body was not captured.', 1;"
                 command.CommandText = @"
 INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, interaction_type_id, app_class_id, created_utc)
 VALUES (@graph, @session, 2, 2, @app, @at);
-DECLARE @id int = SCOPE_IDENTITY();
+DECLARE @id bigint = SCOPE_IDENTITY();
 INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
 VALUES (@id, @at, 2, @format, 1, COMPRESS(@body));
 SELECT @id;";
@@ -259,7 +259,7 @@ SELECT @id;";
                 command.Parameters.Add("@format", SqlDbType.TinyInt).Value = (byte)format;
                 command.Parameters.Add("@body", SqlDbType.NVarChar, -1).Value = body;
                 connection.Open();
-                return (int)command.ExecuteScalar();
+                return (long)command.ExecuteScalar();
             }
         }
     }

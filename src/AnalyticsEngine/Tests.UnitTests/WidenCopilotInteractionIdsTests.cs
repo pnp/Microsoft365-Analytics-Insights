@@ -1,0 +1,478 @@
+using Common.Entities;
+using Common.Entities.Config;
+using Common.Entities.ConversationContent;
+using Common.Entities.PromptCategories;
+using Common.Entities.State;
+using DataUtils;
+using Microsoft.Data.SqlClient;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System;
+using System.Collections.Generic;
+using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
+using MigrationConfiguration = Common.Entities.Migrations.Configuration;
+
+namespace Tests.UnitTests
+{
+    /// <summary>
+    /// 202612221200001_WidenCopilotInteractionIds (issue #964): the interaction ID goes from int to bigint on a database
+    /// with data in every table that holds it, by both routes, and the product then works with IDs that neither an int nor
+    /// a JavaScript number can hold.
+    ///
+    /// NO CUSTOMER DATA - every value is generated (Contoso, zeroed GUIDs).
+    /// </summary>
+    [TestClass]
+    public class WidenCopilotInteractionIdsTests
+    {
+        private const string MigrationId = "202612221200001_WidenCopilotInteractionIds";
+        private const string PredecessorId = "202612190940001_CheckpointCopilotTurnRepair";
+
+        /// <summary>2^53 + 1: JavaScript and SQL Server's float both read it as its neighbour.</summary>
+        private const long WideId = 9007199254740993;
+
+        private static readonly string[] Tables =
+        {
+            "dbo.copilot_interactions", "dbo.copilot_interaction_keywords", "dbo.copilot_prompt_classifications",
+            "conversation_content.interaction_bodies", "conversation_content.response_summaries", "conversation_content.read_audit"
+        };
+
+        [TestMethod]
+        public void TheInstallersUpgrade_WidensEveryId_KeepsEverythingElse_AndDownRestoresIt()
+        {
+            using (var db = PredecessorWithData("WidenIdsEf"))
+            {
+                var before = Definitions(db);
+                var data = Data(db);
+
+                Migrator(db).Update();
+
+                Assert.AreEqual(0, Migrator(db).GetPendingMigrations().Count());
+                AssertWidened(db, before, data);
+
+                db.Execute($@"SET IDENTITY_INSERT dbo.copilot_interactions ON;
+INSERT dbo.copilot_interactions (id, graph_interaction_id, session_id, user_id, created_utc, body_char_count, body_word_count, attachment_count, link_count, mention_count, context_count)
+VALUES ({WideId}, N'synthetic-wide', 1, 1, '20260102', 1, 1, 0, 0, 0, 0);
+SET IDENTITY_INSERT dbo.copilot_interactions OFF;");
+                var refused = Assert.ThrowsException<SqlException>(() => Migrator(db).Update(PredecessorId));
+                Assert.AreEqual(51233, refused.Number, "An ID that does not fit an int must stop the way back, not be lost.");
+                Assert.AreEqual("bigint", IdType(db));
+
+                db.Execute($"DELETE dbo.copilot_interactions WHERE id = {WideId}; DBCC CHECKIDENT ('dbo.copilot_interactions', RESEED, {SeededIdentity}) WITH NO_INFOMSGS;");
+                Migrator(db).Update(PredecessorId);
+                CollectionAssert.AreEqual(before, Definitions(db));
+                CollectionAssert.AreEqual(data, Data(db));
+            }
+        }
+
+        [TestMethod]
+        public void TheManualScript_StoppedAgainAndAgain_RefusesWritesUntilARunFinishesTheUpgrade()
+        {
+            using (var db = PredecessorWithData("WidenIdsManual"))
+            {
+                var before = Definitions(db);
+                var data = Data(db);
+
+                db.Execute($"UPDATE dbo.__MigrationHistory SET MigrationId = N'x' + MigrationId WHERE MigrationId = N'{PredecessorId}';");
+                StringAssert.Contains(RunManualScript(db).First(), $"NOT stamped - apply {PredecessorId} first");
+                CollectionAssert.AreEqual(before, Definitions(db), "Without its predecessor the script changes nothing.");
+                db.Execute($"UPDATE dbo.__MigrationHistory SET MigrationId = N'{PredecessorId}' WHERE MigrationId = N'x{PredecessorId}';");
+
+                // Every nineteenth change to the schema fails: more than a resumed run repeats, so each run gets further than the last.
+                db.Execute("CREATE SEQUENCE dbo.synthetic_changes AS int START WITH 1;");
+                db.Execute(@"CREATE TRIGGER synthetic_interruption ON DATABASE FOR DDL_DATABASE_LEVEL_EVENTS AS
+IF NEXT VALUE FOR dbo.synthetic_changes % 19 = 0 THROW 59999, N'synthetic interruption', 1;");
+                var runs = 0;
+                var refusals = 0;
+                List<string> errors;
+                while ((errors = RunManualScript(db)).Count > 0)
+                {
+                    Assert.IsTrue(++runs < 20, "Every run must get further than the one before: " + string.Join(" | ", errors));
+                    StringAssert.Contains(string.Join(" | ", errors), "synthetic interruption");
+                    Assert.AreEqual(0, Stamps(db), "An unfinished upgrade is never recorded as applied.");
+                    if (WriteIsRefused(db)) refusals++;
+                    else
+                        CollectionAssert.AreEqual(KeysAndIndexes(before), KeysAndIndexes(Definitions(db)),
+                            "Writes are open only while every key and index is in place.");
+                }
+                Assert.IsTrue(runs >= 5 && refusals >= 5, $"The interruptions must reach the middle of the upgrade: {runs} runs, {refusals} refusals.");
+                db.Execute("DROP TRIGGER synthetic_interruption ON DATABASE; DROP SEQUENCE dbo.synthetic_changes;");
+
+                AssertWidened(db, before, data);
+                Assert.AreEqual(1, Stamps(db));
+
+                Assert.AreEqual(0, RunManualScript(db).Count, "Running it again is harmless...");
+                Assert.AreEqual(1, Stamps(db), "...and records nothing twice.");
+                AssertWidened(db, before, data);
+                Assert.AreEqual(0, Migrator(db).GetPendingMigrations().Count(), "The installer has nothing left to do after a manual run.");
+            }
+        }
+
+        [TestMethod]
+        public void ACustomersOwnForeignKeyToTheId_StopsTheUpgradeBeforeItChangesAnything()
+        {
+            using (var db = PredecessorWithData("WidenIdsRefused"))
+            {
+                db.Execute(@"CREATE TABLE dbo.contoso_notes (id int IDENTITY PRIMARY KEY, interaction_id int NOT NULL
+CONSTRAINT FK_contoso_notes FOREIGN KEY REFERENCES dbo.copilot_interactions (id));");
+                var before = Definitions(db);
+
+                var refused = Assert.ThrowsException<SqlException>(() => Migrator(db).Update());
+
+                Assert.AreEqual(51230, refused.Number);
+                StringAssert.Contains(refused.Message, "FK_contoso_notes", "The message names what is in the way.");
+                CollectionAssert.AreEqual(before, Definitions(db));
+                Assert.IsFalse(WriteIsRefused(db), "Nothing was started, so imports carry on.");
+            }
+        }
+
+        /// <summary>The importer, the classifier, capture and the governed reads, against the real schema, with the next ID
+        /// just past what a JavaScript number can count.</summary>
+        [TestMethod]
+        public async Task IdsPastBothLimits_AreImportedOnce_Classified_Captured_AndPagedWithoutLosingAMessage()
+        {
+            using (var db = ScratchDatabase.CreateMigrated("WideIds"))
+            {
+                const string upn = "wide-ids@contoso.com";
+                db.Execute($"INSERT dbo.users (user_name, account_enabled) VALUES (N'{upn}', 1); DBCC CHECKIDENT ('dbo.copilot_interactions', RESEED, {WideId}) WITH NO_INFOMSGS;");
+                var userId = Convert.ToInt32(db.Scalar($"SELECT id FROM dbo.users WHERE user_name = N'{upn}'"));
+
+                var settings = new AppConfig
+                {
+                    CopilotInteractionHistoryMaxUsersPerCycle = 1,
+                    ConnectionStrings = new AppConnectionStrings { DatabaseConnectionString = db.ConnectionString },
+                    ConversationContent = ConversationContentSettings.Read(name =>
+                        name == ConversationContentSettings.FullCaptureEnabledName || name == ConversationContentSettings.SummariesEnabledName ? "true"
+                        : name == ConversationContentSettings.SummaryEndpointName ? "https://contoso.openai.azure.com/"
+                        : name == ConversationContentSettings.SummaryDeploymentName ? "contoso-summary" : null)
+                };
+                await ConversationContentMaintenance.RunAsync(settings, AnalyticsLogger.ConsoleOnlyTracer());
+                var epoch = (await ConversationContentStore.GetStatusAsync(db.ConnectionString)).FullCaptureSinceUtc.Value;
+                await Task.Delay(1100);
+
+                var taxonomy = PromptCategoryConfiguration.Defaults();
+                taxonomy.Enabled = true;
+                taxonomy.ValidateAndVersion();
+                var source = new Source(epoch.AddSeconds(1));
+                Task<Common.Entities.Entities.Copilot.CopilotInteractionImportLog> Import() =>
+                    new CopilotInteractionHistoryImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, source, new Phrases(), new Pilot(upn),
+                        new UserGroupsFilterModel("Contoso synthetic pilot"), dbContextFactory: new ContextFactory(db.ConnectionString),
+                        promptClassifier: new PromptCategoryClassifier(taxonomy, new Classifier()),
+                        promptRunStore: new PromptCategoryRunStore(new InMemoryKeyValueStore()))
+                    {
+                        ResponseSummaryBackend = new Summariser(),
+                        ScopePurgeMayOverlap = (since, token) => Task.FromResult(false)
+                    }.ImportAsync();
+
+                var first = await Import();
+                Assert.IsNull(first.Error);
+                Assert.AreEqual(Source.Messages, first.InteractionsSaved);
+                var second = await Import();
+                Assert.IsNull(second.Error);
+                Assert.AreEqual(0, second.InteractionsSaved, "The overlap is recognised by its Graph IDs, whatever the size of ours.");
+
+                long Rows(string sql) => Convert.ToInt64(db.Scalar(sql));
+                var expected = Enumerable.Range(0, Source.Messages).Select(n => WideId + n).ToArray();
+                Assert.AreEqual(expected.First(), Rows("SELECT MIN(id) FROM dbo.copilot_interactions"));
+                Assert.AreEqual(expected.Last(), Rows("SELECT MAX(id) FROM dbo.copilot_interactions"));
+                foreach (var (table, messages, rows) in new[]
+                {
+                    ("dbo.copilot_interaction_keywords", "N'userPrompt'", Source.Messages / 2),
+                    ("dbo.copilot_prompt_classifications", "N'userPrompt'", Source.Messages / 2),
+                    ("conversation_content.interaction_bodies", "N'userPrompt', N'aiResponse'", Source.Messages),
+                    ("conversation_content.response_summaries", "N'aiResponse'", Source.Messages / 2)
+                })
+                    Assert.AreEqual(rows, Rows($@"SELECT COUNT(DISTINCT c.interaction_id) FROM {table} c JOIN dbo.copilot_interactions i ON i.id = c.interaction_id
+JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id WHERE t.name IN ({messages})"), table + ": each row belongs to its own message.");
+
+                // Every message has the same creation time, so only the ID in the cursor separates one page from the next.
+                var read = new List<long>();
+                var request = new ConversationReadRequest { ReasonCode = ConversationReadReason.Investigation, FromUtc = epoch.AddDays(-1), ToUtc = epoch.AddDays(1), UserId = userId, MaxRows = 1 };
+                ConversationReadResult page;
+                do
+                {
+                    page = await ConversationContentStore.ReadAsync(db.ConnectionString, request);
+                    read.AddRange(page.Rows.Select(r => r.InteractionId));
+                    request.AfterCreatedUtc = page.ResumeAfterCreatedUtc;
+                    request.AfterInteractionId = page.ResumeAfterInteractionId;
+                } while (page.MoreAvailable && read.Count <= expected.Length);
+                CollectionAssert.AreEquivalent(expected, read, "read_conversations");
+
+                var threads = new List<ConversationThreadRow>();
+                var matches = new List<long>();
+                var listing = new ConversationThreadListRequest
+                {
+                    ReasonCode = ConversationReadReason.Investigation, FromUtc = epoch.AddDays(-1), ToUtc = epoch.AddDays(1), Search = "synthetic", MaxThreads = 1
+                };
+                ConversationThreadListResult list;
+                do
+                {
+                    list = await ConversationContentStore.ListThreadsAsync(db.ConnectionString, listing);
+                    threads.AddRange(list.Threads);
+                    matches.AddRange(list.Matches.Select(m => m.InteractionId));
+                    listing.AfterCreatedUtc = list.ResumeAfterCreatedUtc;
+                    listing.AfterInteractionId = list.ResumeAfterInteractionId;
+                    listing.CaptureVersion = list.CaptureVersion;
+                } while (list.MoreAvailable && threads.Count <= Source.Threads);
+                Assert.AreEqual(Source.Threads, threads.Select(t => t.SessionId).Distinct().Count(), "list_threads");
+                Assert.AreEqual(Source.Threads, threads.Count, "No thread is listed twice.");
+                Assert.IsTrue(threads.All(t => expected.Contains(t.ListedInteractionId)));
+                Assert.IsTrue(matches.Count > 0 && matches.All(expected.Contains));
+
+                var opened = new List<long>();
+                foreach (var thread in threads)
+                {
+                    var open = new ConversationThreadReadRequest { ReasonCode = ConversationReadReason.Investigation, SessionId = thread.SessionId, MaxRows = 1 };
+                    ConversationThreadReadResult part;
+                    do
+                    {
+                        part = await ConversationContentStore.ReadThreadAsync(db.ConnectionString, open);
+                        opened.AddRange(part.Rows.Select(m => m.InteractionId));
+                        open.AfterCreatedUtc = part.ResumeAfterCreatedUtc;
+                        open.AfterInteractionId = part.ResumeAfterInteractionId;
+                    } while (part.MoreAvailable && opened.Count <= expected.Length);
+                }
+                CollectionAssert.AreEquivalent(expected, opened, "read_thread");
+            }
+        }
+
+        #region Database
+
+        private const long SeededIdentity = 40;
+
+        /// <summary>A database as the previous version leaves it, with rows in every table that holds the ID, an identity
+        /// further on than its last row, and a customer's own index, trigger and grants.</summary>
+        private static ScratchDatabase PredecessorWithData(string purpose)
+        {
+            var db = ScratchDatabase.Create(purpose);
+            try
+            {
+                Migrator(db).Update(PredecessorId);
+                db.Execute($@"
+INSERT dbo.users (user_name) VALUES (N'wide-ids@contoso.com');
+INSERT dbo.keywords (name) VALUES (N'synthetic one'), (N'synthetic two');
+INSERT dbo.copilot_prompt_taxonomies (version, categories_json) VALUES (N'synthetic-v1', N'[]');
+INSERT dbo.copilot_interaction_sessions (session_ref, user_id) VALUES (N'synthetic-thread', 1);
+INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, created_utc, body_char_count, body_word_count, attachment_count, link_count, mention_count, context_count)
+SELECT CONCAT(N'synthetic-', n), 1, 1, DATEADD(MINUTE, n, '20260101'), n, n, 0, 0, 0, 0 FROM (SELECT TOP (40) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) n FROM sys.all_columns) x ORDER BY x.n;
+DELETE dbo.copilot_interactions WHERE id > 30;
+INSERT dbo.copilot_interaction_keywords (interaction_id, keyword_id) SELECT id, k FROM dbo.copilot_interactions CROSS JOIN (VALUES (1), (2)) v (k);
+INSERT dbo.copilot_prompt_classifications (interaction_id, category_id, taxonomy_version, human_mode) SELECT id, N'synthetic', N'synthetic-v1', N'directing' FROM dbo.copilot_interactions WHERE id % 2 = 1;
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body) SELECT id, created_utc, 1 + (id + 1) % 2, 1, 9, 0x01 FROM dbo.copilot_interactions;
+INSERT conversation_content.response_summaries (interaction_id, created_utc, outcome, summary, model_deployment) SELECT id, created_utc, 1, N'Synthetic.', N'contoso' FROM dbo.copilot_interactions WHERE id % 2 = 0;
+INSERT conversation_content.read_audit (access_path, original_login, database_user, asserted_user_upn, asserted_user_object_id, reason_code, scope_from_utc, scope_to_utc, kinds, max_rows, cursor_in_created_utc, cursor_in_interaction_id, rows_materialized, cursor_out_created_utc, cursor_out_interaction_id)
+VALUES (2, N'synthetic', N'synthetic', N'reader@contoso.com', '00000000-0000-0000-0000-000000000000', 1, '20260101', '20260201', 3, 50, NULL, NULL, 10, '20260101', 10), (2, N'synthetic', N'synthetic', N'reader@contoso.com', '00000000-0000-0000-0000-000000000000', 1, '20260101', '20260201', 3, 50, '20260101', 10, 10, '20260101', 20);
+CREATE INDEX IX_contoso ON dbo.copilot_interactions (created_utc DESC, id) INCLUDE (session_id) WHERE body_char_count > 5 WITH (DATA_COMPRESSION = PAGE, FILLFACTOR = 80);
+CREATE ROLE contoso_readers;
+CREATE USER contoso_reader WITHOUT LOGIN;
+ALTER ROLE contoso_readers ADD MEMBER contoso_reader;
+ALTER ROLE conversation_content_reader ADD MEMBER contoso_reader;
+GRANT SELECT ON dbo.copilot_interactions (id, user_id) TO contoso_readers;
+GRANT EXECUTE ON TYPE::conversation_content.interaction_id_list TO contoso_readers;
+DENY REFERENCES ON TYPE::conversation_content.interaction_body_list TO contoso_readers;
+GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
+                db.Execute("CREATE TRIGGER dbo.TR_contoso ON dbo.copilot_interactions AFTER DELETE AS SET NOCOUNT ON;");
+                Assert.AreEqual(SeededIdentity, Convert.ToInt64(db.Scalar("SELECT IDENT_CURRENT(N'dbo.copilot_interactions')")));
+                return db;
+            }
+            catch
+            {
+                db.Dispose();
+                throw;
+            }
+        }
+
+        private static DbMigrator Migrator(ScratchDatabase db) => new DbMigrator(new MigrationConfiguration
+        {
+            TargetDatabase = new DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient")
+        });
+
+        private static void AssertWidened(ScratchDatabase db, List<string> before, List<string> data)
+        {
+            var changed = new Regex(@"^(column .*\binteraction_id|column .*\bcursor_(in|out)_interaction_id|column dbo\.copilot_interactions\.id|type .*\binteraction_id)=int ");
+            CollectionAssert.AreEqual(before.Select(d => changed.Replace(d, "$1=bigint ")).ToList(), Definitions(db),
+                "Only the type of the interaction ID changes.");
+            Assert.AreEqual(10, Definitions(db).Count(d => d.Contains("=bigint ") && d.Contains("interaction")
+                && Regex.IsMatch(d, @"(interaction_id|copilot_interactions\.id)=")), "Seven columns and three table types.");
+            CollectionAssert.AreEqual(data, Data(db), "No row is added, lost or renumbered.");
+            Assert.AreEqual(SeededIdentity, Convert.ToInt64(db.Scalar("SELECT IDENT_CURRENT(N'dbo.copilot_interactions')")), "The next ID carries on from where it was.");
+            db.Execute("EXEC conversation_content.validate_install;");
+        }
+
+        private static List<string> KeysAndIndexes(IEnumerable<string> definitions) => definitions
+            .Where(d => d.StartsWith("key ") || d.StartsWith("index ")).Select(d => Regex.Replace(d, @" compression=\w+", "")).ToList();
+
+        private static string IdType(ScratchDatabase db) =>
+            (string)db.Scalar("SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions') AND name = N'id'");
+
+        private static int Stamps(ScratchDatabase db) =>
+            Convert.ToInt32(db.Scalar($"SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'{MigrationId}'"));
+
+        /// <summary>False when an insert is accepted (and rolled back), true when the unfinished upgrade refuses it.</summary>
+        private static bool WriteIsRefused(ScratchDatabase db)
+        {
+            using (var connection = new SqlConnection(db.ConnectionString))
+            {
+                connection.Open();
+                using (var transaction = connection.BeginTransaction())
+                using (var insert = new SqlCommand(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, created_utc, body_char_count, body_word_count, attachment_count, link_count, mention_count, context_count)
+VALUES (N'synthetic-write', 1, 1, '20260102', 1, 1, 0, 0, 0, 0);", connection, transaction))
+                {
+                    try
+                    {
+                        insert.ExecuteNonQuery();
+                        return false;
+                    }
+                    catch (SqlException ex) when (ex.Number == 51232)
+                    {
+                        return true;
+                    }
+                    finally
+                    {
+                        // A rolled-back insert still uses up an ID.
+                        if (transaction.Connection != null) transaction.Rollback();
+                        using (var reseed = new SqlCommand($"DBCC CHECKIDENT ('dbo.copilot_interactions', RESEED, {SeededIdentity}) WITH NO_INFOMSGS;", connection))
+                            reseed.ExecuteNonQuery();
+                    }
+                }
+            }
+        }
+
+        private static string ScriptPath()
+        {
+            for (var directory = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory); directory != null; directory = directory.Parent)
+            {
+                var candidate = Path.Combine(directory.FullName, "Common", "Entities", "Migrations", MigrationId + ".manual.sql");
+                if (File.Exists(candidate)) return candidate;
+            }
+            throw new FileNotFoundException("The manual script was not found above the test assembly.");
+        }
+
+        /// <summary>Runs the shipped script as sqlcmd does: batch by batch on one connection, past any error. Returns the errors.</summary>
+        private static List<string> RunManualScript(ScratchDatabase db)
+        {
+            var script = File.ReadAllText(ScriptPath());
+            var errors = new List<string>();
+            using (var connection = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString))
+            {
+                connection.Open();
+                foreach (var batch in Regex.Split(script, @"^\s*GO\s*$", RegexOptions.Multiline).Where(b => !string.IsNullOrWhiteSpace(b)))
+                    using (var command = new SqlCommand(batch, connection) { CommandTimeout = 0 })
+                        try
+                        {
+                            command.ExecuteNonQuery();
+                        }
+                        catch (SqlException ex)
+                        {
+                            errors.Add(ex.Message);
+                        }
+            }
+            return errors;
+        }
+
+        /// <summary>One line for each thing the upgrade has to leave as it found it, apart from the ID's type.</summary>
+        private static List<string> Definitions(ScratchDatabase db) => Lines(db, $@"
+DECLARE @t TABLE (id int PRIMARY KEY, name nvarchar(300));
+INSERT @t SELECT OBJECT_ID(value), value FROM (VALUES {string.Join(", ", Tables.Select(t => $"(N'{t}')"))}) v (value);
+SELECT CONCAT(N'column ', t.name, N'.', c.name, N'=', TYPE_NAME(c.user_type_id), N' null=', c.is_nullable, N' identity=', c.is_identity) line
+FROM @t t JOIN sys.columns c ON c.object_id = t.id
+UNION ALL SELECT CONCAT(N'type ', y.name, N'.', c.name, N'=', TYPE_NAME(c.user_type_id), N' null=', c.is_nullable, N' key=', ic.key_ordinal, N' unique=', i.is_unique)
+FROM sys.table_types y JOIN sys.columns c ON c.object_id = y.type_table_object_id LEFT JOIN sys.indexes i ON i.object_id = c.object_id AND i.index_id = 1
+LEFT JOIN sys.index_columns ic ON ic.object_id = c.object_id AND ic.index_id = i.index_id AND ic.column_id = c.column_id
+UNION ALL SELECT CONCAT(N'index ', t.name, N'.', i.name, N' ', i.type_desc COLLATE DATABASE_DEFAULT, N' unique=', i.is_unique, N' pk=', i.is_primary_key, N' fill=', i.fill_factor, N' where=', i.filter_definition,
+ N' compression=', p.data_compression_desc COLLATE DATABASE_DEFAULT, (SELECT CONCAT(N' ', COL_NAME(ic.object_id, ic.column_id), N':', ic.key_ordinal, ic.is_descending_key, ic.is_included_column)
+  FROM sys.index_columns ic WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id ORDER BY ic.is_included_column, ic.key_ordinal, COL_NAME(ic.object_id, ic.column_id) FOR XML PATH(N'')))
+FROM @t t JOIN sys.indexes i ON i.object_id = t.id JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id
+UNION ALL SELECT CONCAT(N'key ', OBJECT_NAME(f.parent_object_id), N'.', f.name, N' ', f.delete_referential_action_desc COLLATE DATABASE_DEFAULT, N' disabled=', f.is_disabled, N' untrusted=', f.is_not_trusted,
+ N' ', COL_NAME(c.parent_object_id, c.parent_column_id), N'>', OBJECT_NAME(c.referenced_object_id), N'.', COL_NAME(c.referenced_object_id, c.referenced_column_id))
+FROM sys.foreign_keys f JOIN sys.foreign_key_columns c ON c.constraint_object_id = f.object_id WHERE f.parent_object_id IN (SELECT id FROM @t) OR f.referenced_object_id IN (SELECT id FROM @t)
+UNION ALL SELECT CONCAT(N'check ', k.name, N' ', k.definition, N' untrusted=', k.is_not_trusted) FROM sys.check_constraints k WHERE k.parent_object_id IN (SELECT id FROM @t)
+UNION ALL SELECT CONCAT(N'default ', OBJECT_NAME(d.parent_object_id), N'.', COL_NAME(d.parent_object_id, d.parent_column_id), N' ', d.definition) FROM sys.default_constraints d WHERE d.parent_object_id IN (SELECT id FROM @t)
+UNION ALL SELECT CONCAT(N'object ', SCHEMA_NAME(o.schema_id), N'.', o.name, N' ', o.type_desc COLLATE DATABASE_DEFAULT) FROM sys.objects o WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'P', 'TR', 'FN', 'IF', 'TF', 'V')
+UNION ALL SELECT CONCAT(N'grant ', p.class_desc COLLATE DATABASE_DEFAULT, N' ', CASE p.class WHEN 1 THEN OBJECT_NAME(p.major_id) WHEN 6 THEN TYPE_NAME(p.major_id) ELSE CONVERT(nvarchar(20), p.major_id) END, N'.',
+ CASE p.class WHEN 1 THEN COL_NAME(p.major_id, p.minor_id) END, N' ', p.state_desc COLLATE DATABASE_DEFAULT, N' ', p.permission_name COLLATE DATABASE_DEFAULT, N' ', USER_NAME(p.grantee_principal_id)) FROM sys.database_permissions p WHERE p.major_id >= 0
+UNION ALL SELECT CONCAT(N'member ', USER_NAME(m.role_principal_id), N' ', USER_NAME(m.member_principal_id)) FROM sys.database_role_members m;").Where(d => !d.Contains("synthetic_")).OrderBy(d => d, StringComparer.Ordinal).ToList();
+
+        private static List<string> Data(ScratchDatabase db) => Tables.SelectMany(t => Lines(db,
+            $"SELECT CONCAT(N'{t} ', (SELECT x.* FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)) line FROM {t} x ORDER BY line;")).ToList();
+
+        private static List<string> Lines(ScratchDatabase db, string sql)
+        {
+            var lines = new List<string>();
+            using (var connection = new SqlConnection(db.ConnectionString))
+            using (var command = new SqlCommand(sql, connection) { CommandTimeout = 120 })
+            {
+                connection.Open();
+                using (var reader = command.ExecuteReader())
+                    while (reader.Read()) lines.Add(reader.GetString(0));
+            }
+            return lines;
+        }
+
+        #endregion
+
+        #region Synthetic import
+
+        private sealed class ContextFactory : IAnalyticsDbContextFactory
+        {
+            private readonly string _connectionString;
+            public ContextFactory(string connectionString) { _connectionString = connectionString; }
+            public AnalyticsEntitiesContext Create() => new UpnBatchLookupTests.FixtureContext(_connectionString);
+        }
+
+        private sealed class Source : IAiInteractionSourceLoader
+        {
+            public const int Threads = 3, Messages = Threads * 4;
+            private readonly DateTime _created;
+            public Source(DateTime created) { _created = created; }
+            public Task<bool> HasInteractionReadAccessAsync() => Task.FromResult(true);
+            public Task<AiInteractionLoadResult> LoadInteractionsForUserAsync(User user, DateTime fromUtc, DateTime toUtc) =>
+                Task.FromResult(new AiInteractionLoadResult
+                {
+                    Interactions = Enumerable.Range(0, Messages).Select(n => new AiInteraction
+                    {
+                        Id = "synthetic-" + n, SessionId = "synthetic-thread-" + n % Threads, RequestId = $"synthetic-request-{n % Threads}-{n / (2 * Threads)}",
+                        InteractionType = n / Threads % 2 == 0 ? InteractionTypes.UserPrompt : InteractionTypes.AiResponse, CreatedDateTime = _created,
+                        Body = new AiInteractionBody { ContentType = "text", Content = "Contoso synthetic message Καλημέρα " + n }
+                    }).ToArray()
+                });
+        }
+
+        private sealed class Phrases : IInteractionCognitiveEnricher
+        {
+            public bool IsEnabled => true;
+            public Task<int> EnrichAsync(IReadOnlyList<InteractionStats> stats, IReadOnlyList<string> bodies)
+            {
+                foreach (var s in stats.Where(s => s.InteractionType == InteractionTypes.UserPrompt)) s.KeyPhrases = new List<string> { "contoso synthetic phrase" };
+                return Task.FromResult(stats.Count);
+            }
+        }
+
+        private sealed class Classifier : IPromptCategoryBackend
+        {
+            public Task<PromptCategoryBatchResult> ClassifyAsync(PromptCategoryConfiguration taxonomy, IReadOnlyList<string> prompts, CancellationToken cancellationToken) =>
+                Task.FromResult(new PromptCategoryBatchResult { Categories = prompts.Select(_ => "meeting-summary").ToArray() });
+        }
+
+        private sealed class Summariser : IResponseSummaryBackend
+        {
+            public Task<ResponseSummaryResult> SummariseAsync(string text, CancellationToken cancellationToken) =>
+                Task.FromResult(new ResponseSummaryResult { Summary = "Contoso synthetic summary." });
+        }
+
+        private sealed class Pilot : IPilotGroupMemberResolver
+        {
+            private readonly string _upn;
+            public Pilot(string upn) { _upn = upn; }
+            public Task<PilotGroupResolution> GetMemberUpnsAsync(UserGroupsFilterModel filter) =>
+                Task.FromResult(new PilotGroupResolution(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _upn }));
+        }
+
+        #endregion
+    }
+}

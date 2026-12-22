@@ -124,9 +124,15 @@ export type ConversationMessageKind = 'prompt' | 'response';
  */
 export type ConversationResultState = 'content' | 'noActivity' | 'noMatches' | 'unavailable';
 
+/**
+ * A message's ID. It is a 64-bit number, which JavaScript would round above 2^53, so the server sends it as text:
+ * compare it, never parse it.
+ */
+export type ConversationInteractionId = string;
+
 /** The message a thread opens with, as one short line. */
 export interface ConversationOpening {
-  interactionId: number | null;
+  interactionId: ConversationInteractionId | null;
   kind: ConversationMessageKind | null;
   /** Its first kept prompt with text, else its first kept message: plain text, whitespace collapsed, at most 300 characters. */
   text: string | null;
@@ -138,7 +144,7 @@ export interface ConversationOpening {
 
 /** Where a thread holds the search text: the newest message that holds it, and the words around it. */
 export interface ConversationMatch {
-  interactionId: number;
+  interactionId: ConversationInteractionId;
   app?: string | null;
   createdUtc: string;
   kind: ConversationMessageKind;
@@ -213,7 +219,7 @@ export interface ConversationThreadsResult {
 }
 
 export interface ConversationThreadMessage {
-  interactionId: number;
+  interactionId: ConversationInteractionId;
   app?: string | null;
   createdUtc: string;
   kind: ConversationMessageKind;
