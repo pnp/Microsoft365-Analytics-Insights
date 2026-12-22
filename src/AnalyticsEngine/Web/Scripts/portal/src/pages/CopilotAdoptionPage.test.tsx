@@ -1981,6 +1981,32 @@ describe('CopilotAdoptionPage modelled time saved', () => {
     expect(screen.queryByText('(no department)')).toBeNull();
   });
 
+  it('shows a dash, not a share of 0%, for a department or an action whose figures are withheld', async () => {
+    const finance = seatHolderEstimate.byDepartment[0];
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(withEstimate({
+      seatHolderTimeSavedEstimate: {
+        ...seatHolderEstimate,
+        observedTeamsMeetingActions: null,
+        actionsWithheld: true,
+        byDepartment: [finance, { ...finance, segment: 'Legal', withheld: true, observedOutlookActions: null, observedOfficeActions: null, observedTeamsMeetingActions: null, observedUncreditedActions: null, hoursPerMonthLow: null, hoursPerMonthHigh: null }],
+      },
+    }));
+
+    await renderPage();
+    fireEvent.click(screen.getByRole('tab', { name: 'Licensed users' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Time saved' }));
+
+    const model = screen.getByRole('tabpanel', { name: 'Time saved' });
+    const row = (name: string) => within(model).getByText(name).closest('tr') as HTMLElement;
+    for (const name of ['Legal', 'Teams meetings']) {
+      const share = row(name).lastElementChild as HTMLElement;
+      expect(share).toHaveTextContent(/^\u2014$/);
+      expect(share.title).toMatch(/fewer than 5 people/i);
+      expect(within(row(name)).queryByTitle('0%')).toBeNull();
+    }
+    expect(within(row('Finance')).getByTitle(/^\d+%$/)).toBeInTheDocument();
+  });
+
   it('does not offer to open the hidden Licensed users tab without See PII', async () => {
     vi.mocked(fetchAdoptionSummary).mockResolvedValue(withEstimate());
 

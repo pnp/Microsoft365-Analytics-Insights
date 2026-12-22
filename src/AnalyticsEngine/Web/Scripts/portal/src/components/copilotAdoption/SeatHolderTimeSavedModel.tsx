@@ -111,6 +111,17 @@ export default function SeatHolderTimeSavedModel({
 
   const departments = (estimate.byDepartment ?? []).map((row) => ({ row, ...projectSeatHolderSegment(row, assumptions) }));
   const fewPeople = t('copilotAdoption.shared.fewPeople', { min: formatCount(PRIVACY_FLOOR) });
+
+  /** A row's share of the hours. A withheld row has no share to show: an empty bar would read as a real 0%. */
+  const shareCell = (sharePct: number, colour: string, withheld?: boolean) => (
+    <td className={styles.td} title={withheld ? fewPeople : undefined}>
+      {withheld ? '\u2014' : (
+        <div className={styles.shareBar} title={`${formatNumber(sharePct, { maximumFractionDigits: 0 })}%`}>
+          <div style={{ width: `${Math.max(0, Math.min(100, sharePct))}%`, height: '100%', backgroundColor: colour }} />
+        </div>
+      )}
+    </td>
+  );
   const hoursCell = (low: number | null, high: number | null) =>
     low === null || high === null
       ? '\u2014'
@@ -187,17 +198,7 @@ export default function SeatHolderTimeSavedModel({
                         <td className={mergeClasses(styles.td, styles.tdNumeric)}>
                           {a.withheld ? '\u2014' : t('copilotAdoptionTimeSaved.table.hoursValue', { hours: formatCount(a.displayHours) })}
                         </td>
-                        <td className={styles.td}>
-                          <div className={styles.shareBar} title={`${formatNumber(a.sharePct, { maximumFractionDigits: 0 })}%`}>
-                            <div
-                              style={{
-                                width: `${Math.max(0, Math.min(100, a.sharePct))}%`,
-                                height: '100%',
-                                backgroundColor: SEAT_ACTION_COLOUR[a.action],
-                              }}
-                            />
-                          </div>
-                        </td>
+                        {shareCell(a.sharePct, SEAT_ACTION_COLOUR[a.action], a.withheld)}
                       </tr>
                     );
                   })}
@@ -307,17 +308,7 @@ export default function SeatHolderTimeSavedModel({
                       <td className={mergeClasses(styles.td, styles.tdNumeric)} title={row.withheld ? fewPeople : undefined}>
                         {hoursCell(hoursLow, hoursHigh)}
                       </td>
-                      <td className={styles.td}>
-                        <div className={styles.shareBar} title={`${formatNumber(sharePct, { maximumFractionDigits: 0 })}%`}>
-                          <div
-                            style={{
-                              width: `${Math.max(0, Math.min(100, sharePct))}%`,
-                              height: '100%',
-                              backgroundColor: TIME_SAVED_ACTIVITY_COLOUR.meetings,
-                            }}
-                          />
-                        </div>
-                      </td>
+                      {shareCell(sharePct, TIME_SAVED_ACTIVITY_COLOUR.meetings, row.withheld)}
                     </tr>
                   );
                 })}
