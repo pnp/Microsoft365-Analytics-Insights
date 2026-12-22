@@ -361,8 +361,8 @@ export const teamsExplorer = {
     'Every modality was used by fewer than {count} people, so this chart is hidden to protect their privacy.',
   'teamsExplorer.meetings.withheld.weeksNote':
     'Weeks in which fewer than {count} people attended calls are left blank so that nobody can be singled out, together with the quietest other week, so that none can be worked out from the totals.',
-  'teamsExplorer.meetings.withheld.distributions':
-    'Fewer than {count} people attended the calls in this view, so how their meetings break down is hidden to protect their privacy.',
+  'teamsExplorer.privacy.callsWithheld': 'Call figures are hidden unless at least {count} people can be confirmed as attendees.',
+  'teamsExplorer.shared.callFiguresUnavailable': 'Call figures are unavailable.',
   'teamsExplorer.meetings.topOrganisers.title': 'Top organisers',
   'teamsExplorer.meetings.topOrganisers.description': 'Who runs the meetings.',
   'teamsExplorer.meetings.valueLabel.meetings': 'meetings',

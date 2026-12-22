@@ -5,16 +5,12 @@ Detects when the deployed telemetry-service resource group no longer matches
 
 ## Why
 
-Deployed resources drift, and until now nothing noticed. Two examples found on the same service in
-one afternoon:
+Inspect the deployed state as well as the template. Examples of what this check can catch:
 
-| Drift | Symptom | How it presented |
+| Drift | Effect | Observable symptom |
 | --- | --- | --- |
-| `siteConfig.alwaysOn` was `false`, template said `true` | The app cold-started after idle | Slow first request, intermittently |
-| EasyAuth `defaultAuthorizationPolicy.allowedApplications` was an empty array | Every authenticated caller rejected | A bare `403` — but **only** for valid tokens. Anonymous requests succeeded, and a token with a bad signature also succeeded (it fails validation, so it is treated as anonymous). Diagnosing it from the outside was close to impossible. |
-
-In both cases the template in this repository was correct and the deployment was not, so reading the
-repository told you nothing about the actual state.
+| `siteConfig.alwaysOn` is `false` when the template expects `true` | The app can cold-start after idle | Intermittently slow first request |
+| EasyAuth `defaultAuthorizationPolicy.allowedApplications` is unexpectedly empty | Authorised callers cannot access protected routes | A `403` for an otherwise valid caller; a public health probe does not exercise this policy. |
 
 ## How it works
 
@@ -33,8 +29,8 @@ weekly and on demand:
    a job summary.
 3. The job fails if anything is left.
 
-There is deliberately **no** remediation step. A drift check that can "fix" things is a deployment,
-and would happily undo a deliberate out-of-band change at 07:00 on a Monday.
+There is deliberately **no** remediation step. Review whether a difference is intentional before
+authorising a deployment to change it.
 
 ## Configuration
 
@@ -97,7 +93,9 @@ restore the drift parameter to `false`. Previously collected data follows the wo
 
 ### Optional Cosmos History storage alerts
 
-The new-write partition key does not redistribute history already written without a key. Monitor
+The new-write partition key does not redistribute history already written without a key. Keep
+`defaultTtl` unset in the template: enabling expiry can delete existing documents, so treat retention
+and historical relocation as separate, explicitly approved changes. Monitor
 `Telemetry` / `History` with two independent signals. Neither is enabled by default:
 
 | Alert rule | Signal and threshold | Deployment options |
@@ -162,14 +160,12 @@ present.
 
 The precision matters. Platform-injected `WEBSITE_*` app settings are suppressed **only** when they
 are being *deleted* (the platform added something the template does not declare). A `WEBSITE_*`
-setting the template does own being *modified* is still reported — otherwise a drifted
-`WEBSITE_AAD_ENABLE_MISE` would slip through, which is the same class of failure as the EasyAuth bug
-above. There is a regression test for exactly this.
+setting the template does own being *modified* is still reported. A regression test covers
+`WEBSITE_AAD_ENABLE_MISE`.
 
 ### Adding a rule
 
-Do it reluctantly: every rule is somewhere the check has been told not to look. Both defects that
-motivated this feature were single properties on `Microsoft.Web` resources.
+Prefer a property-specific rule over ignoring the affected resource.
 
 1. Add the entry with a `reason` that explains *why the difference is expected*, not what it is.
 2. Add a test to `filter-what-if.test.mjs` proving the rule suppresses what it should, and — if the
@@ -192,10 +188,8 @@ node --test          # the filter's own tests
 `--result-format FullResourcePayloads` — full resource payloads including app settings. Do not commit
 it or paste it into an issue.
 
-The job summary is safe to publish: `shortenResourceId` trims every reported id to its
-provider-relative part, and **string values are redacted**, leaving only the property path, the change
-type, and the value's type/size. Booleans and numbers are published because they cannot carry a
-secret and they are usually the finding itself (`alwaysOn: false -> true`). Without that redaction a
-drifted app-settings resource would print the Application Insights connection string — instrumentation
-key included — into a world-readable summary on a public repository. There are regression tests for
-both behaviours.
+The job summary is redacted, not anonymised. `shortenResourceId` trims each reported ID
+to its provider-relative part, which can still contain resource names. String values are
+redacted, but property paths, types, sizes, booleans and numbers are shown
+(`alwaysOn: false -> true`). Do not copy deployment-specific summaries or raw settings
+to public issues. There are regression tests for the value rendering.

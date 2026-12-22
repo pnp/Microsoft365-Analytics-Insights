@@ -154,7 +154,7 @@ export type TeamsOverviewKpis = {
   audioHours: number | null;
   videoSharePct: number | null;
   screenShareSharePct: number | null;
-  calls: number;
+  calls: number | null;
   totalTeams: number;
   activeTeams: number;
   totalChannels: number;
@@ -339,7 +339,7 @@ export type TeamsCallQuality = {
 export type TeamsMeetings = TeamsSection & {
   workingDayStartHour: number;
   workingDayEndHour: number;
-  kpis: TeamsCallKpis;
+  kpis: TeamsCallKpis | null;
   trend: TeamsCallTrendPoint[];
   sizeDistribution: TeamsBucket[];
   durationDistribution: TeamsBucket[];
@@ -348,10 +348,10 @@ export type TeamsMeetings = TeamsSection & {
   modalityMix: TeamsBucket[];
   topOrganisers: TeamsNamedCount[];
   topAttendees: TeamsNamedCount[];
-  quality: TeamsCallQuality;
+  quality: TeamsCallQuality | null;
   /** The fewest people a figure here describes, for a reader without See PII; null or absent otherwise. */
   minimumGroupSize?: number | null;
-  /** For a reader without See PII: fewer than `minimumGroupSize` people attended, so the distributions are empty. */
+  /** For a reader without See PII: the call figures are withheld when attendance cannot meet the floor. */
   distributionsWithheld?: boolean;
   /** Modalities combined into the `other` row, or left out when too few people used even all of them. */
   otherModalities?: number;

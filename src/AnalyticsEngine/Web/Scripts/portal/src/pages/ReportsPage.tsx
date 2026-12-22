@@ -298,21 +298,24 @@ function chartHasData(chart: ReportChart): boolean {
 
 /** The Copilot agents charts: for a reader without See PII, the top agents of those enough people used. */
 const AGENT_CHART_KEYS = new Set(['copilot-agent-totals', 'copilot-agent-interactions']);
+const OFFICE_APP_POPULARITY_KEY = 'office-apps-popularity';
 
 /** Which sentence says what a reader without See PII is not shown in this chart. */
 function withheldNoteKey(chart: ReportChart): TranslationKey {
   if (chart.type === 'matrix') return 'reports.withheld.matrix';
+  if (chart.key === OFFICE_APP_POPULARITY_KEY) return 'reports.withheld.officeApps';
   if (AGENT_CHART_KEYS.has(chart.key)) return 'reports.withheld.agents';
   return 'reports.withheld.prompts';
 }
 
 /**
- * The sentence for an agents chart left with nothing to draw for a reader without See PII. The server never says
- * whether agents were left out - that would tell where they rank, or that one by the filtered name exists - so the
- * page says that none reached the minimum rather than "no data", which would read as nobody using any agent.
+ * The server does not say whether anything was left out of these charts. "No data" would
+ * wrongly imply that nobody used the apps or agents.
  */
-function agentsWithheldEmptyKey(chart: ReportChart, agentName: string): TranslationKey | null {
-  if (chart.minimumGroupSize == null || !AGENT_CHART_KEYS.has(chart.key) || chartHasData(chart)) return null;
+function withheldEmptyStateKey(chart: ReportChart, agentName: string): TranslationKey | null {
+  if (chart.minimumGroupSize == null || chartHasData(chart)) return null;
+  if (chart.key === OFFICE_APP_POPULARITY_KEY) return 'reports.withheld.officeAppsNone';
+  if (!AGENT_CHART_KEYS.has(chart.key)) return null;
   return agentName ? 'reports.withheld.agentsNoneMatching' : 'reports.withheld.agentsNone';
 }
 
@@ -672,7 +675,7 @@ function ReportAreaView({
         const categories = reportCategories(t, chart);
         const series = reportSeries(t, chart);
         const matrix = reportMatrix(t, chart);
-        const withheldEmptyKey = agentsWithheldEmptyKey(chart, agentName);
+        const withheldEmptyKey = withheldEmptyStateKey(chart, agentName);
 
         return (
         <Card key={chart.key} className={styles.chartCard}>

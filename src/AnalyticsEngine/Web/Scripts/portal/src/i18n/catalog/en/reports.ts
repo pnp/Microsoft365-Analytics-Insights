@@ -81,6 +81,9 @@ export const reports = {
   'reports.chart.noData': 'No data for this period.',
   'reports.withheld.matrix':
     'Columns of fewer than {count} people are not shown, and a cell of fewer than {count} people is shown as a dash, so that nobody can be singled out.',
+  'reports.withheld.officeApps':
+    'Only totals for at least {count} people that match both published breakdowns are shown.',
+  'reports.withheld.officeAppsNone': 'No app totals can be shown for this period.',
   'reports.withheld.prompts':
     'Only phrases and languages used by at least {count} different people are shown, so that nobody can be singled out.',
   'reports.withheld.agents':

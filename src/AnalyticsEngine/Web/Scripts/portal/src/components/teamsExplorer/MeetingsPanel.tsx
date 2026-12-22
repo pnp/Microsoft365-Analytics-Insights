@@ -29,6 +29,7 @@ import {
   formatHours,
   formatPct,
   queryFor,
+  sectionErrorText,
   toCategories,
   translatedBucketsToCategories,
   translatedCodeBucketsToCategories,
@@ -68,6 +69,35 @@ export default function MeetingsPanel({
   const t = useT();
   const tNode = useTNode();
   const { kpis, quality } = data;
+  const minimumText = formatCount(data.minimumGroupSize ?? 5);
+
+  if (!callsAvailable) {
+    return (
+      <div>
+        <MessageBar intent="warning">
+          <MessageBarBody>
+            {tNode('teamsExplorer.meetings.callsImportOff.permission', {
+              permission: <strong>{CALL_RECORDS_READ_ALL}</strong>,
+            })}
+          </MessageBarBody>
+        </MessageBar>
+      </div>
+    );
+  }
+
+  if (data.distributionsWithheld) {
+    return (
+      <div>
+        <WindowNote window={data.window} includeUsage={false} />
+        <MessageBar>
+          <MessageBarBody>
+            <span aria-hidden="true">{'\u2014 '}</span>
+            {t('teamsExplorer.privacy.callsWithheld', { count: minimumText })}
+          </MessageBarBody>
+        </MessageBar>
+      </div>
+    );
+  }
 
   const workingHours = t('teamsExplorer.meetings.workingHoursUtc', {
     start: String(data.workingDayStartHour).padStart(2, '0'),
@@ -77,7 +107,8 @@ export default function MeetingsPanel({
   const utcCaveat =
     t('teamsExplorer.meetings.utcCaveat');
 
-  const kpiItems: KpiDefinition[] = [
+  const kpiQuery = queryFor(data.queries, 'calls-kpis');
+  const kpiItems: KpiDefinition[] = kpis ? [
     {
       key: 'calls',
       label: t('teamsExplorer.meetings.kpi.calls.label'),
@@ -157,7 +188,7 @@ export default function MeetingsPanel({
         source: t('teamsExplorer.meetings.source.graphCallRecordsSessions'),
       },
     },
-  ];
+  ] : [];
 
   const trendSeries = [
     {
@@ -183,46 +214,34 @@ export default function MeetingsPanel({
     value: cell.calls,
   }));
 
-  // Without See PII, a week of one to four attendees comes back withheld, every distribution is withheld when fewer than
-  // that attended at all, and modalities few people used come back combined. Withheld is said, never drawn as a zero.
-  const minimumGroupSize = data.minimumGroupSize ?? null;
-  const minimumText = formatCount(minimumGroupSize ?? 5);
   const weeksWithheldNote = data.trend.some((p) => p.withheld)
     ? t('teamsExplorer.meetings.withheld.weeksNote', { count: minimumText })
     : undefined;
-  const distributionsWithheld = data.distributionsWithheld === true;
-  const distributionsWithheldText = t('teamsExplorer.meetings.withheld.distributions', { count: minimumText });
   const otherModalities = data.otherModalities ?? 0;
   const otherModalitiesLabel = t(
     plural(otherModalities, 'teamsExplorer.meetings.modalities.other.one', 'teamsExplorer.meetings.modalities.other.other'),
     { count: formatCount(otherModalities) },
   );
-  const modalitiesAllSmall = !distributionsWithheld && otherModalities > 0 && data.modalityMix.length === 0;
+  const modalitiesAllSmall = otherModalities > 0 && data.modalityMix.length === 0;
   const modalitiesNote =
     otherModalities > 0 && data.modalityMix.length > 0
       ? `${t('teamsExplorer.meetings.modalities.note')} ${t('teamsExplorer.meetings.modalities.otherNote', { count: minimumText })}`
       : t('teamsExplorer.meetings.modalities.note');
-
-  if (!callsAvailable) {
-    return (
-      <div>
-        <MessageBar intent="warning">
-          <MessageBarBody>
-            {tNode('teamsExplorer.meetings.callsImportOff.permission', {
-              permission: <strong>{CALL_RECORDS_READ_ALL}</strong>,
-            })}
-          </MessageBarBody>
-        </MessageBar>
-      </div>
-    );
-  }
 
   return (
     <div>
       <WindowNote window={data.window} includeUsage={false} />
 
       <div style={{ marginTop: '16px' }}>
-        <KpiGrid items={kpiItems} />
+        {kpis ? (
+          <KpiGrid items={kpiItems} />
+        ) : (
+          <MessageBar intent="error">
+            <MessageBarBody>
+              {kpiQuery?.error ? sectionErrorText(t, kpiQuery) : t('teamsExplorer.shared.callFiguresUnavailable')}
+            </MessageBarBody>
+          </MessageBar>
+        )}
       </div>
 
       <div className={shared.stack}>
@@ -250,8 +269,7 @@ export default function MeetingsPanel({
           title={t('teamsExplorer.meetings.whenMeetingsHappen.title')}
           description={t('teamsExplorer.meetings.whenMeetingsHappen.description')}
           query={queryFor(data.queries, 'calls-heatmap')}
-          isEmpty={distributionsWithheld || heatCells.length === 0}
-          emptyMessage={distributionsWithheld ? distributionsWithheldText : undefined}
+          isEmpty={heatCells.length === 0}
           note={utcCaveat}
         >
           <HeatmapChart
@@ -267,8 +285,7 @@ export default function MeetingsPanel({
           title={t('teamsExplorer.meetings.meetingSize.title')}
           description={t('teamsExplorer.meetings.meetingSize.description')}
           query={queryFor(data.queries, 'calls-sizes')}
-          isEmpty={distributionsWithheld || data.sizeDistribution.every((b) => b.count === 0)}
-          emptyMessage={distributionsWithheld ? distributionsWithheldText : undefined}
+          isEmpty={data.sizeDistribution.every((b) => b.count === 0)}
         >
           <CategoryBarChart
             categories={translatedBucketsToCategories(t, 'size', data.sizeDistribution)}
@@ -281,8 +298,7 @@ export default function MeetingsPanel({
           title={t('teamsExplorer.meetings.meetingLength.title')}
           description={t('teamsExplorer.meetings.meetingLength.description')}
           query={queryFor(data.queries, 'calls-durations')}
-          isEmpty={distributionsWithheld || data.durationDistribution.every((b) => b.count === 0)}
-          emptyMessage={distributionsWithheld ? distributionsWithheldText : undefined}
+          isEmpty={data.durationDistribution.every((b) => b.count === 0)}
         >
           <CategoryBarChart
             categories={translatedBucketsToCategories(t, 'duration', data.durationDistribution)}
@@ -295,8 +311,7 @@ export default function MeetingsPanel({
           title={t('teamsExplorer.meetings.timeOfDay.title')}
           description={t('teamsExplorer.meetings.timeOfDay.description')}
           query={queryFor(data.queries, 'calls-heatmap')}
-          isEmpty={distributionsWithheld || data.periodOfDay.every((b) => b.count === 0)}
-          emptyMessage={distributionsWithheld ? distributionsWithheldText : undefined}
+          isEmpty={data.periodOfDay.every((b) => b.count === 0)}
         >
           <CategoryBarChart
             categories={translatedBucketsToCategories(t, 'period', data.periodOfDay)}
@@ -309,14 +324,10 @@ export default function MeetingsPanel({
           title={t('teamsExplorer.meetings.modalities.title')}
           description={t('teamsExplorer.meetings.modalities.description')}
           query={queryFor(data.queries, 'calls-modalities')}
-          isEmpty={distributionsWithheld || data.modalityMix.length === 0}
-          emptyMessage={
-            distributionsWithheld
-              ? distributionsWithheldText
-              : modalitiesAllSmall
-                ? t('teamsExplorer.meetings.modalities.allSmall', { count: minimumText })
-                : undefined
-          }
+          isEmpty={data.modalityMix.length === 0}
+          emptyMessage={modalitiesAllSmall
+            ? t('teamsExplorer.meetings.modalities.allSmall', { count: minimumText })
+            : undefined}
           note={modalitiesNote}
         >
           <DonutChart
@@ -350,15 +361,13 @@ export default function MeetingsPanel({
         ) : <PiiHiddenNote />}
       </div>
 
-      <div className={shared.stack}>
+      {quality && <div className={shared.stack}>
         <SectionCard
           title={t('teamsExplorer.meetings.callExperience.title')}
           description={t('teamsExplorer.meetings.callExperience.description')}
           query={queryFor(data.queries, 'calls-ratings')}
-          isEmpty={distributionsWithheld || (quality.feedbackCount === 0 && quality.failureCount === 0)}
-          emptyMessage={
-            distributionsWithheld ? distributionsWithheldText : t('teamsExplorer.meetings.callExperience.empty')
-          }
+          isEmpty={quality.feedbackCount === 0 && quality.failureCount === 0}
+          emptyMessage={t('teamsExplorer.meetings.callExperience.empty')}
           note={
             t('teamsExplorer.meetings.callExperience.note')
           }
@@ -406,7 +415,7 @@ export default function MeetingsPanel({
             </div>
           )}
         </SectionCard>
-      </div>
+      </div>}
     </div>
   );
 }

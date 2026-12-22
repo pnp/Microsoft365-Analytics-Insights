@@ -334,14 +334,14 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>
         /// Applies the existing small-group floor for readers without See PII. Copilot's cache entry is already
-        /// partitioned by access to prompt breakdowns; HTTP caches must not reuse either variant.
+        /// partitioned by access to prompt breakdowns. Copilot and Office apps responses must not be stored in HTTP caches.
         /// </summary>
         private IHttpActionResult AreaResponse(ReportAreaData model, bool seePii)
         {
             var visible = seePii
                 ? model
                 : model.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
-            if (model.Area != "copilot")
+            if (model.Area != "copilot" && model.Area != "office-apps")
                 return Ok(visible);
 
             var response = Request.CreateResponse(HttpStatusCode.OK, visible);

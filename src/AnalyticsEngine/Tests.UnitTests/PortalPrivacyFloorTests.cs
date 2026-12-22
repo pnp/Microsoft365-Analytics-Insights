@@ -616,13 +616,17 @@ namespace Tests.UnitTests
                 .ProvenBy(ScopeIsNeverAHandful()),
             ["ReportsAPIController.OfficeApps"] = Floored(
                     "Department and email-domain columns of fewer than 5 people are left out of a copy and cells of 1-4 people "
-                    + "withheld; the department adoption rate leaves out departments of fewer than 5 people for every reader; the "
-                    + "other charts count people per Microsoft app, platform or number of apps used.")
+                    + "withheld. Popularity totals are shown only when they count at least 5 people and are already fully "
+                    + "published in both breakdowns. The department adoption rate leaves out departments of fewer than 5 "
+                    + "people for every reader; the other charts count people per Microsoft app, platform or number of apps used.")
                 .By(typeof(ReportAreaData), nameof(ReportAreaData.WithoutSmallGroups))
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
-                .ProvenBy(Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy)))
-                .WithKnownGap("#866: a withheld cell is not protected against the app's tenant total on the popularity chart "
-                    + "(complementary withholding, #844 S4)."),
+                .By(typeof(ReportChart), nameof(ReportChart.WithoutRevealingMatrixGroups))
+                .ProvenBy(
+                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.WithoutSmallGroups_HoldsDepartmentGridCellsAndColumnsToFivePeople_OnACopy)),
+                    Test<ReportsAPIControllerTests>(nameof(ReportsAPIControllerTests.OfficeAppPopularity_WithholdsTotalsNotExplainedByBothPublishedBreakdowns)))
+                .WithKnownGap("#844 S4: the rule coordinates the popularity totals with the two matrices in one response, "
+                    + "not complementary figures in the other charts or across overlapping windows or successive snapshots."),
 
             ["SystemStatusAPIController.Get"] = NoGroupedFigures(
                     "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "
@@ -644,7 +648,8 @@ namespace Tests.UnitTests
                     + "that keeps it from being worked out from the totals, and every week's calls; an engagement segment of fewer "
                     + "than 5 with the segment that keeps it from being worked out from the active people, and the shares; 1-4 "
                     + "licensed people left out of the mix; and, when 1-4 people were active, every usage KPI and the judgements "
-                    + "worded from them.")
+                    + "worded from them. The calls KPI is withheld when a nonempty window has fewer than 5 known in-scope "
+                    + "attendees or the proof could not be read. Call-selected judgements need a qualifying nonempty window.")
                 .By(typeof(TeamsExplorerQuery), nameof(TeamsExplorerQuery.WithDirectoryPopulation))
                 .By(typeof(TeamsExplorerSql), nameof(TeamsExplorerSql.UsagePopulation))
                 .By(typeof(TeamsExplorerSql), nameof(TeamsExplorerSql.OverviewTrendOverDirectory))
@@ -656,6 +661,7 @@ namespace Tests.UnitTests
                     Test<TeamsExplorerOverviewFloorTests>(nameof(TeamsExplorerOverviewFloorTests.Overview_WithoutSeePii_WhenOneToFourPeopleWereActive_WithholdsEveryUsageKpi_AndTheJudgementsWordedFromThem)),
                     Test<TeamsExplorerOverviewFloorTests>(nameof(TeamsExplorerOverviewFloorTests.Overview_ReadersWithAndWithoutSeePii_NeverShareACachedSection_InEitherOrder)),
                     Test<TeamsExplorerOverviewFloorTests>(nameof(TeamsExplorerOverviewFloorTests.WithoutSmallSegments_ADormantSegmentOfOneToFour_IsWithheldWithEveryShare_SoTheMeasuredTotalCannotGiveItBack)),
+                    Test<TeamsExplorerOverviewFloorTests>(nameof(TeamsExplorerOverviewFloorTests.Overview_CallFiguresAndCallSelectedFindings_RequireAttendeeEvidence)),
                     Test<TeamsExplorerPopulationSqlIntegrationTests>(nameof(TeamsExplorerPopulationSqlIntegrationTests.OverTheDirectoryPopulation_EveryUsageFigureLeavesItOut_AndTheOverviewLessTheBreakdownIsNothing)),
                     Test<TeamsExplorerPopulationSqlIntegrationTests>(nameof(TeamsExplorerPopulationSqlIntegrationTests.OverAWiderWindow_TheDirectoryTrends_AddEachPersonsWeekUp_AndLeaveTheDisabledAccountOut)))
                 .WithKnownGap("#844 (G5), accepted under #872's judgement call 3 (counts of people without activity are kept): a "
@@ -667,9 +673,8 @@ namespace Tests.UnitTests
                 .WithKnownGap("#844 (S3-3): the withholding holds within one response, not across the 7-, 28-, 90-, 180- and "
                     + "365-day windows a reader can request, which all end today: where one window withholds a small week with a "
                     + "week that another window shows, the small week can be worked out from the two.")
-                .WithKnownGap("#866: the calls KPI and the call judgements are the Meetings tab's figures, with its residuals: a view "
-                    + "of 1-4 attendees still shows them, and organiser concentration is the busiest tenth of organisers' share of "
-                    + "meetings - fewer than 5 organisers whenever there are fewer than 41."),
+                .WithKnownGap("#866: organiser concentration is the busiest tenth of organisers' share of meetings - fewer "
+                    + "than 5 organisers whenever there are fewer than 41, regardless of how many people attended."),
             ["TeamsExplorerAPIController.Adoption"] = Floored(
                     "Breakdown groups of fewer than 5 people, whatever groupBy is asked for, are folded into one row over every "
                     + "group and only then cut to top, so none can be worked out from the totals. The rest of the tab is read over "
@@ -706,20 +711,25 @@ namespace Tests.UnitTests
                     + "blank most weeks, and reach, of any stable population."),
             ["TeamsExplorerAPIController.Meetings"] = Floored(
                     "A copy without the named organiser and attendee lists; a week of fewer than 5 attendees withheld with the week "
-                    + "of fewest attendees still shown, so the calls and call hours less the weeks shown are never one week's; every "
-                    + "distribution withheld when fewer than 5 people attended in the view, and modalities of fewer than 5 people folded.")
+                    + "of fewest attendees still shown, so the calls and call hours less the weeks shown are never one week's; "
+                    + "headline, trend and breakdowns withheld when a nonempty view does not have at least 5 confirmed "
+                    + "attendees or the proof could not be read. A zero headline does not qualify independently read "
+                    + "breakdowns for publication. Modalities of fewer than 5 people are folded.")
                 .By(typeof(TeamsMeetings), nameof(TeamsMeetings.WithoutIndividualData))
                 .By(typeof(TeamsMeetings), nameof(TeamsMeetings.WithoutSmallGroups))
                 .By(typeof(TeamsSmallGroups), nameof(TeamsSmallGroups.WithoutSmallCallWeeks))
                 .ProvenBy(
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.TeamsMeetings_WithoutSeePii_LoseTheNamedLeaderboards_AndTheCachedSectionKeepsThem)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.TeamsMeetings_WithoutSeePii_WithholdAWeekOfFewerThanFiveAttendees_AndFoldRareModalities)),
-                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.TeamsMeetings_WithoutSmallGroups_WithholdsEveryDistribution_WhenFewerThanFivePeopleAttended)),
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.TeamsMeetings_WithoutSmallGroups_WithholdsHeadlineAndBreakdowns_WhenFewerThanFivePeopleAttended)),
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_WithoutSeePii_NoTotalLessTheWeeksShown_IsASingleWithheldWeek)),
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_ASeePiiReader_IsServedEveryWeekAsItWas_AndTheCachedSectionIsNeverTrimmed_InEitherOrder)),
+                    Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_HeadlinePrivacyUsesTheWholeAttendeePopulation_NotTheNumberOfCalls)),
+                    Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_ZeroHeadlineDoesNotPublishDetailsFromIndependentReads)),
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.WithoutSmallCallWeeks_WithholdsTheQuietestWeekShown_WheneverAWeekIsWithheld)))
                 .WithKnownGap("#866: the size, length, heatmap, time-of-day and call-experience buckets have no people count, so the "
-                    + "floor applies to the view as a whole; the headline KPIs of a view of 1-4 attendees are shown.")
+                    + "floor applies to the view as a whole. Organiser concentration describes only the busiest tenth of organisers. "
+                    + "The separate Reports Calls API has its own weekly series and does not apply the Teams Explorer floor.")
                 .WithKnownGap("#844, accepted under #872's judgement call 3: the window's distinct attendees less a week's - the people "
                     + "who attended calls in other weeks and not that one - is not floored; it counts people without activity in that "
                     + "week, never what anyone did. Attendees are distinct people, so the weeks' do not add up to the window's.")

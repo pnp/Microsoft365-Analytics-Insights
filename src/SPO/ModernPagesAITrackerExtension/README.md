@@ -1,6 +1,6 @@
 # SharePoint tracker: modern-page extension (SPFx)
 
-This SharePoint Framework (SPFx 1.22.2) application customizer loads the SharePoint tracker, `AITracker.js`, on **modern** pages. It doesn't track anything itself. All the tracking logic lives in [`../AITracker/TypeScript`](../AITracker/TypeScript), which also runs on its own on classic pages, where there's no SPFx. The extension:
+This SharePoint Framework (SPFx 1.23.2) application customizer loads the SharePoint tracker, `AITracker.js`, on **modern** pages. It doesn't track anything itself. All the tracking logic lives in [`../AITracker/TypeScript`](../AITracker/TypeScript), which also runs on its own on classic pages, where there's no SPFx. The extension:
 
 - sets the tracker's settings from its properties (`appInsightsConnectionStringHash`, `insightsWebRootUrlHash`);
 - loads the site collection's own copy, `<site collection>/SPOInsights/AITracker.js?ver=<cacheToken>`, unless a tracker is already running in the page;
@@ -32,6 +32,10 @@ npm run build    # runs the jest tests, then packages the solution
 ```
 
 `npm run build` writes the package to `sharepoint/solution/spoinsights-modern-ui-aitracker.sppkg`. Heft is a development dependency, so nothing needs installing globally. On a machine that other work shares, don't switch the global Node: put a portable Node 22 on this one process's `PATH` instead.
+
+The SPFx build rig uses webpack-dev-server 5. Its optional SockJS transport depends on `sockjs@0.3.24`, whose `websocket-driver` range (`^0.7.4`) excludes the fix. The npm override selects 0.8.3 only for that dependency path. SockJS calls the driver through `faye-websocket`, which accepts 0.8.3 within its declared range. These packages are not bundled into the extension.
+
+Remove the override when a supported SPFx dev-server dependency graph no longer needs it. When updating it, rebuild and check normal HTTPS and hot reload with both the default WebSocket transport and the optional SockJS transport.
 
 ## Ship a change
 

@@ -366,17 +366,16 @@ SELECT
     @teamsLicensedUsers           AS TeamsLicensedUsers;";
 
         /// <summary>
-        /// Call volume and out-of-hours share in the live window. Separate from the usage figures
-        /// because calls have no report lag, and deliberately much lighter than
-        /// <see cref="CallKpis"/> - it never touches <c>call_sessions</c>, so it is a single seek of
-        /// <c>IX_call_records_start</c> and is cheap enough to run on the landing tab.
+        /// Call volume and out-of-hours share in the live window, with the same attendee population as
+        /// <see cref="CallKpis"/> when needed for the floor. The privileged view only reads call records.
         /// </summary>
-        public static string OverviewCalls()
+        public static string OverviewCalls(bool includeAttendees = false)
         {
             return $@"
 SELECT
     COUNT_BIG(*)                                  AS Calls,
-    ISNULL(SUM({OutOfHours("c.[start]")}), 0)     AS OutOfHoursCalls
+    ISNULL(SUM({OutOfHours("c.[start]")}), 0)     AS OutOfHoursCalls,
+    {(includeAttendees ? CallAttendeeCount() : "CAST(NULL AS int)")} AS DistinctAttendees
 FROM dbo.call_records AS c
 WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
 OPTION (RECOMPILE);";
@@ -630,6 +629,13 @@ OPTION (RECOMPILE);";
 
         #region Meetings and calls
 
+        private static string CallAttendeeCount() => $@"(
+        SELECT COUNT(DISTINCT s.attendee_user_id)
+        FROM dbo.call_sessions AS s
+        INNER JOIN dbo.call_records AS c2 ON c2.id = s.call_record_id
+        WHERE c2.[start] >= @from AND c2.[start] < @to{CallScopeAs("c2")}{AttendeeScope}
+    )";
+
         /// <summary>Headline call figures, including the out-of-hours and attendee-engagement measures.</summary>
         public static string CallKpis()
         {
@@ -666,12 +672,7 @@ SELECT
     ISNULL(AVG(CAST(p.Attendees AS float)), 0)                         AS MeanAttendees,
     ISNULL(SUM(p.OutOfHours), 0)                                       AS OutOfHoursCalls,
     ISNULL(SUM(p.Weekend), 0)                                          AS WeekendCalls,
-    (
-        SELECT COUNT(DISTINCT s.attendee_user_id)
-        FROM dbo.call_sessions AS s
-        INNER JOIN dbo.call_records AS c2 ON c2.id = s.call_record_id
-        WHERE c2.[start] >= @from AND c2.[start] < @to{CallScopeAs("c2")}{AttendeeScope}
-    ) AS DistinctAttendees,
+    {CallAttendeeCount()} AS DistinctAttendees,
     (
         SELECT AVG(Engagement) FROM (
             SELECT CASE
