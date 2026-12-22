@@ -1,10 +1,8 @@
 # Lessons learned
 
-Hard-won notes from operating this service. Each entry exists because something
-cost real time or produced a confidently wrong conclusion.
-
-Kept separate from [`README.md`](README.md), which describes how the service
-works today. This file is about *how we got things wrong*.
+Troubleshooting guidance for maintainers. See [`README.md`](README.md) for how
+the service is configured today. Keep deployment evidence and incident records
+in the private operational record, not in this runbook.
 
 > This is a public repository. Nothing here records tenant IDs, subscription
 > IDs, application IDs, hostnames or resource names — see the repository
@@ -46,10 +44,9 @@ authentication is turned off. Use a bearer token for
 
 ### "Is the right version deployed?" is a question worth asking early
 
-Ours was — the deployed package was byte-identical to `dev` for this service.
-But confirming it took one command against the deployment history and one
-`git diff <deployed-sha>..origin/dev -- src/TelemetryService`, and it removed a
-whole branch of speculation. Do it before theorising about behaviour.
+Check the deployment history and compare the affected paths with
+`git diff <deployed-sha>..origin/dev -- src/TelemetryService` before diagnosing
+differences between builds.
 
 Note the deployed SHA may be a `main` merge commit, so
 `git merge-base --is-ancestor <sha> origin/dev` can legitimately report "no"
@@ -61,11 +58,8 @@ while the code is identical. Compare the paths you care about, not ancestry.
 
 ### Query the Log Analytics workspace, not the App Insights component
 
-This component is workspace-based (`ingestionMode: LogAnalytics`). Querying it
-through `az monitor app-insights query` returned **only about an hour** of data,
-which read exactly like "the app was redeployed and lost its history".
-
-Querying the backing workspace directly returned the full 30 days:
+For a workspace-based component (`ingestionMode: LogAnalytics`), query the
+backing workspace before interpreting a gap as missing history:
 
 ```powershell
 $ws = az monitor log-analytics workspace show -g <rg> -n <workspace> --query customerId -o tsv
@@ -84,9 +78,9 @@ with no indication of which property.
 
 ### Outbound dependency telemetry is the ground truth for identity behaviour
 
-`AppDependencies` records the full outbound URL in `Data` (the `Name` column
-drops the query string). That is how the anonymous key discovery in #409 was
-found and proved, rather than inferred from source:
+`AppDependencies.Data` records the outbound URL shape (the `Name` column drops
+the query string). Use this to verify the outbound dependencies of the deployed
+identity library rather than inferring them only from source:
 
 ```kusto
 AppDependencies
@@ -117,9 +111,6 @@ AppDependencies
 | summarize total = count(), tagged = countif(Data contains "?") by bin(TimeGenerated, 1d)
 ```
 
-This cost real time. A verified-working deployment was briefly declared broken
-because the literal `appid=` could not be found in telemetry.
-
 ### One token validation produces two different key fetches
 
 Microsoft.Identity.Web runs an independent `ConfigurationManager` through
@@ -146,9 +137,8 @@ the application's own telemetry.)
 
 Practical consequence: you cannot confirm what EasyAuth does, which identity
 stack it uses, or what it sends to Entra, from application telemetry. Absence of
-evidence in App Insights says nothing about the sidecar. We spent time looking
-for its key-discovery calls in a place they could never appear. App Service's
-own **EasyAuth detector** is where to look instead — see
+evidence in App Insights says nothing about the sidecar. App Service's own
+**EasyAuth detector** is where to look instead — see
 [Read the platform's own diagnostics first](#read-the-platforms-own-diagnostics-first).
 
 ---
@@ -197,71 +187,40 @@ Read the overload you are replacing before replacing it.
 
 ### Confirm a remediation is viable before deploying it
 
-Enabling App Service Authentication as MISE remediation was designed and shipped
-without first establishing that platform-supplied authentication satisfies the
-compliance KPI. As configured, it could not: it validated tokens with MISE v1
-(see below), and two review cycles were spent finding out that it did not work
-— and several more before anyone found out why.
+Identify the exact signal the control measures. Before changing authentication,
+verify that the proposed component and version can produce that signal on the
+target hosting platform. A successful sign-in alone only proves that the
+application accepted that token.
 
 ### Read the platform's own diagnostics first
 
 App Service's EasyAuth detector (*Diagnose and solve problems* →
 *Authentication Configuration and Investigation Detector (EasyAuth)*, or
 `GET {site}/detectors/EasyAuth?api-version=2022-03-01&startTime=…&endTime=…`)
-reports the App Service Authentication version actually running and, for every
-failed token validation, which MISE generation handled it. On this service it
-had been saying `JWT validation failed: MISEv1 enabled` and
-`Component: AuthenticationTicketProvider:1.37.0.0` since the day MISE was
-switched on. Five weeks of hypotheses, emails and configuration changes went
-by before anyone opened it.
-
-It only records *failures*, so to get a reading on demand, send one
-well-formed but unsigned token (the README has a snippet) and read the detector
-a few minutes later. `/.auth/version` is no substitute: on Linux it answers
-`401` unless the request is already authenticated.
+can report the App Service Authentication version actually running and which
+MISE generation handled a failed validation. Look for failure records from
+the authorised test window; a quiet or empty detector is not version evidence.
+Keep individual detector records out of public issues.
 
 ### `WEBSITE_AAD_ENABLE_MISE` is only half the switch
 
 `WEBSITE_AAD_ENABLE_MISE=true` makes App Service Authentication validate with
-MISE — but on its own that is **MISE v1**, and the compliance KPI requires v2.
-MISE v2 is in App Service Authentication's first-party modules, which load only
-when `WEBSITE_LOAD_FIRST_PARTY_AUTH=true` is set too, and App Service accepts
-that setting only on a subscription it has enabled for first-party
-authentication. Even then it depends on the host: those modules reached Windows
-first and Linux region by region, and had not reached this service's region on
-Linux. That is why the service moved to Windows.
-
-The public Linux build cannot do it. The public
-`mcr.microsoft.com/appsvc/middleware` image for the exact App Service
-Authentication version this service ran lists only MISE `1.37.0` packages in
-its `Middleware.Host.deps.json`; MISE v2 ships in the separate first-party
-modules. The earlier conclusion that "EasyAuth bundles MISE v1, so there is no
-path" was half right: it described the configuration we had, not the
-platform's limits.
+MISE, but the setting alone does not establish that the required version is
+running. First-party modules also depend on `WEBSITE_LOAD_FIRST_PARTY_AUTH`,
+subscription eligibility and availability on the target host. Verify the
+effective component on the deployment rather than generalising from a package
+manifest or another hosting environment.
 
 ### A deleted app registration gets replaced without anyone deciding to
 
-Non-compliant registrations are scheduled for deletion, and this one was
-deleted. Three days later a replacement with the same display name — and a new
-client ID — was in place and the site had been pointed at it. Nothing made
-anyone notice the ID had changed, and `deploy.ps1` would have done the same on
-its own: it looked the registration up by display name and created one when
-nothing matched. A new client ID restarts the compliance process against a
-registration nobody is tracking and drops every user's role assignment and
-consent, and the next reminder looks exactly like the last one apart from the
-App ID.
-
-`deploy.ps1` now resolves the registration from the client ID the existing site
+Replacing a registration by display name can silently switch the client ID.
+Role assignments and consents are not transferred to the replacement.
+`deploy.ps1` resolves the registration from the client ID the existing site
 is configured for, and **stops** if it has gone, pointing at Entra's *Deleted
 applications* (restorable for 30 days). Creating a replacement needs
 `-AllowNewEntraApplication`. When a compliance notice arrives, compare its App
 ID with the site's `AzureAd__ClientId` before assuming it is the one you have
 already been working on.
-
-The check that should have come first: what signal does the KPI actually read,
-and does the proposed change produce that specific signal? "Tokens now validate
-through a MISE-enabled component" was assumed to imply the KPI would clear. It
-did not.
 
 ### Destructive replacements need a resume record
 
@@ -302,11 +261,9 @@ is present.
 
 ### Prove it with the target signal, not a proxy
 
-Every check made after that deployment — EasyAuth intercepting requests,
-`allowedApplications` correct, tokens validating end to end, protected endpoints
-returning `200` — was true, and none of them measured the thing being asked for.
-A remediation is verified when the signal it targets changes, not when its
-plumbing looks healthy.
+Successful sign-in and a correctly configured authorisation policy are useful
+functional checks. Separately verify the control's own signal before claiming
+the remediation passed.
 
 ### Check package availability before designing around a dependency
 
@@ -333,11 +290,7 @@ exists to be read.
 
 ### Record what a change is *not*
 
-The `appid` fix in #409 is a genuine defect fix and a diagnosability
-improvement. It is **not** compliance remediation — the KPI has a separate
-supported-version requirement, and MISE identifies the calling application with
-a request header rather than that query parameter.
-
-The first version of that commit implied otherwise. Overstating a partial fix is
-worse than shipping nothing, because it stops the search for the real one. Where
-a change only moves part of the way, say so in the code and the documentation.
+An `appid` parameter can make key discovery attributable to an application.
+It does not prove that the configured authentication component meets a
+supported-version requirement. State separately what changed and what was
+verified on the target host.
