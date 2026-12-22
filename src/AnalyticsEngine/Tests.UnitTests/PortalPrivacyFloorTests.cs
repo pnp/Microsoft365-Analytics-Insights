@@ -3,6 +3,7 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.Dlp;
+using Common.Entities;
 using Common.Entities.ActivityAnalysis;
 using Common.Entities.AgentProfile;
 using Common.Entities.CopilotAdoption;
@@ -74,10 +75,23 @@ namespace Tests.UnitTests
             + "a count of people less a smaller count of people inside it gives how many had no activity of some kind, never what "
             + "anyone did (#872, judgement call 3). Flooring it would blank most weeks of any stable population.";
 
-        /// <summary>Decided, and fixed by the change that follows the one that floored the whole-scope totals.</summary>
-        private const string OverlappingPeriods =
-            "#844 (S3-3), decided 2026-12-22 and next to be fixed: the periods a reader can choose overlap, so one period's "
-            + "figures less another's are those of the days between. Every period but the default is to be rounded.";
+        /// <summary>
+        /// What rounding every period but the default leaves of #844's S3-3. Not accepted: it came out of the rounding itself,
+        /// after the open questions were decided.
+        /// </summary>
+        private const string PeriodsShorterThanTheDefault =
+            "#844 (S3-3), not decided: a period shorter than the default is rounded and the default is exact, so where the shorter "
+            + "one holds little of the default's activity, the default less it gives the days before it to within a few percent. "
+            + "The reader is not told how many people were active on those days, which can be 1-4.";
+
+        /// <summary>Why Copilot spend and the ledger's part of Copilot investment are exact in every period (#844, S3-3).</summary>
+        private const string PeriodsOfLedgerLines =
+            "Its periods overlap and are not rounded: a ledger line is shown or withheld alike in every period that holds it, so one "
+            + "period less another is a sum of shown lines, and the balances are the latest reading whatever the period.";
+
+        /// <summary>Why the balance trends are exact in every period (#844, S3-3).</summary>
+        private const string PeriodsOfReadings =
+            "Its periods overlap and are not rounded: a reading is of its own date, never added up, and the same in every period.";
 
         /// <summary>The limit of decision (e): an agent's own figures are floored on its users, not on those of its first or last day.</summary>
         private const string AgentLastUseDates = Accepted
@@ -244,7 +258,7 @@ namespace Tests.UnitTests
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.TheSummaryAction_HoldsAReaderWithoutSeePiiToTheFloor_WithoutEditingTheBuildAReaderWithSeePiiIsGiven)))
                 .Refusing("from, to",
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))
-                .WithKnownGap(OverlappingPeriods)
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheAgentProfile_IsRounded_InEveryPeriodButTheDefault)))
                 .WithAcceptedResidual(AgentLastUseDates)
                 .WithAcceptedResidual(Accepted + "the floor holds every shown figure, and every difference between shown figures "
                     + "in one response, to five or more attributed people, but not inference from per-person lower bounds. Every "
@@ -376,7 +390,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(PeopleWithoutActivity)
                 .WithAcceptedResidual(MicrosoftAppBreakdowns)
                 .WithAcceptedResidual(AgentLastUseDates)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.CopilotAdoption_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInTheWorkbook))),
             ["CopilotAdoptionAPIController.Rebuild"] = NoGroupedFigures(
                     "Starts or joins a rebuild of the analysis, and answers with its generation id and progress only.")
                 .ProvenBy(Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionRebuild_RejectsInvalidTokens_AndStaleTokensReturnOnlyGenerationMetadata)))
@@ -450,7 +464,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(PeopleWithoutActivity)
                 .WithAcceptedResidual(MicrosoftAppBreakdowns)
                 .WithAcceptedResidual(AgentLastUseDates)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.CopilotAdoption_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInTheWorkbook))),
 
             ["CopilotCostHealthAPIController.Get"] = NoGroupedFigures(
                 "Connection outcomes and timestamps of the two Copilot cost sources; no account or tenant identifiers."),
@@ -486,14 +500,14 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(InvestmentAlternateViews)
                 .WithAcceptedResidual(LedgerLinesOfNobody)
                 .WithAcceptedResidual(PeopleWithABalance)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<CopilotSpendServiceTests>(nameof(CopilotSpendServiceTests.EveryInvestmentPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInTheWorkbook))),
             ["CopilotInvestmentAPIController.Trend"] = Floored(
-                    "Balance readings on sample dates; a reading of fewer than 5 consuming people is withheld from a copy.")
+                    "Balance readings on sample dates; a reading of fewer than 5 consuming people is withheld from a copy. "
+                    + PeriodsOfReadings)
                 .By(typeof(CreditTrendPoint), nameof(CreditTrendPoint.WithoutSmallSamples))
                 .ProvenBy(Test<CopilotSpendServiceTests>(nameof(CopilotSpendServiceTests.TheBalanceTrend_WithholdsAReadingOfTooFewPeople_FromAReaderWithoutSeePii_OnBothReports)))
                 .Refusing("userFilter",
-                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
-                .WithKnownGap(OverlappingPeriods),
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission))),
             ["CopilotInvestmentAPIController.ExportWorkbook"] = Floored(
                     "The summary's withheld copy without the people sheet; a view with a small seat population writes only the seat count and reason. "
                     + "Other withheld figures are written as their reason, never as numbers.")
@@ -513,13 +527,14 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(InvestmentAlternateViews)
                 .WithAcceptedResidual(LedgerLinesOfNobody)
                 .WithAcceptedResidual(PeopleWithABalance)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<CopilotSpendServiceTests>(nameof(CopilotSpendServiceTests.EveryInvestmentPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInTheWorkbook))),
 
             ["CopilotSpendAPIController.Summary"] = Floored(
                     "A copy without the people, with groups, environments, ledger days, source totals, balances and distributions "
                     + "of fewer than 5 people withheld or combined, together with enough others that a total cannot give one back. "
                     + "Copilot Studio days, environments and agents add up only the ledger lines the Agent costs floor shows. The pools' "
-                    + "consumption is withheld when 1-4 accounts consumed credits, or with the balances' total, which counts the same.")
+                    + "consumption is withheld when 1-4 accounts consumed credits, or with the balances' total, which counts the same. "
+                    + PeriodsOfLedgerLines)
                 .By(typeof(CopilotInvestmentTenantBalanceRow), nameof(CopilotInvestmentTenantBalanceRow.WithoutFewPeoplesUse))
                 .By(typeof(CopilotSpendSummary), nameof(CopilotSpendSummary.WithoutIndividualData))
                 .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
@@ -535,17 +550,18 @@ namespace Tests.UnitTests
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
                 .WithAcceptedResidual(LedgerLinesOfNobody)
                 .WithAcceptedResidual(PeopleWithABalance)
-                .WithKnownGap(OverlappingPeriods),
+                .ProvenBy(Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ALedgerLine_IsShownOrWithheld_TheSameInEveryPeriodThatHoldsIt))),
             ["CopilotSpendAPIController.Trend"] = Floored(
-                    "Balance readings on sample dates; a reading of fewer than 5 consuming people is withheld from a copy.")
+                    "Balance readings on sample dates; a reading of fewer than 5 consuming people is withheld from a copy. "
+                    + PeriodsOfReadings)
                 .By(typeof(CreditTrendPoint), nameof(CreditTrendPoint.WithoutSmallSamples))
                 .ProvenBy(Test<CopilotSpendServiceTests>(nameof(CopilotSpendServiceTests.TheBalanceTrend_WithholdsAReadingOfTooFewPeople_FromAReaderWithoutSeePii_OnBothReports)))
                 .Refusing("userFilter",
-                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
-                .WithKnownGap(OverlappingPeriods),
+                    Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission))),
             ["CopilotSpendAPIController.ExportWorkbook"] = Floored(
                     "The summary's withheld copy without the people, top-spender and lowest-spender sheets; a withheld figure is "
-                    + "written as its reason.")
+                    + "written as its reason. "
+                    + PeriodsOfLedgerLines)
                 .By(typeof(CopilotSpendSummary), nameof(CopilotSpendSummary.WithoutIndividualData))
                 .By(typeof(CopilotSpendWorkbook), nameof(CopilotSpendWorkbook.Build))
                 .By(typeof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor), nameof(Common.Entities.AgentCosts.CopilotStudioLedgerFloor.LinesCte))
@@ -559,7 +575,7 @@ namespace Tests.UnitTests
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.EveryRestrictedEndpoint_RefusesASignedInUserWithoutThePermission)))
                 .WithAcceptedResidual(LedgerLinesOfNobody)
                 .WithAcceptedResidual(PeopleWithABalance)
-                .WithKnownGap(OverlappingPeriods),
+                .ProvenBy(Test<AgentCostReportConsistencyTests>(nameof(AgentCostReportConsistencyTests.ALedgerLine_IsShownOrWithheld_TheSameInEveryPeriodThatHoldsIt))),
 
             ["DlpAPIController.Availability"] = NoGroupedFigures(
                 "Which DLP sources are switched on, and why not."),
@@ -587,7 +603,7 @@ namespace Tests.UnitTests
                 .ProvenBy(
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.WithoutSmallGroups_WithholdsAVerdictOfFewPeople_InARowOfMany_AndWhatWouldGiveItBack)),
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Summary_WithoutSeePii_WithholdsTheBlockedFigures_WhenOneToFourPeopleWereBlocked)))
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheDlpPage_IsRounded_InEveryPeriodButTheDefault))),
             ["DlpAPIController.Governance"] = Floored(
                     "Rates and shares over the reader's whole scope. Each total - interactions, those with a flag reported or raised, "
                     + "with a labelled resource, with a model or a plugin named - is withheld when fewer than 5 people are behind it, "
@@ -600,7 +616,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(MicrosoftAppBreakdowns)
                 .WithAcceptedResidual(Accepted + "the interactions a flag was not reported on, or not raised on, and the resources with "
                     + "no label, are what is left of a total and can be a few people's. They say that nothing was recorded.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheDlpPage_IsRounded_InEveryPeriodButTheDefault))),
 
             ["GlobalFilterAPIController.Effective"] = NoGroupedFigures(
                     "The administrator's filter as it applies to the reader, how many people it leaves them (a count, no activity) "
@@ -687,7 +703,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(Accepted + "the sentiment coverage of a period five or more people prompted in gives how many "
                     + "prompts have no score, which can be a few people's. It is a count of prompts the scoring missed, not of "
                     + "what anyone did.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
             ["ReportsAPIController.CopilotAgents"] = Floored(
                     "Each agent's distinct people are counted in SQL. For this reader the top 1-20 agents are the most used of "
                     + "those five or more people used: an agent of fewer is left out of both charts, its total and its weekly "
@@ -707,7 +723,7 @@ namespace Tests.UnitTests
                     + "that week are everyone else's use together, which in a week when almost all use was of the shown agents can "
                     + "be a few people's. The two reports count different things (an interaction can run no agent, or several), so "
                     + "the difference is not a figure either one gives.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
             ["ReportsAPIController.Usage"] = Floored(
                     "Weekly active users per Microsoft 365 workload over the reader's whole scope. The figure is its own people "
                     + "count, so a week of 1-4 active users is withheld from a copy (null, withheld: true), never 0.")
@@ -718,7 +734,7 @@ namespace Tests.UnitTests
                     Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeeklyHeadcount_IsItsOwnPeople)),
                     ScopeIsNeverAHandful())
                 .WithAcceptedResidual(PeopleWithoutActivity)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
             ["ReportsAPIController.SpoAudit"] = Floored(
                     "Weekly SharePoint and OneDrive operations, and the ten most common operation types, over the reader's whole "
                     + "scope. A week 1-4 people made the operations of is withheld from a copy, and with it the smallest week still "
@@ -735,7 +751,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(Accepted + "an operation type (FileAccessed, FileModified and so on) is Microsoft's catalogue, not "
                     + "a group of people, so a type is not floored on the people behind it while five or more are behind the period "
                     + "(#872, judgement call 2).")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
             ["ReportsAPIController.WebTraffic"] = Floored(
                     "Weekly page views and unique visitors over the reader's whole scope. A week of 1-4 visitors is withheld from a "
                     + "copy of both charts.")
@@ -747,7 +763,7 @@ namespace Tests.UnitTests
                     Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeeklyHeadcount_IsItsOwnPeople)),
                     ScopeIsNeverAHandful())
                 .WithAcceptedResidual(PeopleWithoutActivity)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
             ["ReportsAPIController.Calls"] = Floored(
                     "Weekly Teams calls and call minutes over the reader's whole scope. A week whose calls 1-4 people organised is "
                     + "withheld from a copy of both charts.")
@@ -758,7 +774,7 @@ namespace Tests.UnitTests
                     Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeekOfActivity_IsShownOnlyWithFiveOrMorePeopleBehindIt)),
                     Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.PeopleThatCouldNotBeCounted_WithholdTheWeek_AndSaySo)),
                     ScopeIsNeverAHandful())
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
             ["ReportsAPIController.Emails"] = Floored(
                     "Weekly sent emails over the reader's whole scope. A week whose emails 1-4 people sent is withheld from a copy.")
                 .By(typeof(ReportChart), nameof(ReportChart.WithoutSmallGroups))
@@ -768,7 +784,7 @@ namespace Tests.UnitTests
                     Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.AWeekOfActivity_IsShownOnlyWithFiveOrMorePeopleBehindIt)),
                     Test<ReportsSmallScopeFloorTests>(nameof(ReportsSmallScopeFloorTests.PeopleThatCouldNotBeCounted_WithholdTheWeek_AndSaySo)),
                     ScopeIsNeverAHandful())
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
             ["ReportsAPIController.OfficeApps"] = Floored(
                     "Department and email-domain columns of fewer than 5 people are left out of a copy and cells of 1-4 people "
                     + "withheld, as are the app and platform grid's. Popularity totals are shown only when they count at least 5 "
@@ -792,7 +808,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(Accepted + "the popularity totals are coordinated with the two breakdowns, not with the platform, "
                     + "app-count and take-up charts: each of those is floored on its own people, and a difference between two of "
                     + "them counts people who use one app or platform and not another.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.Reports_AreRounded_InEveryPeriodButThreeMonths))),
 
             ["SystemStatusAPIController.Get"] = NoGroupedFigures(
                     "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "
@@ -841,7 +857,7 @@ namespace Tests.UnitTests
                     + "gives its count back when everyone in view holds a Teams licence and every day was imported, and monthly "
                     + "less weekly active users (Adoption) can give back part or all of it on a 7-day window (G5). Both count "
                     + "people with no activity.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheTeamsExplorer_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInItsFiles))),
             ["TeamsExplorerAPIController.Adoption"] = Floored(
                     "Breakdown groups of fewer than 5 people, whatever groupBy is asked for, are folded into one row over every "
                     + "group and only then cut to top, so none can be worked out from the totals. The rest of the tab is read over "
@@ -873,7 +889,7 @@ namespace Tests.UnitTests
                     + "in the month and not the last week; in a breakdown group and not active, which summed over the groups can be "
                     + "the Dormant segment's count; licensed and not in the engagement mix; and, while the platform shares are "
                     + "shown, seen on any device and not on one platform. Each counts people with no activity of some kind.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheTeamsExplorer_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInItsFiles))),
             ["TeamsExplorerAPIController.Meetings"] = Floored(
                     "A copy without the named organiser and attendee lists; a week of fewer than 5 attendees withheld with the week "
                     + "of fewest attendees still shown, so the calls and call hours less the weeks shown are never one week's; "
@@ -907,7 +923,7 @@ namespace Tests.UnitTests
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.Meetings_ZeroHeadlineDoesNotPublishDetailsFromIndependentReads)),
                     Test<TeamsExplorerMeetingsFloorTests>(nameof(TeamsExplorerMeetingsFloorTests.WithoutSmallCallWeeks_WithholdsTheQuietestWeekShown_WheneverAWeekIsWithheld)))
                 .WithAcceptedResidual(PeopleWithoutActivity)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheTeamsExplorer_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInItsFiles))),
             ["TeamsExplorerAPIController.Collaboration"] = Floored(
                     "Teams of fewer than 5 members, and their channels, are left out, with the smallest team (channel) shown that has "
                     + "messages, so the channel messages less the rows shown are never one small team's; reactions of 1-4 people "
@@ -933,7 +949,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(TeamsListsApart)
                 .WithAcceptedResidual(Accepted + "the counts of teams and channels, and of the people in any team week by week, are of "
                     + "what the directory holds rather than of what anyone did, like the seat count a small view keeps.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheTeamsExplorer_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInItsFiles))),
             ["TeamsExplorerAPIController.Conversations"] = Floored(
                     "Key phrases and languages withheld; the sentiment of teams of fewer than 5 members, and of their channels, "
                     + "left out with the smallest row shown, so the weekly messages less the rows shown are never one small team's. "
@@ -952,7 +968,7 @@ namespace Tests.UnitTests
                 .WithAcceptedResidual(Accepted + "who posts in a channel is not stored, so a team's messages and sentiment, and a "
                     + "week's, are floored on the team's members: five or more could have posted, not that five did.")
                 .WithAcceptedResidual(TeamsListsApart)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheTeamsExplorer_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInItsFiles))),
             ["TeamsExplorerAPIController.People"] = Floored(
                     "A copy without the champion and dormant lists; departments of fewer than 5 power users folded over every "
                     + "department, read over the Power segment's own population (#844, P4-1), before the cut to top. When the "
@@ -972,7 +988,7 @@ namespace Tests.UnitTests
                     Test<TeamsExplorerListFloorTests>(nameof(TeamsExplorerListFloorTests.People_ADepartmentListCutShort_TreatsWhatLiesBeyondAsLeftOut)),
                     Test<TeamsExplorerListFloorTests>(nameof(TeamsExplorerListFloorTests.People_WhenTheOverviewWithholdsThePowerSegment_TheDepartmentsNeverAddUpToIt)),
                     Test<TeamsExplorerPopulationSqlIntegrationTests>(nameof(TeamsExplorerPopulationSqlIntegrationTests.People_OverTheDirectoryPopulation_EveryDepartmentsPowerUsersAddUpToThePowerSegment_AndLeaveTheDisabledAccountOut)))
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<PeriodRoundingApiTests>(nameof(PeriodRoundingApiTests.TheTeamsExplorer_IsRounded_InEveryPeriodButTheDefault_OnThePageAndInItsFiles))),
             ["TeamsExplorerAPIController.Export"] = Floored(
                     "The adoption, teams and channels files carry the same folded and floored rows as the page: the teams and "
                     + "channels files are floored over the export-sized list read with one row more, then cut to top.")
@@ -1029,7 +1045,7 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.OverviewCellsAndNewAndReturningVisitors_WithoutSeePii_LeaveOutTooFewPeople)),
                     Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
                 .WithAcceptedResidual(WebActivityFinerFigures)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles))),
             ["WebActivityAPIController.Visits"] = Floored(
                     "Nothing is shown when 1-4 people are behind the tab. Weeks, days, periods of the day and hours of 1-4 people are "
                     + "left out, each with the smallest shown beside it, and so are the earliest or latest hour when it is one of them "
@@ -1064,7 +1080,7 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.VisitsByDayPeriodAndHour_WithoutSeePii_LeaveOutTooFewPeople_AndTheHeadlineFiguresThatRepeatThem)),
                     Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
                 .WithAcceptedResidual(WebActivityFinerFigures)
-                .WithKnownGap(OverlappingPeriods)
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles)))
                 .WithAcceptedResidual(Accepted + "a site with one page carries that page's visits, so a page the visits by page "
                     + "leave out as their smallest shown can be read from its site's row, which the sites list floors on its own.")
                 .WithAcceptedResidual(Accepted + "the Pages tab's sites carry each site's visits too, ranked by page views where "
@@ -1109,7 +1125,7 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.PeriodsOverTime_WithoutSeePii_FoldsPeriodsOfTooFewPeople_UntilTheBandIsNeverAFewPeoples)),
                     Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
                 .WithAcceptedResidual(WebActivityFinerFigures)
-                .WithKnownGap(OverlappingPeriods)
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles)))
                 .WithAcceptedResidual(Accepted + "a row is floored on its own people, but a figure inside a shown row can describe "
                     + "fewer than 5 of them - a page's average time on page and load time are over the page views that reported one.")
                 .WithAcceptedResidual(Accepted + "a site with one page carries that page's page views (here and on the Overview), "
@@ -1156,7 +1172,7 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.SearchWeeksDaysAndPeriods_AndClicks_WithoutSeePii_LeaveOutTooFewPeople)),
                     Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
                 .WithAcceptedResidual(WebActivityFinerFigures)
-                .WithKnownGap(OverlappingPeriods)
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles)))
                 .WithAcceptedResidual(Accepted + "the flows are floored against all paired visits, not against each start or end page: "
                     + "an entry page's entries less its flows shown can be a small flow's visits, without naming where it ended.")
                 .WithAcceptedResidual(Accepted + "a row is floored on its own people, but a figure inside a shown row can describe "
@@ -1185,7 +1201,7 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab)))
                 .WithAcceptedResidual(WebActivityFinerFigures)
-                .WithKnownGap(OverlappingPeriods)
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles)))
                 .WithAcceptedResidual(Accepted + "a country or province with one city carries that city's figures, so a city the "
                     + "cities list leaves out as its smallest shown can be read from its country's or province's row, which those lists "
                     + "floor on their own."),
@@ -1203,7 +1219,7 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.SearchWeeksDaysAndPeriods_AndClicks_WithoutSeePii_LeaveOutTooFewPeople)),
                     Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
                 .WithAcceptedResidual(WebActivityFinerFigures)
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles))),
             ["WebActivityAPIController.Technology"] = Floored(
                     "Nothing is shown when 1-4 people are behind the tab, and the weeks every tab leaves out are left out here too. "
                     + "Browsers, operating systems, devices and the browser x device x operating system x city detail are left out below "
@@ -1230,7 +1246,7 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab)))
                 .WithAcceptedResidual(WebActivityFinerFigures)
-                .WithKnownGap(OverlappingPeriods)
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles)))
                 .WithAcceptedResidual(Accepted + "a row is floored on its own people, but a figure inside a shown row can describe "
                     + "fewer than 5 of them - a platform's or detail row's average load time and time on page are over the page views "
                     + "that reported one.")
@@ -1263,7 +1279,7 @@ namespace Tests.UnitTests
                 .Refusing("section search-terms",
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.Export_WithoutSeePii_EveryFileCarriesItsScreensFlooredRows_AndOnlyTheSearchTermsAreRefused)))
                 .WithAcceptedResidual(Accepted + "a file repeats its screen's accepted figures.")
-                .WithKnownGap(OverlappingPeriods),
+                .RoundedOutsideTheDefaultPeriod(Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryPeriodButTheDefault_IsRounded_WithoutSeePii_OnThePageAndInItsFiles))),
         };
 
         #region The checks
@@ -1520,6 +1536,13 @@ namespace Tests.UnitTests
                 KnownGaps.Add(gap);
                 return this;
             }
+
+            /// <summary>
+            /// The periods a reader can choose overlap, so one less another is the days between (#844, S3-3): every period but
+            /// the report's default is rounded, by one helper for every report, as the test proves of this one.
+            /// </summary>
+            internal FloorDecision RoundedOutsideTheDefaultPeriod(TestRef provenBy) =>
+                By(typeof(PeriodRounding), nameof(PeriodRounding.ForPeriod)).ProvenBy(provenBy).WithKnownGap(PeriodsShorterThanTheDefault);
 
             internal FloorDecision WithAcceptedResidual(string residual)
             {
