@@ -125,6 +125,9 @@ namespace Tests.UnitTests.InstallTests
                     migrator.Update(migration.Id);
                 }
 
+                // The current entity model only opens a fully upgraded database.
+                migrator.Update();
+
                 var applied = new DateTimeOffset(2026, 3, 29, 1, 40, 0, TimeSpan.FromHours(-4));
                 using (var context = new AnalyticsEntitiesContext(db.ConnectionString, true, false))
                 {
