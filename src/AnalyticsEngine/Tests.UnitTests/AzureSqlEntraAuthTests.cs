@@ -1224,7 +1224,7 @@ namespace Tests.UnitTests
             Assert.IsFalse(script.Contains(SqlContainedUserScript.ToSqlSid(objectId)),
                 "The managed identity's object ID must never be written as the SID.");
             StringAssert.Contains(script, "TYPE = E");
-            StringAssert.Contains(script, "db_ddladmin");
+            StringAssert.Contains(script, "conversation_content_service");
         }
 
         /// <summary>
@@ -1240,7 +1240,7 @@ namespace Tests.UnitTests
             StringAssert.Contains(script, "FROM EXTERNAL PROVIDER");
             Assert.IsFalse(script.Contains("WITH SID"),
                 "With no known-correct identifier, none must be guessed.");
-            StringAssert.Contains(script, "db_ddladmin");
+            StringAssert.Contains(script, "conversation_content_service");
         }
 
         /// <summary>
@@ -1304,9 +1304,7 @@ namespace Tests.UnitTests
             StringAssert.Contains(sql, "ALTER ROLE [db_datareader] ADD MEMBER [contoso-analytics-web];");
             StringAssert.Contains(sql, "ALTER ROLE [db_datawriter] ADD MEMBER [contoso-analytics-web];");
 
-            // The importers create and drop real dbo staging tables, so DDL rights are functional, not
-            // optional - see InsertBatch.
-            StringAssert.Contains(sql, "ALTER ROLE [db_ddladmin] ADD MEMBER [contoso-analytics-web];");
+            Assert.IsFalse(sql.Contains("ALTER ROLE [db_ddladmin] ADD MEMBER"));
 
             StringAssert.Contains(sql, "GRANT EXECUTE TO [contoso-analytics-web];");
 
