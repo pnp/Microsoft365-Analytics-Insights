@@ -68,6 +68,7 @@ namespace Common.Entities.UserFilters
     /// The global filter as it applies to the signed-in person, echoed with a report - or on its own by
     /// <c>api/GlobalFilter/effective</c> - so the page shows the conditions that were actually applied.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     public sealed class GlobalFilterEcho
     {
         [JsonProperty("clauses")]

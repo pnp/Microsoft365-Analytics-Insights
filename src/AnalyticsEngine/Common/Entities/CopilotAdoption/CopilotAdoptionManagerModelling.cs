@@ -41,10 +41,12 @@ namespace Common.Entities.CopilotAdoption
         /// Direct reports in the population: the licensed users every report figure below divides.
         /// </summary>
         [JsonProperty("reportsWithManager")]
+        [RoundedAs(FigureKind.People)]
         public int ReportsWithManager { get; set; }
 
         /// <summary>People managers whose own Copilot use in the period is known. The denominator of <see cref="ManagersActivePct"/>.</summary>
         [JsonProperty("managersStatusKnown")]
+        [RoundedAs(FigureKind.People)]
         public int ManagersStatusKnown { get; set; }
 
         /// <summary>
@@ -52,6 +54,7 @@ namespace Common.Entities.CopilotAdoption
         /// and out of every rate, rather than counted as not using Copilot.
         /// </summary>
         [JsonProperty("managersStatusUnknown")]
+        [RoundedAs(FigureKind.People)]
         public int ManagersStatusUnknown { get; set; }
 
         /// <summary>People managers who used Copilot in the period. Null when suppressed.</summary>
@@ -63,70 +66,90 @@ namespace Common.Entities.CopilotAdoption
         /// not. Null when fewer than the minimum group size of managers is known.
         /// </summary>
         [JsonProperty("managersActivePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ManagersActive), Over = nameof(ManagersStatusKnown))]
         public double? ManagersActivePct { get; set; }
 
         /// <summary>Direct reports whose manager used Copilot. Null when suppressed.</summary>
         [JsonProperty("reportsManagerActive")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerActive { get; set; }
 
         /// <summary>Share of those reports active in the period.</summary>
         [JsonProperty("reportsActiveRatePctManagerActive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActive))]
         public double? ReportsActiveRatePctManagerActive { get; set; }
 
         /// <summary>Share of those reports with a habit (Established or Champion).</summary>
         [JsonProperty("reportsHabitRatePctManagerActive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActive))]
         public double? ReportsHabitRatePctManagerActive { get; set; }
 
         /// <summary>Direct reports whose manager is known not to have used Copilot. Null when suppressed.</summary>
         [JsonProperty("reportsManagerInactive")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerInactive { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerInactive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactive))]
         public double? ReportsActiveRatePctManagerInactive { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerInactive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactive))]
         public double? ReportsHabitRatePctManagerInactive { get; set; }
 
         /// <summary>Direct reports whose manager's own use is unknown, and who are therefore in neither split.</summary>
         [JsonProperty("reportsManagerUnknown")]
+        [RoundedAs(FigureKind.People)]
         public int ReportsManagerUnknown { get; set; }
 
         #region Split by whether the manager holds a Copilot seat
 
         [JsonProperty("reportsManagerActiveLicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerActiveLicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerActiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveLicensed))]
         public double? ReportsActiveRatePctManagerActiveLicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerActiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveLicensed))]
         public double? ReportsHabitRatePctManagerActiveLicensed { get; set; }
 
         [JsonProperty("reportsManagerActiveUnlicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerActiveUnlicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerActiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveUnlicensed))]
         public double? ReportsActiveRatePctManagerActiveUnlicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerActiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveUnlicensed))]
         public double? ReportsHabitRatePctManagerActiveUnlicensed { get; set; }
 
         [JsonProperty("reportsManagerInactiveLicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerInactiveLicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerInactiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveLicensed))]
         public double? ReportsActiveRatePctManagerInactiveLicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerInactiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveLicensed))]
         public double? ReportsHabitRatePctManagerInactiveLicensed { get; set; }
 
         [JsonProperty("reportsManagerInactiveUnlicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerInactiveUnlicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerInactiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveUnlicensed))]
         public double? ReportsActiveRatePctManagerInactiveUnlicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerInactiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveUnlicensed))]
         public double? ReportsHabitRatePctManagerInactiveUnlicensed { get; set; }
 
         #endregion
@@ -224,6 +247,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Licensed users analysed in the department, eligible as a report or not - the seat count the department row shows.</summary>
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int LicensedUsers { get; set; }
 
         /// <summary>

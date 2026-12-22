@@ -37,6 +37,7 @@ namespace Common.Entities.UserFilters
     /// request - the same reason the email-domain scope is echoed. A page that is silently showing a
     /// different population from the one it names is how a licence decision goes wrong.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     public sealed class UserFilterEcho
     {
         /// <summary>The clauses, normalised - trimmed, de-duplicated, domains lower-cased.</summary>

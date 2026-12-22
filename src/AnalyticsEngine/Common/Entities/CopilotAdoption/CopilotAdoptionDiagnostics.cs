@@ -18,6 +18,7 @@ namespace Common.Entities.CopilotAdoption
     /// Contains no customer data by construction: step names are compile-time constants and every
     /// value is a duration or a count.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     public class CopilotAdoptionDiagnostics
     {
         /// <summary>

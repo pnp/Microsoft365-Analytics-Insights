@@ -25,6 +25,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>This cohort's share of all interactions by active licensed users.</summary>
         [JsonProperty("sharePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Interactions))]
         public double SharePct { get; set; }
 
         [JsonProperty("interactionsPerUser")]
@@ -51,6 +52,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Seats held in the department. Null, with the rest of the licensed side, when too few to report on.</summary>
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int? LicensedUsers { get; set; }
 
         [JsonProperty("licensedActiveUsers")]
@@ -62,6 +64,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Share of licensed users who used at least one agent.</summary>
         [JsonProperty("licensedAgentUserPct")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(LicensedActiveUsers))]
         public double? LicensedAgentUserPct { get; set; }
 
         /// <summary>People using Copilot Chat without a seat. Null, with the rest of the unlicensed side, when too few to report on.</summary>
@@ -73,6 +76,7 @@ namespace Common.Entities.CopilotAdoption
         public double? InteractionsPerUnlicensedUser { get; set; }
 
         [JsonProperty("unlicensedAgentUserPct")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(UnlicensedActiveUsers))]
         public double? UnlicensedAgentUserPct { get; set; }
 
         /// <summary>
@@ -100,6 +104,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Breadth: <see cref="AgentUsers"/> as a share of <see cref="AgentActiveUsers"/>, 0-100.</summary>
         [JsonProperty("agentUserPct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(AgentUsers), Over = nameof(AgentActiveUsers))]
         public double? AgentUserPct { get; set; }
 
         /// <summary>Distinct agents those people used in the period.</summary>

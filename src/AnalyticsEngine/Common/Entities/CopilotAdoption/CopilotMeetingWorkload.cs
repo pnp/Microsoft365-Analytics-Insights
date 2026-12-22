@@ -23,8 +23,8 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("status")] public string Status { get; private set; }
         [JsonProperty("fromUtc")] public DateTime FromUtc { get; private set; }
         [JsonProperty("throughUtc")] public DateTime ThroughUtc { get; private set; }
-        [JsonProperty("attendedMinimum")] public int AttendedMinimum { get; private set; }
-        [JsonProperty("organisedMinimum")] public int OrganisedMinimum { get; private set; }
+        [RoundedAs(FigureKind.Exact)] [JsonProperty("attendedMinimum")] public int AttendedMinimum { get; private set; }
+        [RoundedAs(FigureKind.Exact)] [JsonProperty("organisedMinimum")] public int OrganisedMinimum { get; private set; }
         [JsonProperty("cohorts")] public IReadOnlyList<CopilotMeetingWorkloadCohort> Cohorts { get; private set; }
 
         private int AssessedPeople { get; set; }

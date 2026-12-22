@@ -94,8 +94,9 @@ namespace Common.Entities.CopilotAdoption
             using (var workbook = new XlsxWriter())
             {
                 var summary = !seesPii
-                    ? analysis.Summary.WithoutIndividualData()
+                    ? analysis.Summary.WithLeadershipComparison(leadership).ForReaderWithoutSeePii()
                     : includeIndividualData ? analysis.Summary : analysis.Summary.WithoutNamedLists();
+                if (!seesPii) leadership = summary.LeadershipComparison;
                 var configured = summary.Options ?? CopilotAdoptionOptions.Default;
                 var modelOptions = timeSaved != null && timeSaved.Any ? timeSaved.ApplyTo(configured) : configured;
 
@@ -122,9 +123,7 @@ namespace Common.Entities.CopilotAdoption
                 if (includeIndividualData) WriteOpportunitiesSheet(workbook, summary, analysis.Opportunities);
                 WriteLicenceEstimateSheet(workbook, summary, configured, modelOptions);
                 WriteMethodSheet(workbook, summary, includeIndividualData);
-                WriteLeadershipSheet(workbook, summary.LicensedActivityWithheld == true
-                    ? leadership?.WithoutFewActivePeople(CopilotInvestment.SmallPopulations.MinPeopleWithoutSeePii)
-                    : leadership);
+                WriteLeadershipSheet(workbook, leadership);
                 WriteSnapshotFactsSheet(workbook, summary);
                 WriteRunDiagnosticsSheet(workbook, summary);
                 WriteSettingsSheet(workbook, configured, modelOptions);
@@ -138,11 +137,13 @@ namespace Common.Entities.CopilotAdoption
         /// when the file holds a filtered population, because a file name survives forwarding where the
         /// cover sheet's warning may never be opened.
         /// </summary>
-        public static string FileName(CopilotAdoptionSummary summary)
+        /// <param name="readerSeesPii">False when the file was built for a reader without See PII, whose figures may be rounded.</param>
+        public static string FileName(CopilotAdoptionSummary summary, bool readerSeesPii = true)
         {
             var generated = summary?.GeneratedUtc ?? DateTime.UtcNow;
             var windowDays = summary?.WindowDays ?? 0;
             var narrowed = summary != null && !string.IsNullOrWhiteSpace(FilterDescription(summary)) ? "-filtered" : string.Empty;
+            if (!readerSeesPii && summary?.IsDefaultPeriod == false) narrowed += PeriodRounding.FileNameSuffix;
 
             return string.Format(
                 CultureInfo.InvariantCulture,
@@ -236,6 +237,7 @@ namespace Common.Entities.CopilotAdoption
                 "Take a snapshot before an enablement programme and another afterwards; the two files are directly comparable.");
             AddMeta(sheet, "Period covered", $"{summary.WindowDays} days",
                 "All 'this period' figures use this window.");
+            if (summary.Rounded) AddMeta(sheet, "Figures rounded", YesNo(true), PeriodRounding.WorkbookNote);
             AddMeta(sheet, "Users analysed", summary.ScoredUsers, UsersAnalysedReportNote(summary));
             AddMeta(sheet, "From (UTC)", summary.FromUtc, string.Empty);
             AddMeta(sheet, "To (UTC)", summary.ToUtc, string.Empty);

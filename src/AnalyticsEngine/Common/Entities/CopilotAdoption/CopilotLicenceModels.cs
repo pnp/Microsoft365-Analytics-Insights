@@ -34,13 +34,16 @@ namespace Common.Entities.CopilotAdoption
         public string SkuPartNumber { get; set; }
 
         [JsonProperty("assignedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int AssignedUsers { get; set; }
 
         /// <summary>Purchased seats from Graph subscribedSkus.prepaidUnits, or null when tenant SKU inventory is unavailable.</summary>
         [JsonProperty("purchasedUnits")]
+        [RoundedAs(FigureKind.Exact)]
         public int? PurchasedUnits { get; set; }
 
         [JsonProperty("unassignedUnits")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int? UnassignedUnits { get; set; }
 
         /// <summary>
@@ -74,6 +77,7 @@ namespace Common.Entities.CopilotAdoption
         public int? MinimumHolders { get; set; }
 
         [JsonProperty("purchasedUnitsRefreshedUtc")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? PurchasedUnitsRefreshedUtc { get; set; }
 
         [JsonProperty("isCopilotSeat")]

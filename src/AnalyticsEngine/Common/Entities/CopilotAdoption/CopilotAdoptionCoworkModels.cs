@@ -340,6 +340,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Copilot seats in the segment - the bubble size.</summary>
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int LicensedUsers { get; set; }
 
         [JsonProperty("coordinationLoadScore")]
@@ -367,6 +368,7 @@ namespace Common.Entities.CopilotAdoption
         public string Segment { get; set; }
 
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int LicensedUsers { get; set; }
 
         [JsonProperty("primeCandidates")]
@@ -374,18 +376,22 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Prime candidates as a share of the segment's seats.</summary>
         [JsonProperty("primeCandidateRatePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(PrimeCandidates), Over = nameof(LicensedUsers))]
         public double? PrimeCandidateRatePct { get; set; }
 
         [JsonProperty("regularCoworkUsers")]
         public int RegularCoworkUsers { get; set; }
 
         [JsonProperty("coworkAdoptionPct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(RegularCoworkUsers), Over = nameof(LicensedUsers))]
         public double CoworkAdoptionPct { get; set; }
 
         [JsonProperty("averageCoordinationLoad")]
+        [RoundedAs(FigureKind.Percentage)]
         public double? AverageCoordinationLoad { get; set; }
 
         [JsonProperty("averageFluency")]
+        [RoundedAs(FigureKind.Percentage)]
         public double AverageFluency { get; set; }
     }
 
@@ -410,6 +416,7 @@ namespace Common.Entities.CopilotAdoption
         public int Users { get; set; }
 
         [JsonProperty("sharePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Users))]
         public double SharePct { get; set; }
     }
 
@@ -420,6 +427,7 @@ namespace Common.Entities.CopilotAdoption
     /// capacity snapshot; Cowork's usage-based billing is managed separately in the Microsoft 365
     /// admin center.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     public class CoworkCreditPosition
     {
         internal CoworkCreditPosition CopyForRetry() => (CoworkCreditPosition)MemberwiseClone();

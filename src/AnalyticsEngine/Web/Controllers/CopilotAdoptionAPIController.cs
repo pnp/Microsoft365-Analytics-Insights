@@ -635,7 +635,7 @@ namespace Web.AnalyticsWeb.Controllers
 
         private CopilotAdoptionSummary SummaryForCaller(CopilotAdoptionSummary summary)
         {
-            var visible = CanSeeIndividuals() ? summary : summary.WithoutIndividualData();
+            var visible = CanSeeIndividuals() ? summary : summary.ForReaderWithoutSeePii();
             return visible?.WithoutPastRangeNamedLists();
         }
 
@@ -1268,7 +1268,7 @@ namespace Web.AnalyticsWeb.Controllers
                 new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
             response.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment")
             {
-                FileName = CopilotAdoptionWorkbook.FileName(analysis.Summary),
+                FileName = CopilotAdoptionWorkbook.FileName(analysis.Summary, CanSeeIndividuals()),
             };
             AddRunIdHeader(response, analysis.Summary.Diagnostics?.RunId);
 

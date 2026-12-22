@@ -40,6 +40,7 @@ namespace Common.Entities.LeadershipCohort
         public int MinimumCohort { get; set; }
 
         [JsonProperty("licensedLeaders")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int? LicensedLeaders { get; set; }
 
         [JsonProperty("activeLeaders")]
@@ -49,9 +50,11 @@ namespace Common.Entities.LeadershipCohort
         public int? HabitualLeaders { get; set; }
 
         [JsonProperty("leaderAdoptionRatePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ActiveLeaders), Over = nameof(LicensedLeaders))]
         public double? LeaderAdoptionRatePct { get; set; }
 
         [JsonProperty("leaderHabitRatePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(HabitualLeaders), Over = nameof(LicensedLeaders))]
         public double? LeaderHabitRatePct { get; set; }
 
         [JsonProperty("leaderAverageScore")]
@@ -68,18 +71,22 @@ namespace Common.Entities.LeadershipCohort
 
         /// <summary>Leader adoption rate minus the tenant's, in percentage points.</summary>
         [JsonProperty("adoptionGapPts")]
+        [RoundedAs(FigureKind.Percentage)]
         public double? AdoptionGapPts { get; set; }
 
         /// <summary>Leader habit rate minus the tenant's, in percentage points.</summary>
         [JsonProperty("habitGapPts")]
+        [RoundedAs(FigureKind.Percentage)]
         public double? HabitGapPts { get; set; }
 
         /// <summary>Leader average adoption score minus the tenant's, in score points.</summary>
         [JsonProperty("scoreGap")]
+        [RoundedAs(FigureKind.Percentage)]
         public double? ScoreGap { get; set; }
 
         /// <summary>When the membership compared was read from Entra ID.</summary>
         [JsonProperty("membershipRefreshedUtc")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? MembershipRefreshedUtc { get; set; }
 
         /// <summary>

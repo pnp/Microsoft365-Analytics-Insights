@@ -135,6 +135,7 @@ namespace Common.Entities.CopilotAdoption
         /// ever runs in one host is doing a narrower job than its interaction count suggests.
         /// </summary>
         [JsonProperty("appsUsed")]
+        [RoundedAs(FigureKind.Exact)]
         public int? AppsUsed { get; set; }
 
         [JsonProperty("interactionsPerUser")]
@@ -147,6 +148,7 @@ namespace Common.Entities.CopilotAdoption
         public DateTime? LastUsedUtc { get; set; }
 
         [JsonProperty("daysSinceLastUse")]
+        [RoundedAs(FigureKind.Week)]
         public int? DaysSinceLastUse { get; set; }
 
         [JsonProperty("health")]
@@ -190,6 +192,7 @@ namespace Common.Entities.CopilotAdoption
         /// has spread beyond the team that made it.
         /// </summary>
         [JsonProperty("homeDepartmentSharePct")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(WindowUsers))]
         public double? HomeDepartmentSharePct { get; set; }
 
         /// <summary>
@@ -360,6 +363,7 @@ namespace Common.Entities.CopilotAdoption
         /// see <see cref="CopilotAdoptionOptions.AgentHistoryDays"/>.
         /// </summary>
         [JsonProperty("historyDays")]
+        [RoundedAs(FigureKind.Exact)]
         public int HistoryDays { get; set; }
 
         /// <summary>
@@ -372,6 +376,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Agents seen in the longer history window, whether or not they were used in the period.</summary>
         [JsonProperty("knownAgents")]
+        [RoundedAs(FigureKind.Exact)]
         public int KnownAgents { get; set; }
 
         /// <summary>
@@ -380,6 +385,7 @@ namespace Common.Entities.CopilotAdoption
         /// <see cref="UnknownOriginAgents"/>.
         /// </summary>
         [JsonProperty("customAgents")]
+        [RoundedAs(FigureKind.Exact)]
         public int CustomAgents { get; set; }
 
         /// <summary>
@@ -387,6 +393,7 @@ namespace Common.Entities.CopilotAdoption
         /// counted neither as customer-built nor as Microsoft's. The size of the classification gap (#639).
         /// </summary>
         [JsonProperty("unknownOriginAgents")]
+        [RoundedAs(FigureKind.Exact)]
         public int UnknownOriginAgents { get; set; }
 
         /// <summary>Distinct imported people who used any agent in the period, including guests; null when unmeasured.</summary>
@@ -422,6 +429,7 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>Counts by <see cref="AgentHealth"/>, so the size of an inventory clean-up is visible.</summary>
         [JsonProperty("healthBreakdown")]
         [SnapshotFactsBreakdown(typeof(AgentHealth))]
+        [RoundedAs(FigureKind.Exact)]
         public List<AdoptionCategory> HealthBreakdown { get; set; } = new List<AdoptionCategory>();
 
         /// <summary>Agent interactions by department.</summary>
@@ -452,6 +460,7 @@ namespace Common.Entities.CopilotAdoption
         /// starts before it is not measured, so this is what explains a blank year-ago window.
         /// </summary>
         [JsonProperty("growthAuditHistoryStartUtc")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? GrowthAuditHistoryStartUtc { get; set; }
 
         /// <summary>
@@ -491,6 +500,7 @@ namespace Common.Entities.CopilotAdoption
     {
         /// <summary>0 for the most recent closed window, 13 for the same 28 days a year earlier.</summary>
         [JsonProperty("windowsAgo")]
+        [RoundedAs(FigureKind.Exact)]
         public int WindowsAgo { get; set; }
 
         /// <summary>The window's first day (UTC, inclusive).</summary>

@@ -12,6 +12,7 @@ namespace Common.Entities.CopilotAdoption
     /// buried as magic numbers inside a query. The API returns the values it used alongside the
     /// numbers, so a figure in a board pack can always be traced back to the rule that produced it.
     /// </summary>
+    [RoundedAs(FigureKind.Exact)]
     public class CopilotAdoptionOptions
     {
         /// <summary>Version of the Microsoft guidance catalogue attached to recommended actions.</summary>

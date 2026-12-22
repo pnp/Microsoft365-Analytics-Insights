@@ -21,6 +21,7 @@ namespace Common.Entities.CopilotAdoption
         public DateTime WeekStart { get; set; }
 
         [JsonProperty("value")]
+        [RoundedAs(FigureKind.OfItsList)]
         public double? Value { get; set; }
 
         /// <summary>
@@ -82,6 +83,7 @@ namespace Common.Entities.CopilotAdoption
         public int Users { get; set; }
 
         [JsonProperty("sharePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Users))]
         public double SharePct { get; set; }
 
         /// <summary>Microsoft-published resources for the person who executes this action.</summary>
@@ -90,6 +92,7 @@ namespace Common.Entities.CopilotAdoption
     }
 
     /// <summary>One Microsoft-published resource in the versioned adoption-guidance catalogue.</summary>
+    [RoundedAs(FigureKind.Exact)]
     public class AdoptionGuidanceLink
     {
         [JsonProperty("actionCode")]
@@ -144,6 +147,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Share of active licensed users in this bucket. Percentages across the buckets sum to 100.</summary>
         [JsonProperty("sharePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(Users))]
         public double SharePct { get; set; }
     }
 
@@ -162,6 +166,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Licensed seats in the department - the bubble size, so a large slow department outranks a tiny one.</summary>
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int LicensedUsers { get; set; }
 
         [JsonProperty("activeUsers")]
@@ -194,6 +199,7 @@ namespace Common.Entities.CopilotAdoption
         public string Name { get; set; }
 
         [JsonProperty("points")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AdoptionTimePoint> Points { get; set; } = new List<AdoptionTimePoint>();
     }
 
@@ -204,6 +210,7 @@ namespace Common.Entities.CopilotAdoption
         public string Label { get; set; }
 
         [JsonProperty("value")]
+        [RoundedAs(FigureKind.OfItsList)]
         public double Value { get; set; }
 
         /// <summary>
@@ -288,6 +295,7 @@ namespace Common.Entities.CopilotAdoption
         public string Label { get; set; }
 
         [JsonProperty("value")]
+        [RoundedAs(FigureKind.Count)]
         public double Value { get; set; }
 
         /// <summary>
@@ -310,6 +318,7 @@ namespace Common.Entities.CopilotAdoption
         public string Segment { get; set; }
 
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int LicensedUsers { get; set; }
 
         [JsonProperty("activeUsers")]
@@ -322,6 +331,7 @@ namespace Common.Entities.CopilotAdoption
         public int NeverUsedUsers { get; set; }
 
         [JsonProperty("adoptionRatePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ActiveUsers), Over = nameof(LicensedUsers))]
         public double AdoptionRatePct { get; set; }
 
         [JsonProperty("averageAdoptionScore")]
@@ -490,6 +500,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Copilot seat holders on this domain. Null when the seat holders' figures are withheld.</summary>
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int? LicensedUsers { get; set; }
 
         [JsonProperty("activeUsers")]
@@ -502,6 +513,7 @@ namespace Common.Entities.CopilotAdoption
         public int? NeverUsedUsers { get; set; }
 
         [JsonProperty("adoptionRatePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ActiveUsers), Over = nameof(LicensedUsers))]
         public double? AdoptionRatePct { get; set; }
 
         [JsonProperty("averageAdoptionScore")]
@@ -576,6 +588,7 @@ namespace Common.Entities.CopilotAdoption
     }
 
     /// <summary>Which underlying imports actually supplied data, so no headline number is silently wrong.</summary>
+    [RoundedAs(FigureKind.Exact)]
     public class AdoptionDataSources
     {
         /// <summary>The Copilot audit-log import (<c>copilot_chats</c>) is enabled and has data.</summary>
@@ -636,8 +649,23 @@ namespace Common.Entities.CopilotAdoption
     }
 
     /// <summary>The executive view: headline numbers, the adoption funnel and the breakdown charts.</summary>
-    public class CopilotAdoptionSummary
+    public class CopilotAdoptionSummary : IPeriodRounded, IRoundedByContent, IWordedFromFigures
     {
+        /// <summary>
+        /// True when the figures are rounded: the reader has no See PII permission, and the period is not the default one
+        /// (<see cref="ForReaderWithoutSeePii"/>).
+        /// </summary>
+        [JsonProperty("rounded", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Rounded { get; set; }
+
+        /// <summary>
+        /// The seats held are the same in every period that ends today, so they say nothing about the days between two of them.
+        /// Over a date range they are the seats held then, and a change of one is one person's.
+        /// </summary>
+        FigureKind IRoundedByContent.FigureKind => Options?.UsesExplicitDates == true ? FigureKind.People : FigureKind.Exact;
+
+        void IWordedFromFigures.WordAgain(object exact) => CopilotAdoptionRoundedText.Apply(this, (CopilotAdoptionSummary)exact);
+
         internal CopilotAdoptionSummary CopyForRetry()
         {
             var copy = (CopilotAdoptionSummary)MemberwiseClone();
@@ -766,6 +794,19 @@ namespace Common.Entities.CopilotAdoption
         }
 
         /// <summary>
+        /// This summary for a reader without See PII: <see cref="WithoutIndividualData"/>, and with rounded figures unless it is
+        /// of the default period (<see cref="PeriodRounding"/>). The page and the workbook are both made from it.
+        /// </summary>
+        public CopilotAdoptionSummary ForReaderWithoutSeePii()
+        {
+            return PeriodRounding.ForPeriod(WithoutIndividualData(), IsDefaultPeriod);
+        }
+
+        [JsonIgnore]
+        internal bool IsDefaultPeriod =>
+            WindowDays == CopilotAdoptionOptions.Default.WindowDays && Options?.UsesExplicitDates != true;
+
+        /// <summary>
         /// This summary without the lists that name a person - the manager roll-up and the heaviest agent users - on a
         /// copy, or this instance when neither does. What a period that does not end today hides from every reader; the
         /// figures stay, so a reader with See PII is given them as they are.
@@ -811,6 +852,7 @@ namespace Common.Entities.CopilotAdoption
         /// <see cref="WithLeadershipComparison"/>. Null on a cached summary.
         /// </summary>
         [JsonProperty("leadershipComparison")]
+        [RoundedAs(FigureKind.OfItsList)]
         public LeadershipCohort.LeadershipAdoptionComparison LeadershipComparison { get; set; }
 
         [JsonProperty("generatedUtc")]
@@ -836,6 +878,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Which licence types were counted as Copilot seats, so the population is auditable.</summary>
         [JsonProperty("seatLicenceTypes")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<LicenceTypeClassification> SeatLicenceTypes { get; set; } = new List<LicenceTypeClassification>();
 
         #region Headline figures
@@ -844,6 +887,7 @@ namespace Common.Entities.CopilotAdoption
         /// Users holding at least one Microsoft 365 Copilot seat. The true seat count, never capped.
         /// </summary>
         [JsonProperty("licensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int LicensedUsers { get; set; }
 
         /// <summary>
@@ -859,6 +903,7 @@ namespace Common.Entities.CopilotAdoption
         /// the funnel would open with a 75% drop that is pure measurement artefact.
         /// </summary>
         [JsonProperty("scoredUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int ScoredUsers { get; set; }
 
         /// <summary>Licensed users with at least one Copilot interaction inside the window.</summary>
@@ -875,6 +920,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Active licensed users as a percentage of all licensed users.</summary>
         [JsonProperty("adoptionRatePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ActiveUsers), Over = nameof(ScoredUsers))]
         public double AdoptionRatePct { get; set; }
 
         /// <summary>Licensed users whose engagement is Established or Champion - i.e. Copilot is a habit.</summary>
@@ -882,6 +928,7 @@ namespace Common.Entities.CopilotAdoption
         public int? HabitualUsers { get; set; }
 
         [JsonProperty("habitRatePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(HabitualUsers), Over = nameof(ScoredUsers))]
         public double? HabitRatePct { get; set; }
 
         /// <summary>
@@ -916,13 +963,16 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Disabled accounts that still hold a Copilot seat. This is the zero-risk reclaim KPI.</summary>
         [JsonProperty("disabledLicensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int DisabledLicensedUsers { get; set; }
 
         /// <summary>Purchased-vs-assigned Copilot seat inventory. Purchased is null when Graph subscribedSkUs was unavailable.</summary>
         [JsonProperty("purchasedCopilotSeats")]
+        [RoundedAs(FigureKind.Exact)]
         public int? PurchasedCopilotSeats { get; set; }
 
         [JsonProperty("unassignedCopilotSeats")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int? UnassignedCopilotSeats { get; set; }
 
         [JsonProperty("subscribedSkusAvailable")]
@@ -941,6 +991,7 @@ namespace Common.Entities.CopilotAdoption
         public int ReclaimExcludedUsers { get; set; }
 
         [JsonProperty("expiredReclaimExclusions")]
+        [RoundedAs(FigureKind.Exact)]
         public int ExpiredReclaimExclusions { get; set; }
 
         [JsonProperty("tooNewToJudgeUsers")]
@@ -979,6 +1030,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Share of scored licensed users whose engagement came from Microsoft's usage report.</summary>
         [JsonProperty("usageReportSourcedUserPct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(UsageReportSourcedUsers), Over = nameof(ScoredUsers))]
         public double UsageReportSourcedUserPct { get; set; }
 
         /// <summary>
@@ -1054,6 +1106,7 @@ namespace Common.Entities.CopilotAdoption
         /// Null when none has been imported.
         /// </summary>
         [JsonProperty("microsoftReportDate")]
+        [RoundedAs(FigureKind.Exact)]
         public DateTime? MicrosoftReportDate { get; set; }
 
         /// <summary>
@@ -1062,6 +1115,7 @@ namespace Common.Entities.CopilotAdoption
         /// 30-day figure is never a 28-day one.
         /// </summary>
         [JsonProperty("microsoftReportPeriodDays")]
+        [RoundedAs(FigureKind.Exact)]
         public int? MicrosoftReportPeriodDays { get; set; }
 
         /// <summary>
@@ -1103,6 +1157,7 @@ namespace Common.Entities.CopilotAdoption
         public int? CoworkUsers { get; set; }
 
         [JsonProperty("coworkAdoptionPct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(CoworkUsers), Over = nameof(CoworkEligibleUsers))]
         public double? CoworkAdoptionPct { get; set; }
 
         [JsonProperty("coworkEligibilityKnown")]
@@ -1144,6 +1199,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Seat holders scored for Cowork readiness.</summary>
         [JsonProperty("coworkScoredUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int? CoworkScoredUsers { get; set; }
 
         /// <summary>Seat holders using Cowork on enough separate days to count as regular use.</summary>
@@ -1163,6 +1219,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Users with the workload for Cowork but not yet the Copilot habit to delegate to it.</summary>
         [JsonProperty("coworkBuildFluencyFirst")]
+        [RoundedAs(FigureKind.People)]
         public int? CoworkBuildFluencyFirst { get; set; }
 
         /// <summary>
@@ -1171,14 +1228,17 @@ namespace Common.Entities.CopilotAdoption
         /// revoke access from the people already proving the capability works.
         /// </summary>
         [JsonProperty("coworkRecommendedForPolicy")]
+        [RoundedAs(FigureKind.People)]
         public int? CoworkRecommendedForPolicy { get; set; }
 
         /// <summary>Mean coordination load across scored seat holders.</summary>
         [JsonProperty("coworkAverageCoordinationLoad")]
+        [RoundedAs(FigureKind.Percentage)]
         public double? CoworkAverageCoordinationLoad { get; set; }
 
         /// <summary>Mean Copilot fluency across scored seat holders.</summary>
         [JsonProperty("coworkAverageFluency")]
+        [RoundedAs(FigureKind.Percentage)]
         public double? CoworkAverageFluency { get; set; }
 
         /// <summary>Every Cowork tier with its population, in report order.</summary>
@@ -1187,10 +1247,12 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Departments plotted on the readiness quadrant.</summary>
         [JsonProperty("coworkQuadrant")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<CoworkQuadrantPoint> CoworkQuadrant { get; set; } = new List<CoworkQuadrantPoint>();
 
         /// <summary>Departments ranked for rollout sequencing.</summary>
         [JsonProperty("coworkByDepartment")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<CoworkSegmentRow> CoworkByDepartment { get; set; } = new List<CoworkSegmentRow>();
 
         /// <summary>The tenant's Copilot Studio capacity snapshot, separate from Cowork billing.</summary>
@@ -1274,6 +1336,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Unlicensed users scoring at or above the recommendation threshold.</summary>
         [JsonProperty("recommendedForLicence")]
+        [RoundedAs(FigureKind.People)]
         public int RecommendedForLicence { get; set; }
 
         /// <summary>
@@ -1346,14 +1409,17 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Licensed users counted as direct reports: enabled, with an enabled manager who is someone else.</summary>
         [JsonProperty("reportsWithManager")]
+        [RoundedAs(FigureKind.People)]
         public int ReportsWithManager { get; set; }
 
         /// <summary>People managers whose own Copilot use in the period is known: the denominator of <see cref="ManagersActivePct"/>.</summary>
         [JsonProperty("managersStatusKnown")]
+        [RoundedAs(FigureKind.People)]
         public int ManagersStatusKnown { get; set; }
 
         /// <summary>People managers whose own use cannot be determined - kept apart from "not active".</summary>
         [JsonProperty("managersStatusUnknown")]
+        [RoundedAs(FigureKind.People)]
         public int ManagersStatusUnknown { get; set; }
 
         [JsonProperty("managersActive")]
@@ -1361,63 +1427,83 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Share of people managers (of at least one licensed user) whose use is known who used Copilot themselves, licensed or not.</summary>
         [JsonProperty("managersActivePct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(ManagersActive), Over = nameof(ManagersStatusKnown))]
         public double? ManagersActivePct { get; set; }
 
         [JsonProperty("reportsManagerActive")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerActive { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerActive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActive))]
         public double? ReportsActiveRatePctManagerActive { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerActive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActive))]
         public double? ReportsHabitRatePctManagerActive { get; set; }
 
         [JsonProperty("reportsManagerInactive")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerInactive { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerInactive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactive))]
         public double? ReportsActiveRatePctManagerInactive { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerInactive")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactive))]
         public double? ReportsHabitRatePctManagerInactive { get; set; }
 
         [JsonProperty("reportsManagerUnknown")]
+        [RoundedAs(FigureKind.People)]
         public int ReportsManagerUnknown { get; set; }
 
         [JsonProperty("reportsManagerActiveLicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerActiveLicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerActiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveLicensed))]
         public double? ReportsActiveRatePctManagerActiveLicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerActiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveLicensed))]
         public double? ReportsHabitRatePctManagerActiveLicensed { get; set; }
 
         [JsonProperty("reportsManagerActiveUnlicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerActiveUnlicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerActiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveUnlicensed))]
         public double? ReportsActiveRatePctManagerActiveUnlicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerActiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerActiveUnlicensed))]
         public double? ReportsHabitRatePctManagerActiveUnlicensed { get; set; }
 
         [JsonProperty("reportsManagerInactiveLicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerInactiveLicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerInactiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveLicensed))]
         public double? ReportsActiveRatePctManagerInactiveLicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerInactiveLicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveLicensed))]
         public double? ReportsHabitRatePctManagerInactiveLicensed { get; set; }
 
         [JsonProperty("reportsManagerInactiveUnlicensed")]
+        [RoundedAs(FigureKind.People)]
         public int? ReportsManagerInactiveUnlicensed { get; set; }
 
         [JsonProperty("reportsActiveRatePctManagerInactiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveUnlicensed))]
         public double? ReportsActiveRatePctManagerInactiveUnlicensed { get; set; }
 
         [JsonProperty("reportsHabitRatePctManagerInactiveUnlicensed")]
+        [RoundedAs(FigureKind.Percentage, Over = nameof(ReportsManagerInactiveUnlicensed))]
         public double? ReportsHabitRatePctManagerInactiveUnlicensed { get; set; }
 
         /// <summary>
@@ -1426,6 +1512,7 @@ namespace Common.Entities.CopilotAdoption
         /// department name is tenant data and never becomes a key.
         /// </summary>
         [JsonProperty("managerModellingByDepartment")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<ManagerModellingSegmentRow> ManagerModellingByDepartment { get; set; } = new List<ManagerModellingSegmentRow>();
 
         /// <summary>
@@ -1441,11 +1528,13 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Licensed -&gt; ever used -&gt; active -&gt; habitual -&gt; champion. The story in one chart.</summary>
         [JsonProperty("funnel")]
+        [RoundedAs(FigureKind.People)]
         public List<AdoptionCategory> Funnel { get; set; } = new List<AdoptionCategory>();
 
         /// <summary>How many licensed users fall in each <see cref="AdoptionBand"/>.</summary>
         [JsonProperty("bandBreakdown")]
         [SnapshotFactsBreakdown(typeof(AdoptionBand))]
+        [RoundedAs(FigureKind.People)]
         public List<AdoptionCategory> BandBreakdown { get; set; } = new List<AdoptionCategory>();
 
         /// <summary>
@@ -1457,6 +1546,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Departments plotted as frequency vs intensity, so shallow-daily and deep-occasional are distinguishable.</summary>
         [JsonProperty("intensityByDepartment")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AdoptionIntensityPoint> IntensityByDepartment { get; set; } = new List<AdoptionIntensityPoint>();
 
         /// <summary>
@@ -1468,14 +1558,17 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Adoption by department, worst first - i.e. where enablement effort should go.</summary>
         [JsonProperty("adoptionByDepartment")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AdoptionSegmentRow> AdoptionByDepartment { get; set; } = new List<AdoptionSegmentRow>();
 
         /// <summary>Departments with the weakest habit formation, for the executive league table.</summary>
         [JsonProperty("habitByDepartment")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AdoptionSegmentRow> HabitByDepartment { get; set; } = new List<AdoptionSegmentRow>();
 
         /// <summary>Adoption by country, for organisations that run enablement regionally.</summary>
         [JsonProperty("adoptionByCountry")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AdoptionSegmentRow> AdoptionByCountry { get; set; } = new List<AdoptionSegmentRow>();
 
         /// <summary>
@@ -1491,6 +1584,7 @@ namespace Common.Entities.CopilotAdoption
         /// order of an enablement plan.</para>
         /// </summary>
         [JsonProperty("emailDomains")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AdoptionDomainRow> EmailDomains { get; set; } = new List<AdoptionDomainRow>();
 
         /// <summary>
@@ -1541,6 +1635,7 @@ namespace Common.Entities.CopilotAdoption
         /// filter, whose reader may not learn the size of the population outside it.
         /// </summary>
         [JsonProperty("unscopedLicensedUsers")]
+        [RoundedAs(FigureKind.OfItsList)]
         public int? UnscopedLicensedUsers { get; set; }
 
         /// <summary>
@@ -1588,6 +1683,7 @@ namespace Common.Entities.CopilotAdoption
         /// suppressed with the same minimum-seat threshold as the existing segment charts.
         /// </summary>
         [JsonProperty("accountabilityRollup")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AccountabilityRollupRow> AccountabilityRollup { get; set; } = new List<AccountabilityRollupRow>();
 
         /// <summary>Where Copilot is actually being used (Teams, Word, Outlook, Copilot Chat...).</summary>
@@ -1596,6 +1692,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Departments with the most unlicensed users who would benefit from a seat.</summary>
         [JsonProperty("opportunityByDepartment")]
+        [RoundedAs(FigureKind.People)]
         public List<AdoptionCategory> OpportunityByDepartment { get; set; } = new List<AdoptionCategory>();
 
         /// <summary>
@@ -1619,6 +1716,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Licensed and unlicensed Copilot use per department, side by side.</summary>
         [JsonProperty("combinedByDepartment")]
+        [RoundedAs(FigureKind.OfItsList)]
         public List<AdoptionCombinedSegmentRow> CombinedByDepartment { get; set; } = new List<AdoptionCombinedSegmentRow>();
 
         /// <summary>
@@ -1696,6 +1794,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Breadth: <see cref="AgentBreadthDepartmentsWithAgentUsers"/> as a share of <see cref="AgentBreadthDepartments"/>, 0-100.</summary>
         [JsonProperty("agentBreadthDepartmentPct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(AgentBreadthDepartmentsWithAgentUsers), Over = nameof(AgentBreadthDepartments))]
         public double? AgentBreadthDepartmentPct { get; set; }
 
         /// <summary>
@@ -1711,6 +1810,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Breadth: <see cref="AgentBreadthAgentUsers"/> as a share of <see cref="AgentActiveUsers"/>, 0-100.</summary>
         [JsonProperty("agentBreadthUserPct")]
+        [RoundedAs(FigureKind.Percentage, Of = nameof(AgentBreadthAgentUsers), Over = nameof(AgentActiveUsers))]
         public double? AgentBreadthUserPct { get; set; }
 
         /// <summary>Depth numerator: distinct agents <see cref="AgentActiveUsers"/> used in the period.</summary>
@@ -1848,6 +1948,7 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Weekly active licensed users, so a trend is visible rather than a single snapshot.</summary>
         [JsonProperty("weeklyTrend")]
+        [RoundedAs(FigureKind.People)]
         public List<AdoptionSeries> WeeklyTrend { get; set; } = new List<AdoptionSeries>();
 
         /// <summary>
@@ -2013,6 +2114,7 @@ namespace Common.Entities.CopilotAdoption
         public List<CopilotAdoptionWarningDetail> WarningDetails { get; set; } = new List<CopilotAdoptionWarningDetail>();
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public class CopilotAdoptionWarningDetail
     {
         [JsonProperty("key")]

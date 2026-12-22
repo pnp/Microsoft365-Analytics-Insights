@@ -76,6 +76,7 @@ namespace Common.Entities.CopilotAdoption
         internal SeatHolderTimeSavedEstimate ShallowCopy() => (SeatHolderTimeSavedEstimate)MemberwiseClone();
     }
 
+    [RoundedAs(FigureKind.Exact)]
     public class SeatHolderTimeSavedCredits
     {
         [JsonProperty("outlookMinutesPerAction")]
