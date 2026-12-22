@@ -2,6 +2,7 @@ using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.Entities.Email;
 using DataUtils;
+using DataUtils.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -9,6 +10,8 @@ using System.Data.Entity;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Tests.UnitTests.FakeLoaderClasses;
+using UnitTests.FakeLoaderClasses;
 using WebJob.Office365ActivityImporter.Engine.Graph.Email;
 
 namespace Tests.UnitTests
@@ -1184,6 +1187,190 @@ namespace Tests.UnitTests
             }
 
             public Task CommitContinuationAsync(User user, string nextPageLink) => CommitDeltaTokenAsync(user, nextPageLink);
+        }
+
+        #endregion
+
+        #region Time limit: stop, save, and carry on next cycle with the mailboxes not reached (#847)
+
+        /// <summary>Sent email on a clock the test controls: each mailbox takes as long, and ends, as the test says.</summary>
+        private sealed class TimedMailboxes : ISentEmailSourceLoader
+        {
+            private readonly string _suffix = Guid.NewGuid().ToString("N");
+
+            public FixedClock Clock { get; } = new FixedClock(new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc));
+            public TimeSpan TimeEach { get; set; } = TimeSpan.FromMinutes(4);
+            public Dictionary<int, Exception> GiveUp { get; } = new Dictionary<int, Exception>();
+            public List<int> Read { get; } = new List<int>();
+            public RecordingDeltaTokenCommitter Tokens { get; } = new RecordingDeltaTokenCommitter();
+            public ISentEmailMailboxSkipList SkipList { get; set; }
+
+            public string MessageId(User user) => $"limit-{user.ID}-{_suffix}";
+
+            public Task<bool> HasMailReadAccessAsync() => Task.FromResult(true);
+
+            public Task<SentEmailLoadResult> LoadSentEmailsForUserAsync(User user, bool includeBody)
+            {
+                Clock.Advance(TimeEach);
+                if (GiveUp.TryGetValue(user.ID, out var ex))
+                    return Task.FromException<SentEmailLoadResult>(ex);
+
+                Read.Add(user.ID);
+                return Task.FromResult(new SentEmailLoadResult
+                {
+                    Messages = new List<GraphSentMessage> { Msg(MessageId(user), user.Mail, new[] { "recipient@contoso.com" }) },
+                    NextDeltaToken = "token-after-this-read"
+                });
+            }
+
+            /// <summary>One cycle, with a new importer as in production. Returns the users whose mailboxes were read, in order.</summary>
+            public async Task<int[]> RunCycleAsync(IEnumerable<User> users, Common.Entities.State.IKeyValueStore state, AnalyticsLogger logger,
+                SentEmailImportPosition.LastKnown lastKnown = null, int limitMinutes = 10)
+            {
+                Read.Clear();
+                var importer = new SentEmailImporter(logger, new AppConfig(), this, NullSentEmailSentimentScorer.Instance,
+                    userChunkSize: 2,
+                    graphLoadParallelism: 1,
+                    deltaTokenCommitter: Tokens,
+                    mailboxSkipList: SkipList,
+                    noMailboxRetryHours: SkipList == null ? 0 : 24,
+                    userScopeProvider: TestUserScopes.Provider(TestUserScopes.Of(users.Select(u => u.UserPrincipalName).ToArray())),
+                    mailboxQuarantine: new SentEmailMailboxQuarantine(state, logger),
+                    timeLimit: new SentEmailTimeLimit(limitMinutes, Clock),
+                    importPosition: new SentEmailImportPosition(state, logger, lastKnown));
+                await importer.ImportSentEmails();
+                return Read.ToArray();
+            }
+        }
+
+        private static async Task<List<User>> SavedUsersAsync(int count)
+        {
+            var users = new List<User>();
+            for (var i = 0; i < count; i++)
+                users.Add(await CreateSavedUserAsync("limit"));
+            return users;
+        }
+
+        private static int[] Ids(List<User> users, params int[] indexes) => indexes.Select(i => users[i].ID).ToArray();
+
+        [TestMethod]
+        public async Task TimeLimit_StopsStartingMailboxes_AndEachCycleCarriesOnWhereTheLastStopped_WrappingRound()
+        {
+            var users = await SavedUsersAsync(5);
+            var mailboxes = new TimedMailboxes();
+            var state = new Common.Entities.State.InMemoryKeyValueStore();
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                // Four minutes each and a ten-minute limit: the third mailbox starts at minute 8 and is finished and saved.
+                CollectionAssert.AreEqual(Ids(users, 0, 1, 2), await mailboxes.RunCycleAsync(users, state, captured.Logger));
+
+                for (var i = 0; i < users.Count; i++)
+                {
+                    Assert.AreEqual(i < 3 ? 1 : 0, await CountRecipientsAsync(mailboxes.MessageId(users[i])));
+                    Assert.AreEqual(i < 3, mailboxes.Tokens.TryGetToken(users[i], out _), "A checkpoint moves only with its saved messages.");
+                }
+                var line = captured.Messages(Microsoft.ApplicationInsights.DataContracts.SeverityLevel.Information).Single(m => m.StartsWith("SentEmailTimeLimit:"));
+                StringAssert.StartsWith(line, "SentEmailTimeLimit: read=3; remaining=2; toRead=5; limitMinutes=10; reason=limitReached.");
+                Assert.IsFalse(captured.Messages().Any(m => m.Contains("@contoso.com")), "User ids, never addresses.");
+
+                CollectionAssert.AreEqual(Ids(users, 3, 4, 0), await mailboxes.RunCycleAsync(users, state, captured.Logger), "First the two not reached.");
+                CollectionAssert.AreEqual(Ids(users, 1, 2, 3), await mailboxes.RunCycleAsync(users, state, captured.Logger));
+
+                mailboxes.TimeEach = TimeSpan.FromSeconds(1);
+                CollectionAssert.AreEqual(Ids(users, 4, 0, 1, 2, 3), await mailboxes.RunCycleAsync(users, state, captured.Logger));
+                CollectionAssert.AreEqual(Ids(users, 0, 1, 2, 3, 4), await mailboxes.RunCycleAsync(users, state, captured.Logger),
+                    "A cycle that reached every mailbox leaves no position behind.");
+                Assert.AreEqual(3, captured.Messages().Count(m => m.StartsWith("SentEmailTimeLimit:")), "Only the cycles that stopped early say so.");
+                Assert.AreEqual(0, state.Count);
+            }
+
+            foreach (var user in users)
+                Assert.AreEqual(1, await CountRecipientsAsync(mailboxes.MessageId(user)), "Nothing lost, nothing saved twice.");
+        }
+
+        [TestMethod]
+        public async Task TimeLimit_ThePositionHolds_WhenUsersAreAddedRemovedSkippedOrQuarantinedInBetween()
+        {
+            var users = await SavedUsersAsync(5);
+            var mailboxes = new TimedMailboxes();
+            var state = new Common.Entities.State.InMemoryKeyValueStore();
+            var logger = AnalyticsLogger.ConsoleOnlyTracer();
+            CollectionAssert.AreEqual(Ids(users, 0, 1, 2), await mailboxes.RunCycleAsync(users, state, logger));
+
+            // The user the run stopped at is gone, the two not reached are quarantined and without a mailbox, and one is new.
+            users.Add(await CreateSavedUserAsync("limit-new"));
+            var quarantine = new SentEmailMailboxQuarantine(state, logger);
+            await quarantine.LoadAsync();
+            for (var i = 0; i < SentEmailMailboxQuarantine.QuarantineAfterConsecutiveFailures; i++)
+                quarantine.RecordFailure(users[3].ID, new InvalidOperationException("synthetic"));
+            await quarantine.SaveAsync();
+            mailboxes.SkipList = new InMemorySentEmailMailboxSkipList();
+            await mailboxes.SkipList.SaveAsync(new MailboxSkipList { GeneratedUtc = DateTime.UtcNow, Upns = new List<string> { users[4].UserPrincipalName } });
+
+            CollectionAssert.AreEqual(Ids(users, 5, 0, 1), await mailboxes.RunCycleAsync(users.Where(u => u != users[2]), state, logger));
+            Assert.IsNull(await state.GetStringAsync(SentEmailImportPosition.StateKey), "Every mailbox that could be read was.");
+        }
+
+        [DataTestMethod]
+        [DataRow(true, 1, new[] { 1, 2, 3, 0 }, DisplayName = "Throttled past the limit: read first next time")]
+        [DataRow(true, 0, new[] { 1, 2, 3, 0 }, DisplayName = "Throttled at the very start: the next one leads, so it can't block every cycle")]
+        [DataRow(false, 1, new[] { 2, 3, 0, 1 }, DisplayName = "Cut off after the grace: waits its turn")]
+        public async Task TimeLimit_AMailboxGivenUpForLackOfTime_HasNotFailed_AndTheNextCycleCarriesOn(bool throttled, int givenUp, int[] nextCycle)
+        {
+            var users = await SavedUsersAsync(4);
+            var mailboxes = new TimedMailboxes { TimeEach = TimeSpan.FromMinutes(throttled ? 1 : 9) };
+            mailboxes.GiveUp[users[givenUp].ID] = new HttpCallTimeLimitException("synthetic endpoint", wasWaitingToRetry: throttled);
+            var state = new Common.Entities.State.InMemoryKeyValueStore();
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                CollectionAssert.AreEqual(Ids(users, Enumerable.Range(0, givenUp).ToArray()), await mailboxes.RunCycleAsync(users, state, captured.Logger));
+
+                StringAssert.Contains(captured.Messages().Single(m => m.StartsWith("SentEmailTimeLimit:")),
+                    $"read={givenUp}; remaining={4 - givenUp}; toRead=4; limitMinutes=10; reason={(throttled ? "throttledPastLimit" : "limitReached")}.");
+                Assert.IsFalse(mailboxes.Tokens.TryGetToken(users[givenUp], out _));
+                Assert.AreEqual(0, captured.Traces.Count(t => t.SeverityLevel >= Microsoft.ApplicationInsights.DataContracts.SeverityLevel.Warning));
+                Assert.IsNull(await state.GetStringAsync("SentEmailMailboxQuarantine"), "Not a step towards its quarantine.");
+
+                mailboxes.GiveUp.Clear();
+                mailboxes.TimeEach = TimeSpan.FromSeconds(1);
+                CollectionAssert.AreEqual(Ids(users, nextCycle), await mailboxes.RunCycleAsync(users, state, captured.Logger));
+            }
+        }
+
+        [TestMethod]
+        public async Task TimeLimit_WithTheStateStoreDown_CarriesOnFromMemory_AndFromTheFirstUserAfterARestart()
+        {
+            var users = await SavedUsersAsync(5);
+            var mailboxes = new TimedMailboxes();
+            var process = new SentEmailImportPosition.LastKnown();
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                CollectionAssert.AreEqual(Ids(users, 0, 1, 2), await mailboxes.RunCycleAsync(users, new FailingStateStore(), captured.Logger, process));
+                CollectionAssert.AreEqual(Ids(users, 3, 4, 0), await mailboxes.RunCycleAsync(users, new FailingStateStore(), captured.Logger, process));
+
+                var warnings = captured.Messages(Microsoft.ApplicationInsights.DataContracts.SeverityLevel.Warning).Where(m => m.StartsWith("SentEmailPositionUnavailable:")).ToList();
+                Assert.AreEqual(2, warnings.Count(m => m.Contains("stage=load;")));
+                Assert.AreEqual(2, warnings.Count(m => m.Contains("stage=save;")));
+
+                var recovered = new Common.Entities.State.InMemoryKeyValueStore();
+                CollectionAssert.AreEqual(Ids(users, 1, 2, 3), await mailboxes.RunCycleAsync(users, recovered, captured.Logger, process),
+                    "The store is back but missed the last write, so memory is still right.");
+                CollectionAssert.AreEqual(Ids(users, 4, 0, 1), await mailboxes.RunCycleAsync(users, recovered, captured.Logger), "A restart reads what is now saved.");
+                CollectionAssert.AreEqual(Ids(users, 0, 1, 2), await mailboxes.RunCycleAsync(users, new FailingStateStore(), captured.Logger));
+            }
+        }
+
+        [TestMethod]
+        public async Task TimeLimit_SwitchedOff_ReadsEveryMailboxHoweverLongItTakes_AndNeedsNoPosition()
+        {
+            var users = await SavedUsersAsync(5);
+            var mailboxes = new TimedMailboxes { TimeEach = TimeSpan.FromHours(3) };
+            using (var captured = new CapturedAnalyticsLogger())
+            {
+                CollectionAssert.AreEqual(Ids(users, 0, 1, 2, 3, 4),
+                    await mailboxes.RunCycleAsync(users, new FailingStateStore(), captured.Logger, limitMinutes: 0));
+                Assert.IsFalse(captured.Messages().Any(m => m.StartsWith("SentEmailTimeLimit:") || m.StartsWith("SentEmailPositionUnavailable:")));
+            }
         }
 
         #endregion

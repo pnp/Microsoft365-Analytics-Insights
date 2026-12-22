@@ -445,7 +445,7 @@ namespace WebJob.Office365ActivityImporter
                 try
                 {
                     // Get Teams & user data: every Graph section except the deferred usage reports, which are
-                    // started in the background at the end of the cycle (issue #706).
+                    // started in the background at the end of the cycle (issue #706), and sent email, which runs last (#847).
                     await tasks.GetGraphTeamsAndUserData();
                 }
                 catch (Exception ex) when (!(ex is ShutdownRequestedException))
@@ -530,6 +530,25 @@ namespace WebJob.Office365ActivityImporter
                     new ProgramTasks(logger, configuredSettings, activityReportsLastImportedStore, graphLastRunStore,
                         sentEmailMailboxSkipList, reportCompletionStore, userScopeProvider)
                     .GetDeferredGraphData());
+
+                // Sent email, after every other import (#847): at least one Graph call per mailbox, which on a large tenant held
+                // up everything above for hours. In its own try/catch, so neither it nor an earlier import can stop the other.
+                HostRuntime.ThrowIfShutdownRequested();
+                try
+                {
+                    await tasks.GetSentEmailData();
+                }
+                catch (Exception ex) when (!(ex is ShutdownRequestedException))
+                {
+                    logger.LogCritical($"Got exception on {nameof(ProgramTasks.GetSentEmailData)}: {CommonExceptionHandler.GetErrorText(ex)}", ex);
+#if DEBUG
+                    throw;
+#endif
+                }
+
+                // A portal request made while mailboxes were being read shouldn't also wait for the pause between cycles.
+                HostRuntime.ThrowIfShutdownRequested();
+                if (userRefreshWorker != null) await userRefreshWorker.DrainAsync();
 
 #if DEBUG
                 // Debug runs a single cycle and then exits, so let the background run finish first.

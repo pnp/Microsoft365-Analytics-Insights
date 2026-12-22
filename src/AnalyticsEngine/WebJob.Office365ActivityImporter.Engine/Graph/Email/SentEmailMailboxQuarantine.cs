@@ -11,9 +11,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
     /// <summary>
     /// Stops one mailbox that can never be saved from wedging the sent-email import for ever. A mailbox whose save or checkpoint
     /// write has failed <see cref="QuarantineAfterConsecutiveFailures"/> times in a row is quarantined for
-    /// <see cref="QuarantineFor"/>: it isn't read, its failure no longer fails the section (which skips every Graph section after
-    /// it, such as the Copilot interaction history), and an Error names it. Its checkpoint is left exactly as it was, so when
-    /// the quarantine ends it resumes where it stopped.
+    /// <see cref="QuarantineFor"/>: it isn't read, its failure no longer fails the section, and an Error names it. Its checkpoint
+    /// is left exactly as it was, so when the quarantine ends it resumes where it stopped.
     /// </summary>
     /// <remarks>
     /// State is one small row (<see cref="StateKey"/>) in the <see cref="StatePartitions.SentEmails"/> partition holding only the

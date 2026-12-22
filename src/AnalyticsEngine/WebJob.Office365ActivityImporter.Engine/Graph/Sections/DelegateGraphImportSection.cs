@@ -14,7 +14,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
     /// cannot accidentally build a gated section with no cadence key (or an ungated one with a key that would
     /// then never be read).
     /// </summary>
-    public sealed class DelegateGraphImportSection : IGraphImportSection, IFailureBackoffSection, IRetryableFailureSection
+    public sealed class DelegateGraphImportSection : IGraphImportSection, IFailureBackoffSection, IRetryableFailureSection, IEndOfCycleSection
     {
         private readonly Func<ImportTaskSettings, bool> _isEnabled;
         private readonly Func<Task<bool>> _run;
@@ -22,8 +22,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
 
         private DelegateGraphImportSection(string name, string disabledMessage, string cadenceKey, int intervalHours,
             Func<ImportTaskSettings, bool> isEnabled, Func<Task<bool>> run, bool isDeferred = false, bool backsOffAfterFailure = false,
-            Func<Exception, string> retryReason = null)
+            Func<Exception, string> retryReason = null, bool runsAtEndOfCycle = false)
         {
+            if (isDeferred && runsAtEndOfCycle) throw new InvalidOperationException("A section runs in one pass: deferred or end of cycle, not both.");
             if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A section needs a name.", nameof(name));
             if (string.IsNullOrWhiteSpace(disabledMessage)) throw new ArgumentException("A section needs a disabled message.", nameof(disabledMessage));
 
@@ -33,6 +34,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
             IntervalHours = intervalHours;
             IsDeferred = isDeferred;
             BacksOffAfterFailure = backsOffAfterFailure;
+            RunsAtEndOfCycle = runsAtEndOfCycle;
             _retryReason = retryReason;
             _isEnabled = isEnabled ?? throw new ArgumentNullException(nameof(isEnabled));
             _run = run ?? throw new ArgumentNullException(nameof(run));
@@ -70,7 +72,17 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         public DelegateGraphImportSection Deferred()
         {
             return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run,
-                isDeferred: true, backsOffAfterFailure: BacksOffAfterFailure, retryReason: _retryReason);
+                isDeferred: true, backsOffAfterFailure: BacksOffAfterFailure, retryReason: _retryReason, runsAtEndOfCycle: RunsAtEndOfCycle);
+        }
+
+        /// <summary>
+        /// This section, moved to the end-of-cycle pass, which runs once every other import of the cycle is done (see
+        /// <see cref="IEndOfCycleSection"/>). Everything else about it is unchanged.
+        /// </summary>
+        public DelegateGraphImportSection AtEndOfCycle()
+        {
+            return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run,
+                isDeferred: IsDeferred, backsOffAfterFailure: BacksOffAfterFailure, retryReason: _retryReason, runsAtEndOfCycle: true);
         }
 
         /// <summary>
@@ -81,7 +93,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         {
             if (CadenceKey == null) throw new InvalidOperationException("Only a cadence-gated section can back off.");
             return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run,
-                isDeferred: IsDeferred, backsOffAfterFailure: true, retryReason: _retryReason);
+                isDeferred: IsDeferred, backsOffAfterFailure: true, retryReason: _retryReason, runsAtEndOfCycle: RunsAtEndOfCycle);
         }
 
         internal DelegateGraphImportSection WithRetryableFailures(Func<Exception, string> retryReason)
@@ -89,7 +101,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
             if (CadenceKey == null) throw new InvalidOperationException("Only a cadence-gated section can defer a throwing retry.");
             return new DelegateGraphImportSection(Name, DisabledMessage, CadenceKey, IntervalHours, _isEnabled, _run,
                 isDeferred: IsDeferred, backsOffAfterFailure: BacksOffAfterFailure,
-                retryReason: retryReason ?? throw new ArgumentNullException(nameof(retryReason)));
+                retryReason: retryReason ?? throw new ArgumentNullException(nameof(retryReason)), runsAtEndOfCycle: RunsAtEndOfCycle);
         }
 
         Func<Exception, string> IRetryableFailureSection.RetryReason => _retryReason;
@@ -100,6 +112,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         public int IntervalHours { get; }
         public bool IsDeferred { get; }
         public bool BacksOffAfterFailure { get; }
+        public bool RunsAtEndOfCycle { get; }
 
         public bool IsEnabled(ImportTaskSettings settings) => _isEnabled(settings);
 
@@ -113,6 +126,17 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
     public interface IFailureBackoffSection
     {
         bool BacksOffAfterFailure { get; }
+    }
+
+    /// <summary>
+    /// A section that runs in the end-of-cycle pass, <c>GraphImporter.GetAndSaveEndOfCycleGraphData</c>, instead of the main
+    /// pass: the WebJob runs it once every other import of the cycle is done, and waits for it. Today that is only the
+    /// sent-email import, which costs a Graph call per mailbox and used to hold up everything after it (#847). Optional, so
+    /// existing <see cref="IGraphImportSection"/> implementations are unaffected.
+    /// </summary>
+    public interface IEndOfCycleSection
+    {
+        bool RunsAtEndOfCycle { get; }
     }
 
     internal interface IRetryableFailureSection

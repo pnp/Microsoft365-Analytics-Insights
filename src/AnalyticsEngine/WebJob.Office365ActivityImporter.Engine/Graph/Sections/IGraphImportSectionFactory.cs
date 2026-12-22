@@ -10,13 +10,15 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
     ///
     /// The returned order is the order the sections run in within their pass, and it is significant - see
     /// <see cref="ProductionGraphImportSectionFactory.CreateSections"/>. Sections marked
-    /// <see cref="IGraphImportSection.IsDeferred"/> run in a later pass than the rest (issue #706).
+    /// <see cref="IGraphImportSection.IsDeferred"/> (issue #706) or <see cref="IEndOfCycleSection.RunsAtEndOfCycle"/> (#847)
+    /// run in a later pass than the rest.
     /// </summary>
     public interface IGraphImportSectionFactory
     {
         /// <param name="settings">
         /// The settings for this cycle, as passed to the <c>GraphImporter</c> pass being run
-        /// (<c>GetAndSaveAllGraphData</c>, <c>GetAndSaveNonDeferredGraphData</c> or <c>GetAndSaveDeferredGraphData</c>).
+        /// (<c>GetAndSaveAllGraphData</c>, <c>GetAndSaveNonDeferredGraphData</c>, <c>GetAndSaveDeferredGraphData</c> or
+        /// <c>GetAndSaveEndOfCycleGraphData</c>).
         /// </param>
         IReadOnlyList<IGraphImportSection> CreateSections(AppConfig settings);
     }

@@ -215,15 +215,15 @@ namespace Tests.UnitTests
                     "Copilot usage reports",
                     "Agent 365 package catalog",
                     "Teams import",
-                    "Sent emails import",
                     "Copilot interaction history import",
                     "Usage reports",
+                    "Sent emails import",
                 },
                 sections.Select(s => s.Name).ToArray(),
                 "Section order is behaviour: user metadata runs before everything that joins to the users table, "
                 + "the cheap tenant-aggregate Copilot reports run before the per-user one, and the usage reports - "
-                + "which run in the deferred pass, started in the background at the end of a cycle (#706) - are listed last. "
-                + "The other five keep the order they had before #706.");
+                + "which run in the deferred pass, started in the background at the end of a cycle (#706) - are listed after "
+                + "the main pass. Sent email, which costs a Graph call per mailbox, is the last import of the cycle (#847).");
         }
 
         [TestMethod]
@@ -236,6 +236,17 @@ namespace Tests.UnitTests
                 sections.Where(s => s.IsDeferred).Select(s => s.Name).ToArray(),
                 "Only the once-a-day usage-report phase is taken off the import cycle (#706). The user import must "
                 + "stay ahead of the audit import, and the Copilot usage reports are quick enough to stay where they are.");
+        }
+
+        [TestMethod]
+        public void ProductionSections_OnlySentEmailRunsAtTheEndOfTheCycle()
+        {
+            var sections = BuildFactory(SettingsWithDistinctIntervals(), NeverCalled())
+                .CreateSections(SettingsWithDistinctIntervals());
+
+            CollectionAssert.AreEqual(new[] { "Sent emails import" },
+                sections.OfType<IEndOfCycleSection>().Where(s => s.RunsAtEndOfCycle).Cast<IGraphImportSection>().Select(s => s.Name).ToArray(),
+                "In the main pass, sent email holds up the audit, Copilot and cost imports for hours on a large tenant (#847).");
         }
 
         [TestMethod]

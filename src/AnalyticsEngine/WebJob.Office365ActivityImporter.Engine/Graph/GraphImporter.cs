@@ -118,8 +118,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         /// for already-compiled callers.
         ///
         /// <b>Internal deliberately.</b> An instance built this way is composed only for the section passes
-        /// (<see cref="GetAndSaveAllGraphData"/>, <see cref="GetAndSaveNonDeferredGraphData"/> and
-        /// <see cref="GetAndSaveDeferredGraphData"/>): it has no <see cref="GraphServiceClient"/> and no
+        /// (<see cref="GetAndSaveAllGraphData"/>, <see cref="GetAndSaveNonDeferredGraphData"/>,
+        /// <see cref="GetAndSaveDeferredGraphData"/> and <see cref="GetAndSaveEndOfCycleGraphData"/>): it has no <see cref="GraphServiceClient"/> and no
         /// <see cref="ISingleDateStore"/>, so the still-public
         /// <see cref="GetAndSaveActivityReportsMultiThreaded"/> is not supported on it.
         /// <c>InternalsVisibleTo("Tests.UnitTests")</c> makes it reachable from the test project, which
@@ -305,29 +305,38 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
 
         /// <summary>
         /// One-shot entry point: runs every enabled section in a single call - the main pass, then the deferred
-        /// pass - for a caller that does not run them separately. The WebJob calls
-        /// <see cref="GetAndSaveNonDeferredGraphData"/> in its import cycle and starts
-        /// <see cref="GetAndSaveDeferredGraphData"/> in the background (issue #706).
+        /// pass, then the end-of-cycle pass - for a caller that does not run them separately. The WebJob calls
+        /// <see cref="GetAndSaveNonDeferredGraphData"/> in its import cycle, starts
+        /// <see cref="GetAndSaveDeferredGraphData"/> in the background (issue #706) and finishes with
+        /// <see cref="GetAndSaveEndOfCycleGraphData"/> (#847).
         ///
         /// A section that returns false or throws an explicitly retryable failure leaves the following sections
-        /// runnable. Other exceptions and cancellation still unwind and skip subsequent sections in this call.
+        /// runnable. Other exceptions and cancellation still unwind and skip subsequent sections in this call,
+        /// except that a failure in the deferred pass does not skip the end-of-cycle pass.
         /// </summary>
         public async Task GetAndSaveAllGraphData(AppConfig settings)
         {
             var sections = _sectionFactory.CreateSections(settings);
 
-            await RunSectionsAsync(sections, settings, deferredPass: false);
-            await RunSectionsAsync(sections, settings, deferredPass: true);
+            await RunSectionsAsync(sections, settings, GraphPass.Main);
+            try
+            {
+                await RunSectionsAsync(sections, settings, GraphPass.Deferred);
+            }
+            finally
+            {
+                await RunSectionsAsync(sections, settings, GraphPass.EndOfCycle);
+            }
         }
 
         /// <summary>
-        /// The main pass: every enabled section that is not <see cref="IGraphImportSection.IsDeferred"/>, in factory
+        /// The main pass: every enabled section that belongs to neither the deferred nor the end-of-cycle pass, in factory
         /// order, user metadata first. The WebJob runs it at the start of each import cycle. Error handling is that of
         /// <see cref="GetAndSaveAllGraphData"/>, limited to this pass.
         /// </summary>
         public async Task GetAndSaveNonDeferredGraphData(AppConfig settings)
         {
-            await RunSectionsAsync(_sectionFactory.CreateSections(settings), settings, deferredPass: false);
+            await RunSectionsAsync(_sectionFactory.CreateSections(settings), settings, GraphPass.Main);
         }
 
         /// <summary>
@@ -339,19 +348,43 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         /// </summary>
         public async Task GetAndSaveDeferredGraphData(AppConfig settings)
         {
-            await RunSectionsAsync(_sectionFactory.CreateSections(settings), settings, deferredPass: true);
+            await RunSectionsAsync(_sectionFactory.CreateSections(settings), settings, GraphPass.Deferred);
+        }
+
+        /// <summary>
+        /// The end-of-cycle pass: only the sections marked <see cref="IEndOfCycleSection.RunsAtEndOfCycle"/> - the sent-email
+        /// import. The WebJob runs it once every other import of the cycle is done, and waits for it (#847). Sections are
+        /// selected, gated, timed and logged exactly as in the main pass, and it builds its own, so it does not depend on
+        /// any other pass having run or succeeded.
+        /// </summary>
+        public async Task GetAndSaveEndOfCycleGraphData(AppConfig settings)
+        {
+            await RunSectionsAsync(_sectionFactory.CreateSections(settings), settings, GraphPass.EndOfCycle);
+        }
+
+        private enum GraphPass
+        {
+            Main,
+            Deferred,
+            EndOfCycle
+        }
+
+        private static GraphPass PassOf(IGraphImportSection section)
+        {
+            if (section.IsDeferred) return GraphPass.Deferred;
+            return section is IEndOfCycleSection endOfCycle && endOfCycle.RunsAtEndOfCycle ? GraphPass.EndOfCycle : GraphPass.Main;
         }
 
         /// <summary>
         /// Runs the enabled sections of one pass, in factory order. A section belongs to exactly one pass, so its
         /// "Skipping ..." line is still logged once per cycle.
         /// </summary>
-        private async Task RunSectionsAsync(IReadOnlyList<IGraphImportSection> sections, AppConfig settings, bool deferredPass)
+        private async Task RunSectionsAsync(IReadOnlyList<IGraphImportSection> sections, AppConfig settings, GraphPass pass)
         {
             foreach (var section in sections)
             {
                 _shutdownToken.ThrowIfCancellationRequested();
-                if (section.IsDeferred != deferredPass)
+                if (PassOf(section) != pass)
                 {
                     continue;
                 }
@@ -362,7 +395,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
                     continue;
                 }
 
-                var slot = deferredPass ? StageSlot.Background : StageSlot.Cycle;
+                var slot = pass == GraphPass.Deferred ? StageSlot.Background : StageSlot.Cycle;
                 if (section.CadenceKey != null)
                 {
                     await RunGraphSectionIfDueAsync(section, slot);

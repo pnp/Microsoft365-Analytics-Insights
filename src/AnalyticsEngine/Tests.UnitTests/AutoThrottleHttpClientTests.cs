@@ -146,6 +146,52 @@ namespace Tests.UnitTests
             Assert.AreEqual(TimeSpan.Zero, clock.Elapsed, "The client must not shorten the server's deadline to fit the local budget.");
         }
 
+        [TestMethod]
+        public async Task TimeLimit_AWaitThatWouldOutlastIt_IsGivenUpAtOnce_AndSoIsEveryCallBehindTheSameWait()
+        {
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = SequencedHandler.FromStatuses(clock,
+                HeaderStatus((HttpStatusCode)429, "Retry-After", "60"), Status(HttpStatusCode.OK),
+                HeaderStatus((HttpStatusCode)429, "Retry-After", "600"), Status(HttpStatusCode.OK));
+            var limit = new HttpCallTimeLimit(clock.UtcNow.AddMinutes(5), clock.UtcNow.AddMinutes(10));
+
+            using (var client = NewClient(handler, clock, retryBudgetSeconds: 3600))
+            {
+                client.TimeLimit = () => limit;
+                Task<HttpResponseMessage> Get() => client.GetAsyncWithThrottleRetries("https://contoso.example/throttled", AnalyticsLogger.ConsoleOnlyTracer());
+
+                using (var response = await Get())
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, "A wait that ends in time is still honoured.");
+
+                Assert.IsTrue((await AssertThrowsAsync<HttpCallTimeLimitException>(Get)).WasWaitingToRetry);
+                Assert.IsTrue((await AssertThrowsAsync<HttpCallTimeLimitException>(Get)).WasWaitingToRetry);
+
+                AssertAttemptOffsets(clock, handler, 0, 60, 60);
+                Assert.AreEqual(TimeSpan.FromSeconds(60), clock.Elapsed, "Neither call waited, and the second was not sent before Graph allows it.");
+                Assert.AreEqual(0, client.ConcurrentCalls);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(0, DisplayName = "No retry budget")]
+        [DataRow(3600, DisplayName = "Retry budget longer than the limit")]
+        public async Task TimeLimit_ARequestStillUnanswered_IsCancelledWhenItsGraceEnds(int retryBudgetSeconds)
+        {
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var limit = new HttpCallTimeLimit(clock.UtcNow.AddMinutes(5), clock.UtcNow.AddMinutes(10));
+            using (var client = NewClient(new StalledHandler(clock), clock, retryBudgetSeconds))
+            {
+                client.TimeLimit = () => limit;
+                var call = client.GetAsyncWithThrottleRetries("https://contoso.example/stalled", AnalyticsLogger.ConsoleOnlyTracer());
+
+                clock.Advance(TimeSpan.FromMinutes(9));
+                Assert.IsFalse(call.IsCompleted, "Work in flight at the limit is given time to finish.");
+                clock.Advance(TimeSpan.FromMinutes(1));
+
+                Assert.IsFalse((await AssertThrowsAsync<HttpCallTimeLimitException>(() => call)).WasWaitingToRetry);
+            }
+        }
+
         [DataTestMethod]
         [DataRow(HttpCompletionOption.ResponseHeadersRead)]
         [DataRow(HttpCompletionOption.ResponseContentRead)]

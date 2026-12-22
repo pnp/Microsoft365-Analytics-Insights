@@ -37,6 +37,7 @@ namespace Tests.UnitTests
         private const string UsageReportsDaysBack = "UsageReportsDaysBack";
         private const string CleanUpConcealedIdentityUsers = AppConfig.CleanUpConcealedIdentityUsersSettingName;
         private const string SentEmailSentimentLanguage = nameof(AppConfig.SentEmailSentimentLanguage);
+        private const string SentEmailMaxMinutesPerCycle = nameof(AppConfig.SentEmailMaxMinutesPerCycle);
         private const string CopilotInteractionSentimentEnabled = nameof(AppConfig.CopilotInteractionSentimentEnabled);
         private const string CopilotInteractionKeyPhrasesEnabled = nameof(AppConfig.CopilotInteractionKeyPhrasesEnabled);
         private const string CopilotInteractionLanguageDetectionEnabled = nameof(AppConfig.CopilotInteractionLanguageDetectionEnabled);
@@ -68,6 +69,7 @@ namespace Tests.UnitTests
             UsageReportsDaysBack,
             CleanUpConcealedIdentityUsers,
             SentEmailSentimentLanguage,
+            SentEmailMaxMinutesPerCycle,
             CopilotInteractionSentimentEnabled,
             CopilotInteractionKeyPhrasesEnabled,
             CopilotInteractionLanguageDetectionEnabled,
@@ -145,6 +147,18 @@ namespace Tests.UnitTests
         {
             ConfigurationManager.AppSettings.Set(SentEmailSentimentLanguage, " es ");
             Assert.AreEqual("es", new AppConfig().SentEmailSentimentLanguage);
+        }
+
+        [DataTestMethod]
+        [DataRow("15", 15)]
+        [DataRow("0", 0, DisplayName = "0 is an answer: no limit")]
+        [DataRow("-5", AppConfig.DefaultSentEmailMaxMinutesPerCycle)]
+        [DataRow("an hour", AppConfig.DefaultSentEmailMaxMinutesPerCycle)]
+        [DataRow("", AppConfig.DefaultSentEmailMaxMinutesPerCycle)]
+        public void SentEmailMaxMinutesPerCycle_IsReadAsSet_AndIsTheDefaultForUnusableValues(string value, int expected)
+        {
+            ConfigurationManager.AppSettings.Set(SentEmailMaxMinutesPerCycle, value);
+            Assert.AreEqual(expected, new AppConfig().SentEmailMaxMinutesPerCycle);
         }
 
         [TestMethod]

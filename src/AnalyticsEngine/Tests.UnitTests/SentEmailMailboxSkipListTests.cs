@@ -11,6 +11,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using UnitTests.FakeLoaderClasses;
 using WebJob.Office365ActivityImporter.Engine;
 using WebJob.Office365ActivityImporter.Engine.Graph;
 using WebJob.Office365ActivityImporter.Engine.Graph.Email;
@@ -357,6 +358,48 @@ namespace Tests.UnitTests
                 Assert.AreEqual(SkipLink("page-2"), handler.RequestUrls[1], "The next cycle continues the round instead of restarting it.");
                 Assert.AreEqual("round-done", await tokens.GetDeltaToken(tokenKey));
                 Assert.IsNull(await tokens.GetDeltaToken(continuationKey), "A finished round leaves no continuation behind.");
+            }
+        }
+
+        private sealed class ThrottledForTwoHoursHandler : HttpMessageHandler
+        {
+            public int CallCount { get; private set; }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                CallCount++;
+                var response = new HttpResponseMessage((HttpStatusCode)429) { Content = new StringContent(string.Empty), RequestMessage = request };
+                response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromHours(2));
+                return Task.FromResult(response);
+            }
+        }
+
+        [TestMethod]
+        public async Task SentEmailImporter_RetryAfterPastTheTimeLimit_StopsTheRunWithoutWaitingOrFailingTheMailbox()
+        {
+            // #847, through the real Graph client and loader.
+            var alice = new Common.Entities.User { ID = 1, UserPrincipalName = "alice@contoso.com" };
+            var bob = new Common.Entities.User { ID = 2, UserPrincipalName = "bob@contoso.com" };
+            var tokenKey = GraphSentEmailSourceLoader.BuildDeltaKey(alice);
+            var tokens = new RecordingDeltaTokenStore();
+            await tokens.Seed(tokenKey, StoredToken);
+            var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var retryClock = new AutoThrottleHttpClientTests.FakeRetryClock(new DateTimeOffset(start));
+            var timeLimit = new SentEmailTimeLimit(60, new FixedClock(start));
+
+            using (var handler = new ThrottledForTwoHoursHandler())
+            using (var client = new ManualGraphCallClient(handler, NullLogger.Instance, retryClock) { TimeLimit = () => timeLimit.HttpCalls })
+            {
+                var importer = new SentEmailImporter(AnalyticsLogger.ConsoleOnlyTracer(), new AppConfig(), NewLoader(client, tokens),
+                    NullSentEmailSentimentScorer.Instance, graphLoadParallelism: 1, timeLimit: timeLimit);
+
+                await importer.ImportSentEmailsForUsersForTest(new List<Common.Entities.User> { alice, bob });
+
+                Assert.AreEqual(1, handler.CallCount, "No other mailbox is tried: Graph would tell it the same.");
+                Assert.AreEqual(TimeSpan.Zero, retryClock.Elapsed, "A two-hour wait is not started with one hour left.");
+                Assert.AreEqual(0, GetPrivateField<int>(importer, "_mailboxesFailed"), "Running out of time is not the mailbox's failure.");
+                Assert.AreEqual(StoredToken, await tokens.GetDeltaToken(tokenKey));
+                Assert.AreEqual(0, tokens.Writes.Count + tokens.Deletes.Count);
             }
         }
 
