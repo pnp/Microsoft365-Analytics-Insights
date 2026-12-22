@@ -365,7 +365,8 @@ the agent breakdown on **Agent costs** link to it.
   with the smallest one still shown beside it, so a total less the rows shown never gives a small group back. A
   date shown to such a reader carries its turns and no people, and a department its people and no turns (the
   table then drops its turns column and says why), so no figure of one can be set against the other. The
-  most active people (`/people`: up to 50, with department, job title, counted turns, active days and last active date) name
+  other periods are [rounded](#rounded-periods).
+  The most active people (`/people`: up to 50, with department, job title, counted turns, active days and last active date) name
   people, so the server refuses them without See PII and the page never asks for them, showing the shared
   `PiiHiddenNote` instead.
 - **Costs** (`/costs`) load separately from usage, so a failure in one costs only that card:
@@ -441,6 +442,25 @@ server would refuse. So:
   of that page passes `{ access: { ...ALL_GRANTED_PORTAL_ACCESS, conversationContent: true } }`, and a test of
   a restricted view passes `{ access: { administration: false, seePii: false } }`. Fields left out of
   `access` are treated as not held.
+
+### Rounded periods
+
+The periods a report offers all end today, so one less another would give the figures of the days between, which can be
+those of a group too small to show. A reader without See PII therefore gets exact figures for the report's default
+period only, 28 days (three months on Reports), and rounded ones for every other (#844):
+
+- **The server rounds** (`Common.Entities.PeriodRounding`), after it has withheld the small groups and before the page,
+  a CSV or a workbook is made, so all of them carry the same figures. People go to the nearest 5, amounts to 1, 1.2,
+  1.5, 2, 2.5, 3, 4, 5, 6 or 8 times a power of ten, percentages to the nearest 5, and dates to the week. A share,
+  average or total is worked out again from the rounded figures. A figure that is the same whatever the period, such as
+  the number of licences assigned, is not rounded.
+- **The response says `rounded: true`**, only when it is. The page shows `RoundedFiguresNote`, a workbook carries the
+  same note, and a CSV's file name ends in `-rounded`.
+- **Copilot spend, Agent costs and the credit-balance trends are never rounded**: each adds up billing lines that are
+  shown or withheld alike in every period, or gives a reading of one date.
+- **A new report with a period** implements `IPeriodRounded` and passes its reader's copy through
+  `PeriodRounding.ForPeriod`. `PeriodRoundingTests` fails for a figure that comes back exact without being marked
+  `[RoundedAs(FigureKind.Exact)]`.
 
 ## Authentication
 

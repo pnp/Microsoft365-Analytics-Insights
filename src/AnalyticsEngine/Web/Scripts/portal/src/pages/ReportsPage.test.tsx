@@ -627,6 +627,21 @@ describe('ReportsPage', () => {
     expect(screen.queryByText(/Showing the last/)).not.toBeInTheDocument();
   });
 
+  it.each(['en', 'es'] as const)('says which period has exact figures when the server rounded this one (%s)', async (language) => {
+    await loadCatalog(language);
+    const note = translateStatic(language, 'common.rounded.note', { period: translateStatic(language, 'reports.period.last3Months') });
+    mockAreas.mockResolvedValue({ ...NO_AREAS, officeApps: true });
+    mockArea.mockImplementation(async (_area, months) => ({ ...areaData, area: 'office-apps', months, charts: [], ...(months === 3 ? {} : { rounded: true }) }));
+
+    renderReport('/insights/reports/office-apps', language);
+
+    await waitFor(() => expect(mockArea).toHaveBeenCalledWith('office-apps', 3, undefined));
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(translateStatic(language, 'reports.period.ariaLabel')), { target: { value: '1' } });
+
+    expect(await screen.findByText(note)).toBeInTheDocument();
+  });
+
   it.each(['en', 'es'] as const)('explains why no Office apps totals can be shown (%s)', async (language) => {
     await loadCatalog(language);
     mockAreas.mockResolvedValue({ ...NO_AREAS, officeApps: true });

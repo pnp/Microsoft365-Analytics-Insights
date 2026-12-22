@@ -446,6 +446,13 @@ describe('DlpPage', () => {
       expect(screen.queryByText('0 per 10,000')).not.toBeInTheDocument();
     });
 
+    it('says the figures are rounded when only the governance section came back rounded', async () => {
+      mockGovernance.mockResolvedValue(governance({ rounded: true }));
+      renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+      expect(await screen.findByText(/^Figures for this period are rounded .* Choose "Last 28 days" for exact figures\.$/)).toBeInTheDocument();
+    });
+
     it('withholds the whole section in Spanish when fewer than five people used Copilot', async () => {
       await loadCatalog('es');
       mockGovernance.mockResolvedValue(governance({
