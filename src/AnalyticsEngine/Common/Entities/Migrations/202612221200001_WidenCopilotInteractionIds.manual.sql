@@ -7,7 +7,12 @@ ID, so that a very large tenant cannot run out of IDs at 2,147,483,647 interacti
 added, removed or renumbered, and every key, index, foreign key, permission and compression setting is kept.
 
 PLAN A MAINTENANCE WINDOW. Stop the web-jobs and the portal first, and start the matching new versions afterwards: the
-versions before this one cannot read 64-bit IDs. The interaction tables are locked for most of the run.
+versions before this one cannot read 64-bit IDs. For most of the run the interaction tables cannot be written to, and for part of it they
+cannot be read.
+Time: measured on Azure SQL with 1 million synthetic interactions (900 MB of tables and indexes), 36 minutes on S2 and
+6 minutes on P2. Allow in proportion to the number of rows. The speed at which the tier may write its log sets the pace, so
+a higher tier for the length of the upgrade shortens it. It wrote 4.6 GB of log and used up to half as much space again
+as the tables. An empty or small database takes seconds.
 If it stops part way, run it again: it carries on from where it stopped. Until it finishes, writes to the interaction
 tables fail with a message that names this upgrade. Safe to re-run after it has finished.
 */
@@ -192,7 +197,7 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.copilot_interaction_id_upgrade w WHERE w.kin
 COMMIT;
 
 SELECT @message = N'WidenCopilotInteractionIds: changing the interaction IDs to ' + @target + N'. dbo.copilot_interactions has '
- + CAST(ISNULL(SUM(p.rows), 0) AS nvarchar(20)) + N' rows. Nothing can use the interaction tables until this has finished. If it is interrupted, run it again: it carries on from where it stopped.'
+ + CAST(ISNULL(SUM(p.rows), 0) AS nvarchar(20)) + N' rows. Until this has finished the interaction tables cannot be written to, and for part of the time cannot be read. If it is interrupted, run it again: it carries on from where it stopped.'
 FROM sys.partitions p WHERE p.object_id = OBJECT_ID(N'dbo.copilot_interactions') AND p.index_id IN (0, 1);
 RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
 GO

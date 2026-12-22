@@ -191,7 +191,7 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.copilot_interaction_id_upgrade w WHERE w.kin
 COMMIT;
 
 SELECT @message = N'WidenCopilotInteractionIds: changing the interaction IDs to ' + @target + N'. dbo.copilot_interactions has '
- + CAST(ISNULL(SUM(p.rows), 0) AS nvarchar(20)) + N' rows. Nothing can use the interaction tables until this has finished. If it is interrupted, run it again: it carries on from where it stopped.'
+ + CAST(ISNULL(SUM(p.rows), 0) AS nvarchar(20)) + N' rows. Until this has finished the interaction tables cannot be written to, and for part of the time cannot be read. If it is interrupted, run it again: it carries on from where it stopped.'
 FROM sys.partitions p WHERE p.object_id = OBJECT_ID(N'dbo.copilot_interactions') AND p.index_id IN (0, 1);
 RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
 ";

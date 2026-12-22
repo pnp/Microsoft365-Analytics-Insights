@@ -134,7 +134,7 @@ CONSTRAINT FK_contoso_notes FOREIGN KEY REFERENCES dbo.copilot_interactions (id)
         /// <summary>The importer, the classifier, capture and the governed reads, against the real schema, with the next ID
         /// just past what a JavaScript number can count.</summary>
         [TestMethod]
-        public async Task IdsPastBothLimits_AreImportedOnce_Classified_Captured_AndPagedWithoutLosingAMessage()
+        public async Task IdsPastBothLimits_AreImportedOnce_Classified_Captured_PagedAndExpiredWithoutLosingAMessage()
         {
             using (var db = ScratchDatabase.CreateMigrated("WideIds"))
             {
@@ -238,6 +238,13 @@ JOIN dbo.copilot_interaction_types t ON t.id = i.interaction_type_id WHERE t.nam
                     } while (part.MoreAvailable && opened.Count <= expected.Length);
                 }
                 CollectionAssert.AreEquivalent(expected, opened, "read_thread");
+
+                // Neighbouring IDs above 2^53 become the same number as soon as anything rounds them.
+                db.Execute($"UPDATE conversation_content.interaction_bodies SET created_utc = DATEADD(DAY, -40, created_utc) WHERE interaction_id = {WideId + 1};");
+                var expired = await ConversationContentStore.ExpireContentBatchAsync(db.ConnectionString, retentionDays: 30);
+                Assert.AreEqual(1, expired.BodiesDeleted, "expire_content");
+                Assert.AreEqual(0, Rows($"SELECT COUNT(*) FROM conversation_content.interaction_bodies WHERE interaction_id = {WideId + 1}"));
+                Assert.AreEqual(Source.Messages - 1, Rows("SELECT COUNT(*) FROM conversation_content.interaction_bodies"), "Only the message that is too old goes.");
             }
         }
 

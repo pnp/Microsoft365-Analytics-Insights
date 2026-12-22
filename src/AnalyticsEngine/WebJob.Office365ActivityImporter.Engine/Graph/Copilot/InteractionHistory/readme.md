@@ -716,8 +716,9 @@ Older versions recorded the following, without message text:
 
 * **The upgrade to 64-bit IDs** (`202612221200001_WidenCopilotInteractionIds`) changes `dbo.copilot_interactions.id`
   and every column, table type and procedure that holds the same ID from `int` to `bigint`. It adds, removes and
-  renumbers no row. It rebuilds indexes, so its time grows with the number of interactions, and it locks the
-  interaction tables for most of that time.
+  renumbers no row. It rebuilds indexes, so its time grows with the number of interactions: 1 million took
+  36 minutes on an S2 Azure SQL database and 6 minutes on P2, both limited by how fast the tier may write its log. For
+  most of that time the interaction tables can't be written to, and for part of it they can't be read.
   * The installer stops the web-jobs and the portal first. For a manual run, stop them yourself, and start the
     matching new version afterwards: older importers and portals can't read 64-bit IDs.
   * It works outside a transaction and can be interrupted at any point. What it still has to create is kept in
