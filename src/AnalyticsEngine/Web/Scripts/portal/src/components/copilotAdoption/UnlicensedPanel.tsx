@@ -9,7 +9,7 @@ import { KpiGrid, formatCount } from '../shared/KpiGrid';
 import type { KpiDefinition } from '../shared/KpiGrid';
 import { useT, type TFunction } from '../../i18n';
 import { explicitPeriodDates } from './AdoptionPeriodControl';
-import { SmallestGroupWithheldNote } from './adoptionShared';
+import { PRIVACY_FLOOR, SmallestGroupWithheldNote } from './adoptionShared';
 
 const useStyles = makeStyles({
   stack: {
@@ -94,12 +94,22 @@ export default function UnlicensedPanel({
     <div className={styles.stack}>
       <KpiGrid items={buildUnlicensedKpis(t, unlicensed, options)} />
 
+      {unlicensed.activityWithheld && (
+        <Card>
+          <Text size={200} className={styles.muted}>
+            {t('copilotAdoptionUsers.unlicensed.activityWithheld', { min: formatCount(PRIVACY_FLOOR) })}
+          </Text>
+        </Card>
+      )}
+
       {unlicensed.truncated && (
         <Text size={200} className={styles.muted}>
           {t('copilotAdoptionUsers.unlicensed.truncated', { count: formatCount(options.maxUnlicensedUsersScored) })}
         </Text>
       )}
 
+      {!unlicensed.activityWithheld && (
+      <>
       <Card>
         <div className={styles.cardHead}>
           <div>
@@ -200,6 +210,8 @@ export default function UnlicensedPanel({
           </div>
         </Card>
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -213,6 +225,8 @@ function buildUnlicensedKpis(
   const habitual = u.habitBuckets
     .filter((b) => b.label === 'Frequent' || b.label === 'Daily')
     .reduce((sum, b) => sum + b.users, 0);
+
+  const withheld = t('copilotAdoption.shared.fewPeople', { min: formatCount(PRIVACY_FLOOR) });
 
   return [
     {
@@ -234,7 +248,9 @@ function buildUnlicensedKpis(
       label: t('copilotAdoptionUsers.unlicensed.interactionsLabel'),
       value: formatCount(u.interactions),
       tone: 'opportunity',
-      hint: t('copilotAdoptionUsers.unlicensed.interactionsHint', { value: u.interactionsPerUserPerMonth }),
+      hint: u.activityWithheld
+        ? withheld
+        : t('copilotAdoptionUsers.unlicensed.interactionsHint', { value: u.interactionsPerUserPerMonth ?? 0 }),
       info: {
         what: t('copilotAdoptionUsers.unlicensed.interactionsWhat'),
         how: period
@@ -253,9 +269,11 @@ function buildUnlicensedKpis(
     {
       key: 'habitual',
       label: t('copilotAdoptionUsers.unlicensed.habitualLabel'),
-      value: formatCount(habitual),
+      value: u.activityWithheld ? '\u2014' : formatCount(habitual),
       tone: habitual > 0 ? 'critical' : 'neutral',
-      hint: t('copilotAdoptionUsers.unlicensed.habitualHint', { days: o.habitFrequentMinDays }),
+      hint: u.activityWithheld
+        ? withheld
+        : t('copilotAdoptionUsers.unlicensed.habitualHint', { days: o.habitFrequentMinDays }),
       info: {
         what: t('copilotAdoptionUsers.unlicensed.habitualWhat'),
         how: t('copilotAdoptionUsers.unlicensed.habitualHow', {
@@ -271,7 +289,7 @@ function buildUnlicensedKpis(
       label: t('copilotAdoptionUsers.unlicensed.agentsLabel'),
       value: formatCount(u.agentUsers),
       tone: 'opportunity',
-      hint: t('copilotAdoptionUsers.unlicensed.agentsHint'),
+      hint: u.activityWithheld || u.agentUsersWithheld ? withheld : t('copilotAdoptionUsers.unlicensed.agentsHint'),
       info: {
         what: t('copilotAdoptionUsers.unlicensed.agentsWhat'),
         how: t('copilotAdoptionUsers.unlicensed.agentsHow'),

@@ -50,6 +50,7 @@ import {
   ExpandAllButton,
   ExpandableUserCell,
   PartialPrintNote,
+  PRIVACY_FLOOR,
   PrintedFilters,
   ScoreBar,
   SortableTh,
@@ -846,13 +847,23 @@ export default function OpportunitiesPanel({
   // headline is the only place the candidate cap was said: a view whose people all ranked below the
   // tenant-wide cut-off would otherwise read as "nobody qualifies", when nobody below it was ranked.
   if (!sectioned) {
-    return candidatesCapped ? (
+    const estimatesWithheld = (summary?.licenceEstimatesWithheld ?? []).length > 0;
+    return candidatesCapped || estimatesWithheld ? (
       <div>
-        <MessageBar intent="warning" style={{ marginBottom: '12px' }}>
-          <MessageBarBody>
-            {t('copilotAdoptionUsers.opportunities.cappedNotice', { cap: formatCount(options.maxOpportunityCandidates) })}
-          </MessageBarBody>
-        </MessageBar>
+        {candidatesCapped && (
+          <MessageBar intent="warning" style={{ marginBottom: '12px' }}>
+            <MessageBarBody>
+              {t('copilotAdoptionUsers.opportunities.cappedNotice', { cap: formatCount(options.maxOpportunityCandidates) })}
+            </MessageBarBody>
+          </MessageBar>
+        )}
+        {estimatesWithheld && (
+          <MessageBar intent="info" style={{ marginBottom: '12px' }}>
+            <MessageBarBody>
+              {t('copilotAdoptionTimeSaved.licence.hero.withheld', { min: formatCount(PRIVACY_FLOOR) })}
+            </MessageBarBody>
+          </MessageBar>
+        )}
         {list}
       </div>
     ) : list;

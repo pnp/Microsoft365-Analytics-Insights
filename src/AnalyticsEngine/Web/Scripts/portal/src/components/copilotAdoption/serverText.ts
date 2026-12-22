@@ -512,6 +512,8 @@ export function opportunityRationale(t: TFunction, row: LicenceOpportunityRow): 
 }
 
 export function agentHealthReason(t: TFunction, row: AgentUsageRow, options: CopilotAdoptionOptions): string {
+  // Every other sentence quotes the figures this row does not have.
+  if (row.figuresWithheld) return t('copilotAdoptionAgents.agents.withheld.healthReason');
   switch (row.health) {
     case AgentHealth.New:
       return t('copilotAdoptionAgents.server.healthReason.new', { days: options.agentNewDays });
@@ -526,7 +528,7 @@ export function agentHealthReason(t: TFunction, row: AgentUsageRow, options: Cop
       return row.daysSinceLastUse !== null && row.daysSinceLastUse >= options.agentReviewInactiveDays
         ? t('copilotAdoptionAgents.server.healthReason.review.quiet', { days: row.daysSinceLastUse })
         : t('copilotAdoptionAgents.server.healthReason.review.fewUsers', {
-            users: row.users,
+            users: row.users ?? 0,
             people: row.users === 1
               ? t('copilotAdoptionAgents.server.healthReason.person')
               : t('copilotAdoptionAgents.server.healthReason.people'),
@@ -535,10 +537,10 @@ export function agentHealthReason(t: TFunction, row: AgentUsageRow, options: Cop
     case AgentHealth.Keep:
       return t('copilotAdoptionAgents.server.healthReason.keep', {
         reviewDays: options.agentReviewInactiveDays,
-        users: row.users,
+        users: row.users ?? 0,
       });
     default:
-      return row.healthReason;
+      return row.healthReason ?? '';
   }
 }
 

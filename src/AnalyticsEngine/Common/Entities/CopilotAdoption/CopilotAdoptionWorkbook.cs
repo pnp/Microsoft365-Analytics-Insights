@@ -122,7 +122,9 @@ namespace Common.Entities.CopilotAdoption
                 if (includeIndividualData) WriteOpportunitiesSheet(workbook, summary, analysis.Opportunities);
                 WriteLicenceEstimateSheet(workbook, summary, configured, modelOptions);
                 WriteMethodSheet(workbook, summary, includeIndividualData);
-                WriteLeadershipSheet(workbook, leadership);
+                WriteLeadershipSheet(workbook, summary.LicensedActivityWithheld == true
+                    ? leadership?.WithoutFewActivePeople(CopilotInvestment.SmallPopulations.MinPeopleWithoutSeePii)
+                    : leadership);
                 WriteSnapshotFactsSheet(workbook, summary);
                 WriteRunDiagnosticsSheet(workbook, summary);
                 WriteSettingsSheet(workbook, configured, modelOptions);
@@ -360,6 +362,29 @@ namespace Common.Entities.CopilotAdoption
             sheet.AddRow(name, value, XlsxCell.Wrapped(notes));
         }
 
+        /// <summary>
+        /// A line whose figure can be withheld from a reader without See PII because one to four people are behind it (#844):
+        /// blank, with the reason in front of what the measure means.
+        /// </summary>
+        private static void AddMeta(XlsxSheet sheet, string name, object value, string notes, bool? withheld)
+        {
+            AddMeta(sheet, name, withheld == true ? null : value,
+                withheld == true ? "WITHHELD: fewer than " + MinPeople + " people are behind this figure. Not zero. " + notes : notes);
+        }
+
+        private const int MinPeople = CopilotInvestment.SmallPopulations.MinPeopleWithoutSeePii;
+
+        /// <summary>
+        /// The sentence a sheet carries when figures on it are blank for a reader without See PII because few people are
+        /// behind them (#844). It covers the figures blanked to protect another, so it never says which of the two one is.
+        /// </summary>
+        private static XlsxCell FewPeopleNote(string figures)
+        {
+            return XlsxCell.Wrapped(
+                "This file was exported without the See PII permission. " + figures + " when fewer than " + MinPeople
+                + " people are behind them, or when they would reveal such a figure. Blank or missing means not shown, never 0.");
+        }
+
         private static IEnumerable<(string Name, double Value, string Note)> EffectiveTenantSettings(CopilotAdoptionOptions options)
         {
             foreach (var field in CopilotAdoptionScoreSettings.Defaults.Fields())
@@ -514,7 +539,8 @@ namespace Common.Entities.CopilotAdoption
             AddMeta(sheet, "Active this period", summary.ActiveUsers,
                 "Used Copilot at least once. A deliberately low bar - one interaction counts the same as fifty.");
             AddMeta(sheet, "Habitual users", summary.HabitualUsers,
-                $"Engagement score of {summary.Options.EstablishedScore} or more - Copilot is part of the working week. This is the figure that tracks realised value.");
+                $"Engagement score of {summary.Options.EstablishedScore} or more - Copilot is part of the working week. This is the figure that tracks realised value.",
+                summary.LicensedActivityWithheld);
             AddMeta(sheet, "Dormant", summary.DormantUsers,
                 "Used Copilot before this period but not inside it. Needs a conversation about what stopped.");
             AddMeta(sheet, "Never used", summary.NeverUsedUsers,
@@ -556,11 +582,13 @@ namespace Common.Entities.CopilotAdoption
 
             sheet.AddBlankRow();
             AddMeta(sheet, "Adoption rate %", summary.AdoptionRatePct, "Active users as a share of the users analysed.");
-            AddMeta(sheet, "Habit rate %", summary.HabitRatePct, "Habitual users as a share of the users analysed.");
-            AddMeta(sheet, "Average engagement", summary.AverageAdoptionScore, "Mean score out of 100, including licences scoring zero.");
+            AddMeta(sheet, "Habit rate %", summary.HabitRatePct, "Habitual users as a share of the users analysed.", summary.LicensedActivityWithheld);
+            AddMeta(sheet, "Average engagement", summary.AverageAdoptionScore, "Mean score out of 100, including licences scoring zero.", summary.LicensedActivityWithheld);
             AddMeta(sheet, "Median engagement", summary.MedianAdoptionScore,
-                "Reported next to the mean because a few Champions pull the mean up; a large gap means a long tail of light users.");
-            AddMeta(sheet, "Total interactions", summary.TotalInteractions, "Audit-log Copilot interactions by licensed users in the period; Microsoft usage-report prompt counts are not mixed into this total.");
+                "Reported next to the mean because a few Champions pull the mean up; a large gap means a long tail of light users.",
+                summary.LicensedActivityWithheld);
+            AddMeta(sheet, "Total interactions", summary.TotalInteractions, "Audit-log Copilot interactions by licensed users in the period; Microsoft usage-report prompt counts are not mixed into this total.",
+                summary.LicensedActivityWithheld ?? summary.InteractionTotalsWithheld);
             AddMeta(sheet, "Users scored from Microsoft report", summary.UsageReportSourcedUsers,
                 "Licensed users whose score used Microsoft's per-user report because the audit import had no per-user signal for them.");
             AddMeta(sheet, "Scored from Microsoft report %", summary.UsageReportSourcedUserPct,
@@ -578,13 +606,15 @@ namespace Common.Entities.CopilotAdoption
                 + "Never added to the audit-log interactions above - a different source, unit and population."
                 + (microsoftReportVersion1 && !summary.MicrosoftReportPromptsSubmitted.HasValue
                     ? " Version 1 of Microsoft's report has no prompt counts, so none is shown - never a zero."
-                    : string.Empty));
+                    : string.Empty),
+                summary.LicensedActivityWithheld);
             AddMeta(sheet, "Microsoft report: prompts per active user", MicrosoftReportValue(summary.MicrosoftReportAveragePromptsPerActiveUser, summary),
                 "Microsoft's average prompts per active user over the same period, with Microsoft's own definition of active. "
                 + "Not comparable with the audit-derived interactions per user, and licensed users only."
                 + (microsoftReportVersion1 && !summary.MicrosoftReportAveragePromptsPerActiveUser.HasValue
                     ? " Version 1 of Microsoft's report has no prompt counts, so none is shown - never a zero."
-                    : string.Empty));
+                    : string.Empty),
+                summary.LicensedActivityWithheld);
 
             sheet.AddBlankRow();
             AddMeta(sheet, "Using Copilot unlicensed", summary.UnlicensedActiveUsers,
@@ -694,6 +724,12 @@ namespace Common.Entities.CopilotAdoption
             sheet.AddTitle("Engagement bands and usage frequency");
             sheet.AddBlankRow();
 
+            if (summary.LicensedActivityWithheld == true)
+            {
+                sheet.AddRow(FewPeopleNote("How the licensed users divide between bands, days and scores is left out"));
+                return;
+            }
+
             // --- Bands -----------------------------------------------------------------------
             // Bands partition the SCORED population, so that is their denominator - not the seat count.
             // Dividing by LicensedUsers made the column sum to less than 100% on a capped tenant and
@@ -769,6 +805,8 @@ namespace Common.Entities.CopilotAdoption
                         profile.DepthScore,
                         profile.BreadthScore);
                 }
+
+                if (summary.ChampionProfileWithheld == true) sheet.AddRow(FewPeopleNote("The Champions' row is left out"));
             }
 
             // --- Concentration ---------------------------------------------------------------
@@ -835,6 +873,7 @@ namespace Common.Entities.CopilotAdoption
                 + "period cannot show. Weeks start on a Monday, in UTC, and the current partial week is excluded. "
                 + "Missing weeks are written as zero only when Audit.General coverage is verified; otherwise the "
                 + "cell is blank. Licence membership is evaluated as of today until closed-period seat snapshots land."));
+            if (allSeries.Any(s => s.Points.Any(p => p.Withheld == true))) sheet.AddRow(FewPeopleNote("A week is also blank"));
             sheet.AddBlankRow();
 
             var headers = new List<string> { "Week starting" };
@@ -1185,6 +1224,12 @@ namespace Common.Entities.CopilotAdoption
                 sheet.AddBlankRow();
             }
 
+            if (summary.LicensedActivityWithheld == true || summary.InteractionTotalsWithheld == true || summary.ResourceTypesWithheld == true)
+            {
+                sheet.AddRow(FewPeopleNote("Tables about what the tenant's active users did are left out"));
+                sheet.AddBlankRow();
+            }
+
             if (summary.AdoptionByDepartment.Count > 0)
             {
                 sheet.AddRow(XlsxCell.Wrapped(
@@ -1281,12 +1326,12 @@ namespace Common.Entities.CopilotAdoption
                     + "Blank means not measured, or too few people to report on. Definitions are on 'How this is calculated'."));
                 if (summary.CombinedByDepartment.Any(r => r != null
                         && (r.AgentBuildersWithheld != null || r.LicensedWithheld != null || r.UnlicensedWithheld != null
-                            || r.AgentFiguresWithheldReason != null)))
+                            || r.AgentFiguresWithheldReason != null || r.AgentUserPctWithheld != null)))
                 {
                     sheet.AddRow(XlsxCell.Wrapped(
                         "This file was exported without the See PII permission. Agent builders are blank for a department "
-                        + "with fewer than " + CopilotInvestment.SmallPopulations.MinPeopleWithoutSeePii + " of them. A side, "
-                        + "the agent figures or the builders of one more department - the smallest shown - can be blank too, so "
+                        + "with fewer than " + MinPeople + " of them, and agent figures for one with fewer than " + MinPeople
+                        + " people using agents. A side, the agent figures or the builders of one more department - the smallest shown - can be blank too, so "
                         + "that the tenant's figures less the departments shown cannot reveal a smaller group. Blank means not "
                         + "shown, never 0."));
                 }
@@ -1306,6 +1351,10 @@ namespace Common.Entities.CopilotAdoption
                 }
 
                 sheet.AddBlankRow();
+                if (summary.AgentBreadthWithheld == true)
+                    sheet.AddRow(FewPeopleNote("The tenant's agent breadth and depth are blank"));
+                if (summary.AgentBreadthDepartmentsFloored == true)
+                    sheet.AddRow(XlsxCell.Wrapped("Departments with fewer than " + MinPeople + " active Copilot users are not counted, because this file was exported without the See PII permission."));
                 sheet.AddHeaderRow("Agent breadth and depth across the tenant", "Value");
                 sheet.AddRow("Departments counted", summary.AgentBreadthDepartments);
                 sheet.AddRow("Of which with at least one agent user", summary.AgentBreadthDepartmentsWithAgentUsers);
@@ -1533,6 +1582,10 @@ namespace Common.Entities.CopilotAdoption
                 + $"it only has to reach past the {summary.Options.AgentRetireInactiveDays}-day retirement line. "
                 + "An agent only appears once it has been invoked: the audit log records agents that were used, "
                 + "not agents that exist."));
+            var agentsWithheld = estate.AgentsWithheld == true || estate.TotalsWithheld == true || estate.LicensedSplitWithheld == true
+                || estate.Agents.Any(a => a.LicensedUsersWithheld == true);
+            if (agentsWithheld)
+                sheet.AddRow(FewPeopleNote("An agent's figures, the period's totals and their split by licence are blank"));
             sheet.AddBlankRow();
 
             sheet.AddHeaderRow("Measure", "Value");
@@ -1548,8 +1601,8 @@ namespace Common.Entities.CopilotAdoption
                 "Agent users and their interactions are uncapped reporting-period totals for imported people, guests included. "
                 + "Each person counts once across all agents. Unattributed activity remains in the inventory, not the "
                 + "per-person ratio. Extra turn records and maker testing are excluded; the ratio is blank with no users."));
-            sheet.AddRow("Most used agent", estate.MostPopularAgent ?? "-");
-            sheet.AddRow("Most versatile agent", estate.MostVersatileAgent ?? "-");
+            sheet.AddRow("Most used agent", estate.MostPopularAgent ?? (estate.AgentsWithheld == true ? null : "-"));
+            sheet.AddRow("Most versatile agent", estate.MostVersatileAgent ?? (estate.AgentsWithheld == true ? null : "-"));
             sheet.AddRow(
                 $"Agents used in {CopilotAdoptionService.AgentReachDepartmentThreshold} or more departments "
                 + "(" + AgentFiguresScopeLabel(summary.AgentFiguresScope) + ")",
@@ -1608,10 +1661,10 @@ namespace Common.Entities.CopilotAdoption
                         agent.Interactions,
                         agent.InteractionsPerUser,
                         agent.AppsUsed,
-                        agent.LastUsedUtc.HasValue ? XlsxCell.Date(agent.LastUsedUtc.Value) : (object)"-",
-                        agent.DaysSinceLastUse.HasValue ? (object)agent.DaysSinceLastUse.Value : "-",
+                        agent.LastUsedUtc.HasValue ? XlsxCell.Date(agent.LastUsedUtc.Value) : agent.FiguresWithheld == true ? null : (object)"-",
+                        agent.DaysSinceLastUse.HasValue ? (object)agent.DaysSinceLastUse.Value : agent.FiguresWithheld == true ? null : "-",
                         agent.HealthName,
-                        XlsxCell.Wrapped(agent.HealthReason),
+                        agent.HealthReason == null ? null : (object)XlsxCell.Wrapped(agent.HealthReason),
                         agent.WindowUsers,
                         agent.Departments,
                         agent.HomeDepartment,
@@ -1701,6 +1754,7 @@ namespace Common.Entities.CopilotAdoption
                 + "the two is the year-on-year change. " + AgentGrowthScopeSentence(estate.GrowthScope)
                 + " A blank cell is a window that was not measured - never zero."));
             sheet.AddRow(XlsxCell.Wrapped(AgentGrowthCaveat));
+            if (growth.Any(w => w.Withheld == true)) sheet.AddRow(FewPeopleNote("A window is also blank"));
             sheet.AddBlankRow();
 
             sheet.AddHeaderRow("Windows ago", "From", "To", "Active agents", "Agents of unknown origin (not counted)",
@@ -1795,6 +1849,8 @@ namespace Common.Entities.CopilotAdoption
                 "People with no Copilot licence who use Copilot anyway. This is the one Copilot population "
                 + "Microsoft's own reporting cannot see at all, and the strongest evidence of unmet demand "
                 + "available - these people chose to use Copilot with no licence, no training and no prompting."));
+            if (unlicensed.ActivityWithheld == true || unlicensed.AgentUsersWithheld == true)
+                sheet.AddRow(FewPeopleNote("Figures about what they did are left out"));
             sheet.AddBlankRow();
 
             sheet.AddHeaderRow("Measure", "Value");
@@ -2762,24 +2818,23 @@ namespace Common.Entities.CopilotAdoption
                 return;
             }
 
+            // An action count withheld from this reader (#844) adds no hours here either, and a withheld row stays blank.
             var estimate = CopilotAdoptionScoring.ModelSeatHolderTimeSaved(
                 source.CohortUsers,
                 source.ExcludedUsageReportSourcedUsers,
-                source.ObservedOutlookActions,
-                source.ObservedOfficeActions,
-                source.ObservedTeamsMeetingActions,
-                source.ObservedUncreditedActions,
+                source.ObservedOutlookActions ?? 0,
+                source.ObservedOfficeActions ?? 0,
+                source.ObservedTeamsMeetingActions ?? 0,
+                source.ObservedUncreditedActions ?? 0,
                 model);
-            estimate.ByBand = (source.ByBand ?? new List<SeatHolderTimeSavedSegment>())
-                .Select(s => CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(
-                    s.Segment, s.CohortUsers, s.ObservedOutlookActions, s.ObservedOfficeActions,
-                    s.ObservedTeamsMeetingActions, s.ObservedUncreditedActions, model))
+            List<SeatHolderTimeSavedSegment> Restate(List<SeatHolderTimeSavedSegment> rows) => (rows ?? new List<SeatHolderTimeSavedSegment>())
+                .Select(s => s.Withheld == true ? s : CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(
+                    s.Segment, s.CohortUsers, s.ObservedOutlookActions ?? 0, s.ObservedOfficeActions ?? 0,
+                    s.ObservedTeamsMeetingActions ?? 0, s.ObservedUncreditedActions ?? 0, model))
                 .ToList();
-            estimate.ByDepartment = (source.ByDepartment ?? new List<SeatHolderTimeSavedSegment>())
-                .Select(s => CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(
-                    s.Segment, s.CohortUsers, s.ObservedOutlookActions, s.ObservedOfficeActions,
-                    s.ObservedTeamsMeetingActions, s.ObservedUncreditedActions, model))
-                .ToList();
+            object Figure(double? value) => value.HasValue ? (object)XlsxCell.Number(value.Value) : null;
+            estimate.ByBand = Restate(source.ByBand);
+            estimate.ByDepartment = Restate(source.ByDepartment);
 
             var customised = !ReferenceEquals(configured, model)
                 && (model.CopilotSeatOutlookMinutesPerAction != configured.CopilotSeatOutlookMinutesPerAction
@@ -2796,15 +2851,19 @@ namespace Common.Entities.CopilotAdoption
             sheet.AddRow(XlsxCell.Wrapped(customised
                 ? "ASSUMPTIONS ENTERED IN THE PORTAL: figures on this sheet were entered by the person who downloaded this file."
                 : "Assumptions: the product defaults. The portal lets a reader enter their own figures before exporting."));
+            if (source.ActionsWithheld == true)
+                sheet.AddRow(FewPeopleNote("A kind of action is blank, and in none of the hours on this sheet,"));
+            if (estimate.ByBand.Concat(estimate.ByDepartment).Any(r => r.Withheld == true))
+                sheet.AddRow(FewPeopleNote("The hours of a band or department are blank"));
             sheet.AddBlankRow();
 
             sheet.AddHeaderRow("Measure", "Value", "What it means");
             sheet.AddRow("People modelled", XlsxCell.Number(estimate.CohortUsers), XlsxCell.Wrapped("Seat holders scored from the Copilot audit import, not from Microsoft's usage report."));
             sheet.AddRow("Excluded usage-report-sourced users", XlsxCell.Number(estimate.ExcludedUsageReportSourcedUsers), XlsxCell.Wrapped("Seat holders whose engagement came only from Microsoft's usage report. They have prompt counts, not per-action detail."));
-            sheet.AddRow("Outlook actions a month", XlsxCell.Number(estimate.ObservedOutlookActions), XlsxCell.Wrapped("OBSERVED. Outlook app-host Copilot actions, normalised to the report month."));
-            sheet.AddRow("Word/PowerPoint/Excel actions a month", XlsxCell.Number(estimate.ObservedOfficeActions), XlsxCell.Wrapped("OBSERVED. Office document-work Copilot actions, normalised to the report month."));
-            sheet.AddRow("Teams meeting contexts a month", XlsxCell.Number(estimate.ObservedTeamsMeetingActions), XlsxCell.Wrapped("OBSERVED. Meetings with Copilot context, counted once per person and normalised to the report month. Not a count of recap or summarisation actions."));
-            sheet.AddRow("Uncredited actions a month", XlsxCell.Number(estimate.ObservedUncreditedActions), XlsxCell.Wrapped("OBSERVED. Copilot Chat and other surfaces. Defaults to zero credit because no per-prompt credit is published."));
+            sheet.AddRow("Outlook actions a month", Figure(source.ObservedOutlookActions), XlsxCell.Wrapped("OBSERVED. Outlook app-host Copilot actions, normalised to the report month."));
+            sheet.AddRow("Word/PowerPoint/Excel actions a month", Figure(source.ObservedOfficeActions), XlsxCell.Wrapped("OBSERVED. Office document-work Copilot actions, normalised to the report month."));
+            sheet.AddRow("Teams meeting contexts a month", Figure(source.ObservedTeamsMeetingActions), XlsxCell.Wrapped("OBSERVED. Meetings with Copilot context, counted once per person and normalised to the report month. Not a count of recap or summarisation actions."));
+            sheet.AddRow("Uncredited actions a month", Figure(source.ObservedUncreditedActions), XlsxCell.Wrapped("OBSERVED. Copilot Chat and other surfaces. Defaults to zero credit because no per-prompt credit is published."));
             sheet.AddRow("Outlook minutes per action", estimate.Credits.OutlookMinutesPerAction, XlsxCell.Wrapped("ASSUMPTION. Microsoft-published email action credit."));
             sheet.AddRow("Office minutes per action", estimate.Credits.OfficeMinutesPerAction, XlsxCell.Wrapped("ASSUMPTION. Microsoft-published document drafting/summarising credit."));
             sheet.AddRow("Minutes per person-meeting context", estimate.Credits.TeamsMeetingMinutesPerAction, XlsxCell.Wrapped("ASSUMPTION. Editable fixed credit; neither a recap action nor meeting duration is established by this import."));
@@ -2823,7 +2882,7 @@ namespace Common.Entities.CopilotAdoption
             {
                 sheet.AddHeaderRow("Band", "Hours high", "People");
                 foreach (var row in estimate.ByBand)
-                    sheet.AddRow(row.Segment, XlsxCell.Number(row.HoursPerMonthHigh), XlsxCell.Number(row.CohortUsers));
+                    sheet.AddRow(row.Segment, Figure(row.HoursPerMonthHigh), XlsxCell.Number(row.CohortUsers));
             }
 
             sheet.AddBlankRow();
@@ -2835,7 +2894,7 @@ namespace Common.Entities.CopilotAdoption
 
             sheet.AddHeaderRow("Department", "Hours high", "People");
             foreach (var row in estimate.ByDepartment)
-                sheet.AddRow(row.Segment, XlsxCell.Number(row.HoursPerMonthHigh), XlsxCell.Number(row.CohortUsers));
+                sheet.AddRow(row.Segment, Figure(row.HoursPerMonthHigh), XlsxCell.Number(row.CohortUsers));
 
             sheet.AddBlankRow();
             sheet.AddTitle("Assumptions");
@@ -2852,7 +2911,8 @@ namespace Common.Entities.CopilotAdoption
             var recommended = RestateLicence(summary.LicenceOpportunityEstimate, model);
             var chatUsers = RestateLicence(summary.LicenceChatUsersEstimate, model);
             var allCandidates = RestateLicence(summary.LicenceAllCandidatesEstimate, model, LicenceEstimateCohort.AllCandidates);
-            if (recommended.CohortUsers == 0 && chatUsers.CohortUsers == 0 && allCandidates.CohortUsers == 0) return;
+            var withheld = summary.LicenceEstimatesWithheld?.Count > 0;
+            if (!withheld && recommended.CohortUsers == 0 && chatUsers.CohortUsers == 0 && allCandidates.CohortUsers == 0) return;
 
             // Customised only by the figures this sheet uses: a reader who changed the Cowork figures has
             // changed the Cowork estimate, not this one.
@@ -2879,6 +2939,7 @@ namespace Common.Entities.CopilotAdoption
                 + "minutes-saved assumptions listed with them. Treat this as a way to size a licence purchase, "
                 + "not as a result, and never quote the hours without the assumptions underneath them. "
                 + "A blank cohort column means it could not be assessed, not zero."));
+            if (withheld) sheet.AddRow(FewPeopleNote("A cohort's column is also blank"));
             sheet.AddRow(XlsxCell.Wrapped(
                 "Each minutes-saved default is derived from Microsoft's published Copilot credits and checked "
                 + "against published studies of Microsoft 365 Copilot - the largest of which randomised who "
@@ -3016,7 +3077,8 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         private static string WithheldFactsNote(CopilotAdoptionSummary summary)
         {
-            var note = string.Empty;
+            var note = " A figure about fewer than " + MinPeople + " people - or one that would reveal such a figure - is blank too, "
+                + "and so are the counts read from the rows left, with a key ending in 'withheld' or 'floored' that says so.";
             if ((summary.SmallestGroupsWithheld?.Count ?? 0) > 0)
             {
                 note += " smallestGroupsWithheld.count and the row counts of the breakdowns it names differ too: a department, "
@@ -3532,6 +3594,9 @@ namespace Common.Entities.CopilotAdoption
                     if (leadership.Reason == LeadershipCohort.LeadershipComparisonReasons.ComplementTooSmall)
                         return string.Format(CultureInfo.InvariantCulture,
                             "Not shown: fewer than {0} licensed users are outside the leadership group, so comparing it with the whole tenant would single them out.", leadership.MinimumCohort);
+                    if (leadership.Reason == LeadershipCohort.LeadershipComparisonReasons.TooFewActive)
+                        return string.Format(CultureInfo.InvariantCulture,
+                            "Not shown: fewer than {0} licensed people used Copilot in this period.", leadership.MinimumCohort);
                     return string.Format(CultureInfo.InvariantCulture,
                         "Not shown: fewer than {0} licensed leaders, too few to report without singling people out.", leadership.MinimumCohort);
                 case LeadershipCohort.LeadershipComparisonStatuses.PendingRefresh:

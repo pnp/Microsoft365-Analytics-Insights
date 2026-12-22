@@ -144,6 +144,34 @@ function renderPanel() {
 }
 
 describe('AgentsPanel inventory', () => {
+  it('shows dashes and says why for an agent whose figures the server withheld, and never a zero (#844)', () => {
+    const hidden = agent({
+      agentId: 4,
+      name: 'Contoso Payroll Helper',
+      users: null,
+      licensedUsers: null,
+      interactions: null,
+      interactionsPerUser: null,
+      activeDays: null,
+      appsUsed: null,
+      firstUsedUtc: null,
+      lastUsedUtc: null,
+      daysSinceLastUse: null,
+      figuresWithheld: true,
+    });
+    renderWithProvider(
+      <AgentsPanel estate={{ ...ESTATE, agentsWithheld: true, agents: [...AGENTS, hidden] }} agents={[...AGENTS, hidden]} options={OPTIONS} sql={null} />,
+    );
+
+    const row = within(screen.getByText('Contoso Payroll Helper').closest('tr') as HTMLElement);
+    expect(row.getAllByText('\u2014').length).toBeGreaterThanOrEqual(5);
+    expect(row.getByText('Hidden')).toBeVisible();
+    expect(row.queryByText('0')).toBeNull();
+    expect(screen.getByText(/A dash marked hidden is not a zero/)).toBeVisible();
+    // The agents that can be shown keep their figures.
+    expect(within(screen.getByText('Contoso Expenses Helper').closest('tr') as HTMLElement).getAllByText('10')[0]).toBeVisible();
+  });
+
   it('filters the inventory by agent name as you type', async () => {
     const user = userEvent.setup();
     renderPanel();

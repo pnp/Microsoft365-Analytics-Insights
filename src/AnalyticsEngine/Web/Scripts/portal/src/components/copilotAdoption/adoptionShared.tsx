@@ -360,6 +360,9 @@ const useStyles = makeStyles({
   },
 });
 
+/** The server's floor for a reader without See PII (`SmallPopulations.MinPeopleWithoutSeePii`, #844). */
+export const PRIVACY_FLOOR = 5;
+
 /**
  * The sentence for each breakdown the server can name in `smallestGroupsWithheld` - the C#
  * `CopilotAdoptionWithheldBreakdowns` constants. A test reads the C# so a new one cannot ship unworded.
@@ -371,6 +374,7 @@ export const SMALLEST_GROUP_WITHHELD_KEYS: Record<WithheldBreakdown, Translation
   unlicensedDepartments: 'copilotAdoption.shared.smallestGroupWithheld.unlicensedDepartments',
   agentDepartments: 'copilotAdoption.shared.smallestGroupWithheld.agentDepartments',
   builderDepartments: 'copilotAdoption.shared.smallestGroupWithheld.builderDepartments',
+  agentUseDepartments: 'copilotAdoption.shared.smallestGroupWithheld.agentUseDepartments',
 };
 
 /**

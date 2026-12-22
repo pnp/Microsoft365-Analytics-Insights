@@ -4,6 +4,7 @@ import { UNSCOPED_SECTIONS } from '../../types/copilotAdoption';
 import InfoTip from '../shared/InfoTip';
 import SqlPopover from '../SqlPopover';
 import { formatCount, formatDate } from '../shared/KpiGrid';
+import { PRIVACY_FLOOR } from './adoptionShared';
 import { formatNumber, useT } from '../../i18n';
 
 const useStyles = makeStyles({
@@ -139,7 +140,9 @@ export default function MicrosoftReportFigures({
       </div>
       {anyMissing && (
         <Text size={200} className={styles.muted}>
-          {summary.microsoftReportVersion === 'v1'
+          {summary.licensedActivityWithheld
+            ? t('copilotAdoption.shared.fewPeople', { min: formatNumber(PRIVACY_FLOOR) })
+            : summary.microsoftReportVersion === 'v1'
             ? t('copilotAdoption.page.microsoftReport.notInVersion1')
             : t('copilotAdoption.page.microsoftReport.notReported')}
         </Text>

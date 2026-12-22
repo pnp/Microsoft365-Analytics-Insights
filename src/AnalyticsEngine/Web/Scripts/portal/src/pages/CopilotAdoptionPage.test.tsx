@@ -747,6 +747,33 @@ describe('CopilotAdoptionPage view split', () => {
     expect(screen.queryByRole('button', { name: 'SQL' })).not.toBeInTheDocument();
   });
 
+  it.each(['Executive view', 'Analyst view'])('says once, on the %s, that what fewer than five licensed people did is hidden (#844)', async (tab) => {
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({
+      licensedActivityWithheld: true,
+      habitualUsers: null,
+      habitRatePct: null,
+      averageAdoptionScore: null,
+      medianAdoptionScore: null,
+      totalInteractions: null,
+      funnel: [],
+      bandBreakdown: [],
+      habitBuckets: [],
+      actionPlan: [],
+      adoptionByDepartment: [],
+      habitByDepartment: [],
+      weeklyTrend: [],
+      scoreProfiles: [],
+      concentration: [],
+    }));
+    await renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: tab }));
+
+    expect(await screen.findAllByText(/Fewer than 5 licensed people used Copilot in this period, so what they did is hidden/)).toHaveLength(1);
+    expect(screen.queryByText('Department league table')).not.toBeInTheDocument();
+    expect(screen.queryByText('Enablement plan')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Adoption rate')[0]).toBeVisible();
+  });
+
   it('shows a dash, not zero candidates, for a league-table department whose count is withheld', async () => {
     await renderPage();
 

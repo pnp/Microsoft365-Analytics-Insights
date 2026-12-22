@@ -138,7 +138,7 @@ namespace Common.Entities.AgentProfile
         /// has a date of at least <paramref name="minimumPeople"/> people withheld too, or every date of that week with anyone
         /// behind it, and the weekly report less the dates shown never isolates a small date. A week whose dates with anyone
         /// behind them are all small is withheld in full, and its turns are the weekly report's own figure, held to that
-        /// report's floor (a known gap there, #844); <see cref="WithoutSmallGroups"/> then lists every date of that week in
+        /// report's own floor (#844); <see cref="WithoutSmallGroups"/> then lists every date of that week in
         /// the period withheld, so the list does not say which of the week's dates the figure was made on (final critique
         /// round 2, C1; <see cref="WithSmallWeeksWithheldWhole"/>). The period's active days and turns are still given, so
         /// where they leave no choice, as many active days as the period has dates, they say which dates had turns;

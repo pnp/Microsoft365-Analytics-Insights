@@ -4157,7 +4157,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(AgentHealth.Keep, scored.Health);
             Assert.AreEqual("Keep", scored.HealthName);
             Assert.IsFalse(string.IsNullOrWhiteSpace(scored.HealthReason));
-            Assert.AreEqual(5, scored.InteractionsPerUser, 0.01);
+            Assert.AreEqual(5, scored.InteractionsPerUser.Value, 0.01);
             Assert.AreEqual(1, scored.DaysSinceLastUse);
         }
 

@@ -23,6 +23,7 @@ export const LEADERSHIP_REASON_KEYS: Record<LeadershipComparisonReason, Translat
   stateUnavailable: 'copilotAdoption.leadership.reason.stateUnavailable',
   membershipChanging: 'copilotAdoption.leadership.reason.membershipChanging',
   complementTooSmall: 'copilotAdoption.leadership.reason.complementTooSmall',
+  tooFewActive: 'copilotAdoption.leadership.reason.tooFewActive',
 };
 
 const useStyles = makeStyles({
@@ -54,9 +55,9 @@ function scoreGap(value: number | null): string {
 }
 
 function statusMessage(t: TFunction, comparison: LeadershipAdoptionComparison): string {
-  // Suppressed because too few licensed people are outside the cohort: a sentence of its own, not a fragment.
-  if (comparison.status === 'suppressed' && comparison.reason === 'complementTooSmall') {
-    return t('copilotAdoption.leadership.reason.complementTooSmall', { min: formatNumber(comparison.minimumCohort) });
+  // Suppressed for another reason than the cohort's own size: a sentence of its own, not a fragment.
+  if (comparison.status === 'suppressed' && (comparison.reason === 'complementTooSmall' || comparison.reason === 'tooFewActive')) {
+    return t(LEADERSHIP_REASON_KEYS[comparison.reason], { min: formatNumber(comparison.minimumCohort) });
   }
   const key = LEADERSHIP_STATUS_KEYS[comparison.status as Exclude<LeadershipComparisonStatus, 'ok'>]
     ?? 'copilotAdoption.leadership.status.unavailable';

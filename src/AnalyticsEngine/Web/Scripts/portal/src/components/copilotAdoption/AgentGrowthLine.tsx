@@ -3,6 +3,7 @@ import type { AgentEstateSummary, AgentGrowthWindow } from '../../types/copilotA
 import SqlPopover from '../SqlPopover';
 import InfoTip from '../shared/InfoTip';
 import { formatCount, formatDate } from '../shared/KpiGrid';
+import { PRIVACY_FLOOR } from './adoptionShared';
 import { formatList, formatNumber, useT, type TFunction, type TranslationKey } from '../../i18n';
 
 /** The window that covers the same 28 days as window 0, a year (364 days) earlier. */
@@ -120,7 +121,9 @@ export default function AgentGrowthLine({
   const latest = growth.find((w) => w.windowsAgo === 0);
   const yearAgo = growth.find((w) => w.windowsAgo === YEAR_AGO_WINDOW);
   const chronological = [...growth].sort((a, b) => b.windowsAgo - a.windowsAgo);
-  const unmeasured = [latest, yearAgo].some((w) => !w || w.activeAgents === null);
+  // Hidden from this reader, which is not the same as never measured (#844).
+  const withheld = growth.some((w) => w.withheld);
+  const unmeasured = [latest, yearAgo].some((w) => !w || (w.activeAgents === null && !w.withheld));
   const historyStart = estate.growthAuditHistoryStartUtc ?? null;
   const historyStartsLate = !!historyStart && !!yearAgo && historyStart.slice(0, 10) > yearAgo.fromUtc.slice(0, 10);
 
@@ -167,7 +170,7 @@ export default function AgentGrowthLine({
             </Text>
             <span className={styles.value}>{show(stat.value(latest), stat.format)}</span>
             <Text size={100} className={styles.muted}>
-              {yearAgoText(stat.value(yearAgo), stat.format, t)}
+              {yearAgoText(stat.value(yearAgo), stat.format, t, yearAgo?.withheld)}
             </Text>
           </div>
         ))}
@@ -196,6 +199,11 @@ export default function AgentGrowthLine({
             })}
           </Text>
         )}
+        {withheld && (
+          <Text size={200} className={styles.muted}>
+            {t('copilotAdoptionAgents.agents.withheld.growth', { min: formatCount(PRIVACY_FLOOR) })}
+          </Text>
+        )}
         {unmeasured && (
           <Text size={200} className={styles.muted}>
             {historyStartsLate
@@ -214,7 +222,13 @@ export default function AgentGrowthLine({
   );
 }
 
-function yearAgoText(value: number | null | undefined, format: (v: number) => string, t: TFunction): string {
+function yearAgoText(
+  value: number | null | undefined,
+  format: (v: number) => string,
+  t: TFunction,
+  withheld?: boolean,
+): string {
+  if ((value === null || value === undefined) && withheld) return t('copilotAdoptionAgents.agents.withheld.cell');
   return value === null || value === undefined
     ? t('copilotAdoptionAgents.agents.growth.yearAgo.notMeasured')
     : t('copilotAdoptionAgents.agents.growth.yearAgo', { value: format(value) });
@@ -251,7 +265,13 @@ function GrowthSparkline({ windows, t }: { windows: AgentGrowthWindow[]; t: TFun
   const label = t('copilotAdoptionAgents.agents.growth.sparkline.ariaLabel', {
     count: values.length,
     values: formatList(
-      values.map((v) => (v === null ? t('copilotAdoptionAgents.agents.growth.sparkline.notMeasured') : formatCount(v))),
+      windows.map((w) =>
+        w.activeAgents !== null
+          ? formatCount(w.activeAgents)
+          : w.withheld
+            ? t('copilotAdoptionAgents.agents.withheld.cell')
+            : t('copilotAdoptionAgents.agents.growth.sparkline.notMeasured'),
+      ),
     ),
   });
 

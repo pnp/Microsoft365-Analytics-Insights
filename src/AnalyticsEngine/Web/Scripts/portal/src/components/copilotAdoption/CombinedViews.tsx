@@ -47,6 +47,8 @@ export type AgentAdoptionTotals = Pick<
   | 'agentBuilders'
   | 'agentsInThreeOrMoreDepartments'
   | 'agentsInThreeOrMoreDepartmentsUnknownOrigin'
+  | 'agentBreadthWithheld'
+  | 'agentBreadthDepartmentsFloored'
 >;
 
 const NOT_MEASURED = '\u2014';
@@ -365,6 +367,9 @@ export function CombinedSegmentTable({
                 ? complementWithheld
                 : r.agentFiguresWithheld ? withheld : undefined;
               const buildersTitle = buildersWithheld(r);
+              const agentShareTitle = r.agentUserPctWithheld
+                ? t('copilotAdoption.combinedViews.segment.agentShares.withheld', { count: formatCount(r.minimumPeople ?? WITHHELD_FLOOR) })
+                : undefined;
               return (
                 <tr key={r.segment}>
                   <td className={table.td}>{serverPlaceholderText(t, r.segment)}</td>
@@ -381,7 +386,7 @@ export function CombinedSegmentTable({
                       {formatTenth(r.interactionsPerLicensedUser)}
                     </span>
                   </td>
-                  <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle}>{formatOptionalPct(r.licensedAgentUserPct)}</td>
+                  <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle ?? agentShareTitle}>{formatOptionalPct(r.licensedAgentUserPct)}</td>
                   <td className={`${table.td} ${table.tdNumeric}`} title={unlicensedTitle}>{formatOptionalCount(r.unlicensedActiveUsers)}</td>
                   <td className={styles.heat} title={unlicensedTitle}>
                     <span
@@ -394,7 +399,7 @@ export function CombinedSegmentTable({
                       {formatTenth(r.interactionsPerUnlicensedUser)}
                     </span>
                   </td>
-                  <td className={`${table.td} ${table.tdNumeric}`} title={unlicensedTitle}>{formatOptionalPct(r.unlicensedAgentUserPct)}</td>
+                  <td className={`${table.td} ${table.tdNumeric}`} title={unlicensedTitle ?? agentShareTitle}>{formatOptionalPct(r.unlicensedAgentUserPct)}</td>
                   <td
                     className={`${table.td} ${table.tdNumeric}`}
                     title={
@@ -505,6 +510,16 @@ function AgentTotals({ totals, minSeatsPerSegment }: { totals: AgentAdoptionTota
             plural(unknownAgents, 'copilotAdoption.combinedViews.agents.unknownOrigin.one', 'copilotAdoption.combinedViews.agents.unknownOrigin.other'),
             { count: formatCount(unknownAgents) },
           )}
+        </Text>
+      )}
+      {totals.agentBreadthWithheld && (
+        <Text size={200} block className={styles.muted} data-testid="agent-totals-withheld">
+          {t('copilotAdoption.combinedViews.agents.withheld', { count: formatCount(WITHHELD_FLOOR) })}
+        </Text>
+      )}
+      {totals.agentBreadthDepartmentsFloored && (
+        <Text size={200} block className={styles.muted} data-testid="agent-departments-floored">
+          {t('copilotAdoption.combinedViews.agents.departmentsFloored', { count: formatCount(WITHHELD_FLOOR) })}
         </Text>
       )}
       <div className={styles.agentTotals}>

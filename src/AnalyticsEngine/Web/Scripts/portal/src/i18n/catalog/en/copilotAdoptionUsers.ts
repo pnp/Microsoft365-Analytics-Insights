@@ -230,6 +230,8 @@ export const copilotAdoptionUsers = {
   'copilotAdoptionUsers.unlicensed.whereUsedSource': 'Unlicensed use concentrates in Copilot Chat and Teams, because that is what is available without a licence. Licences are normally sold on Word and Outlook - if the licensed breakdown looks the same as this one, the licences are not buying anything the free experience does not already give.',
   'copilotAdoptionUsers.unlicensed.sqlBehindChart': 'SQL behind this chart',
   'copilotAdoptionUsers.unlicensed.interactionsValueLabel': 'interactions',
+  'copilotAdoptionUsers.unlicensed.activityWithheld':
+    'Fewer than {min} people without a licence used Copilot in this period. What they did is hidden, so there is no breakdown by app, department or habit.',
   'copilotAdoptionUsers.unlicensed.noPerApp': 'No per-app breakdown available.',
   'copilotAdoptionUsers.unlicensed.byDepartmentTitle': 'Unlicensed use by department',
   'copilotAdoptionUsers.unlicensed.byDepartmentSubtitle': 'Where the unmet demand actually sits.',

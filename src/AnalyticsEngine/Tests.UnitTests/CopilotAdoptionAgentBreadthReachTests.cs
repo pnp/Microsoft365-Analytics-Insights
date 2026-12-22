@@ -611,8 +611,11 @@ namespace Tests.UnitTests
         {
             // #844: Sales' agent figures are withheld for every reader - two of its people were active. Finance's 6 and
             // Legal's 5 active users are shown beside the tenant's 13, which less them is Sales' two. For a reader without
-            // See PII the smallest shown, Legal's, are withheld too.
+            // See PII the smallest shown, Legal's, are withheld too. All of Legal's five use an agent, so nothing else hides it.
             var analysis = PopulationWithPairs();
+            WithPairs(analysis, analysis.AgentReachRows
+                .Concat(Enumerable.Range(1, 11).Select(id => Pair(20, id, id <= 6 ? FinanceId : LegalId)))
+                .GroupBy(p => new { p.AgentId, p.UserId }).Select(g => g.First()).ToArray());
             analysis.LicensedUsers.RemoveAll(u => u.Department == "Tiny");
 
             new CopilotAdoptionService().FinaliseSummary(analysis);

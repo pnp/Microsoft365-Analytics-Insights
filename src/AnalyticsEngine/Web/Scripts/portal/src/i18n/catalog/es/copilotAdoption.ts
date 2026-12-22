@@ -501,6 +501,9 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.page.bottomRightFrequentButShallowThoseUsersNeedRicher': 'Abajo a la derecha es frecuente pero superficial: esos usuarios necesitan escenarios más ricos. Arriba a la izquierda es profundo pero ocasional: esos usuarios necesitan un motivo para volver mañana.',
   'copilotAdoption.page.howConcentratedUsage': 'Concentración del uso',
   'copilotAdoption.page.concentrationWithheld': 'Este desglose se oculta para proteger a los grupos pequeños.',
+  'copilotAdoption.page.licensedActivityWithheld': 'Menos de {min} personas con licencia usaron Copilot en este período, por lo que se oculta lo que hicieron. Se siguen mostrando los recuentos de licencias y la tasa de adopción.',
+  'copilotAdoption.page.championProfileWithheld': 'Aquí no se compara a los campeones: hay menos de {min}, o menos de {min} usuarios activos más.',
+  'copilotAdoption.page.compositionHiddenFewPeople': 'La composición está oculta porque hay menos de {min} personas detrás de al menos una semana. Use el gráfico de líneas a continuación, que omite esas semanas.',
   'copilotAdoption.page.shareAllCopilotActivityCohortActiveLicensedUsersHeaviest': 'Participación de toda la actividad Copilot por cohorte de usuarios con licencia activos, primero los de mayor actividad.',
   'copilotAdoption.page.howConcentratedUsage2': 'Concentración del uso',
   'copilotAdoption.page.activeLicensedUsersRankedInteractionCountCutCohortsShowing': 'Usuarios activos con licencia clasificados por número de interacciones y divididos en cohortes, mostrando qué proporción de toda la actividad representa cada uno.',
@@ -850,6 +853,12 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   // Un lado, las cifras de agentes o los creadores de un departamento ocultos a un lector sin See PII (#844)
   'copilotAdoption.combinedViews.segment.withheld.revealsSmallerGroup':
     'Oculto: con las cifras del inquilino, las de este departamento revelarían las de un departamento demasiado pequeño para mostrarse',
+  'copilotAdoption.combinedViews.segment.agentShares.withheld':
+    'Oculto: hay menos de {count} usuarios de agentes en este departamento, o sus cifras revelarían las de un departamento así',
+  'copilotAdoption.combinedViews.agents.withheld':
+    'Menos de {count} personas usaron un agente en este periodo, así que se oculta cuántas lo hicieron y qué hicieron. Un guion no es un cero.',
+  'copilotAdoption.combinedViews.agents.departmentsFloored':
+    'Las cifras por departamento cuentan solo los departamentos con al menos {count} personas activas.',
   'copilotAdoption.combinedViews.segment.builders.fewPeople': 'Oculto: menos de {count} creadores de agentes en este departamento',
   'copilotAdoption.combinedViews.segment.builders.revealsSmallerGroup':
     'Oculto: con los creadores de agentes del inquilino, este recuento revelaría un departamento con menos de {count}',
@@ -900,6 +909,11 @@ const copilotAdoption: Record<keyof typeof en, string> = {
     'También se ocultan los usuarios sin licencia de un departamento más, el más pequeño de la lista, para que los usuarios sin licencia del inquilino menos los departamentos mostrados no revelen un departamento demasiado pequeño para mostrarse.',
   'copilotAdoption.shared.smallestGroupWithheld.agentDepartments':
     'También se ocultan las cifras de agentes de un departamento más, el más pequeño de los mostrados, para que los usuarios activos del inquilino menos los departamentos mostrados no revelen uno demasiado pequeño para mostrarse.',
+  'copilotAdoption.shared.smallestGroupWithheld.agentUseDepartments':
+    'Se omite un departamento más, el más pequeño de la lista, además de los que tienen demasiado pocos usuarios de agentes para mostrarse, para que las interacciones con agentes del inquilino menos los departamentos mostrados no revelen uno de ellos.',
+  // Una cifra oculta a un lector sin See PII porque hay de una a cuatro personas detrás (#844)
+  'copilotAdoption.shared.fewPeople': 'Oculto: hay menos de {min} personas detrás de esta cifra.',
+  'copilotAdoption.shared.fewPeopleOrReveals': 'Oculto: hay menos de {min} personas detrás de esta cifra, o permitiría deducir otra que está en ese caso.',
   'copilotAdoption.shared.smallestGroupWithheld.builderDepartments':
     'Los creadores de agentes se ocultan en un departamento con demasiado pocos para mostrarse, y en uno más, el más pequeño de los mostrados, para que los creadores del inquilino menos los departamentos mostrados no revelen un recuento menor.',
   'copilotAdoption.shared.expandableUser.hideAssessment': 'Ocultar la evaluación completa de {user}',
@@ -1038,6 +1052,7 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.leadership.reason.stateUnavailable': 'no se pudo acceder a su almacenamiento de configuración.',
   'copilotAdoption.leadership.reason.membershipChanging': 'se está actualizando la pertenencia. Vuelva a cargar en un momento.',
   'copilotAdoption.leadership.reason.complementTooSmall': 'Oculto: menos de {min} personas con licencia quedan fuera del grupo directivo, por lo que compararlo con todo el inquilino permitiría identificarlas.',
+  'copilotAdoption.leadership.reason.tooFewActive': 'Oculto: menos de {min} personas con licencia usaron Copilot en este periodo.',
   'copilotAdoption.leadership.points': '{value} p. p.',
   'copilotAdoption.leadership.cohort': '{licensed} directivos con licencia, {active} de ellos activos. Pertenencia leída el {date}.',
   'copilotAdoption.leadership.column.measure': 'Medida',
