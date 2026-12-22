@@ -27,6 +27,7 @@ import {
   loadTone,
   queryFor,
   toStackedSeries,
+  weeksLeftOutNote,
   useWebActivityStyles,
 } from './webActivityShared';
 
@@ -251,10 +252,15 @@ export default function PagesPanel({
         <SectionCard
           title={t('webActivity.pages.readOverTime.title')}
           description={t('webActivity.pages.readOverTime.description')}
+          note={weeksLeftOutNote(t, data.minimumGroupSize, data.withheldWeeks)}
           query={queryFor(data.queries, 'pages-period-over-time')}
           isEmpty={data.periodOverTime.length === 0}
         >
-          <StackedAreaChart series={toStackedSeries(data.periodOverTime)} valueLabel={t('webActivity.common.pageViews')} />
+          <StackedAreaChart
+            series={toStackedSeries(data.periodOverTime)}
+            valueLabel={t('webActivity.common.pageViews')}
+            withheldLabel={t('charts.timeSeries.withheld')}
+          />
         </SectionCard>
       </div>
 

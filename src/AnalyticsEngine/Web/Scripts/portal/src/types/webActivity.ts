@@ -70,21 +70,26 @@ export interface WebActivityBucket {
   sharePct: number;
 }
 
-/** One point of a weekly series. */
+/** One point of a weekly series. A figure the server withholds is null, never zero; it leaves out one its tab does not chart. */
 export interface WebActivityTrendPoint {
   weekStart: string;
-  pageViews: number;
-  visits: number;
-  visitors: number;
-  bounces: number;
-  searches: number;
+  pageViews: number | null;
+  visits: number | null;
+  visitors: number | null;
+  bounces?: number | null;
+  searches: number | null;
+  /** For a reader without See PII: too few people are behind the week, or it would give the figures of one that has too few. */
+  withheld?: boolean;
 }
 
 /** A weekly value for one named series, for the stacked charts. */
 export interface WebActivityStackPoint {
   weekStart: string;
   name: string;
-  count: number;
+  /** Null when `withheld`. */
+  count: number | null;
+  /** For a reader without See PII: the whole week is withheld, for every name. */
+  withheld?: boolean;
 }
 
 /** One cell of the day-of-week x hour-of-day grid (UTC). */
@@ -92,13 +97,19 @@ export interface WebActivityHeatCell {
   day: number;
   hour: number;
   pageViews: number;
-  visits: number;
 }
 
 /** Fields every section carries. */
 export interface WebActivitySection {
   window: WebActivityWindow;
   queries: WebActivityQueryInfo[];
+  /** For a reader without See PII, the fewest people a figure may describe; null (or absent) when nothing is held back. */
+  minimumGroupSize?: number | null;
+  /**
+   * For a reader without See PII: fewer than `minimumGroupSize` people are behind the whole tab, or they could not be
+   * counted. Every list is then empty and `kpis` is null, so the page shows `WithheldSection` and never the panel.
+   */
+  withheld?: boolean;
 }
 
 /** What this deployment can report on, and why anything missing is missing. */
@@ -131,13 +142,15 @@ export interface WebActivityOverviewKpis {
   uniquePages: number;
   sites: number;
   pagesPerVisit: number;
-  bouncePct: number;
+  /** Null when withheld, with the one-page band of `visitDepth`. */
+  bouncePct: number | null;
   /** Null when the tracker never reported a dwell time - not zero seconds. */
   averageSecondsOnPage: number | null;
   /** Null when the browser never reported a load time - not an instant page. */
   averageLoadSeconds: number | null;
-  newVisitors: number;
-  returningVisitors: number;
+  /** Both null when withheld: either is about too few people, or would give a figure that is. */
+  newVisitors: number | null;
+  returningVisitors: number | null;
   /** Mobile share of page views with a KNOWN device; null when none had one. */
   mobilePageViewPct: number | null;
 }
@@ -150,12 +163,14 @@ export interface WebActivityOverview extends WebActivitySection {
   heatmap: WebActivityHeatCell[];
   topSites: WebActivityNamedCount[];
   judgements: WebActivityJudgement[];
-  /** For a reader without See PII, the fewest people a row may describe; null (or absent) when nothing is held back. */
-  minimumGroupSize?: number | null;
   /** Sites left out of `topSites` for a reader without See PII. */
   withheldSites?: number;
   /** Engagement segments left out of `visitorSegments` for a reader without See PII. */
   withheldSegments?: number;
+  /** Weeks, visit-depth bands and heatmap cells of too few people, with the smallest shown beside them. */
+  withheldWeeks?: number;
+  withheldDepths?: number;
+  withheldCells?: number;
 }
 
 export interface WebActivityVisitKpis {
@@ -163,10 +178,12 @@ export interface WebActivityVisitKpis {
   visitors: number;
   uniquePages: number;
   visitsPerVisitor: number;
+  /** Null when there were no visits, or when the hour is one of those withheld. */
   earliestVisitHour: number | null;
   latestVisitHour: number | null;
-  outOfHoursVisits: number;
-  outOfHoursPct: number;
+  /** Both null when withheld. */
+  outOfHoursVisits: number | null;
+  outOfHoursPct: number | null;
 }
 
 export interface WebActivityVisits extends WebActivitySection {
@@ -180,12 +197,16 @@ export interface WebActivityVisits extends WebActivitySection {
   byPeriodOfDay: WebActivityBucket[];
   byHour: WebActivityBucket[];
   siteOverTime: WebActivityStackPoint[];
-  minimumGroupSize?: number | null;
   withheldSites?: number;
   withheldDevices?: number;
   withheldBrowsers?: number;
   /** Pages left out of `byPage` for a reader without See PII. */
   withheldPages?: number;
+  /** Weeks, days, periods of the day and hours of too few people, with the smallest shown beside them. */
+  withheldWeeks?: number;
+  withheldDays?: number;
+  withheldPeriods?: number;
+  withheldHours?: number;
 }
 
 /** A page and everything the report knows about how it performed. */
@@ -238,7 +259,7 @@ export interface WebActivityPages extends WebActivitySection {
   quietPages: WebActivityPageRow[];
   bySite: WebActivitySiteRow[];
   periodOverTime: WebActivityStackPoint[];
-  minimumGroupSize?: number | null;
+  withheldWeeks?: number;
   withheldSites?: number;
   /** Pages left out of `topPages`, `slowestPages` and `quietPages` for a reader without See PII. */
   withheldTopPages?: number;
@@ -279,15 +300,17 @@ export interface WebActivityFlowRow {
 
 export interface WebActivityJourneyKpis {
   visits: number;
-  bounces: number;
-  bouncePct: number;
+  /** Both null when withheld, with the one-page band of `depth`. */
+  bounces: number | null;
+  bouncePct: number | null;
   pagesPerVisit: number;
   medianPagesPerVisit: number;
   /** Null when no visit reported a dwell time - not a zero-second visit. */
   averageVisitSeconds: number | null;
   /** The visits the average is over: those in which at least one page reported a dwell time. */
   measuredVisits: number;
-  clicks: number;
+  /** Null when withheld: no clicked element is known to have enough people. */
+  clicks: number | null;
 }
 
 export interface WebActivityJourneys extends WebActivitySection {
@@ -301,7 +324,7 @@ export interface WebActivityJourneys extends WebActivitySection {
   flowsCoveragePct: number;
   depth: WebActivityBucket[];
   clickedElements: WebActivityNamedCount[];
-  minimumGroupSize?: number | null;
+  withheldDepths?: number;
   /** Rows left out of each list for a reader without See PII. */
   withheldEntryPages?: number;
   withheldExitPages?: number;
@@ -343,7 +366,7 @@ export interface WebActivityGeography extends WebActivitySection {
   cities: WebActivityPlaceRow[];
   provinces: WebActivityPlaceRow[];
   countryOverTime: WebActivityStackPoint[];
-  minimumGroupSize?: number | null;
+  withheldWeeks?: number;
   withheldCountries?: number;
   withheldCities?: number;
   withheldProvinces?: number;
@@ -379,7 +402,9 @@ export interface WebActivitySearch extends WebActivitySection {
   byDay: WebActivityBucket[];
   byPeriodOfDay: WebActivityBucket[];
   bySite: WebActivityNamedCount[];
-  minimumGroupSize?: number | null;
+  withheldWeeks?: number;
+  withheldDays?: number;
+  withheldPeriods?: number;
   /** For a reader without See PII, the search and dead-end terms are empty: they are text people typed. */
   termsWithheld?: boolean;
   /** For a reader without See PII, `bySite` is empty: nothing counts the people who searched on a site. */
@@ -433,7 +458,7 @@ export interface WebActivityTechnology extends WebActivitySection {
   devices: WebActivityPlatformRow[];
   deviceOverTime: WebActivityStackPoint[];
   detail: WebActivityTechnologyDetailRow[];
-  minimumGroupSize?: number | null;
+  withheldWeeks?: number;
   withheldBrowsers?: number;
   withheldOperatingSystems?: number;
   withheldDevices?: number;

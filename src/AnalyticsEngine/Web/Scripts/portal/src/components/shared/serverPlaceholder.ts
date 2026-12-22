@@ -32,6 +32,7 @@ export const SERVER_PLACEHOLDER_KEYS: readonly TranslationKey[] = [
   'common.serverPlaceholder.otherCountries',
   'common.serverPlaceholder.unknownDevice',
   'common.serverPlaceholder.otherDevices',
+  'common.serverPlaceholder.otherTimesOfDay',
   'common.serverPlaceholder.untitledElement',
   'common.serverPlaceholder.unnamedAgent',
   'common.serverPlaceholder.notSet',

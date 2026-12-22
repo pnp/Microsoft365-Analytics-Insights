@@ -1,3 +1,4 @@
+using Common.Entities.CopilotInvestment;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 using System;
@@ -180,9 +181,10 @@ namespace Common.Entities.SpoWebActivity
                     p.WeekStart,
                     Name = p.Name != null && (shown.Contains(p.Name) || p.Name == otherName || p.Name == unknownName) ? p.Name : otherName,
                     p.Count,
+                    p.Withheld,
                 })
                 .GroupBy(p => new { p.WeekStart, p.Name })
-                .Select(g => new WebActivityStackPoint { WeekStart = g.Key.WeekStart, Name = g.Key.Name, Count = g.Sum(p => p.Count) })
+                .Select(g => WebActivityStackPoint.Folded(g.Key.WeekStart, g.Key.Name, null, g.Any(p => p.Withheld), g.Sum(p => p.Count)))
                 .OrderBy(p => p.WeekStart)
                 .ThenBy(p => p.Name, StringComparer.Ordinal)
                 .ToList();
@@ -203,10 +205,10 @@ namespace Common.Entities.SpoWebActivity
                     var keep = p.Key.HasValue
                         ? shown.Contains(p.Key.Value)
                         : p.Name == otherName || p.Name == unknownName;
-                    return new { p.WeekStart, Name = keep ? p.Name : otherName, Key = keep ? p.Key : null, p.Count };
+                    return new { p.WeekStart, Name = keep ? p.Name : otherName, Key = keep ? p.Key : null, p.Count, p.Withheld };
                 })
                 .GroupBy(p => new { p.WeekStart, p.Name, p.Key })
-                .Select(g => new WebActivityStackPoint { WeekStart = g.Key.WeekStart, Name = g.Key.Name, Key = g.Key.Key, Count = g.Sum(p => p.Count) })
+                .Select(g => WebActivityStackPoint.Folded(g.Key.WeekStart, g.Key.Name, g.Key.Key, g.Any(p => p.Withheld), g.Sum(p => p.Count)))
                 .OrderBy(p => p.WeekStart)
                 .ThenBy(p => p.Name, StringComparer.Ordinal)
                 .ToList();
@@ -327,6 +329,21 @@ namespace Common.Entities.SpoWebActivity
         public List<WebActivityQueryInfo> Queries { get; set; } = new List<WebActivityQueryInfo>();
 
         /// <summary>
+        /// The people behind the figures that name no group, for the reader without See PII they are floored for (#844);
+        /// empty for a section built for any other reader, which is never floored.
+        /// </summary>
+        [JsonIgnore]
+        public WebActivityPeopleCounts People { get; set; } = new WebActivityPeopleCounts();
+
+        /// <summary>
+        /// True when, for a reader without See PII (#844), nothing on this section is shown, because fewer than the minimum
+        /// of people are behind all of it, or they could not be counted: its headline figures are then null and its lists
+        /// empty. Sent only when true, so a See PII reader's answer is as it was.
+        /// </summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Withheld { get; set; }
+
+        /// <summary>
         /// The window a copy of this section cut to <paramref name="top"/> rows reports: a section built for more rows than a
         /// reader asked for (#844) still captions the rows they see.
         /// </summary>
@@ -407,14 +424,35 @@ namespace Common.Entities.SpoWebActivity
     public sealed class WebActivityTrendPoint
     {
         public DateTime WeekStart { get; set; }
-        public long PageViews { get; set; }
-        public long Visits { get; set; }
-        public int Visitors { get; set; }
+
+        /// <summary>This figure and the others are null only for a reader without See PII: withheld, or not shown on the tab.</summary>
+        public long? PageViews { get; set; } = 0;
+        public long? Visits { get; set; } = 0;
+        public int? Visitors { get; set; } = 0;
 
         /// <summary>Visits that saw exactly one page - plotted so a bounce spike is visible in context.</summary>
-        public long Bounces { get; set; }
+        public long? Bounces { get; set; } = 0;
 
-        public long Searches { get; set; }
+        public long? Searches { get; set; } = 0;
+
+        /// <summary>
+        /// True when the week's figures are withheld from a reader without See PII (<see cref="WebActivityWithholding"/>, #844).
+        /// Sent only when true.
+        /// </summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Withheld { get; set; }
+
+        /// <summary>A week whose figures are not sent.</summary>
+        internal static WebActivityTrendPoint Blank(DateTime weekStart, bool withheld) => new WebActivityTrendPoint
+        {
+            WeekStart = weekStart,
+            PageViews = null,
+            Visits = null,
+            Visitors = null,
+            Bounces = null,
+            Searches = null,
+            Withheld = withheld,
+        };
     }
 
     /// <summary>A weekly value for one named series, for the stacked "by site over time" charts.</summary>
@@ -423,7 +461,13 @@ namespace Common.Entities.SpoWebActivity
     {
         public DateTime WeekStart { get; set; }
         public string Name { get; set; }
-        public long Count { get; set; }
+
+        /// <summary>Null only when <see cref="Withheld"/>.</summary>
+        public long? Count { get; set; }
+
+        /// <summary>True when the week is withheld from a reader without See PII (#844), in every series. Sent only when true.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Withheld { get; set; }
 
         /// <summary>
         /// The id of the series' subject where the query returns one - a site's web id; null for the catch-all bands. Matches
@@ -431,6 +475,10 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         [JsonIgnore]
         public int? Key { get; set; }
+
+        /// <summary>A point several are added up into: withheld, with no count, when the week is.</summary>
+        internal static WebActivityStackPoint Folded(DateTime weekStart, string name, int? key, bool withheld, long? count) =>
+            new WebActivityStackPoint { WeekStart = weekStart, Name = name, Key = key, Withheld = withheld, Count = withheld ? null : count };
     }
 
     /// <summary>One cell of the day-of-week x hour-of-day grid.</summary>
@@ -445,8 +493,11 @@ namespace Common.Entities.SpoWebActivity
 
         public long PageViews { get; set; }
 
-        /// <summary>Visits that STARTED in this cell, so the cells sum to the window's total visits.</summary>
-        public long Visits { get; set; }
+        /// <summary>
+        /// Visits that STARTED in this cell, so the cells sum to the window's total visits. Null for a reader without See PII
+        /// (#844): the page does not show it, and the people counted are those behind the page views.
+        /// </summary>
+        public long? Visits { get; set; }
     }
 
     #region Overview
@@ -487,8 +538,11 @@ namespace Common.Entities.SpoWebActivity
 
         public double PagesPerVisit { get; set; }
 
-        /// <summary>Visits that saw exactly one page, as a percentage of all visits.</summary>
-        public double BouncePct { get; set; }
+        /// <summary>
+        /// Visits that saw exactly one page, as a percentage of all visits. Null only when withheld from a reader without See
+        /// PII, as the visit depth's one-page band is (#844).
+        /// </summary>
+        public double? BouncePct { get; set; }
 
         /// <summary>Mean dwell seconds, or null when the tracker never reported one.</summary>
         public double? AverageSecondsOnPage { get; set; }
@@ -496,17 +550,22 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Mean page load seconds, or null when the browser never reported one.</summary>
         public double? AverageLoadSeconds { get; set; }
 
-        /// <summary>Visitors seen only in the second half of THIS WINDOW, not first-ever visitors.</summary>
-        public int NewVisitors { get; set; }
+        /// <summary>
+        /// Visitors seen only in the second half of THIS WINDOW, not first-ever visitors. Null only when withheld from a
+        /// reader without See PII (#844).
+        /// </summary>
+        public int? NewVisitors { get; set; }
 
-        /// <summary>Visitors seen in both halves of the window.</summary>
-        public int ReturningVisitors { get; set; }
+        /// <summary>Visitors seen in both halves of the window. Null only when withheld from a reader without See PII (#844).</summary>
+        public int? ReturningVisitors { get; set; }
 
         /// <summary>
         /// Share of page views from a device classed as mobile, over the page views whose device is
         /// KNOWN. Null when no page view carried a device.
         /// </summary>
         public double? MobilePageViewPct { get; set; }
+
+        internal WebActivityOverviewKpis Copy() => (WebActivityOverviewKpis)MemberwiseClone();
     }
 
     /// <summary>The Overview tab.</summary>
@@ -541,14 +600,41 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Engagement segments left out of <see cref="VisitorSegments"/> for a reader without See PII.</summary>
         public int WithheldSegments { get; set; }
 
+        /// <summary>Weeks of <see cref="Trend"/> whose figures are withheld from a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldWeeks { get; set; }
+
+        /// <summary>Visit-depth bands left out of <see cref="VisitDepth"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldDepths { get; set; }
+
+        /// <summary>Hours with page views left out of <see cref="Heatmap"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldCells { get; set; }
+
+        /// <summary>
+        /// Visitors seen only in the first half of the window: with <see cref="WebActivityOverviewKpis.NewVisitors"/> and
+        /// <see cref="WebActivityOverviewKpis.ReturningVisitors"/> they are all the visitors, so those two decide whether
+        /// this one can be worked out (#844). Never sent.
+        /// </summary>
+        [JsonIgnore]
+        public int LapsedVisitors { get; set; }
+
+        /// <summary>The different people who searched, behind the search verdict (#844). Never sent.</summary>
+        [JsonIgnore]
+        public int Searchers { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844): a site visited by fewer than
         /// <paramref name="minimumPeople"/> people is left out of the busiest sites, with the smallest site shown
         /// (<see cref="WebActivitySmallGroups.WithoutSmallRows"/>), and so is an engagement segment of fewer than
         /// <paramref name="minimumPeople"/> visitors, with the smallest segment shown, because the segments add up to the
         /// visitors on the same page. An empty segment describes no one and is not listed either, uncounted, so the segments
-        /// listed never say which ones were left out. The headline figures, trend, heatmap and visit depth are over the
-        /// reader's whole scope and stay. A shallow copy: the section is cached and shared between readers.
+        /// listed never say which ones were left out. Weeks, visit depths and hours of too few people are left out too, each
+        /// with the smallest shown (<see cref="WebActivityWithholding"/>), as are the headline figures that repeat one - the
+        /// bounce rate, the new and returning visitors - and the verdicts that quote one. When fewer than
+        /// <paramref name="minimumPeople"/> people visited at all, nothing is shown (<see cref="WebActivitySection.Withheld"/>).
+        /// A shallow copy: the section is cached and shared between readers.
         /// </summary>
         public WebActivityOverview WithoutSmallGroups(int minimumPeople) => WithoutSmallGroups(minimumPeople, WebActivityQuery.MaximumTop);
 
@@ -561,9 +647,39 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public WebActivityOverview WithoutSmallGroups(int minimumPeople, int top)
         {
+            var visitors = Math.Max(Kpis.Visitors, People.Counted(WebActivityPeopleCounts.All, 0));
+            if (WebActivityWithholding.TotalsAreSmall(visitors, Kpis.PageViews > 0 || Kpis.Visits > 0, minimumPeople))
+            {
+                return new WebActivityOverview { Window = WindowFor(top), Queries = Queries, MinimumGroupSize = minimumPeople, Withheld = true, Kpis = null };
+            }
+
             var copy = (WebActivityOverview)MemberwiseClone();
             copy.Window = WindowFor(top);
             copy.MinimumGroupSize = minimumPeople;
+            copy.VisitDepth = WebActivityWithholding.Buckets(VisitDepth, People, WebActivityPeopleCounts.Depth, minimumPeople, out var depths);
+            copy.WithheldDepths = depths;
+            var bouncesShown = WebActivityWithholding.SinglePageVisitsShown(VisitDepth, copy.VisitDepth, People, Kpis.BouncePct > 0, minimumPeople);
+            copy.Trend = WebActivityWithholding.Trend(Trend, People, minimumPeople, bouncesShown, out var weeks);
+            copy.WithheldWeeks = weeks;
+            copy.Heatmap = WebActivityWithholding.Heatmap(Heatmap, People, minimumPeople, out var cells);
+            copy.WithheldCells = cells;
+
+            // New, returning and lapsed visitors are all the visitors, and the lapsed ones are never shown.
+            var halves = new[]
+            {
+                SmallPopulations.IsSmall(Kpis.NewVisitors ?? 0, minimumPeople),
+                SmallPopulations.IsSmall(Kpis.ReturningVisitors ?? 0, minimumPeople),
+                true,
+            };
+            SmallPopulations.WithholdComplements(
+                new[] { new[] { Kpis.NewVisitors ?? 0 }, new[] { Kpis.ReturningVisitors ?? 0 }, new[] { LapsedVisitors } }, halves, minimumPeople);
+            copy.Kpis = Kpis.Copy();
+            if (!bouncesShown) copy.Kpis.BouncePct = null;
+            if (halves[0]) copy.Kpis.NewVisitors = null;
+            if (halves[1]) copy.Kpis.ReturningVisitors = null;
+            copy.Judgements = Judgements
+                .Where(j => (j.Key != "bounce" || bouncesShown) && (j.Key != "search-reliance" || !SmallPopulations.IsSmall(Math.Max(1, Searchers), minimumPeople)))
+                .ToList();
             copy.TopSites = WebActivitySmallGroups.FirstRows(
                 TopSites, WebActivitySmallGroups.WithoutSmallRowsWithinCap(TopSites, s => s.People, s => s.Name, minimumPeople), top, out var sites);
             copy.WithheldSites = sites;
@@ -593,10 +709,15 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Hour of day (UTC) of the latest visit start in the window, or null when there were none.</summary>
         public int? LatestVisitHour { get; set; }
 
-        /// <summary>Visits that started outside 07:00-19:00 UTC or at the weekend.</summary>
-        public long OutOfHoursVisits { get; set; }
+        /// <summary>
+        /// Visits that started outside 07:00-19:00 UTC or at the weekend. This and its share are null only when withheld from
+        /// a reader without See PII: fewer than the minimum of people started a visit then, or in working hours (#844).
+        /// </summary>
+        public long? OutOfHoursVisits { get; set; }
 
-        public double OutOfHoursPct { get; set; }
+        public double? OutOfHoursPct { get; set; }
+
+        internal WebActivityVisitKpis Copy() => (WebActivityVisitKpis)MemberwiseClone();
     }
 
     /// <summary>The Visits tab.</summary>
@@ -644,13 +765,32 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Pages left out of <see cref="ByPage"/> for a reader without See PII.</summary>
         public int WithheldPages { get; set; }
 
+        /// <summary>Weeks of <see cref="Trend"/> and <see cref="SiteOverTime"/> whose figures are withheld from a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldWeeks { get; set; }
+
+        /// <summary>Days left out of <see cref="ByDay"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldDays { get; set; }
+
+        /// <summary>Periods left out of <see cref="ByPeriodOfDay"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldPeriods { get; set; }
+
+        /// <summary>Hours left out of <see cref="ByHour"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldHours { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844): sites, devices, browsers and
         /// pages of fewer than <paramref name="minimumPeople"/> visitors are left out, each list with its smallest row
         /// shown (<see cref="WebActivitySmallGroups.WithoutSmallRows"/>); a site the site list does not show - matched by its
         /// web id, not its title (<see cref="WebActivitySmallGroups.WithSeriesFoldedByKey"/>) - is folded into
-        /// "(other sites)" over time. The headline figures, trend and time-of-day buckets are over the reader's whole scope
-        /// and stay. A shallow copy: the section is cached and shared between readers.
+        /// "(other sites)" over time. Weeks, days, periods and hours of too few people are left out too, each with the
+        /// smallest shown (<see cref="WebActivityWithholding"/>), as are the headline figures that repeat one: the earliest
+        /// and latest hour, and the visits out of hours. When fewer than <paramref name="minimumPeople"/> people visited at
+        /// all, nothing is shown (<see cref="WebActivitySection.Withheld"/>). A shallow copy: the section is cached and
+        /// shared between readers.
         /// </summary>
         public WebActivityVisits WithoutSmallGroups(int minimumPeople) => WithoutSmallGroups(minimumPeople, WebActivityQuery.MaximumTop);
 
@@ -662,9 +802,34 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public WebActivityVisits WithoutSmallGroups(int minimumPeople, int top)
         {
+            var visitors = Math.Max(Kpis.Visitors, People.Counted(WebActivityPeopleCounts.All, 0));
+            if (WebActivityWithholding.TotalsAreSmall(visitors, Kpis.Visits > 0, minimumPeople))
+            {
+                return new WebActivityVisits { Window = WindowFor(top), Queries = Queries, MinimumGroupSize = minimumPeople, Withheld = true, Kpis = null };
+            }
+
             var copy = (WebActivityVisits)MemberwiseClone();
             copy.Window = WindowFor(top);
             copy.MinimumGroupSize = minimumPeople;
+            copy.Trend = WebActivityWithholding.Trend(Trend, People, minimumPeople, withBounces: false, withheldWeeks: out var weeks);
+            copy.WithheldWeeks = weeks;
+            copy.ByDay = WebActivityWithholding.Buckets(ByDay, People, WebActivityPeopleCounts.VisitDay, minimumPeople, out var days);
+            copy.WithheldDays = days;
+            WebActivityWithholding.PeriodsAndHours(ByPeriodOfDay, ByHour, People, minimumPeople, out var periods, out var hours);
+            copy.ByPeriodOfDay = periods;
+            copy.WithheldPeriods = ByPeriodOfDay.Count - periods.Count;
+            copy.ByHour = hours;
+            copy.WithheldHours = ByHour.Count - hours.Count;
+            copy.Kpis = Kpis.Copy();
+            copy.Kpis.EarliestVisitHour = HourShown(Kpis.EarliestVisitHour, hours);
+            copy.Kpis.LatestVisitHour = HourShown(Kpis.LatestVisitHour, hours);
+            var outOfHours = People.Behind(WebActivityPeopleCounts.VisitOutOfHours, 1, Kpis.OutOfHoursVisits > 0);
+            var inHours = People.Behind(WebActivityPeopleCounts.VisitOutOfHours, 0, Kpis.Visits > (Kpis.OutOfHoursVisits ?? 0));
+            if (SmallPopulations.IsSmall(outOfHours, minimumPeople) || SmallPopulations.IsSmall(inHours, minimumPeople))
+            {
+                copy.Kpis.OutOfHoursVisits = null;
+                copy.Kpis.OutOfHoursPct = null;
+            }
             copy.BySite = WebActivitySmallGroups.FirstRows(
                 BySite, WebActivitySmallGroups.WithoutSmallRowsWithinCap(BySite, s => s.People, s => s.Name, minimumPeople), top, out var sites);
             copy.WithheldSites = sites;
@@ -678,9 +843,13 @@ namespace Common.Entities.SpoWebActivity
                 ByPage, WebActivitySmallGroups.WithoutSmallRowsWithinCap(ByPage, p => p.People, p => p.Name, minimumPeople), top, out var pages);
             copy.WithheldPages = pages;
             copy.SiteOverTime = WebActivitySmallGroups.WithSeriesFoldedByKey(
-                SiteOverTime, copy.BySite.Select(s => s.Key), OtherSites, UnknownSite);
+                WebActivityWithholding.Stack(SiteOverTime, People, minimumPeople, out var stackWeeks), copy.BySite.Select(s => s.Key), OtherSites, UnknownSite);
+            copy.WithheldWeeks = Math.Max(weeks, stackWeeks);
             return copy;
         }
+
+        private static int? HourShown(int? hour, List<WebActivityBucket> hours) =>
+            hour.HasValue && hours.Any(h => h.Key == hour.Value.ToString("00")) ? hour : null;
 
         /// <summary>The band <see cref="WebActivitySql.SiteOverTime"/> rolls the sites beyond the busiest into.</summary>
         internal const string OtherSites = "(other sites)";
@@ -835,6 +1004,10 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public int WithheldQuietPages { get; set; }
 
+        /// <summary>Weeks of <see cref="PeriodOverTime"/> whose figures are withheld from a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldWeeks { get; set; }
+
         /// <summary>
         /// True for a reader without See PII (#844): no page row on this tab carries a figure counted in visits - its unique
         /// page views, entries, exits or bounces (<see cref="WebActivityPageRow.VisitFiguresWithheld"/>). Sent only when true,
@@ -851,9 +1024,11 @@ namespace Common.Entities.SpoWebActivity
         /// pages share each page's page views, so they leave out one combined set of pages - every page any of the three
         /// leaves out - and no page is left out of one and shown with its page views in another. No page carries a figure
         /// counted in visits (<see cref="VisitFiguresWithheld"/>): its unique page views are the Visits tab's visits by page,
-        /// and its entries, exits and bounces the Journeys tab's, each floored on its own tab. The headline figures and the
-        /// period-of-day trend are over the reader's whole scope and stay. A shallow copy: the section is cached and shared
-        /// between readers.
+        /// and its entries, exits and bounces the Journeys tab's, each floored on its own tab. The page views over time leave
+        /// out a week of too few people, and fold together the periods of the day that have too few in some week
+        /// (<see cref="WebActivityWithholding.PeriodsOverTime"/>). When fewer than <paramref name="minimumPeople"/> people
+        /// viewed a page at all, nothing is shown (<see cref="WebActivitySection.Withheld"/>). A shallow copy: the section is
+        /// cached and shared between readers.
         /// </summary>
         public WebActivityPages WithoutSmallGroups(int minimumPeople) => WithoutSmallGroups(minimumPeople, WebActivityQuery.MaximumTop);
 
@@ -865,9 +1040,17 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public WebActivityPages WithoutSmallGroups(int minimumPeople, int top)
         {
+            if (WebActivityWithholding.TotalsAreSmall(People.Counted(WebActivityPeopleCounts.All, 0), Kpis.PageViews > 0, minimumPeople))
+            {
+                return new WebActivityPages { Window = WindowFor(top), Queries = Queries, MinimumGroupSize = minimumPeople, Withheld = true, Kpis = null };
+            }
+
             var copy = (WebActivityPages)MemberwiseClone();
             copy.Window = WindowFor(top);
             copy.MinimumGroupSize = minimumPeople;
+            copy.PeriodOverTime = WebActivityWithholding.Stack(
+                WebActivityWithholding.PeriodsOverTime(PeriodOverTime, People, minimumPeople), People, minimumPeople, out var weeks);
+            copy.WithheldWeeks = weeks;
             copy.VisitFiguresWithheld = true;
 
             var topPages = FlooredPages(TopPages, minimumPeople);
@@ -986,8 +1169,13 @@ namespace Common.Entities.SpoWebActivity
     public sealed class WebActivityJourneyKpis
     {
         public long Visits { get; set; }
-        public long Bounces { get; set; }
-        public double BouncePct { get; set; }
+
+        /// <summary>
+        /// Visits that saw one page. This and its share are null only when withheld from a reader without See PII, as the
+        /// visit depth's one-page band is (#844).
+        /// </summary>
+        public long? Bounces { get; set; }
+        public double? BouncePct { get; set; }
         public double PagesPerVisit { get; set; }
 
         /// <summary>Median pages per visit, which a long tail of deep visits cannot inflate.</summary>
@@ -1010,8 +1198,13 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public long MeasuredVisits { get; set; }
 
-        /// <summary>Recorded element clicks - only populated when the tracker's click capture is on.</summary>
-        public long Clicks { get; set; }
+        /// <summary>
+        /// Recorded element clicks - only populated when the tracker's click capture is on. Null only when withheld from a
+        /// reader without See PII: no element was clicked by as many people as the minimum, so perhaps fewer clicked at all (#844).
+        /// </summary>
+        public long? Clicks { get; set; }
+
+        internal WebActivityJourneyKpis Copy() => (WebActivityJourneyKpis)MemberwiseClone();
     }
 
     /// <summary>The Journeys tab - where people come in, where they leave, and what they click.</summary>
@@ -1068,6 +1261,10 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Elements left out of <see cref="ClickedElements"/> for a reader without See PII.</summary>
         public int WithheldClickedElements { get; set; }
 
+        /// <summary>Visit-depth bands left out of <see cref="Depth"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldDepths { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844): an entry, exit or bounce
         /// page, a flow or a clicked element of fewer than <paramref name="minimumPeople"/> people is left out, each list
@@ -1080,9 +1277,11 @@ namespace Common.Entities.SpoWebActivity
         /// because a page's flows add up to its entries and exits. A step is left out the same way among the steps out of
         /// its own page (<see cref="WebActivitySmallGroups.WithoutSmallRowsInEachGroup"/>), because its share is of that
         /// page's steps - and so are the steps of a page whose steps go on past the list
-        /// (<see cref="StepsGoOnPastTheList"/>). The flows' coverage is of the flows shown. The headline figures and the
-        /// visit-depth buckets are over the reader's whole scope and stay. A shallow copy: the section is cached and shared
-        /// between readers.
+        /// (<see cref="StepsGoOnPastTheList"/>). The flows' coverage is of the flows shown. A visit depth of too few people is
+        /// left out with the smallest shown (<see cref="WebActivityWithholding"/>), as is the bounce rate that repeats one,
+        /// and the clicks when no element has as many people as the minimum. When fewer than <paramref name="minimumPeople"/>
+        /// people visited at all, nothing is shown (<see cref="WebActivitySection.Withheld"/>). A shallow copy: the section
+        /// is cached and shared between readers.
         /// </summary>
         public WebActivityJourneys WithoutSmallGroups(int minimumPeople) => WithoutSmallGroups(minimumPeople, WebActivityQuery.MaximumTop);
 
@@ -1095,9 +1294,23 @@ namespace Common.Entities.SpoWebActivity
         {
             if (minimumPeople < 1) throw new ArgumentOutOfRangeException(nameof(minimumPeople));
 
+            if (WebActivityWithholding.TotalsAreSmall(People.Counted(WebActivityPeopleCounts.All, 0), Kpis.Visits > 0 || Kpis.Clicks > 0, minimumPeople))
+            {
+                return new WebActivityJourneys { Window = WindowFor(top), Queries = Queries, MinimumGroupSize = minimumPeople, Withheld = true, Kpis = null };
+            }
+
             var copy = (WebActivityJourneys)MemberwiseClone();
             copy.Window = WindowFor(top);
             copy.MinimumGroupSize = minimumPeople;
+            copy.Depth = WebActivityWithholding.Buckets(Depth, People, WebActivityPeopleCounts.Depth, minimumPeople, out var depths);
+            copy.WithheldDepths = depths;
+            copy.Kpis = Kpis.Copy();
+            if (!WebActivityWithholding.SinglePageVisitsShown(Depth, copy.Depth, People, Kpis.Bounces > 0, minimumPeople))
+            {
+                copy.Kpis.Bounces = null;
+                copy.Kpis.BouncePct = null;
+            }
+            if (Kpis.Clicks > 0 && !ClickedElements.Any(c => c.People >= minimumPeople)) copy.Kpis.Clicks = null;
 
             var entry = WebActivitySmallGroups.WithoutSmallRowsWithinCap(EntryPages, p => p.People, WebActivitySmallGroups.PageName, minimumPeople);
             var exit = WebActivitySmallGroups.WithoutSmallRowsWithinCap(ExitPages, p => p.People, WebActivitySmallGroups.PageName, minimumPeople);
@@ -1259,13 +1472,18 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Provinces left out of <see cref="Provinces"/> for a reader without See PII.</summary>
         public int WithheldProvinces { get; set; }
 
+        /// <summary>Weeks of <see cref="CountryOverTime"/> whose figures are withheld from a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldWeeks { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844): a country, city or province
         /// fewer than <paramref name="minimumPeople"/> people visited from is left out, each list with its smallest place
         /// shown, so that the located page views less the places shown are never one small place's
         /// (<see cref="WebActivitySmallGroups.WithoutSmallRows"/>); a country the list does not show is folded into
-        /// "(other countries)" over time. The headline figures are over the reader's whole scope and stay. A shallow copy:
-        /// the section is cached and shared between readers.
+        /// "(other countries)" over time, where a week of too few people shows nothing (<see cref="WebActivityWithholding.Stack"/>).
+        /// When fewer than <paramref name="minimumPeople"/> people visited at all, nothing is shown
+        /// (<see cref="WebActivitySection.Withheld"/>). A shallow copy: the section is cached and shared between readers.
         /// </summary>
         public WebActivityGeography WithoutSmallGroups(int minimumPeople) => WithoutSmallGroups(minimumPeople, WebActivityQuery.MaximumTop);
 
@@ -1278,6 +1496,13 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public WebActivityGeography WithoutSmallGroups(int minimumPeople, int top)
         {
+            var visitors = Math.Max(Kpis.Visitors, People.Counted(WebActivityPeopleCounts.All, 0));
+            var anyFigure = Kpis.Visits > 0 || Kpis.LocatedPageViews > 0 || Kpis.UnknownLocationPageViews > 0;
+            if (WebActivityWithholding.TotalsAreSmall(visitors, anyFigure, minimumPeople))
+            {
+                return new WebActivityGeography { Window = WindowFor(top), Queries = Queries, MinimumGroupSize = minimumPeople, Withheld = true, Kpis = null };
+            }
+
             var copy = (WebActivityGeography)MemberwiseClone();
             copy.Window = WindowFor(top);
             copy.MinimumGroupSize = minimumPeople;
@@ -1291,7 +1516,8 @@ namespace Common.Entities.SpoWebActivity
                 Provinces, WebActivitySmallGroups.WithoutSmallRowsWithinCap(Provinces, p => p.Visitors, PlaceName, minimumPeople), top, out var provinces);
             copy.WithheldProvinces = provinces;
             copy.CountryOverTime = WebActivitySmallGroups.WithSeriesFolded(
-                CountryOverTime, copy.Countries.Select(c => c.Name), OtherCountries, UnknownCountry);
+                WebActivityWithholding.Stack(CountryOverTime, People, minimumPeople, out var weeks), copy.Countries.Select(c => c.Name), OtherCountries, UnknownCountry);
+            copy.WithheldWeeks = weeks;
             return copy;
         }
 
@@ -1418,18 +1644,57 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public bool SitesWithheld { get; set; }
 
+        /// <summary>Weeks of <see cref="Trend"/> whose figures are withheld from a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldWeeks { get; set; }
+
+        /// <summary>Days left out of <see cref="ByDay"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldDays { get; set; }
+
+        /// <summary>Periods left out of <see cref="ByPeriodOfDay"/> for a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldPeriods { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844): the search terms and dead-end
-        /// terms are withheld, as Teams key phrases are, and so are the searches by site, whose query counts no people. The
-        /// headline figures, trend and time-of-day buckets are over the reader's whole scope and stay. A shallow copy: the
-        /// section is cached and shared between readers.
+        /// terms are withheld, as Teams key phrases are, and so are the searches by site, whose query counts no people. Weeks,
+        /// days and periods of the day of too few searchers are left out, each with the smallest shown
+        /// (<see cref="WebActivityWithholding"/>), and when fewer than <paramref name="minimumPeople"/> people searched at
+        /// all, nothing is shown (<see cref="WebActivitySection.Withheld"/>). A shallow copy: the section is cached and
+        /// shared between readers.
         /// </summary>
-        public WebActivitySearch WithoutSmallGroups(int minimumPeople)
+        public WebActivitySearch WithoutSmallGroups(int minimumPeople) => WithoutSmallGroups(minimumPeople, WebActivityQuery.MaximumTop);
+
+        /// <summary><see cref="WithoutSmallGroups(int)"/>, captioning the <paramref name="top"/> rows the reader asked for.</summary>
+        public WebActivitySearch WithoutSmallGroups(int minimumPeople, int top)
         {
             if (minimumPeople < 1) throw new ArgumentOutOfRangeException(nameof(minimumPeople));
 
+            var searchers = Math.Max(Kpis.Searchers, People.Counted(WebActivityPeopleCounts.Searchers, 0));
+            if (WebActivityWithholding.TotalsAreSmall(searchers, Kpis.Searches > 0, minimumPeople))
+            {
+                return new WebActivitySearch
+                {
+                    Window = WindowFor(top),
+                    Queries = Queries,
+                    MinimumGroupSize = minimumPeople,
+                    Withheld = true,
+                    Kpis = null,
+                    TermsWithheld = true,
+                    SitesWithheld = true,
+                };
+            }
+
             var copy = (WebActivitySearch)MemberwiseClone();
+            copy.Window = WindowFor(top);
             copy.MinimumGroupSize = minimumPeople;
+            copy.Trend = WebActivityWithholding.SearchTrend(Trend, People, minimumPeople, out var weeks);
+            copy.WithheldWeeks = weeks;
+            copy.ByDay = WebActivityWithholding.Buckets(ByDay, People, WebActivityPeopleCounts.SearchDay, minimumPeople, out var days);
+            copy.WithheldDays = days;
+            copy.ByPeriodOfDay = WebActivityWithholding.Buckets(ByPeriodOfDay, People, WebActivityPeopleCounts.SearchPeriod, minimumPeople, out var periods);
+            copy.WithheldPeriods = periods;
             copy.TopTerms = new List<WebActivitySearchTermRow>();
             copy.DeadEndTerms = new List<WebActivitySearchTermRow>();
             copy.TermsWithheld = true;
@@ -1557,13 +1822,18 @@ namespace Common.Entities.SpoWebActivity
         /// <summary>Rows left out of <see cref="Detail"/> for a reader without See PII.</summary>
         public int WithheldDetailRows { get; set; }
 
+        /// <summary>Weeks of <see cref="DeviceOverTime"/> whose figures are withheld from a reader without See PII.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldWeeks { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844): browsers, operating systems,
         /// devices and browser x device x operating system x city rows of fewer than <paramref name="minimumPeople"/>
         /// visitors are left out, each list with its smallest row shown (<see cref="WebActivitySmallGroups.WithoutSmallRows"/>);
-        /// a device the list does not show is folded into "(other devices)" over time. The headline figures and load-time
-        /// measures are over the reader's whole scope and stay. A shallow copy: the section is cached and shared between
-        /// readers.
+        /// a device the list does not show is folded into "(other devices)" over time, where a week of too few people shows
+        /// nothing (<see cref="WebActivityWithholding.Stack"/>). When fewer than <paramref name="minimumPeople"/> people
+        /// visited at all, nothing is shown (<see cref="WebActivitySection.Withheld"/>). A shallow copy: the section is cached
+        /// and shared between readers.
         /// </summary>
         public WebActivityTechnology WithoutSmallGroups(int minimumPeople) => WithoutSmallGroups(minimumPeople, null, WebActivityQuery.MaximumTop);
 
@@ -1585,6 +1855,11 @@ namespace Common.Entities.SpoWebActivity
         /// </summary>
         public WebActivityTechnology WithoutSmallGroups(int minimumPeople, ISet<string> citiesShown, int top)
         {
+            if (WebActivityWithholding.TotalsAreSmall(People.Counted(WebActivityPeopleCounts.All, 0), Kpis.PageViews > 0, minimumPeople))
+            {
+                return new WebActivityTechnology { Window = WindowFor(top), Queries = Queries, MinimumGroupSize = minimumPeople, Withheld = true, Kpis = null };
+            }
+
             var copy = (WebActivityTechnology)MemberwiseClone();
             copy.Window = WindowFor(top);
             copy.MinimumGroupSize = minimumPeople;
@@ -1598,7 +1873,8 @@ namespace Common.Entities.SpoWebActivity
                 Devices, WebActivitySmallGroups.WithoutSmallRowsWithinCap(Devices, p => p.Visitors, p => p.Name, minimumPeople), top, out var devices);
             copy.WithheldDevices = devices;
             copy.DeviceOverTime = WebActivitySmallGroups.WithSeriesFolded(
-                DeviceOverTime, copy.Devices.Select(d => d.Name), OtherDevices, UnknownDevice);
+                WebActivityWithholding.Stack(DeviceOverTime, People, minimumPeople, out var weeks), copy.Devices.Select(d => d.Name), OtherDevices, UnknownDevice);
+            copy.WithheldWeeks = weeks;
             copy.Detail = WebActivitySmallGroups.FirstRows(
                 Detail,
                 WebActivitySmallGroups.WithoutSmallRowsWithinCap(

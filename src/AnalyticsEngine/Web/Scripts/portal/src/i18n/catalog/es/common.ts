@@ -106,6 +106,7 @@ const common: Record<keyof typeof en, string> = {
   'common.serverPlaceholder.otherCountries': '(otros países)',
   'common.serverPlaceholder.unknownDevice': '(dispositivo desconocido)',
   'common.serverPlaceholder.otherDevices': '(otros dispositivos)',
+  'common.serverPlaceholder.otherTimesOfDay': '(otros momentos del día)',
   'common.serverPlaceholder.untitledElement': '(elemento sin título)',
   'common.serverPlaceholder.unnamedAgent': '(agente sin nombre)',
   'common.serverPlaceholder.notSet': '(sin establecer)',

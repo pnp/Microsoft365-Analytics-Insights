@@ -391,6 +391,18 @@ const webActivity: Record<keyof typeof en, string> = {
   'webActivity.privacy.leftOut.other':
     'Se omiten {count} filas para proteger la privacidad, de modo que ningún grupo de menos de {minimum} personas pueda verse ni deducirse de los totales.',
   'webActivity.privacy.leftOutSlice': 'Omitido para proteger la privacidad',
+  'webActivity.privacy.weeksLeftOut.one': 'Se omite una semana para proteger la privacidad, de modo que ninguna semana con menos de {minimum} personas pueda verse ni deducirse de los totales.',
+  'webActivity.privacy.weeksLeftOut.other':
+    'Se omiten {count} semanas para proteger la privacidad, de modo que ninguna semana con menos de {minimum} personas pueda verse ni deducirse de los totales.',
+  'webActivity.privacy.cellsLeftOut.one':
+    'Una hora se deja en blanco para proteger la privacidad, de modo que ninguna hora con menos de {minimum} personas pueda verse ni deducirse de los totales.',
+  'webActivity.privacy.cellsLeftOut.other':
+    '{count} horas se dejan en blanco para proteger la privacidad, de modo que ninguna hora con menos de {minimum} personas pueda verse ni deducirse de los totales.',
+  'webActivity.privacy.figureWithheld': 'Oculto para proteger la privacidad: se refiere a menos de {minimum} personas o revelaría una cifra que sí lo hace.',
+  'webActivity.privacy.sectionWithheld':
+    'Oculto para proteger la privacidad: hay menos de {minimum} personas detrás de esta sección en este periodo. Un periodo más largo puede incluir suficientes personas.',
+  'webActivity.privacy.sectionNotCounted':
+    'Oculto para proteger la privacidad: esta vez no se pudo contar cuántas personas hay detrás de esta sección. Actualice para volver a intentarlo.',
   'webActivity.shared.failedQuery.one': 'No se pudo cargar una consulta de esta pestaña, por lo que algunas cifras inferiores pueden aparecer como cero cuando en realidad son desconocidas. Las secciones afectadas muestran el error.',
   'webActivity.shared.failedQuery.other': 'No se pudieron cargar {count} consultas de esta pestaña, por lo que algunas cifras inferiores pueden aparecer como cero cuando en realidad son desconocidas. Las secciones afectadas muestran el error.',
   'webActivity.overview.kpi.visitsHow': 'Una visita es una sesión de Application Insights que tuvo al menos una página vista en el intervalo, medida desde su primera página vista dentro de ese intervalo. Por tanto, las visitas son locales al intervalo: una sesión que cruza el límite se cuenta en ambos periodos, así que los totales de visitas de periodos adyacentes no son aditivos.',

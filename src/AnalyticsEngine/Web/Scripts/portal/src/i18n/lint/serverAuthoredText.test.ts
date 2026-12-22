@@ -2186,6 +2186,7 @@ const SERVER_PLACEHOLDER_SOURCES = [
   ['Common', 'Entities', 'CopilotAdoption', 'CopilotAdoptionSql.cs'],
   ['Common', 'Entities', 'Copilot', 'CopilotAccessedResourceTaxonomy.cs'],
   ['Common', 'Entities', 'SpoWebActivity', 'WebActivitySql.cs'],
+  ['Common', 'Entities', 'SpoWebActivity', 'WebActivityWithholding.cs'],
   ['Common', 'Entities', 'TeamsExplorer', 'TeamsExplorerSql.cs'],
   ['Web', 'Controllers', 'ReportsAPIController.cs'],
   ['Web', 'Controllers', 'ReportsAPIController.OfficeApps.cs'],

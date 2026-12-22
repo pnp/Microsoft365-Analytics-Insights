@@ -80,6 +80,62 @@ namespace Common.Entities.CopilotInvestment
         }
 
         /// <summary>
+        /// <see cref="WithholdOverlappingComplement"/> for figures that add up along several lines at once - the hours of a
+        /// day by period as well as over the whole day, say - where a figure withheld on one line can be worked out from
+        /// another. On every line whose withheld figures have someone behind them, at least two of them are withheld and one
+        /// has at least <paramref name="minPeople"/> people, more shown figures being withheld until that holds, each time the
+        /// one with the fewest people (the last of them on a tie). A figure that is the only one with anyone behind it on some
+        /// line is that line's total, which the reader has: it is neither withheld to protect another nor counted as protecting one.
+        /// </summary>
+        /// <param name="people">For each figure, the different people behind it.</param>
+        /// <param name="withheld">For each figure, whether it is withheld; one withheld to protect another is set here.</param>
+        /// <param name="lines">The figures, by index, that each total the reader can get adds up.</param>
+        public static void WithholdAcrossTotals(IReadOnlyList<int> people, bool[] withheld, IReadOnlyList<IReadOnlyList<int>> lines, int minPeople)
+        {
+            var given = new bool[people.Count];
+            foreach (var line in lines)
+            {
+                var only = -1;
+                var count = 0;
+                foreach (var i in line)
+                {
+                    if (people[i] <= 0) continue;
+                    only = i;
+                    count++;
+                }
+                if (count == 1 && people[only] >= minPeople) given[only] = true;
+            }
+
+            bool added;
+            do
+            {
+                added = false;
+                foreach (var line in lines)
+                {
+                    var exposed = 0;
+                    var enough = false;
+                    var next = -1;
+                    foreach (var i in line)
+                    {
+                        if (people[i] <= 0 || given[i]) continue;
+                        if (withheld[i])
+                        {
+                            exposed++;
+                            enough |= people[i] >= minPeople;
+                        }
+                        else if (people[i] >= minPeople && (next < 0 || people[i] <= people[next]))
+                        {
+                            next = i;
+                        }
+                    }
+                    if (exposed == 0 || (exposed > 1 && enough) || next < 0) continue;
+                    withheld[next] = true;
+                    added = true;
+                }
+            } while (added);
+        }
+
+        /// <summary>
         /// For rows that add up to a total the reader is not given: when every row with someone behind it is shown, they add
         /// up to that total all the same. So unless a row with someone behind it is withheld already, the shown row with the
         /// fewest people (more than none) is withheld too (the last of them on a tie).

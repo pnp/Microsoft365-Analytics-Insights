@@ -20,13 +20,14 @@ import {
   SectionCard,
   WindowNote,
   bounceTone,
-  bucketsToCategories,
-  translatedBucketsToCategories,
+  distributionCategories,
+  figureWithheldHint,
   formatCount,
   formatDecimal,
   formatDuration,
   formatPct,
   flooredCard,
+  leftOutNote,
   queryFor,
   shortenUrl,
   toCategories,
@@ -92,10 +93,12 @@ export default function JourneysPanel({
       key: 'bounce',
       label: t('webActivity.journeys.kpi.bounceRate'),
       value: kpis.visits > 0 ? formatPct(kpis.bouncePct) : '-',
-      hint: kpis.visits > 0
-        ? t('webActivity.journeys.kpi.bouncesOfVisitsHint', { bounces: formatCount(kpis.bounces), visits: formatCount(kpis.visits) })
-        : t('webActivity.common.noVisitsRecorded'),
-      tone: kpis.visits > 0 ? bounceTone(kpis.bouncePct) : 'neutral',
+      hint: kpis.bouncePct === null
+        ? figureWithheldHint(t, data.minimumGroupSize)
+        : kpis.visits > 0
+          ? t('webActivity.journeys.kpi.bouncesOfVisitsHint', { bounces: formatCount(kpis.bounces), visits: formatCount(kpis.visits) })
+          : t('webActivity.common.noVisitsRecorded'),
+      tone: kpis.visits > 0 && kpis.bouncePct !== null ? bounceTone(kpis.bouncePct) : 'neutral',
       info: {
         what: t('webActivity.journeys.kpi.bounceWhat'),
         how: t('webActivity.journeys.kpi.bounceHow'),
@@ -132,7 +135,9 @@ export default function JourneysPanel({
       key: 'clicks',
       label: t('webActivity.common.elementClicks'),
       value: formatCount(kpis.clicks),
-      hint: clickTrackingAvailable ? t('webActivity.journeys.kpi.clicksRecordedHint') : t('webActivity.journeys.kpi.noClicksHint'),
+      hint: kpis.clicks === null
+        ? figureWithheldHint(t, data.minimumGroupSize)
+        : clickTrackingAvailable ? t('webActivity.journeys.kpi.clicksRecordedHint') : t('webActivity.journeys.kpi.noClicksHint'),
       info: {
         what: t('webActivity.journeys.kpi.clicksWhat'),
         how: t('webActivity.journeys.kpi.clicksHow'),
@@ -289,10 +294,11 @@ export default function JourneysPanel({
         <SectionCard
           title={t('webActivity.journeys.depth.title')}
           description={t('webActivity.common.visitDepthDescription')}
+          note={leftOutNote(t, data.minimumGroupSize, data.withheldDepths)}
           query={queryFor(data.queries, 'journeys-depth')}
-          isEmpty={data.depth.every((b) => b.count === 0)}
+          isEmpty={!data.withheldDepths && data.depth.every((b) => b.count === 0)}
         >
-          <CategoryBarChart categories={translatedBucketsToCategories(t, 'visitDepth', data.depth)} valueLabel={t('webActivity.common.visits')} showShare />
+          <CategoryBarChart categories={distributionCategories(t, 'visitDepth', data.depth, data.withheldDepths, kpis.visits)} valueLabel={t('webActivity.common.visits')} showShare />
         </SectionCard>
 
         <SectionCard

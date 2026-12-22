@@ -79,6 +79,15 @@ namespace Tests.UnitTests
             + "which says that somebody used it that day, never who or how much.";
 
         /// <summary>
+        /// Figures of the SharePoint web activity tabs that are about part of the people behind them, or about a week and a
+        /// category at once. No visit, page or person is named by any of them.
+        /// </summary>
+        private const string WebActivityFinerFigures = Accepted
+            + "a figure about some of the people behind a tab of five or more is not counted apart: the mobile share, struggling "
+            + "visits, dead-end searches, measured visits, page views with no location, medians, and one week of a site, country, "
+            + "device or period of the day that is itself shown.";
+
+        /// <summary>
         /// Every Web API action a reader without See PII can call, and how it stands against the floor. Adding such an
         /// action without classifying it fails <see cref="EveryActionAReaderWithoutSeePiiCanCall_IsClassifiedForThePrivacyFloor"/>.
         /// </summary>
@@ -950,17 +959,24 @@ namespace Tests.UnitTests
             // of it (#844, G2). Every list is floored on the distinct people behind each row, over the first rows it can hold
             // (WebActivityQuery.MaximumTop, fetched with one row more to tell a list cut at that cap) and then cut to the rows
             // asked for; only the search terms are withheld. How many rows a list left out is counted over that whole floored
-            // list, the same whatever top is asked for (#844, the final review of #881).
+            // list, the same whatever top is asked for (#844, the final review of #881). The figures over the reader's whole
+            // scope - the headlines, weeks, days, hours and visit depth - are floored on WebActivityPeopleCounts, the people
+            // behind each, counted by one more query only for a reader without See PII.
             ["WebActivityAPIController.Availability"] = NoGroupedFigures(
                 "Whether the tracker is collecting, when it last saw a page view, and whether search and click tracking are in use."),
             ["WebActivityAPIController.Overview"] = Floored(
-                    "Sites visited by fewer than 5 people are left out of the busiest sites, and engagement segments of fewer than 5 "
+                    "Nothing is shown when 1-4 people are behind the tab. Weeks, visit-depth bands and heatmap hours of 1-4 people "
+                    + "are left out, each with the smallest shown beside it - the same weeks on every tab - and so are the bounce rate, "
+                    + "the weekly one-page visits and the new and returning visitors when one of them is about 1-4 people or would "
+                    + "give one that is. "
+                    + "Sites visited by fewer than 5 people are left out of the busiest sites, and engagement segments of fewer than 5 "
                     + "people out of the segment mix, each with the smallest one shown, so none can be worked out from the page-view "
                     + "or visitor total. The sites are floored over the first 500 sites the list can hold - any site past them "
                     + "counting as one left out - and then cut to the rows shown, so the rows left out never depend on how many were "
                     + "asked for."
                     + " How many rows each list left out is counted over the whole list, the same whatever rows are asked for.")
                 .By(typeof(WebActivityOverview), nameof(WebActivityOverview.WithoutSmallGroups))
+                .By(typeof(WebActivitySql), nameof(WebActivitySql.OverviewPeople))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRowsWithinCap))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.FirstRows))
@@ -971,17 +987,27 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryLeftOutCount_WithoutSeePii_IsTheWholeListsWhateverTopIsAskedFor_SoNoneSaysWhereARowIsLeftOut)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryFlooredList_WithoutSeePii_WithOneSmallRowPastTheCap_LeavesOutItsSmallestShownToo)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRowsWithinCap_TakesNoRowWhenNoneLiesPastTheCap_AndNoSecondRowWhenOneIsLeftOutAlready)),
-                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRows_LeavesOutTheSmallestShownRowWithTheSmallOnes_ChosenByPeopleThenName_SoNoRowCanBeWorkedOut)))
-                .WithKnownGap("The headline figures, weekly trend, heatmap and visit depth are over the reader's whole scope with no "
-                    + "people count (judgement call 1)."),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRows_LeavesOutTheSmallestShownRowWithTheSmallOnes_ChosenByPeopleThenName_SoNoRowCanBeWorkedOut)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.PeopleWhoCouldNotBeCounted_WithoutSeePii_AreTreatedAsTooFew)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.VisitDepth_WithoutSeePii_LeavesOutTooFewPeople_AndTheBounceRateWithTheOnePageBand)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.OverviewCellsAndNewAndReturningVisitors_WithoutSeePii_LeaveOutTooFewPeople)),
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
+                .WithAcceptedResidual(WebActivityFinerFigures)
+                .WithKnownGap(OverlappingPeriods),
             ["WebActivityAPIController.Visits"] = Floored(
-                    "Sites, pages, devices and browsers of fewer than 5 visitors are left out, each list with its smallest row shown, "
+                    "Nothing is shown when 1-4 people are behind the tab. Weeks, days, periods of the day and hours of 1-4 people are "
+                    + "left out, each with the smallest shown beside it, and so are the earliest or latest hour when it is one of them "
+                    + "and the visits out of hours when 1-4 people made them. "
+                    + "Sites, pages, devices and browsers of fewer than 5 visitors are left out, each list with its smallest row shown, "
                     + "floored over the first 500 rows it can hold - any row past them counting as one left out - and then cut to the "
                     + "rows asked for; a site the list leaves out is folded into '(other sites)' over time - matched by the site's id, "
                     + "so another site with the same title is folded too. A page's visits are its unique page views, which the Pages "
                     + "tab does not send this reader, so they are shown only here."
                     + " How many rows each list left out is counted over the whole list, the same whatever rows are asked for.")
                 .By(typeof(WebActivityVisits), nameof(WebActivityVisits.WithoutSmallGroups))
+                .By(typeof(WebActivitySql), nameof(WebActivitySql.VisitsPeople))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRowsWithinCap))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.FirstRows))
@@ -998,16 +1024,23 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.UniquePageViews_WithoutSeePii_AreLeftOffThePagesTab_SoAPageTheVisitsTabLeavesOutCannotBeReadThere)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.SiteOverTime_WithoutSeePii_IsFoldedBySite_NotByATitleTwoSitesShare)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRows_LeavesOutTheSmallestShownRowWithTheSmallOnes_ChosenByPeopleThenName_SoNoRowCanBeWorkedOut)),
-                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.EveryPageAndPathList_CountsEachPersonOnce_AndAPageViewWithNoVisitAddsNoOne)))
-                .WithKnownGap("The visit trend and the day, hour and period-of-day buckets are over the reader's whole scope with no "
-                    + "people count (judgement call 1).")
-                .WithKnownGap("#881 decision, not fixed: a site with one page carries that page's visits, so a page the visits by page "
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.EveryPageAndPathList_CountsEachPersonOnce_AndAPageViewWithNoVisitAddsNoOne)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.VisitsByDayPeriodAndHour_WithoutSeePii_LeaveOutTooFewPeople_AndTheHeadlineFiguresThatRepeatThem)),
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
+                .WithAcceptedResidual(WebActivityFinerFigures)
+                .WithKnownGap(OverlappingPeriods)
+                .WithAcceptedResidual(Accepted + "a site with one page carries that page's visits, so a page the visits by page "
                     + "leave out as their smallest shown can be read from its site's row, which the sites list floors on its own.")
-                .WithKnownGap("#881 decision, not fixed: the Pages tab's sites carry each site's visits too, ranked by page views where "
+                .WithAcceptedResidual(Accepted + "the Pages tab's sites carry each site's visits too, ranked by page views where "
                     + "these are ranked by visits. With more than 500 sites the two lists can hold different sites and pick their "
                     + "smallest shown apart, so a site one leaves out can be shown with its visits by the other."),
             ["WebActivityAPIController.Pages"] = Floored(
-                    "Top, slowest and quiet pages and sites of fewer than 5 people are left out, each list with its smallest row shown, "
+                    "Nothing is shown when 1-4 people are behind the tab. Over time, the weeks every tab leaves out are left out here "
+                    + "too, and a period of the day that has 1-4 people in some week is folded into '(other times of day)' in every "
+                    + "week, with the smallest shown when that band would itself be 1-4 people's. "
+                    + "Top, slowest and quiet pages and sites of fewer than 5 people are left out, each list with its smallest row shown, "
                     + "floored over the first 500 rows it can hold - any row past them counting as one left out - and then cut to the "
                     + "rows asked for, so the page views less the rows shown are never one small page's. A quiet page has at most three "
                     + "page views, so every quiet page is left out. The most viewed, slowest and quiet pages share each page's page "
@@ -1016,6 +1049,7 @@ namespace Tests.UnitTests
                     + "on its own tab."
                     + " How many rows each list left out is counted over the whole list, the same whatever rows are asked for.")
                 .By(typeof(WebActivityPages), nameof(WebActivityPages.WithoutSmallGroups))
+                .By(typeof(WebActivitySql), nameof(WebActivitySql.PagesPeople))
                 .By(typeof(WebActivityPageRow), nameof(WebActivityPageRow.VisitFiguresWithheld))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRowsWithinCap))
@@ -1034,19 +1068,27 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.UniquePageViews_WithoutSeePii_AreLeftOffThePagesTab_SoAPageTheVisitsTabLeavesOutCannotBeReadThere)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallGroups_ReturnsACopy_AndLeavesTheCachedSectionAsItWasBuilt)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.SeePii_IsSentEveryPageAndPathListAsBuilt_AndNeverAPeopleCount)),
-                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.EveryPageAndPathList_CountsEachPersonOnce_AndAPageViewWithNoVisitAddsNoOne)))
-                .WithKnownGap("The weekly period-of-day chart is over the reader's whole scope with no people count (judgement call 1).")
-                .WithKnownGap("#881 decision, not fixed: a row is floored on its own people, but a figure inside a shown row can describe "
-                    + "fewer than 5 of them - a page's average time on page and load time are over the page views that reported one. "
-                    + "Flooring those needs a people count per figure, in SQL, and a product decision.")
-                .WithKnownGap("#881 decision, not fixed: a site with one page carries that page's page views (here and on the Overview), "
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.EveryPageAndPathList_CountsEachPersonOnce_AndAPageViewWithNoVisitAddsNoOne)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.PeopleWhoCouldNotBeCounted_WithoutSeePii_AreTreatedAsTooFew)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.PeriodsOverTime_WithoutSeePii_FoldsPeriodsOfTooFewPeople_UntilTheBandIsNeverAFewPeoples)),
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
+                .WithAcceptedResidual(WebActivityFinerFigures)
+                .WithKnownGap(OverlappingPeriods)
+                .WithAcceptedResidual(Accepted + "a row is floored on its own people, but a figure inside a shown row can describe "
+                    + "fewer than 5 of them - a page's average time on page and load time are over the page views that reported one.")
+                .WithAcceptedResidual(Accepted + "a site with one page carries that page's page views (here and on the Overview), "
                     + "so a page the page lists leave out as their smallest shown can be read from its site's row, which the sites "
                     + "list floors on its own.")
-                .WithKnownGap("#881 decision, not fixed: the sites here carry each site's visits, which the Visits tab ranks by visits "
+                .WithAcceptedResidual(Accepted + "the sites here carry each site's visits, which the Visits tab ranks by visits "
                     + "where this list ranks by page views. With more than 500 sites the two lists can hold different sites and pick "
                     + "their smallest shown apart, so a site one leaves out can be shown with its visits by the other."),
             ["WebActivityAPIController.Journeys"] = Floored(
-                    "Entry, exit and bounce pages, flows and clicked elements of fewer than 5 people are left out, each list with its "
+                    "Nothing is shown when 1-4 people are behind the tab. Visit-depth bands of 1-4 people are left out with the "
+                    + "smallest shown, the bounces and bounce rate with the one-page band, and the clicks when no clicked element is "
+                    + "known to have 5 people. "
+                    + "Entry, exit and bounce pages, flows and clicked elements of fewer than 5 people are left out, each list with its "
                     + "smallest row shown, floored over the first 500 rows it can hold - any row past them counting as one left out - "
                     + "and then cut to the rows asked for, so the visits, bounces and clicks less the rows shown are never one small "
                     + "row's. The entry, exit and bounce pages, which share each page's entries, exits and bounces, leave out one "
@@ -1055,6 +1097,7 @@ namespace Tests.UnitTests
                     + "page's steps go on past the list."
                     + " How many rows each list left out is counted over the whole list, the same whatever rows are asked for.")
                 .By(typeof(WebActivityJourneys), nameof(WebActivityJourneys.WithoutSmallGroups))
+                .By(typeof(WebActivitySql), nameof(WebActivitySql.JourneysPeople))
                 .By(typeof(WebActivityJourneys), nameof(WebActivityJourneys.StepsGoOnPastTheList))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRowsWithinCap))
@@ -1073,21 +1116,27 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.StepsOutOfAPage_LoseTheirSmallestShownOnlyWhenThatPagesStepsGoOnPastTheCap)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRowsInEachGroup_LeavesOutTheSmallestShownRowOfTheSmallRowsOwnGroup_AndKeepsTheOrder)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.SeePii_IsSentEveryPageAndPathListAsBuilt_AndNeverAPeopleCount)),
-                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.EveryPageAndPathList_CountsEachPersonOnce_AndAPageViewWithNoVisitAddsNoOne)))
-                .WithKnownGap("The visit-depth buckets and the click total are over the reader's whole scope with no people count "
-                    + "(judgement call 1). The flows are floored against all paired visits, not against each start or end page: "
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.EveryPageAndPathList_CountsEachPersonOnce_AndAPageViewWithNoVisitAddsNoOne)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.VisitDepth_WithoutSeePii_LeavesOutTooFewPeople_AndTheBounceRateWithTheOnePageBand)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.SearchWeeksDaysAndPeriods_AndClicks_WithoutSeePii_LeaveOutTooFewPeople)),
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
+                .WithAcceptedResidual(WebActivityFinerFigures)
+                .WithKnownGap(OverlappingPeriods)
+                .WithAcceptedResidual(Accepted + "the flows are floored against all paired visits, not against each start or end page: "
                     + "an entry page's entries less its flows shown can be a small flow's visits, without naming where it ended.")
-                .WithKnownGap("#881 decision, not fixed: a row is floored on its own people, but a figure inside a shown row can describe "
+                .WithAcceptedResidual(Accepted + "a row is floored on its own people, but a figure inside a shown row can describe "
                     + "fewer than 5 of them - an entry or exit page's bounces (its single-page visits), a flow's single-page visits "
-                    + "and average pages, and the average time on page (over the page views that reported one). Flooring those needs a "
-                    + "people count per figure, in SQL, and a product decision."),
+                    + "and average pages, and the average time on page (over the page views that reported one)."),
             ["WebActivityAPIController.Geography"] = Floored(
-                    "Countries, provinces and cities fewer than 5 people visited from are left out, each list with its smallest place "
+                    "Nothing is shown when 1-4 people are behind the tab, and the weeks every tab leaves out are left out here too. "
+                    + "Countries, provinces and cities fewer than 5 people visited from are left out, each list with its smallest place "
                     + "shown, floored over the first 500 places it can hold - any place past them counting as one left out - and then "
                     + "cut to the rows asked for, so no place can be worked out from the located page views; a country the list "
                     + "leaves out is folded into '(other countries)' over time."
                     + " How many rows each list left out is counted over the whole list, the same whatever rows are asked for.")
                 .By(typeof(WebActivityGeography), nameof(WebActivityGeography.WithoutSmallGroups))
+                .By(typeof(WebActivitySql), nameof(WebActivitySql.WeeklyPeople))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRowsWithinCap))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.FirstRows))
@@ -1098,27 +1147,39 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryFlooredList_WithoutSeePii_IsTheFirstRowsOfOneFlooredList_SoAShortAnswerNeverShowsARowALongerOneLeavesOut)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryLeftOutCount_WithoutSeePii_IsTheWholeListsWhateverTopIsAskedFor_SoNoneSaysWhereARowIsLeftOut)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryFlooredList_WithoutSeePii_WithOneSmallRowPastTheCap_LeavesOutItsSmallestShownToo)),
-                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRows_LeavesOutTheSmallestShownRowWithTheSmallOnes_ChosenByPeopleThenName_SoNoRowCanBeWorkedOut)))
-                .WithKnownGap("#881 decision, not fixed: a country or province with one city carries that city's figures, so a city the "
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRows_LeavesOutTheSmallestShownRowWithTheSmallOnes_ChosenByPeopleThenName_SoNoRowCanBeWorkedOut)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab)))
+                .WithAcceptedResidual(WebActivityFinerFigures)
+                .WithKnownGap(OverlappingPeriods)
+                .WithAcceptedResidual(Accepted + "a country or province with one city carries that city's figures, so a city the "
                     + "cities list leaves out as its smallest shown can be read from its country's or province's row, which those lists "
                     + "floor on their own."),
             ["WebActivityAPIController.Search"] = Floored(
-                    "Search terms and dead-end terms are withheld, as Teams key phrases are: they are text people typed. Searches by "
+                    "Nothing is shown when 1-4 people searched. Weeks, days and periods of the day 1-4 people searched in are left out, "
+                    + "each with the smallest shown beside it. "
+                    + "Search terms and dead-end terms are withheld, as Teams key phrases are: they are text people typed. Searches by "
                     + "site count no people and are withheld too.")
                 .By(typeof(WebActivitySearch), nameof(WebActivitySearch.WithoutSmallGroups))
+                .By(typeof(WebActivitySql), nameof(WebActivitySql.SearchPeople))
                 .ProvenBy(
-                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.Search_WithoutSeePii_WithholdsEveryTermAndTheSitesSearched_AndTheCachedSectionKeepsThemForSeePii)),
-                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallGroups_ReturnsACopy_AndLeavesTheCachedSectionAsItWasBuilt)))
-                .WithKnownGap("The search trend and the day and period-of-day buckets are over the reader's whole scope with no "
-                    + "people count (judgement call 1)."),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.Search_WithoutSeePii_WithholdsEveryTermAndTheSitesSearched_AndSeePiiStillReadsThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallGroups_ReturnsACopy_AndLeavesTheCachedSectionAsItWasBuilt)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.SearchWeeksDaysAndPeriods_AndClicks_WithoutSeePii_LeaveOutTooFewPeople)),
+                    Test<WebActivitySqlIntegrationTests>(nameof(WebActivitySqlIntegrationTests.PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed)))
+                .WithAcceptedResidual(WebActivityFinerFigures)
+                .WithKnownGap(OverlappingPeriods),
             ["WebActivityAPIController.Technology"] = Floored(
-                    "Browsers, operating systems, devices and the browser x device x operating system x city detail are left out below "
+                    "Nothing is shown when 1-4 people are behind the tab, and the weeks every tab leaves out are left out here too. "
+                    + "Browsers, operating systems, devices and the browser x device x operating system x city detail are left out below "
                     + "5 visitors, each list with its smallest row shown, floored over the first 500 rows it can hold - any row past "
                     + "them counting as one left out - and then cut to the rows asked for; a device the list leaves out is folded into "
                     + "'(other devices)' over time. The detail names only the cities Geography shows for the same window and scope, so "
                     + "a city Geography leaves out cannot be taken back out of its remainder."
                     + " How many rows each list left out is counted over the whole list, the same whatever rows are asked for.")
                 .By(typeof(WebActivityTechnology), nameof(WebActivityTechnology.WithoutSmallGroups))
+                .By(typeof(WebActivitySql), nameof(WebActivitySql.WeeklyPeople))
                 .By(typeof(WebActivityGeography), nameof(WebActivityGeography.CityNamesShownWithoutSeePii))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRows))
                 .By(typeof(WebActivitySmallGroups), nameof(WebActivitySmallGroups.WithoutSmallRowsWithinCap))
@@ -1131,18 +1192,23 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryFlooredList_WithoutSeePii_IsTheFirstRowsOfOneFlooredList_SoAShortAnswerNeverShowsARowALongerOneLeavesOut)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryLeftOutCount_WithoutSeePii_IsTheWholeListsWhateverTopIsAskedFor_SoNoneSaysWhereARowIsLeftOut)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryFlooredList_WithoutSeePii_WithOneSmallRowPastTheCap_LeavesOutItsSmallestShownToo)),
-                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRows_LeavesOutTheSmallestShownRowWithTheSmallOnes_ChosenByPeopleThenName_SoNoRowCanBeWorkedOut)))
-                .WithKnownGap("#881 decision, not fixed: a row is floored on its own people, but a figure inside a shown row can describe "
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WithoutSmallRows_LeavesOutTheSmallestShownRowWithTheSmallOnes_ChosenByPeopleThenName_SoNoRowCanBeWorkedOut)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab)))
+                .WithAcceptedResidual(WebActivityFinerFigures)
+                .WithKnownGap(OverlappingPeriods)
+                .WithAcceptedResidual(Accepted + "a row is floored on its own people, but a figure inside a shown row can describe "
                     + "fewer than 5 of them - a platform's or detail row's average load time and time on page are over the page views "
-                    + "that reported one. Flooring those needs a people count per figure, in SQL, and a product decision.")
-                .WithKnownGap("#881 decision, not fixed: a browser, device or operating system seen in one detail combination carries "
+                    + "that reported one.")
+                .WithAcceptedResidual(Accepted + "a browser, device or operating system seen in one detail combination carries "
                     + "that combination's figures, so a detail row the detail leaves out as its smallest shown can be read from the "
                     + "platform's row, which its own list floors apart."),
             ["WebActivityAPIController.Export"] = Floored(
                     "Every file carries its screen's floored rows - pages, quiet and slow pages, entry and exit pages, steps, flows "
                     + "and the technology detail, which names only the cities Geography shows - from the same section, floored the same "
                     + "way and cut to the rows asked for, and cached apart from a See PII reader's file. The page files carry no figure "
-                    + "counted in visits: no unique page views, entries, exits or bounces. The search terms are refused.")
+                    + "counted in visits: no unique page views, entries, exits or bounces. The search terms are refused, and so is a "
+                    + "file of a screen that shows nothing because 1-4 people are behind it.")
                 .By(typeof(WebActivityPages), nameof(WebActivityPages.WithoutSmallGroups))
                 .By(typeof(WebActivityJourneys), nameof(WebActivityJourneys.WithoutSmallGroups))
                 .By(typeof(WebActivityTechnology), nameof(WebActivityTechnology.WithoutSmallGroups))
@@ -1157,9 +1223,13 @@ namespace Tests.UnitTests
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.EveryFlooredList_WithoutSeePii_WithOneSmallRowPastTheCap_LeavesOutItsSmallestShownToo)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.MostViewedSlowestAndQuietPages_WithoutSeePii_LeaveOutOneCombinedSetOfPages_SoNoPageIsShownWhereAnotherListHidesIt)),
                     Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.UniquePageViews_WithoutSeePii_AreLeftOffThePagesTab_SoAPageTheVisitsTabLeavesOutCannotBeReadThere)),
-                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.Technology_WithoutSeePii_NamesOnlyCitiesGeographyShows_OnScreenAndInTheExport)))
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.Technology_WithoutSeePii_NamesOnlyCitiesGeographyShows_OnScreenAndInTheExport)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem)),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.PeopleWhoCouldNotBeCounted_WithoutSeePii_AreTreatedAsTooFew)))
                 .Refusing("section search-terms",
-                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.Export_WithoutSeePii_EveryFileCarriesItsScreensFlooredRows_AndOnlyTheSearchTermsAreRefused))),
+                    Test<WebActivityPrivacyFloorTests>(nameof(WebActivityPrivacyFloorTests.Export_WithoutSeePii_EveryFileCarriesItsScreensFlooredRows_AndOnlyTheSearchTermsAreRefused)))
+                .WithAcceptedResidual(Accepted + "a file repeats its screen's accepted figures.")
+                .WithKnownGap(OverlappingPeriods),
         };
 
         #region The checks

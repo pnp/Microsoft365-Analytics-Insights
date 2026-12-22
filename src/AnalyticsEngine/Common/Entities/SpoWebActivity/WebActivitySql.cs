@@ -309,6 +309,144 @@ PageVisitors AS (
 
         #endregion
 
+        #region People behind each figure (#844)
+
+        private static readonly string PeriodOfDayIndex = BuildPeriodOfDayIndex();
+
+        private static string BuildPeriodOfDayIndex()
+        {
+            var cases = new System.Text.StringBuilder("CASE");
+            for (var i = 0; i < WebActivityScoring.PeriodsOfDay.Count - 1; i++)
+            {
+                cases.AppendFormat(CultureInfo.InvariantCulture, " WHEN p.HourNo % 24 <= {0} THEN {1}", WebActivityScoring.PeriodsOfDay[i].LastHour, i);
+            }
+
+            return cases.AppendFormat(CultureInfo.InvariantCulture, " ELSE {0} END", WebActivityScoring.PeriodsOfDay.Count - 1).ToString();
+        }
+
+        /// <summary>
+        /// How each kind of figure (<see cref="WebActivityPeopleCounts"/>) is told apart, over the people's hours
+        /// (<c>#people_hours</c>), visits (<c>#people_visits</c>) or searches (<c>#people_searches</c>), all aliased <c>p</c>.
+        /// </summary>
+        private static readonly Dictionary<string, string[]> PeopleKeys = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            [WebActivityPeopleCounts.All] = new[] { "#people_hours", "0" },
+            [WebActivityPeopleCounts.Week] = new[] { "#people_hours", "p.HourNo / 168" },
+            [WebActivityPeopleCounts.Cell] = new[] { "#people_hours", "p.HourNo % 168" },
+            [WebActivityPeopleCounts.WeekPeriod] = new[] { "#people_hours", "p.HourNo / 168 * 10 + " + PeriodOfDayIndex },
+            [WebActivityPeopleCounts.VisitWeek] = new[] { "#people_visits", "p.HourNo / 168" },
+            [WebActivityPeopleCounts.VisitDay] = new[] { "#people_visits", "p.HourNo / 24 % 7" },
+            [WebActivityPeopleCounts.VisitHour] = new[] { "#people_visits", "p.HourNo % 24" },
+            [WebActivityPeopleCounts.VisitPeriod] = new[] { "#people_visits", PeriodOfDayIndex },
+            [WebActivityPeopleCounts.VisitOutOfHours] = new[]
+            {
+                "#people_visits", "CASE WHEN p.HourNo % 24 < @workStart OR p.HourNo % 24 >= @workEnd OR p.HourNo / 24 % 7 >= 5 THEN 1 ELSE 0 END",
+            },
+            [WebActivityPeopleCounts.BounceWeek] = new[] { "#people_visits WHERE p.PageViews = 1", "p.HourNo / 168" },
+            [WebActivityPeopleCounts.Depth] = new[] { "#people_visits", BuildDepthBand() },
+            [WebActivityPeopleCounts.Searchers] = new[] { "#people_searches", "0" },
+            [WebActivityPeopleCounts.SearchWeek] = new[] { "#people_searches", "p.HourNo / 168" },
+            [WebActivityPeopleCounts.SearchDay] = new[] { "#people_searches", "p.HourNo / 24 % 7" },
+            [WebActivityPeopleCounts.SearchPeriod] = new[] { "#people_searches", PeriodOfDayIndex },
+        };
+
+        private static string BuildDepthBand()
+        {
+            var bands = WebActivityScoring.DepthBands;
+            var cases = new System.Text.StringBuilder("CASE");
+            for (var i = bands.Count - 1; i > 0; i--)
+            {
+                cases.AppendFormat(CultureInfo.InvariantCulture, " WHEN p.PageViews >= {0} THEN {1}", bands[i].Item1, i);
+            }
+
+            return cases.Append(" ELSE 0 END").ToString();
+        }
+
+        private static string CountPeople(IEnumerable<string> kinds)
+        {
+            var counts = new List<string>();
+            foreach (var kind in kinds)
+            {
+                // The table comes first; anything after it narrows its rows.
+                var source = PeopleKeys[kind][0].Split(new[] { ' ' }, 2);
+                counts.Add("SELECT '" + kind + "' AS Kind, k.[Key], COUNT(*) AS People\nFROM (SELECT DISTINCT p.user_id, "
+                    + PeopleKeys[kind][1] + " AS [Key] FROM " + source[0] + " AS p" + (source.Length > 1 ? " " + source[1] : string.Empty)
+                    + ") AS k\nGROUP BY k.[Key]");
+            }
+
+            return string.Join("\nUNION ALL\n", counts) + "\nOPTION (RECOMPILE);";
+        }
+
+        /// <summary>
+        /// The different people behind each figure of a tab that names no group - its weeks, hours, days and visit depths -
+        /// for the reader without See PII those figures are floored for (#844). Run for no other reader.
+        /// </summary>
+        /// <remarks>
+        /// One read of the window's page views, reduced once to a row per visit and hour and then to a row per visit, so each
+        /// kind counts the people of those much smaller sets with no COUNT(DISTINCT) over the page views. Hours are numbered
+        /// from 1900-01-01, a Monday, so the week, the day of the week and the hour are plain arithmetic on one number, in
+        /// step with <see cref="WeekBucket"/> and <see cref="DayOfWeek"/>. A page view with no visit counts no one.
+        /// </remarks>
+        internal static string PeopleCounts(params string[] kinds) => @"
+SET NOCOUNT ON;
+WITH" + HitWindowCte + @",
+VisitHours AS (
+    SELECT h.session_id, DATEDIFF(HOUR, 0, h.hit_timestamp) AS HourNo, COUNT_BIG(*) AS PageViews
+    FROM H AS h
+    WHERE h.session_id IS NOT NULL
+    GROUP BY h.session_id, DATEDIFF(HOUR, 0, h.hit_timestamp)
+)
+SELECT s.user_id, vh.session_id, vh.HourNo, vh.PageViews
+INTO #people_hours
+FROM VisitHours AS vh
+INNER JOIN dbo.sessions AS s ON s.id = vh.session_id
+OPTION (RECOMPILE);
+
+SELECT v.user_id, MIN(v.HourNo) AS HourNo, SUM(v.PageViews) AS PageViews
+INTO #people_visits
+FROM #people_hours AS v
+GROUP BY v.session_id, v.user_id;
+
+" + CountPeople(kinds) + @"
+DROP TABLE #people_visits;
+DROP TABLE #people_hours;";
+
+        internal static readonly string OverviewPeople = PeopleCounts(
+            WebActivityPeopleCounts.All, WebActivityPeopleCounts.Week, WebActivityPeopleCounts.VisitWeek,
+            WebActivityPeopleCounts.BounceWeek, WebActivityPeopleCounts.Cell, WebActivityPeopleCounts.Depth);
+
+        internal static readonly string VisitsPeople = PeopleCounts(
+            WebActivityPeopleCounts.All, WebActivityPeopleCounts.Week, WebActivityPeopleCounts.VisitWeek,
+            WebActivityPeopleCounts.VisitDay, WebActivityPeopleCounts.VisitHour, WebActivityPeopleCounts.VisitPeriod,
+            WebActivityPeopleCounts.VisitOutOfHours);
+
+        internal static readonly string PagesPeople = PeopleCounts(
+            WebActivityPeopleCounts.All, WebActivityPeopleCounts.Week, WebActivityPeopleCounts.VisitWeek, WebActivityPeopleCounts.WeekPeriod);
+
+        internal static readonly string JourneysPeople = PeopleCounts(WebActivityPeopleCounts.All, WebActivityPeopleCounts.Depth);
+
+        /// <summary>For the Geography and Technology tabs, whose only such figures are weekly.</summary>
+        internal static readonly string WeeklyPeople = PeopleCounts(
+            WebActivityPeopleCounts.All, WebActivityPeopleCounts.Week, WebActivityPeopleCounts.VisitWeek);
+
+        /// <summary><see cref="PeopleCounts"/> for the Search tab: the people behind its searches, counted as <see cref="SearchKpis"/> counts them.</summary>
+        internal static readonly string SearchPeople = @"
+SET NOCOUNT ON;
+WITH " + SearchWindowCtes + @"
+SELECT DISTINCT s.user_id, DATEDIFF(HOUR, 0, s.date_time) AS HourNo
+INTO #people_searches
+FROM S AS s
+WHERE s.user_id IS NOT NULL
+OPTION (RECOMPILE);
+
+" + CountPeople(new[]
+        {
+            WebActivityPeopleCounts.Searchers, WebActivityPeopleCounts.SearchWeek, WebActivityPeopleCounts.SearchDay, WebActivityPeopleCounts.SearchPeriod,
+        }) + @"
+DROP TABLE #people_searches;";
+
+        #endregion
+
         #region Overview
 
         /// <summary>Tenant-wide totals for the Overview tab's headline figures.</summary>
