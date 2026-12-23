@@ -226,13 +226,20 @@ namespace DataUtils.Http
             Func<CancellationToken, Task<HttpResponseMessage>> httpAction, DateTimeOffset startedUtc, string url,
             CancellationToken cancellationToken)
         {
+            var now = _clock.UtcNow;
             var budget = TimeSpan.FromSeconds(MaxTotalRetryBudgetSeconds);
-            if (budget <= TimeSpan.Zero)
+            var budgetRemaining = budget > TimeSpan.Zero ? budget - (now - startedUtc) : (TimeSpan?)null;
+            var limitRemaining = TimeLimit?.Invoke()?.AbandonAtUtc - now;
+            if (budgetRemaining == null && limitRemaining == null)
                 return await httpAction(cancellationToken).ConfigureAwait(false);
 
-            var remaining = budget - (_clock.UtcNow - startedUtc);
+            var endsAtTimeLimit = limitRemaining.HasValue && !(budgetRemaining <= limitRemaining);
+            var remaining = endsAtTimeLimit ? limitRemaining.Value : budgetRemaining.Value;
+            var expired = endsAtTimeLimit
+                ? (Exception)new HttpCallTimeLimitException(url, wasWaitingToRetry: false)
+                : new HttpRetryBudgetExpiredException(url);
             if (remaining <= TimeSpan.Zero)
-                throw new HttpRetryBudgetExpiredException(url);
+                throw expired;
 
             using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (var sendFinished = new CancellationTokenSource())
@@ -260,7 +267,7 @@ namespace DataUtils.Http
                     if (attempt.IsCancellationRequested && (ex is OperationCanceledException || ex is HttpRequestException))
                     {
                         if (!cancellationToken.IsCancellationRequested)
-                            throw new HttpRetryBudgetExpiredException(url);
+                            throw expired;
                         if (!(ex is OperationCanceledException))
                             cancellationToken.ThrowIfCancellationRequested();
                     }
@@ -387,6 +394,19 @@ namespace DataUtils.Http
             }
 
             var now = _clock.UtcNow;
+            var timeLimit = TimeLimit?.Invoke();
+            if (timeLimit != null && delay > timeLimit.NoWaitPastUtc - now)
+            {
+                if (publishSharedDeadline)
+                {
+                    TryAdd(now, delay, out var notBefore);
+                    PublishSharedDeadline(notBefore);
+                }
+
+                _logger.LogInformation($"The {FormatDelay(delay)} wait before {url} can be called again would end after the caller's time limit, so the call is given up instead of waiting.");
+                throw new HttpCallTimeLimitException(url, wasWaitingToRetry: true);
+            }
+
             var elapsed = now - startedUtc;
             var budget = TimeSpan.FromSeconds(Math.Max(0, MaxTotalRetryBudgetSeconds));
             var remaining = budget - elapsed;
@@ -406,13 +426,7 @@ namespace DataUtils.Http
 
             if (publishSharedDeadline)
             {
-                lock (this)
-                {
-                    if (!_nextCallEarliestTime.HasValue || _nextCallEarliestTime.Value < deadline)
-                    {
-                        _nextCallEarliestTime = deadline;
-                    }
-                }
+                PublishSharedDeadline(deadline);
             }
 
             try
@@ -430,6 +444,17 @@ namespace DataUtils.Http
                             _nextCallEarliestTime = null;
                         }
                     }
+                }
+            }
+        }
+
+        private void PublishSharedDeadline(DateTimeOffset deadline)
+        {
+            lock (this)
+            {
+                if (!_nextCallEarliestTime.HasValue || _nextCallEarliestTime.Value < deadline)
+                {
+                    _nextCallEarliestTime = deadline;
                 }
             }
         }
@@ -525,6 +550,13 @@ namespace DataUtils.Http
         }
 
         #region Props
+        /// <summary>
+        /// When set, calls made by this client also end with the caller's own time limit: see <see cref="HttpCallTimeLimit"/>.
+        /// Asked before every request and wait, so the limit can start after the client is built. Null, the default, or an
+        /// answer of null leaves only the retry budget.
+        /// </summary>
+        public Func<HttpCallTimeLimit> TimeLimit { get; set; }
+
         public int MaxRetries
         {
             get

@@ -74,6 +74,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         internal static readonly Common.Entities.State.InMemoryKeyValueStore ProcessSentEmailState = new Common.Entities.State.InMemoryKeyValueStore();
         private static int _inMemorySentEmailStateLogged;
 
+        // How far through the mailboxes the sent-email import got, for when the state store can't say. Static for the same reason.
+        private static readonly SentEmailImportPosition.LastKnown LastKnownSentEmailPosition = new SentEmailImportPosition.LastKnown();
+
         /// <summary>
         /// The sent-email checkpoint store: durable when Storage is configured, otherwise the one in-memory store of this process.
         /// Says so, once, at Warning: progress then survives cycles but not a restart.
@@ -145,8 +148,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
 
         /// <summary>
         /// Builds the sections for one import cycle, in the order they must run. Sections marked
-        /// <see cref="IGraphImportSection.IsDeferred"/> run in the later, deferred pass whatever their position,
-        /// so they are listed last to keep this list in run order.
+        /// <see cref="IGraphImportSection.IsDeferred"/> or <see cref="IEndOfCycleSection.RunsAtEndOfCycle"/> run in a later
+        /// pass whatever their position, so they are listed last to keep this list in run order.
         /// </summary>
         /// <param name="settings">
         /// The per-cycle settings passed to the <c>GraphImporter</c> pass being run. In production this is the same
@@ -159,7 +162,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
             // Shared across sections and built unconditionally, exactly as before. The UserGroupsFilter scope is NOT
             // built here: each section asks the process-lifetime provider when it runs, so every import in the process
             // applies the same, cached resolution. The WebJob builds the sections once per pass, so this client is
-            // built twice per cycle: once for the main pass and once for the deferred one.
+            // built three times per cycle: for the main, the deferred and the end-of-cycle pass.
             var httpClient = new ManualGraphCallClient(_graphAppIndentityOAuthContext, _logger);
 
             return new List<IGraphImportSection>
@@ -226,35 +229,6 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                         return crawl.Succeeded;
                     }).WithFailureBackoff(),
 
-                DelegateGraphImportSection.Ungated(
-                    "Sent emails import",
-                    "Skipping sent emails import",
-                    s => s.SentEmails,
-                    async () =>
-                    {
-                        var sentEmailStateStore = Common.Entities.State.StateStore.TryOpen(
-                            _settings, Common.Entities.State.StatePartitions.SentEmails, _logger);
-                        var deltaTokenStore = SelectSentEmailDeltaTokenStore(sentEmailStateStore, _logger);
-                        var quarantine = new SentEmailMailboxQuarantine(sentEmailStateStore ?? ProcessSentEmailState, _logger);
-
-                        // The primary constructor rather than the convenience overload, so the composition
-                        // root supplies the DB context factory instead of the importer defaulting it.
-                        // The remaining arguments are what the convenience overload passes.
-                        var sentEmailImporter = new SentEmailImporter(
-                            _logger,
-                            _settings,
-                            new GraphSentEmailSourceLoader(httpClient, deltaTokenStore, _graphAppIndentityOAuthContext, _logger),
-                            SentEmailSentimentScorerFactory.Create(_settings, _logger),
-                            dbContextFactory: _dbContextFactory,
-                            mailboxSkipList: _sentEmailMailboxSkipList,
-                            noMailboxRetryHours: _settings?.SentEmailNoMailboxRetryHours ?? 0,
-                            userScopeProvider: _userScopeProvider,
-                            mailboxQuarantine: quarantine);
-
-                        await sentEmailImporter.ImportSentEmails();
-                        return true;
-                    }),
-
                 // Cadence-gated like the other non-fresh Graph sections, but for a different reason: this
                 // one costs a Graph call per in-scope user, so running it every cycle would be expensive
                 // even for a modest pilot group. Defaults to daily.
@@ -296,7 +270,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                 // cycle it is due it can take hours on a large tenant - Graph answers bursts of report requests with
                 // 429 and a Retry-After of about ten minutes - and the near-real-time audit data (Copilot, Power
                 // Platform, DLP, SharePoint) used to wait for it, although these reports are already 2-3 days behind
-                // at source. Listed last because it runs last. Its gating, completion stamps and log lines are unchanged.
+                // at source. Listed after the main pass's sections because it runs after them. Its gating, completion stamps and log lines are unchanged.
                 //
                 // Not cadence-gated: the activity/usage-report phase owns its own once-a-day throttle via
                 // ISingleDateStore, and reports "did I import" itself. Its look-back is UsageReportsDaysBack, not the
@@ -309,6 +283,46 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                     // Global user activity report. Each thread creates own context.
                     async () => await _activityReportsImport(settings.UsageReportsDaysBack, httpClient, await _userScopeProvider.GetScopeAsync()))
                     .Deferred(),
+
+                // At the end of the cycle (#847): at least one Graph call per mailbox, so on a large tenant a full pass takes
+                // hours, and every import after it used to wait. It now runs last, for at most SentEmailMaxMinutesPerCycle,
+                // and carries on next cycle with the mailboxes it did not reach.
+                DelegateGraphImportSection.Ungated(
+                    "Sent emails import",
+                    "Skipping sent emails import",
+                    s => s.SentEmails,
+                    async () =>
+                    {
+                        var sentEmailStateStore = Common.Entities.State.StateStore.TryOpen(
+                            _settings, Common.Entities.State.StatePartitions.SentEmails, _logger);
+                        var deltaTokenStore = SelectSentEmailDeltaTokenStore(sentEmailStateStore, _logger);
+                        var quarantine = new SentEmailMailboxQuarantine(sentEmailStateStore ?? ProcessSentEmailState, _logger);
+                        var importPosition = new SentEmailImportPosition(sentEmailStateStore ?? ProcessSentEmailState, _logger, LastKnownSentEmailPosition);
+                        var timeLimit = new SentEmailTimeLimit(_settings?.SentEmailMaxMinutesPerCycle ?? 0, _clock);
+
+                        // Its own Graph client, because the time limit applies to every call the client makes.
+                        using (var mailClient = new ManualGraphCallClient(_graphAppIndentityOAuthContext, _logger) { TimeLimit = () => timeLimit.HttpCalls })
+                        {
+                            // The primary constructor rather than the convenience overload, so the composition
+                            // root supplies the DB context factory instead of the importer defaulting it.
+                            // The remaining arguments are what the convenience overload passes.
+                            var sentEmailImporter = new SentEmailImporter(
+                                _logger,
+                                _settings,
+                                new GraphSentEmailSourceLoader(mailClient, deltaTokenStore, _graphAppIndentityOAuthContext, _logger),
+                                SentEmailSentimentScorerFactory.Create(_settings, _logger),
+                                dbContextFactory: _dbContextFactory,
+                                mailboxSkipList: _sentEmailMailboxSkipList,
+                                noMailboxRetryHours: _settings?.SentEmailNoMailboxRetryHours ?? 0,
+                                userScopeProvider: _userScopeProvider,
+                                mailboxQuarantine: quarantine,
+                                timeLimit: timeLimit,
+                                importPosition: importPosition);
+
+                            await sentEmailImporter.ImportSentEmails();
+                            return true;
+                        }
+                    }).AtEndOfCycle(),
             };
         }
 
@@ -326,7 +340,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         ///
         /// Each report is attempted independently, and a failure is logged rather than thrown: a missing
         /// Reports.Read.All grant or a non-global-cloud tenant (where these endpoints simply don't exist)
-        /// must not take down the Teams and sent-email imports that run after this section. Each report also
+        /// must not take down the Teams import and the other sections that run after this one. Each report also
         /// gets its own DbContext so a failed SaveChanges can't poison the next one.
         /// </summary>
         private async Task<bool> ImportCopilotUsageReports(ManualGraphCallClient httpClient)

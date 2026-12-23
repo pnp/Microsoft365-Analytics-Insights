@@ -237,6 +237,13 @@ namespace Common.Entities.Config
                 && sentEmailNoMailboxRetryHours >= 0
                 ? sentEmailNoMailboxRetryHours
                 : 24;
+
+            // How long one import cycle may spend reading sent emails (#847); see the property.
+            this.SentEmailMaxMinutesPerCycle = int.TryParse(ConfigurationManager.AppSettings.Get("SentEmailMaxMinutesPerCycle"), out var sentEmailMaxMinutesPerCycle)
+                && sentEmailMaxMinutesPerCycle >= 0
+                ? sentEmailMaxMinutesPerCycle
+                : DefaultSentEmailMaxMinutesPerCycle;
+
             // Minimum hours between Copilot usage-report imports. Deliberately NOT preset-derived: the High
             // preset sets NonFreshGraphIntervalHours = 0 (every cycle) to preserve legacy behaviour for the
             // imports that already worked that way, and a 10-minute cycle would re-download and re-process
@@ -698,6 +705,21 @@ namespace Common.Entities.Config
         /// Overridable with the <c>SentEmailNoMailboxRetryHours</c> AppSetting.
         /// </summary>
         public int SentEmailNoMailboxRetryHours { get; set; } = 24;
+
+        /// <summary>
+        /// An hour. The rest of the cycle is due again 10 to 20 minutes after sent email finishes (<see cref="ImportCyclePauseMinutes"/>),
+        /// so this is about the longest that reading mailboxes can hold back the near-real-time audit import, while a tenant whose
+        /// mailboxes are all read within the hour still has every one read on every cycle.
+        /// </summary>
+        public const int DefaultSentEmailMaxMinutesPerCycle = 60;
+
+        /// <summary>
+        /// Minutes one import cycle may spend reading sent emails, which it does after every other import (#847). When they are
+        /// up, no further mailbox is started, and the next cycle carries on with the ones not reached. 0 means no limit: every
+        /// mailbox is read on every cycle, however long that takes. A missing, negative or non-numeric value means the default,
+        /// <see cref="DefaultSentEmailMaxMinutesPerCycle"/>. Overridable with the <c>SentEmailMaxMinutesPerCycle</c> AppSetting.
+        /// </summary>
+        public int SentEmailMaxMinutesPerCycle { get; set; } = DefaultSentEmailMaxMinutesPerCycle;
 
         /// <summary>
         /// One-off start offset (minutes) applied before the first import cycle, used to stagger the

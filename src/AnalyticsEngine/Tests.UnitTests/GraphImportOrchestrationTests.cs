@@ -768,5 +768,56 @@ namespace Tests.UnitTests
             Assert.AreSame(argumentSettings.ImportJobSettings, usageReports.LastEnabledCheckArgument,
                 "Deferred-section selection must use the per-cycle settings argument.");
         }
+
+        // ---- End-of-cycle pass (#847) ------------------------------------------------------------------------
+        // Sent email. The WebJob runs GetAndSaveEndOfCycleGraphData after every other import of the cycle.
+
+        [TestMethod]
+        public async Task GraphImporter_EndOfCyclePass_RunsWhateverFailedBeforeIt_AndItsOwnFailureStopsNothingElse()
+        {
+            // Sent email sits first in the factory list on purpose: the split must follow the flag, not the position.
+            var order = new List<string>();
+            var sentEmail = RecordingRunsIn(order, FakeGraphImportSection.Ungated("Sent emails import"));
+            sentEmail.RunsAtEndOfCycle = true;
+            sentEmail.FailWith = new InvalidOperationException("sent email blew up");
+            var users = RecordingRunsIn(order, FakeGraphImportSection.Ungated("User metadata refresh"));
+            var history = RecordingRunsIn(order, FakeGraphImportSection.Ungated("Copilot interaction history import"));
+            var usageReports = RecordingRunsIn(order, Deferred(FakeGraphImportSection.Ungated("Usage reports")));
+            var importer = BuildImporter(GatingSettings(), new RecordingImportLastRunStore(), new FixedClock(Now), sentEmail, users, history, usageReports);
+            async Task Fails(Func<Task> pass) => await CaptureConsole(() => Assert.ThrowsExceptionAsync<InvalidOperationException>(pass));
+
+            await importer.GetAndSaveNonDeferredGraphData(GatingSettings());
+            await importer.GetAndSaveDeferredGraphData(GatingSettings());
+            await Fails(() => importer.GetAndSaveEndOfCycleGraphData(GatingSettings()));
+
+            CollectionAssert.AreEqual(new[] { "User metadata refresh", "Copilot interaction history import", "Usage reports", "Sent emails import" }, order);
+
+            // The next cycle: both earlier passes fail, and sent email still runs.
+            order.Clear();
+            users.FailWith = usageReports.FailWith = new InvalidOperationException("an earlier import blew up");
+            sentEmail.FailWith = null;
+            await Fails(() => importer.GetAndSaveNonDeferredGraphData(GatingSettings()));
+            await Fails(() => importer.GetAndSaveDeferredGraphData(GatingSettings()));
+            await importer.GetAndSaveEndOfCycleGraphData(GatingSettings());
+
+            CollectionAssert.AreEqual(new[] { "User metadata refresh", "Usage reports", "Sent emails import" }, order);
+        }
+
+        [TestMethod]
+        public async Task GraphImporter_OneShotRun_RunsTheEndOfCycleSectionLast_EvenWhenADeferredSectionFails()
+        {
+            // Sent email used to run before the usage reports in a one-shot run, so their failure must not skip it now.
+            var order = new List<string>();
+            var sentEmail = RecordingRunsIn(order, FakeGraphImportSection.Ungated("Sent emails import"));
+            sentEmail.RunsAtEndOfCycle = true;
+            var users = RecordingRunsIn(order, FakeGraphImportSection.Ungated("User metadata refresh"));
+            var usageReports = RecordingRunsIn(order, Deferred(FakeGraphImportSection.Ungated("Usage reports")));
+            usageReports.FailWith = new InvalidOperationException("usage reports blew up");
+            var importer = BuildImporter(GatingSettings(), new RecordingImportLastRunStore(), new FixedClock(Now), sentEmail, users, usageReports);
+
+            await CaptureConsole(() => Assert.ThrowsExceptionAsync<InvalidOperationException>(() => importer.GetAndSaveAllGraphData(GatingSettings())));
+
+            CollectionAssert.AreEqual(new[] { "User metadata refresh", "Usage reports", "Sent emails import" }, order);
+        }
     }
 }

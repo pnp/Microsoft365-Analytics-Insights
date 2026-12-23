@@ -59,7 +59,7 @@ Every telemetry item carries `customDimensions`: **`RunId`** (new per process st
    - A heartbeat gap means the process was not running or telemetry did not flush.
    - **Dev environments often have Always On disabled nightly by policy**, so an overnight gap there is expected. Ask before reporting it.
 4. **Where it hung.** The last heartbeat's `CurrentStage` + `StageStartedUtc` is what the process was doing; compare to the last timestamp in the export. `BackgroundStage` is the usage-report import running off the main loop.
-5. **Stage outcomes.** Trace `ImportStage start: Stage=<s>; Slot=<Cycle|Background>.`, then event `ImportStage` with dimensions `Stage, Slot, Outcome (Succeeded|Skipped|Failed), Reason, ExceptionType, SqlErrorNumber, HttpStatus` and measurement `DurationMs`. A failed stage also writes Error `ImportStage finish: Stage=<s>; Outcome=Failed; DurationMs=<n>; ...; Reason=<r>.` A `start` with no matching event = still running, or the process died inside it. Stage names include `CallQueueWebhook`, `GraphMainPass`, `GraphDeferredPass`, `ActivityImport`, `RepairDenormalisedCopilotColumns`, `RepairSplitCopilotAgents`, `AgentCosts`, `CopilotCosts`, `LeadershipCohort`, `ConcealedIdentityCleanup`, `Stats`, `AppInsightsImport`, plus the Graph section names.
+5. **Stage outcomes.** Trace `ImportStage start: Stage=<s>; Slot=<Cycle|Background>.`, then event `ImportStage` with dimensions `Stage, Slot, Outcome (Succeeded|Skipped|Failed), Reason, ExceptionType, SqlErrorNumber, HttpStatus` and measurement `DurationMs`. A failed stage also writes Error `ImportStage finish: Stage=<s>; Outcome=Failed; DurationMs=<n>; ...; Reason=<r>.` A `start` with no matching event = still running, or the process died inside it. Stage names include `CallQueueWebhook`, `GraphMainPass`, `GraphDeferredPass`, `GraphSentEmailPass`, `ActivityImport`, `RepairDenormalisedCopilotColumns`, `RepairSplitCopilotAgents`, `AgentCosts`, `CopilotCosts`, `LeadershipCohort`, `ConcealedIdentityCleanup`, `Stats`, `AppInsightsImport`, plus the Graph section names.
    - `Outcome=Skipped`, `Reason=HostShutdown` during a user SKU read or `AppInsightsImport` means the host interrupted the cycle. Expect no finished-cycle event; it is not a Graph or App Insights outage. A checkpoint already committed stays committed (see §3.7).
 6. **Cycle durations.** Event `FinishedSectionImport` (dimension `OperationName`, measurement `ElapsedSeconds`) and trace `<OperationName>: N hours, N mins, and N seconds.`; heartbeat `LastCycleDurationSeconds`.
 7. **Exceptions** carry `ExceptionType`, `RootExceptionType`, `SqlErrorNumber`, `HttpStatus` in `customDimensions`. An exception object is sent once; the outcome trace holds the context.
@@ -233,18 +233,21 @@ traces
 
 ### 3.3 Sent email
 
-Prefixes **`SentEmailChunk:`**, `SentEmailQuarantine:`, `Sent emails:`; runs inside `GraphMainPass`.
+Prefixes **`SentEmailChunk:`**, `SentEmailTimeLimit:`, `SentEmailQuarantine:`, `Sent emails:`. Runs in stage `GraphSentEmailPass`, after every other import of the cycle (inside `GraphMainPass` in builds without that stage).
 
 - `Starting sent emails import...`; Warning `Skipping sent emails import: the configured identity does not have Mail.Read permission.`; `Sent emails: {n} of {m} users with a mail address are in UserGroupsFilter; the other mailboxes are not read.`; `Found {n} users with email addresses to scan for sent items. Processing in chunks of {n} ...`; `Sent emails: skipping {n} of {m} users already known to have no mailbox.`; `Sent emails: re-checking every mailbox (last full sweep ...)`.
 - **One line per chunk**: `SentEmailChunk: chunk={i}/{n}; mailboxes=; loaded=; committed=; failed=; quarantined=; messages=; inserted=; recipients=; skippedNoSentDate=; aborted=; loadMs=; addressMs=; existingMs=; scoreMs=; persistMs=; checkpointMs=; totalMs=.` Warning when `failed>0`, `aborted=True` or `skippedNoSentDate>0`.
 - Per mailbox, by user id (no UPNs): Error `Sent emails: persistence or checkpoint failed for user ID {id} ...`, `Error loading sent emails for user ID {id} (...)`; Warning `SentEmailMailboxQuarantined: userId=; consecutiveFailures=; failure=; sqlError=`; Warning `SentEmailQuarantine: {n} mailbox(es) are not read this run`; Warning `SentEmailCheckpointBatchFailed: mailboxes=; failure=. Committing them one at a time.`; Warning `SentEmailStateDegraded: no Storage connection string ...` (checkpoints in memory).
 - End: `Finished sent emails import in {hh:mm:ss}. ...`; Warning `Sent emails: a chunk completed with failures ...`.
+- **Time limit** (`SentEmailMaxMinutesPerCycle`, default 60, 0 = none): Information `SentEmailTimeLimit: read=; remaining=; toRead=; limitMinutes=; reason=limitReached|throttledPastLimit. ...` after `Finished`, only when mailboxes were left for the next cycle. That cycle then logs `Sent emails: an earlier run stopped at its time limit, so this one carries on after user ID {id}: ...`. Warning `SentEmailPositionUnavailable: stage=load|save; failure=.` = the state store could not say or keep where to carry on; the import itself goes on.
 
-Healthy: Information `SentEmailChunk` lines, `failed=0`, `chunk=i/n` advancing, then `Finished sent emails import`.
+Healthy: Information `SentEmailChunk` lines, `failed=0`, `chunk=i/n` advancing, then `Finished sent emails import`. With a `SentEmailTimeLimit:` line, stopping before chunk n is healthy too.
 
 | Last evidence | What it proves |
 |---|---|
 | `SentEmailChunk` stops at `i/n`, no `Finished` | Hung or killed in chunk i+1. The previous chunk's `*Ms` fields show which phase was slowing |
+| `SentEmailTimeLimit: ...; reason=limitReached` every cycle | Normal on a large tenant: a full round of the mailboxes takes about `toRead / read` cycles, and sent email lags by that long |
+| `SentEmailTimeLimit: ...; reason=throttledPastLimit` | Graph asked for a wait longer than the time left. `read` near 0 on every cycle = sent email is being throttled hard, not a time limit set too low |
 | `loadMs` dominates | Graph mailbox reads (throttling, 429s in `exceptions`) |
 | `persistMs` or `checkpointMs` dominates | SQL cost (contention, locks); the failure lines carry the SQL error number |
 | `failed>0` for the same user ids, then `SentEmailMailboxQuarantined` | That mailbox cannot be saved and sits out its quarantine; others continue |

@@ -53,7 +53,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         /// on a large tenant (issue #706).
         ///
         /// Deferral changes only <b>when</b> a section runs. It is selected, cadence-gated, timed and logged exactly as
-        /// it would be in the main pass.
+        /// it would be in the main pass. A section can instead run at the end of the cycle: see <see cref="IEndOfCycleSection"/>.
         /// </summary>
         bool IsDeferred { get; }
 
@@ -67,8 +67,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         /// stamps the cadence gate nor emits a "finished section" event, so the section retries next cycle.
         /// A section that throws is NOT isolated: the exception unwinds out of the <c>GraphImporter</c> pass
         /// that is running it, and the sections after it in that pass are skipped for this cycle. That is the
-        /// pre-existing behaviour and is deliberately left unchanged here. The WebJob calls the main and the
-        /// deferred pass separately, each in its own try/catch, so a throw in one pass never skips the other.
+        /// pre-existing behaviour and is deliberately left unchanged here. The WebJob calls the main, the
+        /// deferred and the end-of-cycle pass separately, each in its own try/catch, so a throw in one pass never skips another.
         /// </summary>
         Task<bool> RunAsync();
     }
