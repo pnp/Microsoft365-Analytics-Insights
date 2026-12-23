@@ -820,6 +820,10 @@ namespace Tests.UnitTests.InstallTests
                 StringAssert.Contains(upgrade.AdminAction,
                     "before 202612181000001_BoundConversationCaptureGapStatus.manual.sql, then 202612181430001_PinConversationThreadPages.manual.sql");
                 StringAssert.Contains(upgrade.AdminAction, "Pause portal reads and the Office 365 importer WebJob");
+                StringAssert.Contains(upgrade.AdminAction,
+                    "202612190940001_CheckpointCopilotTurnRepair.manual.sql before 202612221200001_WidenCopilotInteractionIds.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction, "202612221200001_WidenCopilotInteractionIds does rebuild them: plan a maintenance window",
+                    "It is the one script in the chain that takes longer the more interactions there are.");
                 StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
                     "Switching capture off does not delete what was kept: expiry still needs the role.");
                 StringAssert.Contains(service.AdminAction, "Do this even with both capture switches off");

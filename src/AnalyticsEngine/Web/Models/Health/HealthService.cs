@@ -309,10 +309,11 @@ namespace Web.AnalyticsWeb.Models.Health
             var exceptions = exceptionsTask.Result;
             var dbProbe = dbProbeTask.Result;
             var dataError = dbProbe?.Error;
-            if (dbProbe?.CopilotInteractionIdentity is int identity && dbProbe.Reachable)
+            if (dbProbe?.Reachable == true && dbProbe.CopilotInteractionIdentity is long identity
+                && dbProbe.CopilotInteractionIdentityMaximum is long maximum && maximum > 0)
             {
                 // Truncation keeps the displayed percentage below the warning threshold until actually reached.
-                summary.CopilotInteractionIdUsedPercent = Math.Floor(identity * 1000m / int.MaxValue) / 10m;
+                summary.CopilotInteractionIdUsedPercent = Math.Floor(identity * 1000m / maximum) / 10m;
             }
 
             var input = new HealthRollupInput
@@ -320,7 +321,7 @@ namespace Web.AnalyticsWeb.Models.Health
                 NowUtc = summary.LoadedAtUtc,
                 DataError = dataError,
                 CopilotInteractionIdCapacityWarning = summary.CopilotInteractionIdUsedPercent >= CopilotInteractionIdWarningPercent,
-                CopilotInteractionIdCapacityExhausted = dbProbe?.Reachable == true && dbProbe.CopilotInteractionIdentity == int.MaxValue,
+                CopilotInteractionIdCapacityExhausted = summary.CopilotInteractionIdUsedPercent >= 100m,
                 SchemaUpToDate = cfg.SchemaUpToDate,
                 PendingMigrationCount = cfg.PendingMigrations?.Count ?? 0,
                 SqlCapacityExceptions24h = exceptions.SqlCapacityExceptions24h,

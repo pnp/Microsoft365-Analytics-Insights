@@ -586,26 +586,34 @@ namespace Tests.UnitTests
         #region Overview probe row
 
         [DataTestMethod]
-        [DataRow(1, 0, false)]
-        [DataRow(1610612735, 749, false)]
-        [DataRow(1610612736, 750, true)]
-        [DataRow(int.MaxValue - 1, 999, true)]
-        public async Task Overview_ShowsIdentityHeadroomAndWarnsAt75Percent(int identity, int tenthsOfPercent, bool warns)
+        [DataRow(1L, (long)int.MaxValue, 0, false)]
+        [DataRow(1610612735L, (long)int.MaxValue, 749, false)]
+        [DataRow(1610612736L, (long)int.MaxValue, 750, true)]
+        [DataRow(int.MaxValue - 1L, (long)int.MaxValue, 999, true)]
+        [DataRow(1610612736L, long.MaxValue, 0, false)]
+        [DataRow(int.MaxValue + 1L, long.MaxValue, 0, false)]
+        [DataRow(6917529027641081855L, long.MaxValue, 749, false)]
+        [DataRow(6917529027641081856L, long.MaxValue, 750, true)]
+        [DataRow(long.MaxValue - 1, long.MaxValue, 999, true)]
+        public async Task Overview_ShowsIdentityHeadroomAndWarnsAt75Percent(long identity, long maximum, int tenthsOfPercent, bool warns)
         {
-            var source = new FakeHealthDataSource { ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = identity } };
+            var source = new FakeHealthDataSource { ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = identity, CopilotInteractionIdentityMaximum = maximum } };
             var summary = await Build(source, new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
 
             Assert.AreEqual(tenthsOfPercent / 10m, summary.CopilotInteractionIdUsedPercent);
             Assert.AreEqual(warns, summary.OverallReasons.Contains("copilotInteractionId.capacityWarning"));
+            CollectionAssert.DoesNotContain(summary.OverallReasons, "copilotInteractionId.capacityExhausted");
             Assert.AreEqual(0, source.CountsCallCount, "The Overview must never scan interaction rows for identity headroom.");
         }
 
-        [TestMethod]
-        public async Task Overview_ReportsExhaustedInteractionIdentityAsUnhealthy()
+        [DataTestMethod]
+        [DataRow((long)int.MaxValue)]
+        [DataRow(long.MaxValue)]
+        public async Task Overview_ReportsExhaustedInteractionIdentityAsUnhealthy(long maximum)
         {
             var source = new FakeHealthDataSource
             {
-                ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = int.MaxValue }
+                ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = maximum, CopilotInteractionIdentityMaximum = maximum }
             };
             var summary = await Build(source, new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
 

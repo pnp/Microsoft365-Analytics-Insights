@@ -1373,7 +1373,7 @@ namespace Tests.UnitTests
             Assert.AreSame(input.Usage.PromptTotals, usage.Prompts);
             Assert.IsTrue(usage.CategoriesAssessed && usage.PhrasesAssessed && usage.ResourcesAssessed);
 
-            CollectionAssert.AreEqual(new[] { 103, 102, 101, 104 }, usage.Recent.Select(r => r.InteractionId).ToList(), "Newest first.");
+            CollectionAssert.AreEqual(new long[] { 103, 102, 101, 104 }, usage.Recent.Select(r => r.InteractionId).ToList(), "Newest first.");
             Assert.AreEqual("Draft content", usage.Recent[1].CategoryName, "Named by the taxonomy version that classified it.");
             Assert.AreEqual("k.draft", usage.Recent[1].CategoryNameKey);
             Assert.AreEqual("Summarise information", usage.Recent[2].CategoryName);

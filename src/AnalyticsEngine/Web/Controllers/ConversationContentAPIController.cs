@@ -460,7 +460,7 @@ namespace Web.AnalyticsWeb.Controllers
             if (names != null && names.TryGetValue(row.UserId, out var name)) upn = name;
             return new ConversationMessageModel
             {
-                InteractionId = row.InteractionId,
+                InteractionId = ConversationInteractionId.ToWire(row.InteractionId),
                 CreatedUtc = DateTime.SpecifyKind(row.CreatedUtc, DateTimeKind.Utc),
                 ConversationId = row.SessionId,
                 PersonKey = ConversationPseudonyms.For(row.UserId),

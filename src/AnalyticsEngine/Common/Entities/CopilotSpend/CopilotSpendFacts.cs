@@ -179,7 +179,7 @@ namespace Common.Entities.CopilotSpend
         /// </summary>
         public static string PersonRecentPromptsSql(bool categories, bool phrases) =>
             "SET NOCOUNT ON;\r\n" +
-            "DECLARE @recent TABLE (id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, app_class nvarchar(200) NULL,\r\n" +
+            "DECLARE @recent TABLE (id bigint NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, app_class nvarchar(200) NULL,\r\n" +
             "    words int NOT NULL, attachments int NOT NULL, links int NOT NULL, mentions int NOT NULL, context int NOT NULL);\r\n" +
             "INSERT INTO @recent (id, created_utc, app_class, words, attachments, links, mentions, context)\r\n" +
             "SELECT TOP (@take) i.id, i.created_utc, ac.name, ISNULL(i.body_word_count, 0), ISNULL(i.attachment_count, 0), ISNULL(i.link_count, 0),\r\n" +
@@ -207,7 +207,7 @@ namespace Common.Entities.CopilotSpend
                   "JOIN dbo.keywords AS k ON k.id = ik.keyword_id\r\n" +
                   "WHERE k.name IS NOT NULL\r\n" +
                   "ORDER BY ik.interaction_id, ik.id;"
-                : "SELECT CAST(NULL AS int) AS InteractionId, CAST(NULL AS nvarchar(200)) AS Phrase WHERE 1 = 0;");
+                : "SELECT CAST(NULL AS bigint) AS InteractionId, CAST(NULL AS nvarchar(200)) AS Phrase WHERE 1 = 0;");
 
         /// <summary>
         /// How the audit log typed the resources Copilot referenced for one person, through their own audit rows, each
@@ -488,7 +488,7 @@ namespace Common.Entities.CopilotSpend
                         facts.PhrasesAssessed = true;
                     }
 
-                    var byId = new Dictionary<int, CopilotSpendRecentPrompt>();
+                    var byId = new Dictionary<long, CopilotSpendRecentPrompt>();
                     using (var cmd = Command(db, CopilotSpendSql.PersonRecentPromptsSql(categories, keywords),
                         "@userId", userId, "@from", from, "@toExclusive", toExclusive, "@take", RecentPromptCount))
                     using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
@@ -497,7 +497,7 @@ namespace Common.Entities.CopilotSpend
                         {
                             var prompt = new CopilotSpendRecentPrompt
                             {
-                                InteractionId = reader.GetInt32(0),
+                                InteractionId = reader.GetInt64(0),
                                 CreatedUtc = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
                                 AppClass = reader.IsDBNull(2) ? null : reader.GetString(2),
                                 Words = reader.GetInt32(3),
@@ -514,7 +514,7 @@ namespace Common.Entities.CopilotSpend
                         await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
                         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                         {
-                            if (reader.IsDBNull(0) || reader.IsDBNull(1) || !byId.TryGetValue(reader.GetInt32(0), out var prompt)) continue;
+                            if (reader.IsDBNull(0) || reader.IsDBNull(1) || !byId.TryGetValue(reader.GetInt64(0), out var prompt)) continue;
                             var phrase = reader.GetString(1);
                             if (prompt.Phrases.Count < PhrasesPerPrompt && !prompt.Phrases.Contains(phrase, StringComparer.OrdinalIgnoreCase))
                                 prompt.Phrases.Add(phrase);

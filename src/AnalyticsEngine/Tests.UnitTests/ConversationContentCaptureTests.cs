@@ -674,7 +674,9 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task Capture_AMessageReadAgainWithoutItsText_IsStoredAgain_AndCountedAsRestored()
         {
-            var sink = new FakeSink { TypeOf = id => id == 503 ? InteractionTypes.AiResponse : InteractionTypes.UserPrompt };
+            // Above 2^53, where a number that went through a double would land on its neighbour.
+            const long held = 9007199254740993;
+            var sink = new FakeSink { TypeOf = id => id == held + 3 ? InteractionTypes.AiResponse : InteractionTypes.UserPrompt };
             sink.Status = new ConversationContentStatus { Installed = true, CallerIsService = true, FullCaptureEnabled = true, FullCaptureSinceUtc = Epoch, RetentionDays = 30 };
             var log = new RecordingLogger();
             var capture = NewCapture(sink, bodiesFrom: Epoch, logger: log);
@@ -685,18 +687,18 @@ namespace Tests.UnitTests
                 Prompt("new", Epoch.AddMinutes(3), "Contoso synthetic new")
             };
             var stats = InteractionStatsExtractor.Extract(payloads);
-            sink.Bodies.Add(Body(500, 4));
+            sink.Bodies.Add(Body(held, 4));
 
             capture.Collect(payloads, stats);
-            capture.TrackExisting(500, stats[0]);
-            capture.TrackExisting(501, stats[1]);
-            Save(capture, new[] { stats[2] }, firstId: 502);
+            capture.TrackExisting(held, stats[0]);
+            capture.TrackExisting(held + 1, stats[1]);
+            Save(capture, new[] { stats[2] }, firstId: held + 2);
             await capture.FlushChunkAsync();
             capture.LogCycle();
 
-            CollectionAssert.AreEquivalent(new[] { 500, 501 }, sink.ProbeCalls.Single().Select(r => r.InteractionId).ToList(), "Only messages read again are asked about.");
-            CollectionAssert.AreEquivalent(new[] { 500, 501, 502 }, sink.Bodies.Select(b => b.InteractionId).ToList(), "The held text is not stored again.");
-            Assert.AreEqual("Contoso synthetic lost", ConversationContentCodec.Decompress(sink.Bodies.Single(b => b.InteractionId == 501).Body));
+            CollectionAssert.AreEquivalent(new[] { held, held + 1 }, sink.ProbeCalls.Single().Select(r => r.InteractionId).ToList(), "Only messages read again are asked about.");
+            CollectionAssert.AreEquivalent(new[] { held, held + 1, held + 2 }, sink.Bodies.Select(b => b.InteractionId).ToList(), "The held text is not stored again.");
+            Assert.AreEqual("Contoso synthetic lost", ConversationContentCodec.Decompress(sink.Bodies.Single(b => b.InteractionId == held + 1).Body));
             Assert.AreEqual(2, capture.Counters.BodiesCaptured);
             Assert.AreEqual(1, capture.Counters.BodiesRestored);
             StringAssert.Contains(log.Lines.Last(), "messages read again: 1 bodies and 0 summaries restored");
@@ -707,9 +709,9 @@ namespace Tests.UnitTests
             sink.Status.SummariesSinceUtc = Epoch;
             var response = new[] { Response("unsummarised", Epoch.AddMinutes(4), "Contoso synthetic answer") };
             var responseStats = InteractionStatsExtractor.Extract(response);
-            sink.Bodies.Add(Body(503, 4));
+            sink.Bodies.Add(Body(held + 3, 4));
             capture.Collect(response, responseStats);
-            capture.TrackExisting(503, responseStats[0]);
+            capture.TrackExisting(held + 3, responseStats[0]);
             await capture.FlushChunkAsync();
             await capture.RecordReadsAsync(new[] { ReadOf(1) });
 
@@ -1687,7 +1689,7 @@ namespace Tests.UnitTests
             var replayed = InTheOverlap(now);
             var model = new FakeSummariser();
             var sink = new FakeSink();
-            var saved = new List<int>();
+            var saved = new List<long>();
             var searches = new List<string>();
 
             var result = await ImportTwoUsersAsync(now, cap: 2, sink: sink, summariser: model, laterCycles: new[] { next },
@@ -1704,7 +1706,7 @@ namespace Tests.UnitTests
                         foreach (var id in userIds)
                         {
                             await db.Database.ExecuteSqlCommandAsync("DELETE dbo.copilot_interaction_user_watermarks WHERE user_id=@id", new SqlParameter("@id", id));
-                            saved.AddRange(await db.Database.SqlQuery<int>("SELECT id FROM dbo.copilot_interactions WHERE user_id=@id",
+                            saved.AddRange(await db.Database.SqlQuery<long>("SELECT id FROM dbo.copilot_interactions WHERE user_id=@id",
                                 new SqlParameter("@id", id)).ToListAsync());
                         }
                     }
@@ -2172,9 +2174,9 @@ namespace Tests.UnitTests
         private static async Task<string> PersonSearchAsync(FakeSink sink, int userId, DateTime previousEnd, DateTime nowUtc)
         {
             var fromUtc = previousEnd.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds);
-            List<int> ids;
+            List<long> ids;
             using (var db = new AnalyticsEntitiesContext())
-                ids = await db.Database.SqlQuery<int>("SELECT id FROM dbo.copilot_interactions WHERE user_id=@id", new SqlParameter("@id", userId)).ToListAsync();
+                ids = await db.Database.SqlQuery<long>("SELECT id FROM dbo.copilot_interactions WHERE user_id=@id", new SqlParameter("@id", userId)).ToListAsync();
 
             var (readFrom, readTo) = sink.RecordOf(userId);
 
@@ -2205,7 +2207,7 @@ namespace Tests.UnitTests
 
         /// <summary>What the importer does between Collect and the flush: one entity per stats row, tracked before the save
         /// and given its id by it.</summary>
-        private static Dictionary<InteractionStats, CopilotInteraction> Save(ConversationContentCapture capture, IList<InteractionStats> stats, int firstId)
+        private static Dictionary<InteractionStats, CopilotInteraction> Save(ConversationContentCapture capture, IList<InteractionStats> stats, long firstId)
         {
             var entities = new Dictionary<InteractionStats, CopilotInteraction>();
             foreach (var s in stats)
@@ -2219,7 +2221,7 @@ namespace Tests.UnitTests
             return entities;
         }
 
-        private static InteractionBodyRow Body(int id, int bytes) => new InteractionBodyRow
+        private static InteractionBodyRow Body(long id, int bytes) => new InteractionBodyRow
         {
             InteractionId = id,
             Format = ConversationContentFormat.Text,
@@ -2416,7 +2418,7 @@ namespace Tests.UnitTests
             public Func<Exception> ProbeFailure;
             /// <summary>The type of the saved message with this id; by default read from the test database, as
             /// <c>find_uncaptured</c> reads it.</summary>
-            public Func<int, string> TypeOf;
+            public Func<long, string> TypeOf;
             /// <summary>Every call to <c>find_uncaptured</c>, including those that fail.</summary>
             public int ProbeAttempts;
 
@@ -2445,7 +2447,7 @@ namespace Tests.UnitTests
                 return Task.FromResult<IReadOnlyList<UncapturedInteraction>>(found);
             }
 
-            private static string TypeInTestDatabase(int interactionId)
+            private static string TypeInTestDatabase(long interactionId)
             {
                 using (var db = new AnalyticsEntitiesContext())
                     return db.Database.SqlQuery<string>(

@@ -10,6 +10,9 @@
                                 DDL (copied from AddCopilotInteractionHistory.manual.sql and the later
                                 migrations that changed them), plus __MigrationHistory with the M27
                                 predecessor stamped so the real .manual.sql can be applied unchanged.
+                                Interaction ids start as int, as they were then: M27's foreign keys
+                                need that, and the script widens them to bigint with the real
+                                WidenCopilotInteractionIds script before it measures the current schema.
     bench.build_pools          synthetic prompt, response and summary text, compressed exactly as the
                                 importer sends it (COMPRESS of nvarchar = gzip of UTF-16LE).
      bench.build_dbo_data       users, sessions, interactions and copilot_chats, then every production index
@@ -85,6 +88,8 @@ BEGIN
   session_ref nvarchar(450) NOT NULL,
   user_id int NOT NULL,
   CONSTRAINT [PK_dbo.copilot_interaction_sessions] PRIMARY KEY (id));
+ -- Interaction ids are int here and in the two tables below on purpose: this is the schema M27 was applied to.
+ -- The later WidenCopilotInteractionIds script, which the benchmark runs, makes all of them bigint.
  CREATE TABLE dbo.copilot_interactions (
   id int IDENTITY NOT NULL,
   graph_interaction_id nvarchar(200) NOT NULL,

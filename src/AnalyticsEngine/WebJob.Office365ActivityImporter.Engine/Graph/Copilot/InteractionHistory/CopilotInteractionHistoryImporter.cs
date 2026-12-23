@@ -1389,9 +1389,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>The saved interactions of these sessions created since <paramref name="fromUtc"/>, by
         /// <see cref="InteractionKey"/>, with their ids.</summary>
-        private async Task<Dictionary<string, int>> LoadExistingInteractionKeysAsync(AnalyticsEntitiesContext db, List<int> sessionIds, DateTime fromUtc)
+        private async Task<Dictionary<string, long>> LoadExistingInteractionKeysAsync(AnalyticsEntitiesContext db, List<int> sessionIds, DateTime fromUtc)
         {
-            var keys = new Dictionary<string, int>(StringComparer.Ordinal);
+            var keys = new Dictionary<string, long>(StringComparer.Ordinal);
             if (sessionIds == null || sessionIds.Count == 0)
                 return keys;
 

@@ -187,12 +187,40 @@ namespace App.ControlPanel.Engine.InstallerTasks
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Says how long this release's largest database upgrade should take, before the upgrade pauses the WebJobs and stops
+        /// the site, and refuses one that can't fit or that would lose Teams calls.
+        /// </summary>
+        internal async Task CheckDatabaseSizeBeforeUpgradeAsync(string connectionString = null)
+        {
+            if (!_config.TasksConfig.UpgradeSchema) return;
+
+            InteractionIdsUpgradeEstimate estimate;
+            try
+            {
+                estimate = await InteractionIdsUpgradeEstimate.ReadAsync(connectionString ?? _dbInfo.ConnectionString, CancellationToken);
+            }
+            catch (Exception ex) when (!CancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning("Could not estimate how long the database upgrade will take ({ExceptionType}: {Message}). Continuing. On a large " +
+                    "database, stop here and run the release's .sizing.sql script first: the site is stopped while the upgrade runs.", ex.GetType().Name, ex.Message);
+                return;
+            }
+            if (estimate == null) return;
+
+            var refusal = estimate.Refusal(_config.SolutionConfig.ImportTaskSettings.Calls);
+            if (refusal != null) throw new UnexpectedInstallException(refusal);
+            _logger.LogInformation("The database upgrade changes the Copilot interaction IDs to 64-bit, and the site is stopped while it runs. {Estimate}", estimate.Text);
+        }
+
         internal DatabaseUpgradeInfo CreateDatabaseUpgradeInfo(List<string> targetSites)
         {
             var upgradeInfo = new DatabaseUpgradeInfo
             {
                 ConnectionString = _dbInfo.ConnectionString,
-                OrgURLs = targetSites
+                OrgURLs = targetSites,
+                // By CheckDatabaseSizeBeforeUpgradeAsync, with the configuration being installed.
+                UpgradeLengthChecked = true
             };
             if (AzureSqlTokenAuth.NeedsAccessToken(upgradeInfo.ConnectionString))
             {

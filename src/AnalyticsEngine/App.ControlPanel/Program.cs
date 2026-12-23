@@ -76,7 +76,7 @@ namespace App.ControlPanel
                     // schema-upgrade progress live into the install log, instead of the operator having to
                     // dig through Windows Event Viewer. AddToWindowsEventLog already writes to stdout, so
                     // do NOT add a Console.Write here as well - that duplicated every line in the log.
-                    DatabaseUpgrader.CheckDbUpgraded(initInfo, msg => InstallerLogs.AddToWindowsEventLog(msg));
+                    DatabaseUpgrader.CheckDbUpgradedForInstaller(initInfo, msg => InstallerLogs.AddToWindowsEventLog(msg));
                     return;
                 }
                 else if (args.Contains(InstallerConstants.PARAM_REGISTERCONFIG))

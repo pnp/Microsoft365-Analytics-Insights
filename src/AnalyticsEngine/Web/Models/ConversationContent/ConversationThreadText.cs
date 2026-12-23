@@ -106,7 +106,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         /// <summary>One message of an open thread, as plain text.</summary>
         internal static ConversationThreadMessageModel Message(ConversationThreadMessageRow row) => new ConversationThreadMessageModel
         {
-            InteractionId = row.InteractionId,
+            InteractionId = ConversationInteractionId.ToWire(row.InteractionId),
             App = row.AppClass,
             CreatedUtc = DateTime.SpecifyKind(row.CreatedUtc, DateTimeKind.Utc),
             Kind = ConversationWireNames.Kind(row.Kind),
@@ -149,7 +149,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
         {
             var opening = new ConversationOpeningModel
             {
-                InteractionId = row.PreviewInteractionId,
+                InteractionId = row.PreviewInteractionId.HasValue ? ConversationInteractionId.ToWire(row.PreviewInteractionId.Value) : null,
                 Kind = row.PreviewKind.HasValue ? ConversationWireNames.Kind(row.PreviewKind.Value) : null,
             };
             string text = null;
@@ -330,7 +330,7 @@ namespace Web.AnalyticsWeb.Models.ConversationContent
 
         private static ConversationMatchModel Match(ConversationThreadMatchRow row, string foundIn) => new ConversationMatchModel
         {
-            InteractionId = row.InteractionId,
+            InteractionId = ConversationInteractionId.ToWire(row.InteractionId),
             App = row.AppClass,
             CreatedUtc = DateTime.SpecifyKind(row.CreatedUtc, DateTimeKind.Utc),
             Kind = ConversationWireNames.Kind(row.Kind),

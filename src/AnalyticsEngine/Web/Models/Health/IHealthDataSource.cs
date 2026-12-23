@@ -53,8 +53,11 @@ namespace Web.AnalyticsWeb.Models.Health
         /// <summary>The failure message, or null when the database was reachable.</summary>
         public string Error { get; set; }
 
-        /// <summary>Current positive int identity position, or null if it could not be measured.</summary>
-        public int? CopilotInteractionIdentity { get; set; }
+        /// <summary>Current positive identity position, or null if it could not be measured.</summary>
+        public long? CopilotInteractionIdentity { get; set; }
+
+        /// <summary>The largest value the ID column's own type holds. Null whenever the position is null.</summary>
+        public long? CopilotInteractionIdentityMaximum { get; set; }
 
         public bool Reachable => string.IsNullOrEmpty(Error);
     }

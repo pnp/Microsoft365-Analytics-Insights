@@ -20,6 +20,7 @@ namespace Tests.UnitTests
         private const string KeywordPagingPredecessorId = "202612181900001_IndexSentEmailRecipientAddresses";
         private const string CandidatePagingId = "202612182125001_PreserveConversationKeywordCandidates";
         private const string RepairCheckpointId = "202612190940001_CheckpointCopilotTurnRepair";
+        private const string WideInteractionIdsId = "202612221200001_WidenCopilotInteractionIds";
 
         private static string KeywordScript(string id) =>
             File.ReadAllText(Path.Combine(Path.GetDirectoryName(FindThreadsScriptPath()), id + ".manual.sql"));
@@ -82,14 +83,14 @@ ELSE
                     r.AfterInteractionId = first.ResumeAfterInteractionId;
                     r.CaptureVersion = first.CaptureVersion;
                 });
-                Assert.AreEqual(older, ConversationThreadText.Threads(next, "ab", null).Single().Match.InteractionId,
+                Assert.AreEqual(ConversationInteractionId.ToWire(older), ConversationThreadText.Threads(next, "ab", null).Single().Match.InteractionId,
                     "The predecessor can find the older genuine match when it is on another page.");
 
                 db.ExecuteScript(KeywordScript(CandidatePagingId), quotedIdentifierOn: false);
                 var samePage = ListThreads(db, scope);
                 Assert.AreEqual("keyword-unverified,keyword-visible", MatchIds(ids, samePage.Matches),
                     "Putting both on one page must not prune the older raw match before the portal can check it.");
-                Assert.AreEqual(older, ConversationThreadText.Threads(samePage, "ab", null).Single().Match.InteractionId);
+                Assert.AreEqual(ConversationInteractionId.ToWire(older), ConversationThreadText.Threads(samePage, "ab", null).Single().Match.InteractionId);
                 Assert.AreEqual(3, next.Matches.Single().Turn, "Turn numbering includes the prompt without retained content.");
                 Assert.AreEqual(first.Matches.Single().Turn, samePage.Matches.First().Turn);
                 Assert.AreEqual(next.Matches.Single().Turn, samePage.Matches.Last().Turn);
@@ -103,7 +104,7 @@ ELSE
                 args["candidate_stream"] = false;
                 var direct = ListThreadsRaw(db, args, "u_reader");
                 Assert.AreEqual(0, direct.Number, direct.Message);
-                Assert.AreEqual(first.Matches.Single().InteractionId, direct.Tables[1].Rows.Cast<DataRow>().Single()["interaction_id"],
+                Assert.AreEqual(first.Matches.Single().InteractionId, Convert.ToInt64(direct.Tables[1].Rows.Cast<DataRow>().Single()["interaction_id"]),
                     "An explicit direct SQL call still stops at the first SQL-certain match.");
                 Assert.AreEqual(51111, ListThreadsRaw(db, args, "u_writer").Number);
             }
@@ -201,7 +202,7 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
-                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId },
+                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId, WideInteractionIdsId },
                     migrator.GetPendingMigrations().ToArray());
 
                 string Definition() => ((string)db.Scalar(procedure)).Replace("\r\n", "\n").Trim();
@@ -225,6 +226,10 @@ WHERE n.MigrationId = N'{CandidatePagingId}' AND n.Model = p.Model;"));
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{TeamsReplayPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{VisibleKeywordId}' AND n.Model = p.Model;"));
                 db.ExecuteScript(KeywordScript(RepairCheckpointId), quotedIdentifierOn: false);
+                db.ExecuteScript(KeywordScript(WideInteractionIdsId), quotedIdentifierOn: false);
+                var wide = Definition();
+                Assert.AreEqual(visible, wide.Replace("interaction_id bigint", "interaction_id int").Replace("@cursor_id bigint", "@cursor_id int"), "Widening the ID changes only its type.");
+                modified = db.Scalar(modifiedDate);
                 Assert.IsFalse(migrator.GetPendingMigrations().Any(), "EF must accept all manual migration stamps.");
                 migrator.Update();
                 Assert.AreEqual(modified, db.Scalar(modifiedDate));
@@ -279,7 +284,7 @@ FROM @messages m JOIN dbo.copilot_interactions i ON i.graph_interaction_id = m.r
                 Assert.AreEqual(0, first.Number, first.Message);
                 Assert.AreEqual("C,F", RawLetters(first));
                 Assert.AreEqual(newestId, first.Outputs["resume_after_interaction_id"]);
-                Assert.AreEqual(newestId, first.Tables[1].Rows[1]["interaction_id"]);
+                Assert.AreEqual(newestId, Convert.ToInt64(first.Tables[1].Rows[1]["interaction_id"]));
                 Assert.AreEqual(false, first.Tables[1].Rows[1]["certain"]);
                 Assert.AreEqual(true, first.Outputs["more_available"]);
                 var version = (long)first.Tables[3].Rows[0]["capture_version"];
@@ -307,7 +312,7 @@ IF @captured <> 1 THROW 50000, N'The backdated synthetic body was not captured.'
                 Assert.AreEqual("G", RawLetters(next), "Skip F's second raw match, not G's first pinned match.");
                 Assert.AreEqual(false, next.Outputs["more_available"]);
                 Assert.AreEqual(version, next.Tables[3].Rows[0]["capture_version"]);
-                Assert.AreEqual("keyword-other", graphIds[(int)next.Tables[1].Rows[0]["interaction_id"]]);
+                Assert.AreEqual("keyword-other", graphIds[Convert.ToInt64(next.Tables[1].Rows[0]["interaction_id"])]);
 
                 var capped = ListThreadsRaw(db, Args("from_utc", now.AddHours(-1), "to_utc", now,
                     "search", "Contoso keyword", "max_scanned", 1,

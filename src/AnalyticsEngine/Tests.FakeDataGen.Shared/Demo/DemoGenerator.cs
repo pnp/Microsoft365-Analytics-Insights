@@ -83,7 +83,7 @@ namespace Tests.FakeDataGen.Demo
         private readonly PromptCategoryConfiguration _taxonomy = PromptCategoryConfiguration.Defaults();
         private readonly DemoCopilotPersonas _personas;
         private readonly int[] _keywordBuffer = new int[DemoCopilotPersonas.MaxKeywordsPerPrompt];
-        private int _interactionId;
+        private long _interactionId;
         private DateTime? _newestHistory;
 
         public DemoGenerator(DemoOptions options, CancellationToken cancellation = default(CancellationToken))
@@ -521,8 +521,8 @@ namespace Tests.FakeDataGen.Demo
                 var category = _personas.Category(categoryIndex);
                 var prompt = _personas.Prompt(user, dayIndex, slot, host, agent, categoryIndex);
                 var response = _personas.Response(user, dayIndex, slot, agent, categoryIndex);
-                int promptId = checked(++_interactionId);
-                int ordinal = promptId / 2;
+                long promptId = checked(++_interactionId);
+                int ordinal = (int)(promptId / 2 % int.MaxValue);
                 var promptContent = _options.HasConversationContent
                     ? SyntheticConversationMessage.Create(category.Id, sessionId, ordinal, false, prompt.Words, prompt.Attachments) : null;
                 var responseContent = _options.HasConversationContent
@@ -540,7 +540,7 @@ namespace Tests.FakeDataGen.Demo
                     int phrases = _personas.Keywords(user, dayIndex, slot, categoryIndex, _keywordBuffer);
                     for (int i = 0; i < phrases; i++) _sink.Write(DemoTables.InteractionKeywords, promptId, _keywordBuffer[i]);
                 }
-                int responseId = checked(++_interactionId);
+                long responseId = checked(++_interactionId);
                 var responseAt = time.AddMilliseconds(latency);
                 _sink.Write(DemoTables.Interactions, request + "-response", sessionId, user.Id, request, 2,
                     host + 1, host == 0 ? 1 : 2, responseAt, responseContent?.BodyChars ?? response.Chars,

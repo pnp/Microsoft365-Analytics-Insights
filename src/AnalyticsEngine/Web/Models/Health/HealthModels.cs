@@ -69,7 +69,7 @@ namespace Web.AnalyticsWeb.Models.Health
         [JsonProperty("overallReasons")]
         public List<string> OverallReasons { get; set; } = new List<string>();
 
-        /// <summary>Percent of the positive int identity range reached, rounded down to one decimal. Null is unknown.</summary>
+        /// <summary>Percent of the ID column's positive range reached, for the type it has now, rounded down to one decimal. Null is unknown.</summary>
         [JsonProperty("copilotInteractionIdUsedPercent")]
         public decimal? CopilotInteractionIdUsedPercent { get; set; }
 

@@ -57,18 +57,21 @@ namespace Web.AnalyticsWeb.Models.Health
                     {
                         db.Database.CommandTimeout = IdentityProbeTimeoutSecs;
                         // IDENT_CURRENT includes rolled-back and deleted IDs and requires only existing table
-                        // access, not VIEW DATABASE STATE. Guard the seed, increment and type the percentage assumes.
-                        var current = await db.Database.SqlQuery<int?>(@"
-SELECT TRY_CONVERT(int, IDENT_CURRENT(N'dbo.copilot_interactions'))
-WHERE EXISTS (
-    SELECT 1 FROM sys.identity_columns
-    WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U')
-      AND name = N'id' AND system_type_id = TYPE_ID(N'int')
-      AND seed_value = CONVERT(sql_variant, 1) AND increment_value = CONVERT(sql_variant, 1)
-);").SingleOrDefaultAsync();
+                        // access, not VIEW DATABASE STATE. Guard the seed and increment the percentage assumes. The limit is
+                        // the column's own type: int until the database upgrade that widens it to bigint.
+                        var current = await db.Database.SqlQuery<IdentityPosition>(@"
+SELECT TRY_CONVERT(bigint, IDENT_CURRENT(N'dbo.copilot_interactions')) AS [Current],
+       CASE TYPE_NAME(system_type_id) WHEN N'int' THEN CONVERT(bigint, 2147483647)
+            WHEN N'bigint' THEN CONVERT(bigint, 9223372036854775807) END AS [Maximum]
+FROM sys.identity_columns
+WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U') AND name = N'id'
+  AND seed_value = CONVERT(sql_variant, 1) AND increment_value = CONVERT(sql_variant, 1);").SingleOrDefaultAsync();
 
-                        if (current > 0)
-                            result.CopilotInteractionIdentity = current;
+                        if (current?.Current > 0 && current.Maximum.HasValue)
+                        {
+                            result.CopilotInteractionIdentity = current.Current;
+                            result.CopilotInteractionIdentityMaximum = current.Maximum;
+                        }
                     }
                     catch (Exception)
                     {
@@ -81,6 +84,12 @@ WHERE EXISTS (
             {
                 return new DatabaseProbeResult { Error = HealthDataSectionRules.InnermostMessage(ex) };
             }
+        }
+
+        private sealed class IdentityPosition
+        {
+            public long? Current { get; set; }
+            public long? Maximum { get; set; }
         }
 
         public async Task<DatabaseCountsResult> GetDatabaseCountsAsync(bool includeAgent365CatalogHealth)

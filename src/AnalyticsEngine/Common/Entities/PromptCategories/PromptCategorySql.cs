@@ -10,7 +10,7 @@ namespace Common.Entities.PromptCategories
 {
     public sealed class PromptCategoryFact
     {
-        public int InteractionId { get; set; }
+        public long InteractionId { get; set; }
         public string CategoryId { get; set; }
         public string TaxonomyVersion { get; set; }
         public string HumanMode { get; set; }
@@ -59,7 +59,7 @@ namespace Common.Entities.PromptCategories
                     @"INSERT dbo.copilot_prompt_classifications(interaction_id, category_id, taxonomy_version, human_mode)
                       SELECT f.InteractionId, f.CategoryId, f.TaxonomyVersion, f.HumanMode
                       FROM OPENJSON(@facts) WITH
-                      (InteractionId int, CategoryId nvarchar(40), TaxonomyVersion nvarchar(64), HumanMode nvarchar(20)) f
+                      (InteractionId bigint, CategoryId nvarchar(40), TaxonomyVersion nvarchar(64), HumanMode nvarchar(20)) f
                       WHERE NOT EXISTS (SELECT 1 FROM dbo.copilot_prompt_classifications c WHERE c.interaction_id=f.InteractionId);",
                     new SqlParameter("@facts", SqlDbType.NVarChar, -1) { Value = JsonConvert.SerializeObject(batch) });
             }

@@ -9,6 +9,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -634,6 +635,70 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// Interaction IDs are 64-bit. A browser reads a JSON number as a double, which can't tell these two apart, so every
+        /// answer sends them as text, and every cursor carries them whole.
+        /// </summary>
+        [TestMethod]
+        public async Task InteractionIds_BeyondWhatABrowserCanCount_ReachItAsText_AndComeBackWholeInTheCursor()
+        {
+            const long id = 9007199254740993, neighbour = 9007199254740992;
+            Assert.AreEqual((double)id, (double)neighbour, "As numbers in a browser these are the same message.");
+            var ids = new[] { neighbour.ToString(CultureInfo.InvariantCulture), id.ToString(CultureInfo.InvariantCulture) };
+            var period = new { from = "2026-02-02", to = "2026-02-08" };
+
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                var rows = new[] { Row(1, 7, ConversationInteractionKind.Prompt), Row(2, 7, ConversationInteractionKind.Response) };
+                rows[0].InteractionId = neighbour;
+                rows[1].InteractionId = id;
+                harness.Source.Result = Page(rows);
+                harness.Source.Result.MoreAvailable = true;
+                harness.Source.Result.ResumeAfterCreatedUtc = Created(2);
+                harness.Source.Result.ResumeAfterInteractionId = id;
+                var read = await harness.Json(await harness.Post(new { period.from, period.to }));
+                AssertText(ids, read["messages"].Select(m => m["interactionId"]));
+                await harness.Json(await harness.Post(new { period.from, period.to, cursor = (string)read["nextCursor"] }));
+                Assert.AreEqual(id, harness.Source.LastRequest.AfterInteractionId);
+
+                var listed = ThreadRow(1, 7);
+                listed.PreviewInteractionId = neighbour;
+                listed.ListedInteractionId = id;
+                var match = BodyMatch(1, 2, ConversationContentFormat.Text, "The quarterly plan for Contoso");
+                match.InteractionId = id;
+                harness.Source.ThreadList = ThreadPage(listed);
+                harness.Source.ThreadList.Matches.Add(match);
+                harness.Source.ThreadList.MoreAvailable = true;
+                harness.Source.ThreadList.ResumeAfterCreatedUtc = Created(2);
+                harness.Source.ThreadList.ResumeAfterInteractionId = id;
+                harness.Source.ThreadList.CaptureVersion = 7;
+                var threads = await harness.Json(await harness.Post(ThreadsRoute, new { period.from, period.to, search = "quarterly plan" }));
+                AssertText(ids, new[] { threads["threads"][0]["opening"]["interactionId"], threads["threads"][0]["match"]["interactionId"] });
+                await harness.Json(await harness.Post(ThreadsRoute, new { period.from, period.to, search = "quarterly plan", cursor = (string)threads["nextCursor"] }));
+                Assert.AreEqual(id, harness.Source.LastThreadsRequest.AfterInteractionId);
+                Assert.AreEqual(7L, harness.Source.LastThreadsRequest.CaptureVersion);
+
+                var messages = new[] { ThreadMessage(1, ConversationInteractionKind.Prompt, 1), ThreadMessage(2, ConversationInteractionKind.Response, 1) };
+                messages[0].InteractionId = neighbour;
+                messages[1].InteractionId = id;
+                harness.Source.ThreadRead = ThreadMessages(7, messages);
+                harness.Source.ThreadRead.MoreAvailable = true;
+                harness.Source.ThreadRead.ResumeAfterCreatedUtc = Created(2);
+                harness.Source.ThreadRead.ResumeAfterInteractionId = id;
+                var thread = await harness.Json(await harness.Post(ThreadRoute, new { conversationId = 5 }));
+                AssertText(ids, thread["messages"].Select(m => m["interactionId"]));
+                await harness.Json(await harness.Post(ThreadRoute, new { conversationId = 5, cursor = (string)thread["nextCursor"] }));
+                Assert.AreEqual(id, harness.Source.LastThreadRequest.AfterInteractionId);
+            }
+
+            void AssertText(string[] expected, IEnumerable<JToken> tokens)
+            {
+                var sent = tokens.ToList();
+                Assert.IsTrue(sent.All(t => t.Type == JTokenType.String), "Sent as text, never as a number.");
+                CollectionAssert.AreEqual(expected, sent.Select(t => (string)t).ToArray());
+            }
+        }
+
         [DataTestMethod]
         [DataRow(false)]
         [DataRow(true)]
@@ -805,7 +870,7 @@ namespace Tests.UnitTests
                     "Neither markup-only nor unverified 'certain' matches are shown.");
 
                 var match = threads[0]["match"];
-                Assert.AreEqual(23, (int)match["interactionId"], "Its newer match is only in markup, so the older one in the text is shown.");
+                Assert.AreEqual("23", (string)match["interactionId"], "Its newer match is only in markup, so the older one in the text is shown.");
                 Assert.AreEqual("message", (string)match["foundIn"]);
                 Assert.AreEqual("response", (string)match["kind"]);
                 Assert.AreEqual(2, (int)match["turn"]);
@@ -968,7 +1033,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual(Created(1), (DateTime)first["startedUtc"]);
                 Assert.IsTrue((bool)first["earlierNotKept"]);
                 var messages = (JArray)first["messages"];
-                CollectionAssert.AreEqual(new[] { 11, 12, 15 }, messages.Select(m => (int)m["interactionId"]).ToArray());
+                CollectionAssert.AreEqual(new[] { "11", "12", "15" }, messages.Select(m => (string)m["interactionId"]).ToArray());
                 CollectionAssert.AreEqual(new[] { "prompt", "response", "prompt" }, messages.Select(m => (string)m["kind"]).ToArray());
                 CollectionAssert.AreEqual(new[] { 1, 1, 3 }, messages.Select(m => (int)m["turn"]).ToArray(), "A jump in turns shows messages between are not kept.");
                 Assert.AreEqual("Here is the budget & plan", (string)messages[1]["text"], "Plain text, converted on the server: never markup.");
@@ -1305,7 +1370,7 @@ namespace Tests.UnitTests
             Assert.IsNull(at);
             Assert.IsNull(id);
 
-            foreach (var bad in new[] { "1.2.3", "-5.1", "5.-1", "5.0", "abc.1", "99999999999999999999.1", "5", "5.1" })
+            foreach (var bad in new[] { "1.2.3", "-5.1", "5.-1", "5.0", "abc.1", "99999999999999999999.1", "5", "5.1", "638000000000000000.9223372036854775808" })
             {
                 Assert.IsFalse(ConversationCursor.TryParse(bad, out _, out _), bad);
             }
@@ -1316,6 +1381,24 @@ namespace Tests.UnitTests
             Assert.AreEqual(last, at);
             Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(last.AddTicks(1), 1), out _, out _));
             Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(DateTime.MaxValue, 1), out _, out _));
+
+            Assert.IsTrue(ConversationCursor.TryParseList(ConversationCursor.FormatList(last, long.MaxValue, long.MaxValue), out at, out id, out var version),
+                "The longest cursor there can be.");
+            Assert.AreEqual(last, at);
+            Assert.AreEqual(long.MaxValue, id);
+            Assert.AreEqual(long.MaxValue, version);
+        }
+
+        /// <summary>A page opened before the upgrade carries on after it: these are cursors the 32-bit version wrote.</summary>
+        [DataTestMethod]
+        [DataRow("639056970000000000.2147483647", null)]
+        [DataRow("639056970000000000.2147483647.12", 12L)]
+        public void Cursors_FromBeforeTheIdWasWidened_AreStillAccepted(string cursor, long? captureVersion)
+        {
+            Assert.IsTrue(ConversationCursor.TryParseList(cursor, out var at, out var id, out var version));
+            Assert.AreEqual(new DateTime(639056970000000000, DateTimeKind.Utc), at);
+            Assert.AreEqual(int.MaxValue, id);
+            Assert.AreEqual(captureVersion, version);
         }
 
         [TestMethod]

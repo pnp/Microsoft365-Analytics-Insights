@@ -64,7 +64,7 @@ function thread(conversationId: number, overrides: Partial<ConversationThread> =
     messageCount: 5,
     promptCount: 2,
     earlierNotKept: false,
-    opening: { interactionId: conversationId * 100, kind: 'prompt', text: `Opening prompt ${conversationId}`, clipped: false, summary: null },
+    opening: { interactionId: String(conversationId * 100), kind: 'prompt', text: `Opening prompt ${conversationId}`, clipped: false, summary: null },
     ...overrides,
   };
 }
@@ -92,7 +92,7 @@ function message(
   overrides: Partial<ConversationThreadMessage> = {},
 ): ConversationThreadMessage {
   return {
-    interactionId,
+    interactionId: String(interactionId),
     createdUtc: `2026-12-01T09:${String(interactionId % 60).padStart(2, '0')}:00`,
     kind,
     turn,
@@ -182,7 +182,7 @@ describe('Copilot conversations page', () => {
     const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: ['bizchat', outlook] });
     const match: ConversationMatch = {
-      interactionId: 350, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
+      interactionId: '350', app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
       foundIn: 'message', before: '', text: '', after: 'The Contoso Outlook reply is ready', clippedStart: false, clippedEnd: false,
     };
     vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
@@ -228,9 +228,9 @@ describe('Copilot conversations page', () => {
 
   it.each([false, true])('lets the reader open a conversation whose retained message is too long to preview (app filter: %s)', async (appFiltered) => {
     const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
-    const omitted = { interactionId: 300, kind: 'prompt' as const, text: null, clipped: true, summary: null };
+    const omitted = { interactionId: '300', kind: 'prompt' as const, text: null, clipped: true, summary: null };
     const match: ConversationMatch = {
-      interactionId: 400, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 1,
+      interactionId: '400', app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 1,
       foundIn: 'message', before: '', text: '', after: '', clippedStart: false, clippedEnd: true,
     };
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: [outlook] });
@@ -256,7 +256,7 @@ describe('Copilot conversations page', () => {
     const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: [outlook] });
     const match: ConversationMatch = {
-      interactionId: 350, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
+      interactionId: '350', app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
       foundIn: 'message', before: 'The ', text: 'budget', after: ' reply', clippedStart: false, clippedEnd: false,
     };
     vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
@@ -296,8 +296,8 @@ describe('Copilot conversations page', () => {
       threadsPage({
         coverage: { text: 'partial', summaries: 'partial', reasons: ['beforeFullCapture'] },
         threads: [
-          thread(3, { opening: { interactionId: 7, kind: 'prompt', text: 'Summarise the <b>Contoso</b> launch plan', clipped: true, summary: null } }),
-          thread(4, { app: null, earlierNotKept: true, opening: { interactionId: 9, kind: 'response', text: null, clipped: false, summary: 'Launch timing for Contoso.' } }),
+          thread(3, { opening: { interactionId: '7', kind: 'prompt', text: 'Summarise the <b>Contoso</b> launch plan', clipped: true, summary: null } }),
+          thread(4, { app: null, earlierNotKept: true, opening: { interactionId: '9', kind: 'response', text: null, clipped: false, summary: 'Launch timing for Contoso.' } }),
         ],
       }),
     );
@@ -355,7 +355,7 @@ describe('Copilot conversations page', () => {
         threads: [
           thread(3, {
             match: {
-              interactionId: 309,
+              interactionId: '309',
               createdUtc: '2026-12-01T09:39:00',
               kind: 'response',
               turn: 3,
@@ -369,7 +369,7 @@ describe('Copilot conversations page', () => {
           }),
           thread(4, {
             match: {
-              interactionId: 401,
+              interactionId: '401',
               createdUtc: '2026-12-01T09:01:00',
               kind: 'prompt',
               turn: 1,
@@ -480,7 +480,7 @@ describe('Copilot conversations page', () => {
       .mockResolvedValueOnce(
         threadsPage({
           auditId: 42,
-          threads: [thread(2, { opening: { interactionId: 1, kind: 'prompt', text: 'Repeated thread', clipped: false, summary: null } }), thread(5)],
+          threads: [thread(2, { opening: { interactionId: '1', kind: 'prompt', text: 'Repeated thread', clipped: false, summary: null } }), thread(5)],
         }),
       );
     const user = userEvent.setup();
@@ -528,10 +528,42 @@ describe('Copilot conversations page', () => {
     expect(screen.getByText(/capture-gap check reached its limit/)).toBeTruthy();
   });
 
+  it('tells apart messages whose 64-bit IDs would be the same JavaScript number', async () => {
+    const before = '9007199254740992';
+    const matched = '9007199254740993';
+    expect(Number(before)).toBe(Number(matched));
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    const match: ConversationMatch = {
+      interactionId: matched, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 1,
+      foundIn: 'message', before: 'The ', text: 'budget', after: ' for Contoso', clippedStart: false, clippedEnd: false,
+    };
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ searched: true, threads: [thread(3, { match })] }));
+    vi.mocked(readConversationThread)
+      .mockResolvedValueOnce(threadPage({
+        moreAvailable: true, nextCursor: `639056970000000000.${before}`,
+        messages: [message(1, 1, 'prompt', 'What will the offsite cost?', { interactionId: before })],
+      }))
+      .mockResolvedValueOnce(threadPage({
+        messages: [message(2, 1, 'response', 'The budget for Contoso', { interactionId: matched, createdUtc: match.createdUtc })],
+      }));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+    await runSearch(user, { keyword: 'budget' });
+    await user.click(await screen.findByRole('button', { name: /budget for Contoso/ }));
+
+    const prompt = await screen.findByText('What will the offsite cost?');
+    await waitFor(() => expect(document.activeElement?.textContent).toContain('The budget for Contoso'));
+    expect(readConversationThread).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: `639056970000000000.${before}` }), expect.any(AbortSignal));
+    expect(within(prompt.closest('article')!).queryByText('Search match')).toBeNull();
+    expect(within(document.activeElement as HTMLElement).getByText('Search match')).toBeTruthy();
+    expect(document.activeElement?.id).toContain(matched);
+  });
+
   it('opens a thread found by a search, reads on to the message that matched and marks it, and goes back without reading the list again', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
     const match: ConversationMatch = {
-      interactionId: 350,
+      interactionId: '350',
       createdUtc: '2026-12-01T09:50:00',
       kind: 'response',
       turn: 5,

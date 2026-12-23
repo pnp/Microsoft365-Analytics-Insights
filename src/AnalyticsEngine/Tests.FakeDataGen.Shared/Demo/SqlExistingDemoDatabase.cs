@@ -107,7 +107,7 @@ namespace Tests.FakeDataGen.Demo
                 // populations never accumulate in a client dictionary.
                 using (var command = Command(string.Join(Environment.NewLine, _plans.Values
                     .Where(p => p.IdentityIndex >= 0).Select(p => "CREATE TABLE " + p.MapName
-                        + " (logical_id int NOT NULL PRIMARY KEY, actual_id int NOT NULL);"))))
+                        + " (logical_id " + p.KeyType + " NOT NULL PRIMARY KEY, actual_id " + p.KeyType + " NOT NULL);"))))
                     Execute(command, command.ExecuteNonQuery);
                 _ready = true;
                 progress?.Invoke("Existing-target append: fresh synthetic users; existing users and activities are never updated.");
@@ -209,7 +209,7 @@ WHERE t.object_id=OBJECT_ID(@table, 'U') AND t.is_ms_shipped=0;"))
                         throw SchemaError(table, "missing or incompatible supplied column " + supplied.Name);
                     if (actual.Identity)
                     {
-                        if (!table.SupplyIdentity || supplied.Type != SqlDbType.Int || !actual.PrimaryKey
+                        if (!table.SupplyIdentity || !IsKey(supplied.Type) || !actual.PrimaryKey
                             || plan.Columns.Values.Count(c => c.PrimaryKey) != 1 || plan.IdentityIndex >= 0)
                             throw SchemaError(table, "unsupported supplied identity/primary key");
                         plan.IdentityIndex = i;
@@ -283,7 +283,7 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
                     {
                         // Do not silently attach a logical ID to an existing row when a
                         // required constraint is missing. SharePoint sp_id is a remote handle.
-                        if (i != plan.IdentityIndex && supplied.Type == SqlDbType.Int)
+                        if (i != plan.IdentityIndex && IsKey(supplied.Type))
                         {
                             var inherited = InheritedIdentityReference(plan, supplied.Name);
                             if (inherited != null)
@@ -303,7 +303,7 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
                     int targetIndex = target.Table.Columns.ToList().FindIndex(c => c.Name == fk.TargetColumn);
                     if (targetIndex < 0 || target.Table.Columns[targetIndex].Type != supplied.Type)
                         throw SchemaError(plan.Table, "foreign key does not reference a supplied compatible key: " + supplied.Name);
-                    if (supplied.Type == SqlDbType.Int)
+                    if (IsKey(supplied.Type))
                     {
                         if (targetIndex == target.IdentityIndex)
                             plan.IdentityReferences.Add(i, target);
@@ -384,6 +384,9 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
             return values.Length == 1 && IsText(plan.Table.Columns[values[0]].Type) ? values : new int[0];
         }
 
+        // copilot_interactions.id is bigint; every other logical key is int.
+        private static bool IsKey(SqlDbType type) => type == SqlDbType.Int || type == SqlDbType.BigInt;
+
         private static bool IsText(SqlDbType type) => type == SqlDbType.NVarChar || type == SqlDbType.VarChar;
 
         private static bool Compatible(DemoColumn supplied, SqlColumn actual) =>
@@ -404,6 +407,8 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
             int width = maxLengthBytes / (actualType == "nvarchar" ? 2 : 1);
             return supplied.Size > 0 && supplied.Size <= width;
         }
+
+        private static bool IsPositiveKey(object value) => value is int narrow ? narrow > 0 : value is long wide && wide > 0;
 
         private static InvalidOperationException SchemaError(DemoTable table, string reason) =>
             new InvalidOperationException("Existing schema preflight refused " + table.SqlName + ": " + reason
@@ -484,7 +489,7 @@ WHERE f.parent_object_id=OBJECT_ID(@table);"))
         private SqlCommand InsertCommand(TablePlan plan, List<object[]> rows, SqlTransaction transaction)
         {
             var command = Command("", transaction);
-            var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @inserted bigint=0, @actual int;");
+            var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @inserted bigint=0, @actual bigint;");
             int parameterIndex = 0;
             foreach (var row in rows)
             {
@@ -624,6 +629,7 @@ END;", transaction))
             public string[] NullColumns = new string[0];
             public long Received, Inserted, Reused, Skipped;
             public string IdentityColumn => Table.Columns[IdentityIndex].Name;
+            public string KeyType => Table.Columns[IdentityIndex].Type == SqlDbType.BigInt ? "bigint" : "int";
             public string SqlName => Table.SqlName;
             public TablePlan(DemoTable table, int order) { Table = table; Order = order; MapName = "#ContosoDemoMap" + order; }
         }
@@ -658,7 +664,7 @@ END;", transaction))
                     for (int i = 0; i < row.Length; i++)
                         if ((row[i] == null || row[i] == DBNull.Value) && !plan.Columns[table.Columns[i].Name].Nullable)
                             throw new InvalidOperationException("Synthetic NULL in required column " + table.Name + "." + table.Columns[i].Name);
-                    if (plan.IdentityIndex >= 0 && (!(row[plan.IdentityIndex] is int key) || key <= 0))
+                    if (plan.IdentityIndex >= 0 && !IsPositiveKey(row[plan.IdentityIndex]))
                         throw new InvalidOperationException("A positive logical integer identity is required.");
                     plan.Received++;
                     if (IsTenantWide(table)) { plan.Skipped++; return; }
