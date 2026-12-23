@@ -4,6 +4,8 @@ Run as dbo/db_owner outside a transaction, after 202612190930001_MatchRenderedCo
 Creates an empty checkpoint table. Does not scan, rewrite or index either Copilot table.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR(N'CheckpointCopilotTurnRepair: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);

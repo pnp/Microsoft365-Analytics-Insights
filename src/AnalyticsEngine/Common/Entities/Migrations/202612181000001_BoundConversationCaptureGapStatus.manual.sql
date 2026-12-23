@@ -7,6 +7,8 @@ Usually seconds at any table size; active readers can delay the procedure's sche
 Pause portal reads, apply the upgrade, and deploy the matching portal before resuming reads. Safe to re-run.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 SET XACT_ABORT ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN

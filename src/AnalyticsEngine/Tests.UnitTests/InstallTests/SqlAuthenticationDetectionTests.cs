@@ -14,6 +14,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.Configuration;
 using Microsoft.Data.SqlClient;
 using System.Diagnostics;
 using System.IO;
@@ -126,6 +127,9 @@ namespace Tests.UnitTests.InstallTests
                 var database = (await server.GetSqlDatabases().GetAsync("analytics")).Value;
                 var dbInfo = new DatabasePaaSInfo(server, database, config) { AuthMethod = decision.Method };
                 var tasks = new SqlInstallerTasks(config, null, dbInfo, null, "Synthetic operator", null);
+                Assert.IsFalse(tasks.CreateDatabaseUpgradeInfo(new List<string>()).UpgradeLengthChecked, "Until the check has been made, the upgrade makes its own.");
+                await tasks.CheckDatabaseSizeBeforeUpgradeAsync(new SqlConnectionStringBuilder(
+                    ConfigurationManager.ConnectionStrings["SPOInsightsEntities"].ConnectionString) { InitialCatalog = "master" }.ConnectionString);
                 var payload = tasks.CreateDatabaseUpgradeInfo(new List<string> { "https://contoso.sharepoint.com" });
                 var received = DatabaseUpgradeInfo.GetFromBase64String(payload.ToBase64());
 

@@ -118,6 +118,7 @@ namespace DataUtils.Http
 
             // Never disposed: it has no timer, and the transport can still be using its token when an attempt is abandoned. The
             // transport aborts the request on this token until the whole body has been read, not only until the headers arrive.
+            // Nothing builds up on the caller's token: the one HttpClient passes on is its own, and ends with the request.
             private readonly CancellationTokenSource _abort;
             private HttpRequestException _expired;
 

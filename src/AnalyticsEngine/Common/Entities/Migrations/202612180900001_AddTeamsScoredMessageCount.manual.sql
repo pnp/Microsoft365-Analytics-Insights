@@ -9,6 +9,8 @@ once SQL can take the schema lock. Apply before starting the new portal and Offi
 Safe to re-run.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR(N'AddTeamsScoredMessageCount: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);

@@ -6,6 +6,8 @@ No default, backfill or index; expect seconds once the SQL schema lock is availa
 Apply before starting the new portal or registering a new installation. Safe to re-run.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR(N'RecordInstallLogOffset: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);

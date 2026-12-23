@@ -35,7 +35,8 @@ BEGIN
         SET @builtOnline = 1;
     END TRY
     BEGIN CATCH
-        RAISERROR(N'IndexSentEmailRecipientAddresses: online build unavailable; retrying offline.', 0, 1) WITH NOWAIT;
+        DECLARE @why nvarchar(2048) = CONCAT(N'IndexSentEmailRecipientAddresses: online build failed with error ', ERROR_NUMBER(), N' (', ERROR_MESSAGE(), N'); retrying offline.');
+        RAISERROR(N'%s', 0, 1, @why) WITH NOWAIT;
     END CATCH;
 
     IF @builtOnline = 0

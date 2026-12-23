@@ -37,7 +37,8 @@ namespace App.ControlPanel.Engine
 
         /// <summary>
         /// The upgrade as an installer runs it in the build it downloaded, with the site stopped. That installer can be from an
-        /// older release, with no check for an upgrade long enough to lose Teams calls, so this build makes the check for it.
+        /// older release, with no check for a database that is too full or an upgrade long enough to lose Teams calls, so this
+        /// build makes the check for it.
         /// </summary>
         public static void CheckDbUpgradedForInstaller(DatabaseUpgradeInfo initInfo, Action<string> log) => CheckDbUpgraded(initInfo, log,
             () => InteractionIdsUpgradeEstimate.ReadAsync(initInfo.ConnectionString, CancellationToken.None).GetAwaiter().GetResult());
@@ -74,8 +75,8 @@ namespace App.ControlPanel.Engine
             // Deploy-AppServiceContent.ps1 runs this from a WebJob, for which Kudu sets WEBJOBS_NAME, and leaves the site running,
             // so no call is lost however long it takes.
             var siteIsRunning = Environment.GetEnvironmentVariable("WEBJOBS_NAME") != null;
-            if (readEstimateForInstaller != null && !initInfo.UpgradeLengthChecked && !siteIsRunning)
-                RefuseToLoseCalls(initInfo.ConnectionString, readEstimateForInstaller, log);
+            if (readEstimateForInstaller != null && !initInfo.UpgradeLengthChecked)
+                RefuseBeforeStarting(readEstimateForInstaller, () => !siteIsRunning && LastInstallImportsCalls(initInfo.ConnectionString), log);
 
             using (var turn = new UpgradeTurn(initInfo.ConnectionString, log))
             {
@@ -110,11 +111,20 @@ namespace App.ControlPanel.Engine
                     }
                     // Never from a list made earlier: EF takes a database that is already past the migration it is given back to it.
                     string applied = null;
+                    var connectionsLost = 0;
                     for (var next = NextPending(); next != null; next = NextPending())
                     {
                         if (next == applied) throw new UnexpectedInstallException($"The database does not record {next} as applied, although it has just been applied.");
-                        RunMigrationStep(next, () => migrator.Update(next), log);
-                        applied = next;
+                        if (RunMigrationStep(next, () => migrator.Update(next), log, retryLostConnection: connectionsLost < 3))
+                        {
+                            applied = next;
+                            connectionsLost = 0;
+                        }
+                        else
+                        {
+                            connectionsLost++;
+                            Thread.Sleep(TimeSpan.FromSeconds(10));
+                        }
                     }
                     // Keep EF's final model/snapshot validation and automatic-migration semantics.
                     RunMigrationStep("ModelValidation", () => migrator.Update(), log);
@@ -130,6 +140,11 @@ namespace App.ControlPanel.Engine
             {
                 log?.Invoke($"Initialise database failed with EF. Exception: '{ex}'.");
                 throw;
+            }
+            finally
+            {
+                // A step that failed can leave a pooled connection with a lock that would keep the next run waiting for an hour.
+                SqlConnection.ClearAllPools();
             }
 
             // Run custom SQL scripts
@@ -177,19 +192,19 @@ namespace App.ControlPanel.Engine
         }
 
         /// <summary>
-        /// Stops an upgrade that could lose Teams calls, going by the configuration saved with the last install: that is the one
-        /// whose calls would be lost. Not being able to tell never stops an upgrade.
+        /// Stops an upgrade that doesn't fit in the database, or that could lose Teams calls, going by the configuration saved
+        /// with the last install: that is the one whose calls would be lost. Not being able to tell never stops an upgrade.
         /// </summary>
-        private static void RefuseToLoseCalls(string connectionString, Func<InteractionIdsUpgradeEstimate> readEstimate, Action<string> log)
+        private static void RefuseBeforeStarting(Func<InteractionIdsUpgradeEstimate> readEstimate, Func<bool> couldLoseCalls, Action<string> log)
         {
             string refusal;
             try
             {
-                refusal = readEstimate()?.RefusalForOlderInstaller(LastInstallImportsCalls(connectionString));
+                refusal = readEstimate()?.RefusalForOlderInstaller(couldLoseCalls());
             }
             catch (Exception ex)
             {
-                log?.Invoke($"WARNING: could not check whether the upgrade is long enough to lose Teams calls ({ex.GetType().Name}: {ex.Message}). Continuing.");
+                log?.Invoke($"WARNING: could not check whether the database has room for the upgrade, or whether it is long enough to lose Teams calls ({ex.GetType().Name}: {ex.Message}). Continuing.");
                 return;
             }
             if (refusal == null) return;
@@ -201,9 +216,10 @@ namespace App.ControlPanel.Engine
 
         private static bool LastInstallImportsCalls(string connectionString)
         {
-            // Not through the entity model, which only opens a database that is already upgraded.
+            // Not through the entity model, which only opens a database that is already upgraded. A row without a
+            // configuration says nothing about what is imported.
             using (var connection = AzureSqlTokenAuth.CreateConnection(connectionString))
-            using (var command = new SqlCommand("IF OBJECT_ID(N'dbo.sys_configs', N'U') IS NOT NULL SELECT TOP (1) config_json FROM dbo.sys_configs ORDER BY id DESC;", connection))
+            using (var command = new SqlCommand("IF OBJECT_ID(N'dbo.sys_configs', N'U') IS NOT NULL SELECT TOP (1) config_json FROM dbo.sys_configs WHERE config_json <> N'' ORDER BY id DESC;", connection))
             {
                 connection.Open();
                 var json = command.ExecuteScalar() as string;
@@ -220,7 +236,8 @@ namespace App.ControlPanel.Engine
         private sealed class UpgradeTurn : IDisposable
         {
             private const int NoSuchDatabase = 4060;
-            private const int LongestWaitMs = 60 * 60 * 1000;
+            private static readonly TimeSpan LongestWait = TimeSpan.FromHours(1);
+            private static readonly TimeSpan LongestOutage = TimeSpan.FromMinutes(5);
             private readonly string _connectionString;
             private readonly Action<string> _log;
             private SqlConnection _connection;
@@ -237,26 +254,46 @@ namespace App.ControlPanel.Engine
             internal void Take()
             {
                 if (IsHeld()) return;
-                Dispose();
-                try
-                {
-                    _connection = AzureSqlTokenAuth.CreateConnection(_connectionString);
-                    _connection.Open();
-                    if (TryTake(0)) return;
-                    _log?.Invoke($"[{DateTime.Now}]: another run of this upgrade is working on this database. Waiting up to an hour for it to finish.");
-                    if (TryTake(LongestWaitMs)) return;
-                }
-                catch (Exception ex)
+                var waited = Stopwatch.StartNew();
+                var waiting = false;
+                Stopwatch outage = null;
+                do
                 {
                     Dispose();
-                    var newDatabase = ex is SqlException sql && sql.Number == NoSuchDatabase;
-                    if (!newDatabase && !_warned)
+                    try
                     {
-                        _warned = true;
-                        _log?.Invoke($"WARNING: could not check whether another run of this upgrade is working on this database ({ex.GetType().Name}: {ex.Message}). Continuing.");
+                        _connection = AzureSqlTokenAuth.CreateConnection(_connectionString);
+                        _connection.Open();
+                        if (TryTake(TimeSpan.Zero)) return;
+                        outage = null;
+                        if (!waiting) _log?.Invoke($"[{DateTime.Now}]: another run of this upgrade is working on this database. Waiting up to an hour for it to finish.");
+                        waiting = true;
+                        var left = LongestWait - waited.Elapsed;
+                        if (left > TimeSpan.Zero && TryTake(left)) return;
                     }
-                    return;
-                }
+                    // The other run is known to be working, and losing sight of it doesn't mean that it has finished.
+                    catch (Exception ex) when (waiting && (outage == null || outage.Elapsed < LongestOutage))
+                    {
+                        if (outage == null)
+                        {
+                            outage = Stopwatch.StartNew();
+                            _log?.Invoke($"[{DateTime.Now}]: the connection dropped while waiting for the other run ({ex.GetType().Name}: {ex.Message}). Connecting again to carry on waiting.");
+                        }
+                        Thread.Sleep(TimeSpan.FromSeconds(5));
+                    }
+                    catch (Exception ex)
+                    {
+                        Dispose();
+                        var newDatabase = ex is SqlException sql && sql.Number == NoSuchDatabase;
+                        if (!newDatabase && !_warned)
+                        {
+                            _warned = true;
+                            _log?.Invoke($"WARNING: could not check whether another run of this upgrade is working on this database ({ex.GetType().Name}: {ex.Message}). Continuing.");
+                        }
+                        return;
+                    }
+                } while (waited.Elapsed < LongestWait);
+
                 const string refusal = "Another run of this upgrade is still working on this database after an hour, so this one has stopped. " +
                     "Wait until it has finished, then run the upgrade again: it does whatever is left.";
                 _log?.Invoke(refusal);
@@ -277,12 +314,12 @@ namespace App.ControlPanel.Engine
                 }
             }
 
-            private bool TryTake(int waitMs)
+            private bool TryTake(TimeSpan wait)
             {
                 using (var command = new SqlCommand("DECLARE @turn int; EXEC @turn = sys.sp_getapplock @Resource = N'AnalyticsDatabaseUpgrade', " +
-                    "@LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = @wait; SELECT @turn;", _connection) { CommandTimeout = waitMs / 1000 + 60 })
+                    "@LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = @wait; SELECT @turn;", _connection) { CommandTimeout = (int)wait.TotalSeconds + 60 })
                 {
-                    command.Parameters.AddWithValue("@wait", waitMs);
+                    command.Parameters.AddWithValue("@wait", (int)wait.TotalMilliseconds);
                     return Convert.ToInt32(command.ExecuteScalar()) >= 0;
                 }
             }
@@ -296,7 +333,8 @@ namespace App.ControlPanel.Engine
 
         /// <summary>A step that another run finished first leaves nothing to do, so it is not a failure. That run can be the
         /// manual script, which does not take turns.</summary>
-        private static void RunMigrationStep(string migration, Action apply, Action<string> log)
+        /// <returns>False when the connection dropped, so the step may not be finished.</returns>
+        private static bool RunMigrationStep(string migration, Action apply, Action<string> log, bool retryLostConnection = false)
         {
             var elapsed = Stopwatch.StartNew();
             log?.Invoke($"[{DateTime.UtcNow:O}] MigrationStarting: migration={migration} stage=apply.");
@@ -304,11 +342,19 @@ namespace App.ControlPanel.Engine
             {
                 apply();
                 log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=Succeeded elapsedMs={elapsed.ElapsedMilliseconds}.");
+                return true;
             }
             catch (Exception ex) when (IsAppliedByAnotherRun(ex))
             {
                 log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=AppliedByAnotherRun elapsedMs={elapsed.ElapsedMilliseconds}. " +
                     "Another run of this upgrade finished this step first. Carrying on.");
+                return true;
+            }
+            catch (Exception ex) when (retryLostConnection && IsLostConnection(ex))
+            {
+                log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=ConnectionLost elapsedMs={elapsed.ElapsedMilliseconds}. " +
+                    "The connection to the database dropped between two statements. Connecting again to carry on from there.");
+                return false;
             }
             catch (Exception ex)
             {
@@ -333,5 +379,15 @@ namespace App.ControlPanel.Engine
             return false;
         }
 
+        /// <summary>
+        /// A connection that dropped between two statements while it held a session lock. SqlClient can't restore such a session,
+        /// and reports it as error 0, which Entity Framework's own retry doesn't know.
+        /// </summary>
+        private static bool IsLostConnection(Exception error)
+        {
+            for (var current = error; current != null; current = current.InnerException)
+                if (current is SqlException sql && sql.Number == 0 && sql.Class >= 20) return true;
+            return false;
+        }
     }
 }

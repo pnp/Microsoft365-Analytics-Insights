@@ -14,9 +14,11 @@ SAFETY
   that, on a Managed Instance and on SQL Server, it says to time the upgrade on a copy of the database.
 
 ACCURACY
-  Measured on synthetic data, on Azure SQL from Basic to Business Critical, up to 10 million interactions. For an exact
-  time, run the manual script on a copy: CREATE DATABASE ... AS COPY OF ... (SERVICE_OBJECTIVE = ...). The copy holds the
-  same personal data, so protect it and delete it afterwards.
+  Measured on synthetic data, on Azure SQL from Basic to Business Critical, up to 10 million interactions. Two things it
+  can't see: how much of an elastic pool's storage the other databases in the pool have left, and how much slower the log
+  is written while a geo-replica or a failover group keeps up with it. Look at the pool's storage yourself, and allow more
+  time when the database is replicated. For an exact time, run the manual script on a copy: CREATE DATABASE ... AS COPY
+  OF ... (SERVICE_OBJECTIVE = ...). The copy holds the same personal data, so protect it and delete it afterwards.
 
 *** DATA HANDLING - READ BEFORE SHARING RESULTS ***
   Only totals and sizes come out: no names, no text, no IDs. Even so, round the figures before you put them in a public
@@ -57,32 +59,35 @@ BEGIN CATCH
 END CATCH;
 IF @log_rate > 0
  SELECT @minutes_from = CEILING(0.8 * m.minutes), @minutes_to = CEILING(1.5 * m.minutes) + 1 FROM (SELECT @log_mb / CASE WHEN @log_rate > 25 THEN 25 ELSE @log_rate END / 60 AS minutes) m;
-SET @estimate = CONCAT(N'dbo.copilot_interactions has ', @rows, N' rows, and the tables to change use ', @size_mb, N' MB', CASE WHEN @kept_mb > 0 THEN CONCAT(N', not counting ', @kept_mb, N' MB of long texts that stay where they are') ELSE N'' END, N'. The upgrade writes about ', @log_mb, N' MB of transaction log and needs about ', @need_mb,
+SET @estimate = CASE WHEN @rows IS NULL THEN N'This account can see no table dbo.copilot_interactions. A database from before the Copilot interaction tables has nothing to change yet, so there the upgrade takes seconds.'
+ ELSE CONCAT(N'dbo.copilot_interactions has ', @rows, N' rows, and the tables to change use ', @size_mb, N' MB', CASE WHEN @kept_mb > 0 THEN CONCAT(N', not counting ', @kept_mb, N' MB of long texts that stay where they are') ELSE N'' END, N'. The upgrade writes about ', @log_mb, N' MB of transaction log and needs about ', @need_mb,
  N' MB of free space while it runs. ', CASE WHEN @minutes_to > 0 THEN CONCAT(N'This tier can write ', CAST(@log_rate AS decimal(9, 1)), N' MB of log a second, so allow ', @minutes_from, N' to ', @minutes_to, N' minutes.')
   ELSE N'How long that takes depends on the server: time it on a copy of the database.' END,
- CASE WHEN @free_mb < @need_mb THEN CONCAT(N' Warning: the database has room for only ', @free_mb, N' MB more before it reaches its maximum size. Raise that size first if you can.') ELSE N'' END);
+ CASE WHEN @free_mb < @need_mb THEN CONCAT(N' Warning: the database has room for only ', @free_mb, N' MB more before it reaches its maximum size. Raise that size first if you can.') ELSE N'' END) END;
 
 -- 1. The answer.
-SELECT status = CASE WHEN HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'VIEW DEFINITION') = 0 THEN N'DON''T USE THESE FIGURES - this account may not see every table; run this with the account that will run the upgrade'
+DECLARE @status nvarchar(200);
+SELECT @status = CASE WHEN HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'VIEW DEFINITION') = 0 THEN N'DON''T USE THESE FIGURES - this account may not see every table; run this with the account that will run the upgrade'
    WHEN OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NOT NULL THEN N'STARTED, NOT FINISHED - run the upgrade again; the figures are for a whole run'
    WHEN c.type_name = N'bigint' THEN N'DONE - nothing left to do; the figures are for a whole run' WHEN c.type_name = N'int' THEN N'TO DO'
-   ELSE N'NO TABLE - this database is older than the Copilot interaction tables, so the upgrade takes seconds' END,
- service_objective = CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'ServiceObjective')), interactions = @rows, tables_mb = @size_mb, long_texts_mb = @kept_mb,
+   ELSE N'NO TABLE - this database is older than the Copilot interaction tables, so the upgrade takes seconds' END
+FROM (SELECT (SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U') AND name = N'id') AS type_name) c;
+SELECT status = @status, service_objective = CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'ServiceObjective')), interactions = @rows, tables_mb = @size_mb, long_texts_mb = @kept_mb,
  log_written_mb = @log_mb, log_mb_per_second = CAST(@log_rate AS decimal(9, 1)), minutes_from = @minutes_from, minutes_to = @minutes_to,
  free_mb_needed = @need_mb, free_mb = @free_mb,
  space = CASE WHEN @too_full = 1 THEN N'TOO FULL - the upgrade will refuse to start' WHEN @free_mb < @need_mb THEN N'TIGHT - raise the maximum size first' ELSE N'OK' END,
  teams_calls = CASE WHEN @minutes_to > 240 THEN N'MORE THAN 4 HOURS - the installer stops the site while it upgrades, and Microsoft Graph gives up on a call notification after 4 hours. If you import Teams calls, scale up, or run the manual scripts with the site running'
-   WHEN @minutes_to IS NULL THEN N'UNKNOWN' ELSE N'OK' END
-FROM (SELECT (SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U') AND name = N'id') AS type_name) c;
+   WHEN @minutes_to IS NULL THEN N'UNKNOWN' ELSE N'OK' END;
 
--- 2. The same in one sentence, as the installer logs it.
-SELECT estimate = @estimate;
+-- 2. The same in one sentence, as the installer logs it. The status is repeated because this line is easily read on its own.
+SELECT estimate = @estimate, status = @status;
 
 -- 3. Which tables the time goes to.
-SELECT table_name = OBJECT_SCHEMA_NAME(p.object_id) + N'.' + OBJECT_NAME(p.object_id), row_count = SUM(CASE WHEN p.index_id IN (0, 1) AND a.type = 1 THEN p.rows ELSE 0 END),
- data_mb = CAST(SUM(CASE WHEN p.index_id IN (0, 1) AND a.type <> 2 THEN a.used_pages ELSE 0 END) / 128.0 AS decimal(18, 1)), index_mb = CAST(SUM(CASE WHEN p.index_id > 1 THEN a.used_pages ELSE 0 END) / 128.0 AS decimal(18, 1)),
- long_texts_mb = CAST(SUM(CASE WHEN p.index_id IN (0, 1) AND a.type = 2 THEN a.used_pages ELSE 0 END) / 128.0 AS decimal(18, 1))
-FROM sys.partitions p JOIN sys.allocation_units a ON a.container_id = CASE a.type WHEN 2 THEN p.partition_id ELSE p.hobt_id END
-WHERE p.object_id IN (OBJECT_ID(N'dbo.copilot_interactions', N'U'), OBJECT_ID(N'dbo.copilot_interaction_keywords', N'U'), OBJECT_ID(N'dbo.copilot_prompt_classifications', N'U'),
- OBJECT_ID(N'conversation_content.interaction_bodies', N'U'), OBJECT_ID(N'conversation_content.response_summaries', N'U'), OBJECT_ID(N'conversation_content.read_audit', N'U'))
-GROUP BY p.object_id ORDER BY data_mb DESC;
+SELECT table_name = t.name, status = CASE WHEN OBJECT_ID(t.name, N'U') IS NULL THEN N'MISSING, or this account cannot see it' ELSE N'OK' END, row_count = CAST(ISNULL(s.row_count, 0) AS bigint),
+ data_mb = CAST(ISNULL(s.data_pages, 0) / 128.0 AS decimal(18, 1)), index_mb = CAST(ISNULL(s.index_pages, 0) / 128.0 AS decimal(18, 1)), long_texts_mb = CAST(ISNULL(s.kept_pages, 0) / 128.0 AS decimal(18, 1))
+FROM (VALUES (N'dbo.copilot_interactions'), (N'dbo.copilot_interaction_keywords'), (N'dbo.copilot_prompt_classifications'),
+ (N'conversation_content.interaction_bodies'), (N'conversation_content.response_summaries'), (N'conversation_content.read_audit')) t (name)
+OUTER APPLY (SELECT row_count = SUM(CASE WHEN p.index_id IN (0, 1) AND a.type = 1 THEN p.rows ELSE 0 END), data_pages = SUM(CASE WHEN p.index_id IN (0, 1) AND a.type <> 2 THEN a.used_pages ELSE 0 END),
+  index_pages = SUM(CASE WHEN p.index_id > 1 THEN a.used_pages ELSE 0 END), kept_pages = SUM(CASE WHEN p.index_id IN (0, 1) AND a.type = 2 THEN a.used_pages ELSE 0 END)
+ FROM sys.partitions p JOIN sys.allocation_units a ON a.container_id = CASE a.type WHEN 2 THEN p.partition_id ELSE p.hobt_id END WHERE p.object_id = OBJECT_ID(t.name, N'U')) s
+ORDER BY data_mb DESC, table_name;

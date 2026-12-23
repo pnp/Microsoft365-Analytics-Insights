@@ -468,6 +468,43 @@ namespace Tests.UnitTests
             }
         }
 
+        [TestMethod]
+        public async Task ALongUpgradeStep_SaysThatItIsStillRunning_AndWhatItIsWaitingFor()
+        {
+            using (var db = ScratchDatabase.Create("UpgradeHeartbeat"))
+            {
+                db.Execute("CREATE TABLE dbo.synthetic (id int NOT NULL); INSERT dbo.synthetic VALUES (1);");
+                var messages = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                // MARS is off, as on the upgrade's own connections: with it on, SqlClient doesn't know the session's number.
+                var connectionString = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(db.ConnectionString) { MultipleActiveResultSets = false }.ConnectionString;
+                using (var other = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+                using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+                using (new MigrationProgressInterceptor(connectionString, messages.Enqueue, TimeSpan.FromMilliseconds(200)))
+                using (var step = new Microsoft.Data.SqlClient.SqlCommand("RAISERROR('Contoso step', 0, 1) WITH NOWAIT; UPDATE dbo.synthetic SET id = 3;", connection) { CommandTimeout = 120 })
+                {
+                    other.Open();
+                    connection.Open();
+                    using (var transaction = other.BeginTransaction())
+                    {
+                        using (var update = new Microsoft.Data.SqlClient.SqlCommand("UPDATE dbo.synthetic SET id = 2;", other, transaction)) update.ExecuteNonQuery();
+                        var running = Task.Run(() => System.Data.Entity.Infrastructure.Interception.DbInterception.Dispatch.Command.NonQuery(step,
+                            new System.Data.Entity.Infrastructure.Interception.DbCommandInterceptionContext()));
+                        var waiting = $"It is waiting for session {other.ServerProcessId},";
+                        for (var i = 0; i < 300 && !messages.Any(m => m.Contains(waiting)); i++) await Task.Delay(100);
+
+                        Assert.IsTrue(messages.Any(m => m.Contains("MigrationHeartbeat: elapsedSeconds=") && m.Contains(waiting)), string.Join("\n", messages));
+                        Assert.IsFalse(running.IsCompleted);
+
+                        transaction.Rollback();
+                        Assert.AreEqual(1, await running);
+                        var said = messages.Count;
+                        await Task.Delay(1000);
+                        Assert.AreEqual(said, messages.Count, "It stops with the step.");
+                    }
+                }
+            }
+        }
+
         /// <summary>Notes how the connection that records each migration was opened.</summary>
         private sealed class MigrationConnectionRecorder : System.Data.Entity.Infrastructure.Interception.DbCommandInterceptor
         {

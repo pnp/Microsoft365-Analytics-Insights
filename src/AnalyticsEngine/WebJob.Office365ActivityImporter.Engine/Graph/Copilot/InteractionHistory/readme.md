@@ -731,8 +731,11 @@ Older versions recorded the following, without message text:
   * Until it finishes, writes to the interaction tables fail with 51232, which names the upgrade. This stops an older
     importer from adding rows to a half-upgraded database.
   * 51230 means that it found something it could not put back exactly as it was, such as a custom foreign key or a
-    schema-bound view. The message names the object, and nothing has been changed. 51100 means that the identity
-    lacks CONTROL; nothing has been changed then either.
+    schema-bound view, or that the database has no room for the upgrade. The message says which, and nothing has been
+    changed. 51100 means that the identity lacks CONTROL; nothing has been changed then either. The installer checks
+    for all of these before it pauses or stops anything.
+  * While it runs, it reports how far it is (`The upgrade is about N% done`). When one step takes longer than 2 minutes,
+    the installer also logs `MigrationHeartbeat`, with the session that the step is waiting for, if there is one.
   * Any other error, most often a full log or a database at its size limit: fix that and run the upgrade again.
   * `Down()` returns to `int`, and refuses with 51233 once an ID is too large for one.
 

@@ -77,34 +77,15 @@ BEGIN CATCH
 END CATCH;
 IF @log_rate > 0
  SELECT @minutes_from = CEILING(0.8 * m.minutes), @minutes_to = CEILING(1.5 * m.minutes) + 1 FROM (SELECT @log_mb / CASE WHEN @log_rate > 25 THEN 25 ELSE @log_rate END / 60 AS minutes) m;
-SET @estimate = CONCAT(N'dbo.copilot_interactions has ', @rows, N' rows, and the tables to change use ', @size_mb, N' MB', CASE WHEN @kept_mb > 0 THEN CONCAT(N', not counting ', @kept_mb, N' MB of long texts that stay where they are') ELSE N'' END, N'. The upgrade writes about ', @log_mb, N' MB of transaction log and needs about ', @need_mb,
+SET @estimate = CASE WHEN @rows IS NULL THEN N'This account can see no table dbo.copilot_interactions. A database from before the Copilot interaction tables has nothing to change yet, so there the upgrade takes seconds.'
+ ELSE CONCAT(N'dbo.copilot_interactions has ', @rows, N' rows, and the tables to change use ', @size_mb, N' MB', CASE WHEN @kept_mb > 0 THEN CONCAT(N', not counting ', @kept_mb, N' MB of long texts that stay where they are') ELSE N'' END, N'. The upgrade writes about ', @log_mb, N' MB of transaction log and needs about ', @need_mb,
  N' MB of free space while it runs. ', CASE WHEN @minutes_to > 0 THEN CONCAT(N'This tier can write ', CAST(@log_rate AS decimal(9, 1)), N' MB of log a second, so allow ', @minutes_from, N' to ', @minutes_to, N' minutes.')
   ELSE N'How long that takes depends on the server: time it on a copy of the database.' END,
- CASE WHEN @free_mb < @need_mb THEN CONCAT(N' Warning: the database has room for only ', @free_mb, N' MB more before it reaches its maximum size. Raise that size first if you can.') ELSE N'' END);
+ CASE WHEN @free_mb < @need_mb THEN CONCAT(N' Warning: the database has room for only ', @free_mb, N' MB more before it reaches its maximum size. Raise that size first if you can.') ELSE N'' END) END;
 ";
 
-        public const string Plan_Sql = @"
-SET NOCOUNT ON;
-SET XACT_ABORT ON;
-DECLARE @target sysname = N'bigint', @problem nvarchar(1500), @message nvarchar(2048), @sql nvarchar(max), @resumed bit;
-IF ISNULL(HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'CONTROL'), 0) <> 1
- THROW 51100, N'WidenCopilotInteractionIds: NOT applied - changing the Copilot interaction tables and the conversation_content types and procedures needs CONTROL on the database. Run the upgrade as dbo or as a member of db_owner. Nothing has been changed.', 1;
-
--- One run at a time: a lost connection can leave its last statement running, and a retry must not work beside it.
-DECLARE @lock int = 0;
-IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') = N'NoLock'
-BEGIN
- EXEC @lock = sys.sp_getapplock @Resource = N'WidenCopilotInteractionIds', @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 0;
- IF @lock < 0
- BEGIN
-  RAISERROR(N'WidenCopilotInteractionIds: another run of this upgrade is still working on this database. Waiting up to an hour for it to finish.', 0, 1) WITH NOWAIT;
-  EXEC @lock = sys.sp_getapplock @Resource = N'WidenCopilotInteractionIds', @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 3600000;
- END;
-END;
-IF @lock < 0
- THROW 51234, N'WidenCopilotInteractionIds: NOT applied - another run of this upgrade is still working on this database. Wait until it has finished, then run the upgrade again: it does whatever is left. This run has changed nothing.', 1;
-
--- CATALOG_DEFAULT: on Azure SQL the names in the catalog can have another collation than the database.
+        /// <summary>The columns the upgrade changes, into <c>@columns</c>.</summary>
+        public const string Columns_Sql = @"-- CATALOG_DEFAULT: on Azure SQL the names in the catalog can have another collation than the database.
 DECLARE @columns TABLE (table_name nvarchar(300) COLLATE CATALOG_DEFAULT NOT NULL, column_name sysname COLLATE CATALOG_DEFAULT NOT NULL,
  object_id int NULL, column_id int NULL, type_name sysname COLLATE CATALOG_DEFAULT NULL, PRIMARY KEY (table_name, column_name));
 INSERT @columns (table_name, column_name) VALUES
@@ -118,15 +99,13 @@ INSERT @columns (table_name, column_name) VALUES
  (N'[conversation_content].[read_audit]', N'cursor_out_interaction_id');
 UPDATE c SET object_id = s.object_id, column_id = s.column_id, type_name = TYPE_NAME(s.user_type_id)
 FROM @columns c JOIN sys.columns s ON s.object_id = OBJECT_ID(c.table_name, N'U') AND s.name = c.column_name;
+";
 
-IF NOT EXISTS (SELECT 1 FROM @columns WHERE ISNULL(type_name, N'') <> @target)
-   AND OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
-BEGIN
- RAISERROR(N'WidenCopilotInteractionIds: every interaction ID column is already %s.', 0, 1, @target) WITH NOWAIT;
- RETURN;
-END;
-
--- Refuse, before changing anything, whatever the steps below could not put back exactly as it was.
+        /// <summary>
+        /// What the upgrade could not put back, into <c>@problem</c>. The installer runs the same text before it stops
+        /// anything (<c>InteractionIdsUpgradeEstimate</c>).
+        /// </summary>
+        public const string Problems_Sql = @"-- Refuse, before changing anything, whatever the steps below could not put back exactly as it was.
 SELECT TOP (1) @problem = table_name + N'.' + QUOTENAME(column_name) + N' is ' + ISNULL(type_name, N'missing') + N', not int or bigint.'
 FROM @columns WHERE type_name IS NULL OR type_name NOT IN (N'int', N'bigint') ORDER BY table_name;
 IF @problem IS NULL
@@ -171,7 +150,38 @@ IF @problem IS NULL
                                ISNULL(OBJECT_ID(N'conversation_content.find_uncaptured'), 0))
  ORDER BY d.referencing_id;
 
-" + Estimate_Sql + @"
+";
+
+        public const string Plan_Sql = @"
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+DECLARE @target sysname = N'bigint', @problem nvarchar(1500), @message nvarchar(2048), @sql nvarchar(max), @resumed bit;
+IF ISNULL(HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'CONTROL'), 0) <> 1
+ THROW 51100, N'WidenCopilotInteractionIds: NOT applied - changing the Copilot interaction tables and the conversation_content types and procedures needs CONTROL on the database. Run the upgrade as dbo or as a member of db_owner. Nothing has been changed.', 1;
+
+-- One run at a time: a lost connection can leave its last statement running, and a retry must not work beside it.
+DECLARE @lock int = 0;
+IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') = N'NoLock'
+BEGIN
+ EXEC @lock = sys.sp_getapplock @Resource = N'WidenCopilotInteractionIds', @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 0;
+ IF @lock < 0
+ BEGIN
+  RAISERROR(N'WidenCopilotInteractionIds: another run of this upgrade is still working on this database. Waiting up to an hour for it to finish.', 0, 1) WITH NOWAIT;
+  EXEC @lock = sys.sp_getapplock @Resource = N'WidenCopilotInteractionIds', @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 3600000;
+ END;
+END;
+IF @lock < 0
+ THROW 51234, N'WidenCopilotInteractionIds: NOT applied - another run of this upgrade is still working on this database. Wait until it has finished, then run the upgrade again: it does whatever is left. This run has changed nothing.', 1;
+
+" + Columns_Sql + @"
+IF NOT EXISTS (SELECT 1 FROM @columns WHERE ISNULL(type_name, N'') <> @target)
+   AND OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
+BEGIN
+ RAISERROR(N'WidenCopilotInteractionIds: every interaction ID column is already %s.', 0, 1, @target) WITH NOWAIT;
+ RETURN;
+END;
+
+" + Problems_Sql + Estimate_Sql + @"
 SET @resumed = CASE WHEN OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL THEN 0 ELSE 1 END;
 IF @problem IS NULL AND @resumed = 0 AND @too_full = 1
  SET @problem = CONCAT(N'the database has room for only ', @free_mb, N' MB more before it reaches its maximum size, and rebuilding the tables needs about ', @need_mb,
@@ -179,7 +189,8 @@ IF @problem IS NULL AND @resumed = 0 AND @too_full = 1
 IF @problem IS NOT NULL
 BEGIN
  SET @message = N'WidenCopilotInteractionIds: NOT applied - ' + @problem + N' Then run the upgrade again. This run has changed nothing.';
- THROW 51230, @message, 1;
+ -- Whoever fixes it must not have to wait for this session to end.
+" + ReleaseLock_Sql + @" THROW 51230, @message, 1;
 END;
 
 -- Record how to put back everything that has to be dropped. One transaction, so if the table exists the record is
@@ -194,11 +205,13 @@ IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
   is_clustered bit NOT NULL DEFAULT (0),
   is_disabled bit NOT NULL DEFAULT (0),
   compression nvarchar(60) COLLATE CATALOG_DEFAULT NULL,
+  pages bigint NULL,
   create_sql nvarchar(max) COLLATE CATALOG_DEFAULT NULL,
   UNIQUE (table_name, kind, object_name));
 
-INSERT dbo.copilot_interaction_id_upgrade (kind, table_name, object_name, compression)
-SELECT 'TABLE', c.table_name, OBJECT_NAME(c.object_id), MAX(p.data_compression_desc)
+INSERT dbo.copilot_interaction_id_upgrade (kind, table_name, object_name, compression, pages)
+SELECT 'TABLE', c.table_name, OBJECT_NAME(c.object_id), MAX(p.data_compression_desc),
+ (SELECT SUM(a.used_pages) FROM sys.partitions q JOIN sys.allocation_units a ON a.container_id = q.hobt_id AND a.type <> 2 WHERE q.object_id = c.object_id AND q.index_id IN (0, 1))
 FROM @columns c JOIN sys.partitions p ON p.object_id = c.object_id AND p.index_id IN (0, 1)
 WHERE NOT EXISTS (SELECT 1 FROM dbo.copilot_interaction_id_upgrade w WHERE w.kind = 'TABLE' AND w.table_name = c.table_name)
 GROUP BY c.table_name, c.object_id;
@@ -208,8 +221,9 @@ SELECT 'COLUMN', c.table_name, c.column_name, CASE WHEN s.is_nullable = 1 THEN N
 FROM @columns c JOIN sys.columns s ON s.object_id = c.object_id AND s.column_id = c.column_id
 WHERE NOT EXISTS (SELECT 1 FROM dbo.copilot_interaction_id_upgrade w WHERE w.kind = 'COLUMN' AND w.table_name = c.table_name AND w.object_name = c.column_name);
 
-INSERT dbo.copilot_interaction_id_upgrade (kind, table_name, object_name, is_clustered, is_disabled, compression, create_sql)
+INSERT dbo.copilot_interaction_id_upgrade (kind, table_name, object_name, is_clustered, is_disabled, compression, pages, create_sql)
 SELECT k.kind, t.table_name, i.name, CASE WHEN i.type = 1 THEN 1 ELSE 0 END, i.is_disabled, p.data_compression_desc,
+ (SELECT SUM(a.used_pages) FROM sys.partitions q JOIN sys.allocation_units a ON a.container_id = q.hobt_id AND a.type <> 2 WHERE q.object_id = i.object_id AND q.index_id = i.index_id),
  CASE WHEN k.kind = 'CONSTRAINT'
   THEN N'ALTER TABLE ' + t.table_name + N' ADD CONSTRAINT ' + QUOTENAME(i.name) + CASE WHEN i.is_primary_key = 1 THEN N' PRIMARY KEY ' ELSE N' UNIQUE ' END + i.type_desc
   ELSE N'CREATE ' + CASE WHEN i.is_unique = 1 THEN N'UNIQUE ' ELSE N'' END + i.type_desc + N' INDEX ' + QUOTENAME(i.name) + N' ON ' + t.table_name END
@@ -279,9 +293,12 @@ RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
         public const string Compress_Sql = @"
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
-DECLARE @target sysname = N'bigint', @table nvarchar(300), @sql nvarchar(max), @error nvarchar(1500);
+DECLARE @target sysname = N'bigint', @table nvarchar(300), @sql nvarchar(max), @error nvarchar(1500), @message nvarchar(2048),
+ @total bigint, @done bigint, @first bigint, @started datetime2(0) = SYSUTCDATETIME();
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL OR @target <> N'bigint'
  RETURN;
+-- The pages of a table are written twice, here and with its clustered key, and those of its other indexes once.
+SELECT @total = SUM(pages) FROM dbo.copilot_interaction_id_upgrade;
 -- Changing int to bigint in a table with ROW compression is metadata-only. A table that cannot be compressed has its rows
 -- rewritten by the change of type instead. Any other error, such as a full database, stops the upgrade here, where
 -- nothing has been dropped yet.
@@ -297,7 +314,13 @@ WHILE 1 = 1
 BEGIN
  FETCH NEXT FROM compress INTO @table;
  IF @@FETCH_STATUS <> 0 BREAK;
- RAISERROR(N'WidenCopilotInteractionIds: compressing the rows of %s.', 0, 1, @table) WITH NOWAIT;
+ SELECT @done = ISNULL(SUM(w.pages), 0) FROM dbo.copilot_interaction_id_upgrade w
+ WHERE w.kind = 'TABLE' AND NOT EXISTS (SELECT 1 FROM sys.partitions p WHERE p.object_id = OBJECT_ID(w.table_name) AND p.index_id IN (0, 1) AND p.data_compression = 0);
+ SELECT @first = ISNULL(@first, @done),
+  @message = CONCAT(N'WidenCopilotInteractionIds: compressing the rows of ', @table, N'.', CASE WHEN @done < @total THEN CONCAT(N' The upgrade is about ', 100 * @done / @total, N'% done',
+    CASE WHEN @done > @first AND DATEDIFF(SECOND, @started, SYSUTCDATETIME()) >= 60
+     THEN CONCAT(N', with about ', 1 + DATEDIFF(SECOND, @started, SYSUTCDATETIME()) * (@total - @done) / (@done - @first) / 60, N' minutes left') END, N'.') END);
+ RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
  BEGIN TRY
   SET @sql = N'ALTER TABLE ' + @table + N' REBUILD WITH (DATA_COMPRESSION = ROW);';
   EXEC sys.sp_executesql @sql;
@@ -328,6 +351,8 @@ WHILE 1 = 1
 BEGIN
  FETCH NEXT FROM guard INTO @table, @name;
  IF @@FETCH_STATUS <> 0 BREAK;
+ -- Said first, because this and the drops below wait for as long as another session is using the table.
+ RAISERROR(N'WidenCopilotInteractionIds: stopping writes to %s.', 0, 1, @table) WITH NOWAIT;
  SET @sql = N'CREATE OR ALTER TRIGGER ' + PARSENAME(@table, 2) + N'.' + QUOTENAME(N'TR_' + @name + N'_id_upgrade') + N' ON ' + @table
   + N' AFTER INSERT, UPDATE' + CASE WHEN @name = N'copilot_interactions' THEN N', DELETE' ELSE N'' END + N' AS
 BEGIN
@@ -371,6 +396,8 @@ BEGIN
  SET @sql = CASE @kind WHEN 'STATISTICS' THEN N'DROP STATISTICS ' + @table + N'.' + QUOTENAME(@name)
                        WHEN 'INDEX' THEN N'DROP INDEX ' + QUOTENAME(@name) + N' ON ' + @table
                        ELSE N'ALTER TABLE ' + @table + N' DROP CONSTRAINT ' + QUOTENAME(@name) END;
+ SET @message = N'WidenCopilotInteractionIds: dropping ' + QUOTENAME(@name) + N' on ' + @table + N', to create it again later.';
+ RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
  EXEC sys.sp_executesql @sql;
 END;
 CLOSE drops;
@@ -395,9 +422,10 @@ DEALLOCATE alters;
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 DECLARE @kind varchar(10), @table nvarchar(300), @name sysname, @compression nvarchar(60), @disabled bit, @create nvarchar(max), @sql nvarchar(max),
- @step int, @message nvarchar(2048);
+ @step int, @message nvarchar(2048), @total bigint, @done bigint, @first bigint, @started datetime2(0) = SYSUTCDATETIME();
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
  RETURN;
+SELECT @total = SUM(pages) FROM dbo.copilot_interaction_id_upgrade;
 -- Clustered keys first, then the original compression of the tables that kept theirs, then the other indexes.
 DECLARE rebuilds CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR
  SELECT o.step, w.kind, w.table_name, w.object_name, w.compression, w.is_disabled, w.create_sql
@@ -419,7 +447,12 @@ BEGIN
   SELECT @sql = @create, @message = N'creating the statistics ' + QUOTENAME(@name) + N' on ' + @table;
  IF @sql IS NOT NULL
  BEGIN
-  SET @message = N'WidenCopilotInteractionIds: ' + @message + N'.';
+  SELECT @done = ISNULL(SUM(w.pages), 0) FROM dbo.copilot_interaction_id_upgrade w
+  WHERE w.kind = 'TABLE' OR (w.kind IN ('CONSTRAINT', 'INDEX') AND EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = OBJECT_ID(w.table_name) AND i.name = w.object_name));
+  SELECT @first = ISNULL(@first, @done),
+   @message = CONCAT(N'WidenCopilotInteractionIds: ', @message, N'.', CASE WHEN @done < @total THEN CONCAT(N' The upgrade is about ', 100 * @done / @total, N'% done',
+    CASE WHEN @done > @first AND DATEDIFF(SECOND, @started, SYSUTCDATETIME()) >= 60
+     THEN CONCAT(N', with about ', 1 + DATEDIFF(SECOND, @started, SYSUTCDATETIME()) * (@total - @done) / (@done - @first) / 60, N' minutes left') END, N'.') END);
   RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
   EXEC sys.sp_executesql @sql;
  END;
