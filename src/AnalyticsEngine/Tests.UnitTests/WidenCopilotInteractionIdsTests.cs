@@ -507,6 +507,7 @@ EXEC (@sql);");
         {
             using (var db = PredecessorWithData("WidenIdsLostConnection"))
             {
+                RunInstallerScripts(db);
                 var before = Definitions(db);
                 var data = Data(db);
                 var log = new List<string>();
@@ -846,8 +847,10 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
         private static void AssertWidened(ScratchDatabase db, List<string> before, List<string> data)
         {
             var changed = new Regex(@"^(column .*\binteraction_id|column .*\bcursor_(in|out)_interaction_id|column dbo\.copilot_interactions\.id|column dbo\.copilot_interaction_keywords\.id|type .*\binteraction_id)=int ");
-            CollectionAssert.AreEqual(before.Select(d => changed.Replace(d, "$1=bigint ")).ToList(), Definitions(db),
-                "Only the type of the IDs changes.");
+            var expected = before.Select(d => changed.Replace(d, "$1=bigint ")).ToList();
+            var after = Definitions(db);
+            CollectionAssert.AreEqual(expected, after, "Only the type of the IDs changes. Missing: " + string.Join("; ", expected.Except(after))
+                + ". Added: " + string.Join("; ", after.Except(expected)));
             Assert.AreEqual(11, Definitions(db).Count(d => d.Contains("=bigint ") && d.Contains("interaction")
                 && Regex.IsMatch(d, @"(interaction_id|copilot_interactions\.id|copilot_interaction_keywords\.id)=")), "Eight columns and three table types.");
             CollectionAssert.AreEqual(data, Data(db), "No row is added, lost or renumbered.");
