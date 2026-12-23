@@ -227,8 +227,17 @@ namespace Common.Entities.Entities.Copilot
     /// produced when cognitive services are enabled, and only for <c>userPrompt</c> interactions.
     /// </remarks>
     [Table("copilot_interaction_keywords")]
-    public class CopilotInteractionKeyword : AbstractEFEntity
+    public class CopilotInteractionKeyword
     {
+        /// <summary>A <c>bigint</c>, because a prompt can have many key phrases, so an <c>int</c> would run out here first.</summary>
+        [Key]
+        [Column("id")]
+        public long ID { get; set; }
+
+        public bool IsSavedToDB => ID != 0;
+
+        public override string ToString() => $"{nameof(CopilotInteractionKeyword)}: {nameof(ID)}={ID}";
+
         [ForeignKey(nameof(Interaction))]
         [Column("interaction_id")]
         public long InteractionId { get; set; }

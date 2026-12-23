@@ -2,6 +2,7 @@
 using Common.Entities;
 using DataUtils;
 using DataUtils.Sql;
+using Microsoft.Data.SqlClient;
 using System;
 using System.Data.Entity.Infrastructure;
 using System.Data.Entity.Migrations;
@@ -59,15 +60,20 @@ namespace App.ControlPanel.Engine
 
             log?.Invoke($"[{DateTime.Now}]: Connecting to database @ '{StringUtils.RedactSqlConnectionString(initInfo.ConnectionString)}' for explicit Entity Framework migrations...");
 
+            // With MultipleActiveResultSets a lost connection is reported as error -1, which Entity Framework's retry doesn't
+            // know, so one network drop would fail an upgrade that can run for hours. Without it, the retry reconnects and the
+            // migration carries on. Nothing here reads two results at once.
+            var migrationConnection = new SqlConnectionStringBuilder(initInfo.ConnectionString) { MultipleActiveResultSets = false }.ConnectionString;
+
             // Update schema with EF migration
             try
             {
-                using (var progress = new MigrationProgressInterceptor(initInfo.ConnectionString, log))
-                using (var context = new AnalyticsEntitiesContext(initInfo.ConnectionString, true, false))
+                using (var progress = new MigrationProgressInterceptor(migrationConnection, log))
+                using (var context = new AnalyticsEntitiesContext(migrationConnection, true, false))
                 {
                     var migrator = new DbMigrator(new Common.Entities.Migrations.Configuration
                     {
-                        TargetDatabase = new DbConnectionInfo(initInfo.ConnectionString, "Microsoft.Data.SqlClient")
+                        TargetDatabase = new DbConnectionInfo(migrationConnection, "Microsoft.Data.SqlClient")
                     }, context);
                     var pending = migrator.GetPendingMigrations().ToList();
                     foreach (var migration in pending)

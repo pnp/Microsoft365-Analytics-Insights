@@ -410,8 +410,19 @@ namespace Tests.UnitTests
                         TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient")
                     }).Update("202610221500001_CopilotAgentNameAndFlagRecency");
                 var messages = new List<string>();
-
-                DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, messages.Add);
+                var recorder = new MigrationConnectionRecorder(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(db.ConnectionString).InitialCatalog);
+                System.Data.Entity.Infrastructure.Interception.DbInterception.Add(recorder);
+                try
+                {
+                    // The installer builds its connection string with this setting.
+                    DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString + ";MultipleActiveResultSets=True" }, messages.Add);
+                }
+                finally
+                {
+                    System.Data.Entity.Infrastructure.Interception.DbInterception.Remove(recorder);
+                }
+                Assert.AreEqual("False", string.Join(", ", recorder.MultipleActiveResultSets.Distinct()),
+                    "With the setting on, Entity Framework does not recognise a lost connection, and one network drop fails the upgrade.");
 
                 Assert.IsTrue(messages.Any(m => m.Contains("MigrationSqlProgress:") && m.Contains("EventFileExtensionUnicode:")),
                     "SQL InfoMessage progress must reach the caller's installer log.");
@@ -454,6 +465,22 @@ namespace Tests.UnitTests
                     }
                     Assert.AreEqual(countAfterDispose, messages.Count, "The scoped bridge must remove its connection event handlers.");
                 }
+            }
+        }
+
+        /// <summary>Notes how the connection that records each migration was opened.</summary>
+        private sealed class MigrationConnectionRecorder : System.Data.Entity.Infrastructure.Interception.DbCommandInterceptor
+        {
+            private readonly string _database;
+            public List<bool> MultipleActiveResultSets { get; } = new List<bool>();
+
+            public MigrationConnectionRecorder(string database) => _database = database;
+
+            public override void NonQueryExecuting(System.Data.Common.DbCommand command,
+                System.Data.Entity.Infrastructure.Interception.DbCommandInterceptionContext<int> interceptionContext)
+            {
+                if (command.Connection?.Database == _database && command.CommandText.Contains("INSERT [dbo].[__MigrationHistory]"))
+                    MultipleActiveResultSets.Add(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(command.Connection.ConnectionString).MultipleActiveResultSets);
             }
         }
 

@@ -1,10 +1,16 @@
+using App.ControlPanel.Engine;
+using App.ControlPanel.Engine.InstallerTasks;
+using App.ControlPanel.Engine.Entities;
 using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.ConversationContent;
+using Common.Entities.Entities.Copilot;
+using Common.Entities.Installer;
 using Common.Entities.PromptCategories;
 using Common.Entities.State;
 using DataUtils;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
@@ -17,6 +23,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
 using MigrationConfiguration = Common.Entities.Migrations.Configuration;
+using WidenCopilotInteractionIds = Common.Entities.Migrations.WidenCopilotInteractionIds;
 
 namespace Tests.UnitTests
 {
@@ -49,9 +56,14 @@ namespace Tests.UnitTests
             {
                 var before = Definitions(db);
                 var data = Data(db);
+                var preflight = Preflight(db);
+                Assert.AreEqual(1, preflight.Count);
+                StringAssert.Contains(preflight[0], "Information: ");
+                StringAssert.Contains(preflight[0], "dbo.copilot_interactions has 30 rows");
 
                 Migrator(db).Update();
 
+                Assert.AreEqual(0, Preflight(db).Count, "There is nothing left to estimate.");
                 Assert.AreEqual(0, Migrator(db).GetPendingMigrations().Count());
                 AssertWidened(db, before, data);
 
@@ -59,11 +71,17 @@ namespace Tests.UnitTests
 INSERT dbo.copilot_interactions (id, graph_interaction_id, session_id, user_id, created_utc, body_char_count, body_word_count, attachment_count, link_count, mention_count, context_count)
 VALUES ({WideId}, N'synthetic-wide', 1, 1, '20260102', 1, 1, 0, 0, 0, 0);
 SET IDENTITY_INSERT dbo.copilot_interactions OFF;");
-                var refused = Assert.ThrowsException<SqlException>(() => Migrator(db).Update(PredecessorId));
-                Assert.AreEqual(51233, refused.Number, "An ID that does not fit an int must stop the way back, not be lost.");
-                Assert.AreEqual("bigint", IdType(db));
-
+                AssertDownIsRefused(db);
                 db.Execute($"DELETE dbo.copilot_interactions WHERE id = {WideId}; DBCC CHECKIDENT ('dbo.copilot_interactions', RESEED, {SeededIdentity}) WITH NO_INFOMSGS;");
+
+                var keywords = Convert.ToInt64(db.Scalar("SELECT IDENT_CURRENT(N'dbo.copilot_interaction_keywords')"));
+                db.Execute($"DBCC CHECKIDENT ('dbo.copilot_interaction_keywords', RESEED, {WideId}) WITH NO_INFOMSGS; INSERT dbo.keywords (name) VALUES (N'synthetic three'); INSERT dbo.copilot_interaction_keywords (interaction_id, keyword_id) VALUES (30, 3);");
+                using (var context = new UpnBatchLookupTests.FixtureContext(db.ConnectionString))
+                    Assert.AreEqual(WideId + 1, context.Set<CopilotInteractionKeyword>().Max(k => k.ID), "The key phrases run out of IDs before the interactions do.");
+                db.Execute($"DELETE dbo.copilot_interaction_keywords WHERE id > {WideId};");
+                AssertDownIsRefused(db);
+                db.Execute($"DBCC CHECKIDENT ('dbo.copilot_interaction_keywords', RESEED, {keywords}) WITH NO_INFOMSGS;");
+
                 Migrator(db).Update(PredecessorId);
                 CollectionAssert.AreEqual(before, Definitions(db));
                 CollectionAssert.AreEqual(data, Data(db));
@@ -114,20 +132,181 @@ IF NEXT VALUE FOR dbo.synthetic_changes % 19 = 0 THROW 59999, N'synthetic interr
         }
 
         [TestMethod]
-        public void ACustomersOwnForeignKeyToTheId_StopsTheUpgradeBeforeItChangesAnything()
+        public void WhatTheUpgradeCouldNotPutBack_StopsItBeforeItChangesAnything()
         {
             using (var db = PredecessorWithData("WidenIdsRefused"))
             {
-                db.Execute(@"CREATE TABLE dbo.contoso_notes (id int IDENTITY PRIMARY KEY, interaction_id int NOT NULL
-CONSTRAINT FK_contoso_notes FOREIGN KEY REFERENCES dbo.copilot_interactions (id));");
+                foreach (var (name, add, remove) in new[]
+                {
+                    ("FK_contoso_notes", @"CREATE TABLE dbo.contoso_notes (id int IDENTITY PRIMARY KEY, interaction_id int NOT NULL
+CONSTRAINT FK_contoso_notes FOREIGN KEY REFERENCES dbo.copilot_interactions (id));", "DROP TABLE dbo.contoso_notes;"),
+                    // Its columns keep their type, but the key it refers to is dropped with the others.
+                    ("FK_contoso_graph", @"CREATE TABLE dbo.contoso_notes (session_id int NOT NULL, graph_id nvarchar(200) NOT NULL,
+CONSTRAINT FK_contoso_graph FOREIGN KEY (session_id, graph_id) REFERENCES dbo.copilot_interactions (session_id, graph_interaction_id));", "DROP TABLE dbo.contoso_notes;"),
+                    ("[cursor_in_interaction_id] is masked", "ALTER TABLE conversation_content.read_audit ALTER COLUMN cursor_in_interaction_id ADD MASKED WITH (FUNCTION = 'default()');",
+                        "ALTER TABLE conversation_content.read_audit ALTER COLUMN cursor_in_interaction_id DROP MASKED;"),
+                    ("disabled nonclustered index [IX_contoso_off]", "CREATE UNIQUE INDEX IX_contoso_off ON dbo.copilot_interactions (id, user_id); ALTER INDEX IX_contoso_off ON dbo.copilot_interactions DISABLE;",
+                        "DROP INDEX IX_contoso_off ON dbo.copilot_interactions;")
+                })
+                {
+                    db.Execute(add);
+                    var before = Definitions(db);
+
+                    var refused = Assert.ThrowsException<SqlException>(() => Migrator(db).Update(), name);
+
+                    Assert.AreEqual(51230, refused.Number, name);
+                    StringAssert.Contains(refused.Message, name, "The message names what is in the way.");
+                    CollectionAssert.AreEqual(before, Definitions(db));
+                    Assert.IsFalse(WriteIsRefused(db), "Nothing was started, so imports carry on.");
+                    db.Execute(remove);
+                }
+
+                Migrator(db).Update();
+                Assert.AreEqual("bigint", IdType(db), "With those gone there is nothing left to refuse.");
+            }
+        }
+
+        /// <summary>A database that fills up used to be noticed only after the keys had been dropped.</summary>
+        [TestMethod]
+        public void TooLittleSpace_OrAFailureWhileCompressing_StopsTheUpgradeWhileWritesStillWork()
+        {
+            using (var db = PredecessorWithData("WidenIdsSpace"))
+            {
+                db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, created_utc, body_char_count, body_word_count, attachment_count, link_count, mention_count, context_count)
+SELECT CONCAT(N'synthetic-space-', n), 1, 1, '20260101', 1, 1, 0, 0, 0, 0 FROM (SELECT TOP (3000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) n FROM sys.all_columns) x;
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 1, 1, 9, CRYPT_GEN_RANDOM(7000) FROM dbo.copilot_interactions WHERE graph_interaction_id LIKE N'synthetic-space-%';");
                 var before = Definitions(db);
-
-                var refused = Assert.ThrowsException<SqlException>(() => Migrator(db).Update());
-
-                Assert.AreEqual(51230, refused.Number);
-                StringAssert.Contains(refused.Message, "FK_contoso_notes", "The message names what is in the way.");
+                Assert.AreEqual(1, Preflight(db).Count, "With room to grow, nothing is refused.");
+                db.Execute(@"DECLARE @file sysname = (SELECT name FROM sys.database_files WHERE type = 0), @sql nvarchar(max);
+DBCC SHRINKFILE (@file, 1) WITH NO_INFOMSGS;
+SET @sql = CONCAT(N'ALTER DATABASE CURRENT MODIFY FILE (NAME = ', QUOTENAME(@file), N', FILEGROWTH = 1MB)');
+EXEC (@sql);
+SELECT @sql = CONCAT(N'ALTER DATABASE CURRENT MODIFY FILE (NAME = ', QUOTENAME(@file), N', MAXSIZE = ', size * 8 + 1024, N'KB)') FROM sys.database_files WHERE type = 0;
+EXEC (@sql);");
+                StringAssert.Contains(Assert.ThrowsException<UnexpectedInstallException>(() => Preflight(db)).Message, "too full", "The installer says so before it stops anything.");
+                var full = Assert.ThrowsException<SqlException>(() => Migrator(db).Update());
+                Assert.AreEqual(51230, full.Number);
+                StringAssert.Contains(full.Message, "maximum size");
                 CollectionAssert.AreEqual(before, Definitions(db));
-                Assert.IsFalse(WriteIsRefused(db), "Nothing was started, so imports carry on.");
+                db.Execute("DECLARE @sql nvarchar(max) = (SELECT CONCAT(N'ALTER DATABASE CURRENT MODIFY FILE (NAME = ', QUOTENAME(name), N', MAXSIZE = UNLIMITED)') FROM sys.database_files WHERE type = 0); EXEC (@sql);");
+
+                db.Execute(@"CREATE TRIGGER synthetic_failure ON DATABASE FOR ALTER_TABLE AS
+IF EVENTDATA().value('(/EVENT_INSTANCE/TSQLCommand/CommandText)[1]', 'nvarchar(max)') LIKE N'%DATA_COMPRESSION = ROW%' THROW 59998, N'synthetic failure', 1;");
+                var failed = Assert.ThrowsException<SqlException>(() => Migrator(db).Update());
+                StringAssert.Contains(failed.Message, "synthetic failure");
+                CollectionAssert.AreEqual(KeysAndIndexes(before), KeysAndIndexes(Definitions(db)), "Every key is still in place...");
+                Assert.IsFalse(WriteIsRefused(db), "...so imports carry on.");
+
+                // A table that can never be compressed is changed the slower way.
+                db.Execute("DROP TRIGGER synthetic_failure ON DATABASE; ALTER TABLE dbo.copilot_interaction_keywords ADD contoso_note int SPARSE NULL;");
+                Migrator(db).Update();
+                Assert.AreEqual("bigint", IdType(db));
+                Assert.IsFalse(WriteIsRefused(db));
+            }
+        }
+
+        /// <summary>SQL Server leaves texts too long for a row where they are, so they need no room and must not cause a refusal.</summary>
+        [TestMethod]
+        public void TextsTooLongForARow_NeedNoSpace_SoTheyNeverStopTheUpgrade()
+        {
+            using (var db = PredecessorWithData("WidenIdsLongTexts"))
+            {
+                db.Execute(@"INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, created_utc, body_char_count, body_word_count, attachment_count, link_count, mention_count, context_count)
+SELECT CONCAT(N'synthetic-long-', n), 1, 1, '20260101', 1, 1, 0, 0, 0, 0 FROM (SELECT TOP (2000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) n FROM sys.all_columns) x;
+INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
+SELECT id, created_utc, 1, 1, 9, CAST(CRYPT_GEN_RANDOM(8000) AS varbinary(max)) + CRYPT_GEN_RANDOM(8000) FROM dbo.copilot_interactions WHERE graph_interaction_id LIKE N'synthetic-long-%';
+DECLARE @file sysname = (SELECT name FROM sys.database_files WHERE type = 0), @sql nvarchar(max);
+SET @sql = CONCAT(N'ALTER DATABASE CURRENT MODIFY FILE (NAME = ', QUOTENAME(@file), N', FILEGROWTH = 1MB)');
+EXEC (@sql);
+DBCC SHRINKFILE (@file, 1) WITH NO_INFOMSGS;
+SELECT @sql = CONCAT(N'ALTER DATABASE CURRENT MODIFY FILE (NAME = ', QUOTENAME(@file), N', MAXSIZE = ', size * 8 + 10240, N'KB)') FROM sys.database_files WHERE type = 0;
+EXEC (@sql);");
+                const string texts = "SELECT CONCAT(COUNT_BIG(*), N'/', SUM(DATALENGTH(body)), N'/', CHECKSUM_AGG(CHECKSUM(HASHBYTES('SHA2_256', body)))) FROM conversation_content.interaction_bodies";
+                var before = db.Scalar(texts);
+
+                StringAssert.Contains(Preflight(db).Single(), "MB of long texts that stay where they are");
+                Migrator(db).Update();
+
+                Assert.AreEqual("bigint", IdType(db));
+                Assert.AreEqual(before, db.Scalar(texts));
+            }
+        }
+
+        /// <summary>Calls are imported from notifications that Microsoft Graph retries for 4 hours, and the site that receives
+        /// them is stopped while the schema is upgraded.</summary>
+        [DataTestMethod]
+        [DataRow(true, 241, true)]
+        [DataRow(true, 240, false)]
+        [DataRow(true, null, false)]
+        [DataRow(false, 100000, false)]
+        public void AnUpgradeLongEnoughToLoseTeamsCalls_IsRefusedOnlyWhenCallsAreImported(bool calls, int? minutes, bool refused)
+        {
+            var refusal = new InteractionIdsUpgradeEstimate { Text = "Synthetic estimate.", MinutesTo = minutes }.Refusal(calls);
+
+            Assert.AreEqual(refused, refusal != null, refusal);
+            if (refused) StringAssert.Contains(refusal, "Synthetic estimate.");
+        }
+
+        [TestMethod]
+        public void TheSizingScript_GivesTheUpgradesOwnEstimate_AndChangesNothing()
+        {
+            var script = File.ReadAllText(ScriptPath().Replace(".manual.sql", ".sizing.sql")).Replace("\r\n", "\n");
+            StringAssert.Contains(script, WidenCopilotInteractionIds.Estimate_Sql.Replace("\r\n", "\n").Trim());
+            using (var db = PredecessorWithData("WidenIdsSizing"))
+            {
+                var before = Definitions(db);
+                using (var connection = new SqlConnection(db.ConnectionString))
+                using (var command = new SqlCommand(script, connection))
+                {
+                    connection.Open();
+                    using (var reader = command.ExecuteReader())
+                    {
+                        Assert.IsTrue(reader.Read());
+                        Assert.AreEqual("TO DO", reader["status"]);
+                        Assert.AreEqual(30L, reader["interactions"]);
+                        Assert.AreEqual("OK", reader["space"]);
+                        Assert.IsTrue(reader.NextResult() && reader.Read());
+                        StringAssert.Contains(reader.GetString(0), "has 30 rows");
+                        Assert.IsTrue(reader.NextResult());
+                        var rows = 0L;
+                        while (reader.Read()) rows += (long)reader["row_count"];
+                        Assert.AreEqual(Tables.Sum(t => Convert.ToInt64(db.Scalar($"SELECT COUNT(*) FROM {t}"))), rows);
+                    }
+                }
+                CollectionAssert.AreEqual(before, Definitions(db));
+            }
+        }
+
+        [TestMethod]
+        public async Task ASecondRun_WaitsForTheFirst_AndGivesUpWithoutTouchingAnything()
+        {
+            using (var db = PredecessorWithData("WidenIdsTwice"))
+            using (var first = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString))
+            {
+                var before = Definitions(db);
+                var data = Data(db);
+                first.Open();
+                using (var take = new SqlCommand("EXEC sys.sp_getapplock @Resource = N'WidenCopilotInteractionIds', @LockMode = N'Exclusive', @LockOwner = N'Session';", first))
+                    take.ExecuteNonQuery();
+
+                var errors = RunManualScript(db, script => script.Replace("@LockTimeout = 3600000", "@LockTimeout = 500"));
+                StringAssert.Contains(errors.First(), "another run of this upgrade is still working");
+                Assert.AreEqual(0, Stamps(db));
+                CollectionAssert.AreEqual(before, Definitions(db));
+
+                var second = Task.Run(() => RunManualScript(db, script => script.Replace("EXEC conversation_content.validate_install;",
+                    "EXEC conversation_content.validate_install; IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') = N'NoLock' THROW 50000, N'A third run was let in before this one had finished.', 1;")));
+                for (var i = 0; i < 300 && Convert.ToInt32(db.Scalar("SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_type = 'APPLICATION' AND request_status = 'WAIT' AND resource_database_id = DB_ID()")) == 0; i++)
+                    await Task.Delay(100);
+                Assert.IsFalse(second.IsCompleted, "The second run waits.");
+                CollectionAssert.AreEqual(before, Definitions(db));
+
+                first.Close();
+                Assert.AreEqual(0, (await second).Count, "The second run finishes the upgrade once the first is gone.");
+                AssertWidened(db, before, data);
+                Assert.AreEqual(1, Stamps(db));
+                Assert.AreEqual(0, Convert.ToInt32(db.Scalar("SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_type = 'APPLICATION' AND resource_database_id = DB_ID()")), "The lock is given back.");
             }
         }
 
@@ -275,6 +454,8 @@ INSERT conversation_content.response_summaries (interaction_id, created_utc, out
 INSERT conversation_content.read_audit (access_path, original_login, database_user, asserted_user_upn, asserted_user_object_id, reason_code, scope_from_utc, scope_to_utc, kinds, max_rows, cursor_in_created_utc, cursor_in_interaction_id, rows_materialized, cursor_out_created_utc, cursor_out_interaction_id)
 VALUES (2, N'synthetic', N'synthetic', N'reader@contoso.com', '00000000-0000-0000-0000-000000000000', 1, '20260101', '20260201', 3, 50, NULL, NULL, 10, '20260101', 10), (2, N'synthetic', N'synthetic', N'reader@contoso.com', '00000000-0000-0000-0000-000000000000', 1, '20260101', '20260201', 3, 50, '20260101', 10, 10, '20260101', 20);
 CREATE INDEX IX_contoso ON dbo.copilot_interactions (created_utc DESC, id) INCLUDE (session_id) WHERE body_char_count > 5 WITH (DATA_COMPRESSION = PAGE, FILLFACTOR = 80);
+CREATE INDEX IX_contoso_recent ON dbo.copilot_interactions (language_id) WHERE id > 5;
+CREATE STATISTICS ST_contoso_recent ON dbo.copilot_interactions (user_id) WHERE id > 5;
 CREATE ROLE contoso_readers;
 CREATE USER contoso_reader WITHOUT LOGIN;
 ALTER ROLE contoso_readers ADD MEMBER contoso_reader;
@@ -299,13 +480,38 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
             TargetDatabase = new DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient")
         });
 
+        /// <summary>What the installer's check before the upgrade logs for this database.</summary>
+        private static List<string> Preflight(ScratchDatabase db)
+        {
+            var log = new ListLogger();
+            new SqlInstallerTasks(new SolutionInstallConfig(), null, null, log, "Synthetic operator", null)
+                .CheckDatabaseSizeBeforeUpgradeAsync(db.ConnectionString).GetAwaiter().GetResult();
+            return log.Lines;
+        }
+
+        private sealed class ListLogger : ILogger
+        {
+            public List<string> Lines { get; } = new List<string>();
+            public IDisposable BeginScope<TState>(TState state) => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter) =>
+                Lines.Add(logLevel + ": " + formatter(state, exception));
+        }
+
+        private static void AssertDownIsRefused(ScratchDatabase db)
+        {
+            var refused = Assert.ThrowsException<SqlException>(() => Migrator(db).Update(PredecessorId));
+            Assert.AreEqual(51233, refused.Number, "An ID that does not fit an int must stop the way back, not be lost.");
+            Assert.AreEqual("bigint", IdType(db));
+        }
+
         private static void AssertWidened(ScratchDatabase db, List<string> before, List<string> data)
         {
-            var changed = new Regex(@"^(column .*\binteraction_id|column .*\bcursor_(in|out)_interaction_id|column dbo\.copilot_interactions\.id|type .*\binteraction_id)=int ");
+            var changed = new Regex(@"^(column .*\binteraction_id|column .*\bcursor_(in|out)_interaction_id|column dbo\.copilot_interactions\.id|column dbo\.copilot_interaction_keywords\.id|type .*\binteraction_id)=int ");
             CollectionAssert.AreEqual(before.Select(d => changed.Replace(d, "$1=bigint ")).ToList(), Definitions(db),
-                "Only the type of the interaction ID changes.");
-            Assert.AreEqual(10, Definitions(db).Count(d => d.Contains("=bigint ") && d.Contains("interaction")
-                && Regex.IsMatch(d, @"(interaction_id|copilot_interactions\.id)=")), "Seven columns and three table types.");
+                "Only the type of the IDs changes.");
+            Assert.AreEqual(11, Definitions(db).Count(d => d.Contains("=bigint ") && d.Contains("interaction")
+                && Regex.IsMatch(d, @"(interaction_id|copilot_interactions\.id|copilot_interaction_keywords\.id)=")), "Eight columns and three table types.");
             CollectionAssert.AreEqual(data, Data(db), "No row is added, lost or renumbered.");
             Assert.AreEqual(SeededIdentity, Convert.ToInt64(db.Scalar("SELECT IDENT_CURRENT(N'dbo.copilot_interactions')")), "The next ID carries on from where it was.");
             db.Execute("EXEC conversation_content.validate_install;");
@@ -323,6 +529,7 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
         /// <summary>False when an insert is accepted (and rolled back), true when the unfinished upgrade refuses it.</summary>
         private static bool WriteIsRefused(ScratchDatabase db)
         {
+            var next = Convert.ToInt64(db.Scalar("SELECT IDENT_CURRENT(N'dbo.copilot_interactions')"));
             using (var connection = new SqlConnection(db.ConnectionString))
             {
                 connection.Open();
@@ -343,7 +550,7 @@ VALUES (N'synthetic-write', 1, 1, '20260102', 1, 1, 0, 0, 0, 0);", connection, t
                     {
                         // A rolled-back insert still uses up an ID.
                         if (transaction.Connection != null) transaction.Rollback();
-                        using (var reseed = new SqlCommand($"DBCC CHECKIDENT ('dbo.copilot_interactions', RESEED, {SeededIdentity}) WITH NO_INFOMSGS;", connection))
+                        using (var reseed = new SqlCommand($"DBCC CHECKIDENT ('dbo.copilot_interactions', RESEED, {next}) WITH NO_INFOMSGS;", connection))
                             reseed.ExecuteNonQuery();
                     }
                 }
@@ -361,9 +568,15 @@ VALUES (N'synthetic-write', 1, 1, '20260102', 1, 1, 0, 0, 0, 0);", connection, t
         }
 
         /// <summary>Runs the shipped script as sqlcmd does: batch by batch on one connection, past any error. Returns the errors.</summary>
-        private static List<string> RunManualScript(ScratchDatabase db)
+        private static List<string> RunManualScript(ScratchDatabase db, Func<string, string> change = null)
         {
             var script = File.ReadAllText(ScriptPath());
+            if (change != null)
+            {
+                var changed = change(script);
+                Assert.AreNotEqual(script, changed);
+                script = changed;
+            }
             var errors = new List<string>();
             using (var connection = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString))
             {
@@ -395,6 +608,7 @@ UNION ALL SELECT CONCAT(N'index ', t.name, N'.', i.name, N' ', i.type_desc COLLA
  N' compression=', p.data_compression_desc COLLATE DATABASE_DEFAULT, (SELECT CONCAT(N' ', COL_NAME(ic.object_id, ic.column_id), N':', ic.key_ordinal, ic.is_descending_key, ic.is_included_column)
   FROM sys.index_columns ic WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id ORDER BY ic.is_included_column, ic.key_ordinal, COL_NAME(ic.object_id, ic.column_id) FOR XML PATH(N'')))
 FROM @t t JOIN sys.indexes i ON i.object_id = t.id JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id
+UNION ALL SELECT CONCAT(N'statistics ', t.name, N'.', s.name, N' where=', s.filter_definition) FROM @t t JOIN sys.stats s ON s.object_id = t.id AND s.user_created = 1
 UNION ALL SELECT CONCAT(N'key ', OBJECT_NAME(f.parent_object_id), N'.', f.name, N' ', f.delete_referential_action_desc COLLATE DATABASE_DEFAULT, N' disabled=', f.is_disabled, N' untrusted=', f.is_not_trusted,
  N' ', COL_NAME(c.parent_object_id, c.parent_column_id), N'>', OBJECT_NAME(c.referenced_object_id), N'.', COL_NAME(c.referenced_object_id, c.referenced_column_id))
 FROM sys.foreign_keys f JOIN sys.foreign_key_columns c ON c.constraint_object_id = f.object_id WHERE f.parent_object_id IN (SELECT id FROM @t) OR f.referenced_object_id IN (SELECT id FROM @t)
