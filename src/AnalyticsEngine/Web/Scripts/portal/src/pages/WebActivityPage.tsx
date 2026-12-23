@@ -25,6 +25,7 @@ import GeographyPanel from '../components/webActivity/GeographyPanel';
 import SearchPanel from '../components/webActivity/SearchPanel';
 import TechnologyPanel from '../components/webActivity/TechnologyPanel';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
+import { WithheldSection } from '../components/webActivity/webActivityShared';
 import {
   downloadWebActivityExport,
   fetchWebActivityAvailability,
@@ -278,6 +279,9 @@ export default function WebActivityPage() {
     (selectedTab === 'search' && searchData) ||
     (selectedTab === 'technology' && technologyData);
 
+  // Withheld as a whole from a reader without See PII: its figures are not there for a panel to read.
+  const withheldSection = hasData && hasData.withheld ? hasData : null;
+
   return (
     <div>
       <div className={styles.header}>
@@ -356,16 +360,18 @@ export default function WebActivityPage() {
 
         {loading && !hasData && <Spinner label={t('webActivity.page.loading')} />}
 
-        {selectedTab === 'overview' && overviewData && (
+        {withheldSection && <WithheldSection section={withheldSection} />}
+
+        {selectedTab === 'overview' && overviewData && !withheldSection && (
           <OverviewPanel
             data={overviewData}
             directoryImported={availability?.userMetadataAvailable ?? true}
           />
         )}
 
-        {selectedTab === 'visits' && visitsData && <VisitsPanel data={visitsData} />}
+        {selectedTab === 'visits' && visitsData && !withheldSection && <VisitsPanel data={visitsData} />}
 
-        {selectedTab === 'pages' && pagesData && (
+        {selectedTab === 'pages' && pagesData && !withheldSection && (
           <PagesPanel
             data={pagesData}
             onExportPages={(locale) => runExport('pages', locale)}
@@ -375,7 +381,7 @@ export default function WebActivityPage() {
           />
         )}
 
-        {selectedTab === 'journeys' && journeysData && (
+        {selectedTab === 'journeys' && journeysData && !withheldSection && (
           <JourneysPanel
             data={journeysData}
             clickTrackingAvailable={availability?.clickTrackingAvailable ?? true}
@@ -387,9 +393,9 @@ export default function WebActivityPage() {
           />
         )}
 
-        {selectedTab === 'geography' && geographyData && <GeographyPanel data={geographyData} />}
+        {selectedTab === 'geography' && geographyData && !withheldSection && <GeographyPanel data={geographyData} />}
 
-        {selectedTab === 'search' && searchData && (
+        {selectedTab === 'search' && searchData && !withheldSection && (
           <SearchPanel
             data={searchData}
             searchAvailable={availability?.searchAvailable ?? true}
@@ -398,7 +404,7 @@ export default function WebActivityPage() {
           />
         )}
 
-        {selectedTab === 'technology' && technologyData && (
+        {selectedTab === 'technology' && technologyData && !withheldSection && (
           <TechnologyPanel
             data={technologyData}
             onExportDetail={(locale) => runExport('technology', locale)}

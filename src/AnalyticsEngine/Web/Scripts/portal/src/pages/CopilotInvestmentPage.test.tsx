@@ -328,6 +328,33 @@ describe('CopilotInvestmentPage', () => {
     expect(await screen.findAllByText(withheld)).toHaveLength(1);
   });
 
+  it('marks a pool few people consumed from, and a week few people used Copilot in, as withheld - not unknown, not missing', async () => {
+    const base = summary();
+    vi.mocked(fetchInvestmentSummary).mockResolvedValue(
+      summary({
+        individualDataHidden: true,
+        tenantBalances: [{ ...base.tenantBalances[0], consumed: null, remaining: null, withheld: true }],
+        trajectory: {
+          ...base.trajectory,
+          weeks: [{ weekStart: '2026-09-28T00:00:00Z', activeHolders: null, share: null, withheld: true }, ...base.trajectory.weeks.slice(1)],
+        },
+        findings: base.findings.filter((f) => f.code !== 'trajectory'),
+      }),
+    );
+    renderWithProvider(<CopilotInvestmentPage />, { access: { administration: false, seePii: false } });
+
+    const weeks = await screen.findByRole('list', { name: 'Is use growing?' });
+    expect(within(weeks).getByRole('listitem', { name: /not shown, because fewer than 5 people used Copilot/ })).toBeInTheDocument();
+    expect(within(weeks).getAllByRole('listitem', { name: /not covered by the audit import/ })).toHaveLength(1);
+    expect(screen.getByText('Weeks in which fewer than 5 licensed users used Copilot are not shown.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Credits & sources' }));
+    const pool = await screen.findByText('150,000');
+    const row = pool.closest('tr')!;
+    expect(within(row).getAllByRole('img', { name: 'Not shown: it could single out fewer than 5 people' })).toHaveLength(2);
+    expect(within(row).queryByText('Unknown')).not.toBeInTheDocument();
+  });
+
   it('says what is withheld in Spanish too', async () => {
     vi.mocked(fetchInvestmentSummary).mockResolvedValue(withheldSummary());
     renderWithProvider(<CopilotInvestmentPage />, { language: 'es', access: { administration: false, seePii: false } });

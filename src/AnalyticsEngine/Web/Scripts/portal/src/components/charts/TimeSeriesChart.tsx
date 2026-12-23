@@ -136,6 +136,7 @@ function isIsolatedPoint(points: ReportTimePoint[], i: number): boolean {
 }
 
 function pointReadout(t: TFunction, point: ReportTimePoint | undefined): string {
+  if (point?.withheld) return t('charts.timeSeries.withheld');
   if (point?.value == null) return t('charts.timeSeries.noData');
   const value = formatValue(point.value);
   return point.incomplete ? t('charts.timeSeries.atLeast', { value }) : value;

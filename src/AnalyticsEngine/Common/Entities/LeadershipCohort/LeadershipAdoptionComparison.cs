@@ -28,8 +28,9 @@ namespace Common.Entities.LeadershipCohort
 
         /// <summary>
         /// For <see cref="LeadershipComparisonStatuses.Unavailable"/>, and for <see cref="LeadershipComparisonStatuses.Suppressed"/>
-        /// when the cause is the complement (<see cref="LeadershipComparisonReasons.ComplementTooSmall"/>): one of
-        /// <see cref="LeadershipComparisonReasons"/>. Null for a cohort below the minimum.
+        /// when the cause is not the cohort's own size (<see cref="LeadershipComparisonReasons.ComplementTooSmall"/>,
+        /// <see cref="LeadershipComparisonReasons.TooFewActive"/>): one of <see cref="LeadershipComparisonReasons"/>. Null for
+        /// a cohort below the minimum.
         /// </summary>
         [JsonProperty("reason")]
         public string Reason { get; set; }
@@ -94,6 +95,21 @@ namespace Common.Entities.LeadershipCohort
             Reason = reason,
             MinimumCohort = LeadershipAdoptionCalculator.MinimumCohort,
         };
+
+        /// <summary>
+        /// The comparison for a reader without See PII when one to <paramref name="minPeople"/> minus one licensed people used
+        /// Copilot, in the whole tenant, among the leaders or outside them (#844): a score is then about those few. No figures
+        /// and why, or this when it has none. One reason for the three, so that it never says which of them it was.
+        /// </summary>
+        internal LeadershipAdoptionComparison WithoutFewActivePeople(int minPeople)
+        {
+            if (Status != LeadershipComparisonStatuses.Ok) return this;
+
+            var withheld = WithStatus(LeadershipComparisonStatuses.Suppressed, LeadershipComparisonReasons.TooFewActive);
+            withheld.MinimumCohort = minPeople;
+            withheld.MembershipRefreshedUtc = MembershipRefreshedUtc;
+            return withheld;
+        }
     }
 
     /// <summary>Values of <see cref="LeadershipAdoptionComparison.Status"/>. A public contract with the portal.</summary>
@@ -145,6 +161,12 @@ namespace Common.Entities.LeadershipCohort
         /// <see cref="LeadershipAdoptionCalculator.Compare"/>.
         /// </summary>
         public const string ComplementTooSmall = "complementTooSmall";
+
+        /// <summary>
+        /// With <see cref="LeadershipComparisonStatuses.Suppressed"/>, for a reader without See PII only: so few licensed
+        /// people used Copilot, inside the cohort or outside it, that a score would describe them (#844).
+        /// </summary>
+        public const string TooFewActive = "tooFewActive";
 
         public static string ForRefreshStatus(string status)
         {
@@ -253,7 +275,8 @@ namespace Common.Entities.LeadershipCohort
             };
         }
 
-        private static double Gap(double leader, double tenant) => Math.Round(leader - tenant, 1, MidpointRounding.AwayFromZero);
+        private static double? Gap(double leader, double? tenant) =>
+            tenant.HasValue ? Math.Round(leader - tenant.Value, 1, MidpointRounding.AwayFromZero) : (double?)null;
     }
 
     /// <summary>

@@ -290,18 +290,22 @@ export type TeamsAdoption = TeamsSection & {
   otherGroups?: number;
 };
 
+/**
+ * The nullable figures split the calls. For a reader without See PII they are null - withheld, never 0 - when a part of the
+ * split is of fewer people than the section's `minimumGroupSize`.
+ */
 export type TeamsCallKpis = {
   calls: number;
-  groupCalls: number;
-  peerToPeerCalls: number;
+  groupCalls: number | null;
+  peerToPeerCalls: number | null;
   attendees: number;
   callHours: number;
   attendeeHours: number;
   meanDurationMinutes: number;
   meanAttendees: number;
-  afterHoursPct: number;
-  weekendPct: number;
-  organiserConcentrationPct: number;
+  afterHoursPct: number | null;
+  weekendPct: number | null;
+  organiserConcentrationPct: number | null;
   attendeeEngagementPct: number;
 };
 
@@ -329,8 +333,10 @@ export type TeamsHeatCell = {
 };
 
 export type TeamsCallQuality = {
-  feedbackCount: number;
-  failureCount: number;
+  /** Null, with no ratings, when too few people left any for a reader without See PII. */
+  feedbackCount: number | null;
+  /** Null, with no reasons or stages, when too few people were on the calls that failed for a reader without See PII. */
+  failureCount: number | null;
   ratings: TeamsBucket[];
   failureReasons: TeamsBucket[];
   failureStages: TeamsBucket[];
@@ -355,6 +361,8 @@ export type TeamsMeetings = TeamsSection & {
   distributionsWithheld?: boolean;
   /** Modalities combined into the `other` row, or left out when too few people used even all of them. */
   otherModalities?: number;
+  /** Hours of the heatmap with calls left out for a reader without See PII. Absent when there are none. */
+  withheldCells?: number;
 };
 
 export type TeamsCollaborationKpis = {
@@ -365,8 +373,10 @@ export type TeamsCollaborationKpis = {
   authorisedTeams: number;
   totalChannels: number;
   activeChannels: number;
-  channelMessages: number;
-  reactions: number;
+  /** Null for a reader without See PII when no team with messages has enough members. */
+  channelMessages: number | null;
+  /** Null for a reader without See PII when too few people reacted. */
+  reactions: number | null;
 };
 
 export type TeamsTeamRow = {
@@ -428,7 +438,10 @@ export type TeamsCollaboration = TeamsSection & {
 export type TeamsSentimentPoint = {
   weekStart: string;
   sentiment: number | null;
-  messages: number;
+  /** Null for a reader without See PII. */
+  messages: number | null;
+  /** For a reader without See PII: every team scored that week has too few members. */
+  withheld?: boolean;
 };
 
 export type TeamsSentimentRow = {
@@ -439,7 +452,8 @@ export type TeamsSentimentRow = {
 
 export type TeamsConversations = TeamsSection & {
   cognitiveAvailable: boolean;
-  scoredChannelDays: number;
+  /** Null for a reader without See PII when every scored week is withheld. */
+  scoredChannelDays: number | null;
   keywords: TeamsNamedCount[];
   languages: TeamsNamedCount[];
   sentimentTrend: TeamsSentimentPoint[];

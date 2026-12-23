@@ -606,6 +606,18 @@ describe('ActivityAnalysisPage people', () => {
     expect(peopleMock).not.toHaveBeenCalled();
   });
 
+  it('says under the weekly chart why it has gaps, only while it shows total activity', async () => {
+    reportMock.mockImplementation(async (query) => {
+      const base = report(query);
+      return { ...base, series: base.series.map((s) => ({ ...s, sum: [null, 2, 3, null] })) };
+    });
+    renderWithProvider(<ActivityAnalysisPage />, { access: NO_PII });
+
+    expect(await screen.findByText(/^Gaps are weeks whose total is withheld/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Active people' }));
+    expect(screen.queryByText(/^Gaps are weeks whose total is withheld/)).not.toBeInTheDocument();
+  });
+
   it('never asks a reader without See PII for named people', async () => {
     const user = userEvent.setup();
     renderWithProvider(<ActivityAnalysisPage />, { access: NO_PII });

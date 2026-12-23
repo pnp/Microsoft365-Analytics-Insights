@@ -389,6 +389,35 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
+        [DataRow("en", "Withheld", "Fewer than 5 people had any of that activity")]
+        [DataRow("es", "Oculto", "Menos de 5 personas tuvieron esa actividad")]
+        public async Task Export_WithoutSeePii_SaysWhichSumsAreWithheld_InTheReadersLanguage(string language, string withheld, string reason)
+        {
+            using (var app = new Harness())
+            {
+                var url = Report.Replace("/report?", "/export?") + "&language=" + language;
+                var response = await app.Host.Client.GetAsync(url);
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                var sheets = CopilotInvestmentWorkbookLanguageTests.Sheets(await response.Content.ReadAsByteArrayAsync());
+                Assert.IsTrue(CopilotInvestmentWorkbookLanguageTests.Texts(sheets).Any(t => t.StartsWith(reason)), "The summary says why.");
+
+                var matrix = sheets[4].Cells;
+                Assert.AreEqual(withheld, matrix.Single(c => c.Ref == "C3").Text, "Four of Sales' five people had calls.");
+                Assert.AreEqual("4", matrix.Single(c => c.Ref == "D3").Value, "How many people had any is still given.");
+                Assert.AreEqual("35", matrix.Single(c => c.Ref == "C5").Value, "Eight people's calls altogether.");
+                Assert.AreEqual(withheld, matrix.Single(c => c.Ref == "E5").Text, "Two people's meetings altogether.");
+                Assert.AreEqual("2", matrix.Single(c => c.Ref == "F5").Value);
+                Assert.AreEqual(withheld, sheets[1].Cells.Single(c => c.Ref == "B3").Text, "Three people had calls that week.");
+
+                app.Host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var named = await app.Host.Client.GetAsync(url);
+                CollectionAssert.DoesNotContain(
+                    CopilotInvestmentWorkbookLanguageTests.Texts(CopilotInvestmentWorkbookLanguageTests.Sheets(await named.Content.ReadAsByteArrayAsync())),
+                    withheld);
+            }
+        }
+
+        [DataTestMethod]
         [DataRow("userFilter", "[{\"d\":\"department\",\"v\":[\"Sales\"]}]")]
         [DataRow("licences", "7")]
         [DataRow("ranges", "teams.calls:5:")]

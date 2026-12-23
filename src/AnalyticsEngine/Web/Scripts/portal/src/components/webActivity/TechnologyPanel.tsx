@@ -30,6 +30,7 @@ import {
   queryFor,
   toStackedSeries,
   useWebActivityStyles,
+  weeksLeftOutNote,
   withNote,
   withRemainder,
 } from './webActivityShared';
@@ -202,11 +203,15 @@ export default function TechnologyPanel({
         <SectionCard
           title={t('webActivity.technology.deviceMix.title')}
           description={t('webActivity.technology.deviceMix.description')}
-          note={devicesLeftOut}
+          note={withNote(devicesLeftOut, weeksLeftOutNote(t, data.minimumGroupSize, data.withheldWeeks))}
           query={queryFor(data.queries, 'tech-device-over-time')}
           isEmpty={data.deviceOverTime.length === 0}
         >
-          <StackedAreaChart series={toStackedSeries(data.deviceOverTime)} valueLabel={t('webActivity.common.pageViews')} />
+          <StackedAreaChart
+            series={toStackedSeries(data.deviceOverTime)}
+            valueLabel={t('webActivity.common.pageViews')}
+            withheldLabel={t('charts.timeSeries.withheld')}
+          />
         </SectionCard>
 
         <SectionCard

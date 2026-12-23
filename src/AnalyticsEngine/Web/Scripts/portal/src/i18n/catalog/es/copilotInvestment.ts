@@ -198,6 +198,8 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.exec.trajectory.noData': 'Aún no hay suficientes semanas completas para mostrar una tendencia.',
   'copilotInvestment.exec.trajectory.week': 'Semana del {date}: {count} activos ({share})',
   'copilotInvestment.exec.trajectory.notCovered': 'Semana del {date}: sin cobertura de la importación de auditoría',
+  'copilotInvestment.exec.trajectory.withheld': 'Semana del {date}: no se muestra, porque menos de {count} personas usaron Copilot',
+  'copilotInvestment.exec.trajectory.withheldNote': 'No se muestran las semanas en las que menos de {count} titulares usaron Copilot.',
 
   'copilotInvestment.exec.findings.title': 'Lo que dice la evidencia',
   'copilotInvestment.exec.findings.empty': 'Nada destaca en este periodo.',

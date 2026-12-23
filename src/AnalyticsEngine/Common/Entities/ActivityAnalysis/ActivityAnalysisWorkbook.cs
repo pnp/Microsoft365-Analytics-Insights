@@ -78,8 +78,13 @@ namespace Common.Entities.ActivityAnalysis
                 sheet.AddRow(T("workbook.scope"), XlsxCell.Wrapped(T("workbook.aggregateOnly")));
                 sheet.AddRow(T("workbook.source"), XlsxCell.Wrapped(T("page.source")));
                 if (_report.Suppressed) sheet.AddRow(T("suppressed.title"), XlsxCell.Wrapped(T("suppressed.body")));
+                if (HasWithheldSums) sheet.AddRow(T("withheld.value"), XlsxCell.Wrapped(T("withheld.workbook")));
                 sheet.FreezeTopRows(2);
             }
+
+            private bool HasWithheldSums =>
+                _report.Series.Any(s => s.Sum.Any(v => v == null))
+                || _report.Departments.SelectMany(d => d.Values).Concat(_report.Total.Values).Any(v => v.Sum == null);
 
             internal void Weekly()
             {
@@ -96,7 +101,7 @@ namespace Common.Entities.ActivityAnalysis
                     var row = new List<object> { _report.WeekStarts[week] };
                     foreach (var metric in _query.Metrics)
                     {
-                        row.Add(Value(metric, series[metric.Key].Sum[week]));
+                        row.Add(Sum(metric, series[metric.Key].Sum[week]));
                         row.Add(series[metric.Key].ActivePeople[week]);
                     }
                     sheet.AddRow(row.ToArray());
@@ -139,7 +144,7 @@ namespace Common.Entities.ActivityAnalysis
                 foreach (var metric in _query.Metrics)
                 {
                     var value = byMetric[metric.Key];
-                    row.Add(Value(metric, value.Sum));
+                    row.Add(Sum(metric, value.Sum));
                     row.Add(value.Unique);
                 }
                 sheet.AddRow(row.ToArray());
@@ -174,6 +179,10 @@ namespace Common.Entities.ActivityAnalysis
                 var label = T("metric." + metric.Key);
                 return withUnit && metric.Unit == ActivityAnalysisUnits.Seconds ? T("unit.withHours", ("metric", label)) : label;
             }
+
+            /// <summary>A withheld sum says so: an empty cell would read as no activity.</summary>
+            private object Sum(ActivityAnalysisMetric metric, long? value) =>
+                value.HasValue ? Value(metric, value.Value) : T("withheld.value");
 
             private static object Value(ActivityAnalysisMetric metric, long value) =>
                 metric.Unit == ActivityAnalysisUnits.Seconds ? (object)(value / 3600d) : value;

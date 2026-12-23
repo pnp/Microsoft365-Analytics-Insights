@@ -81,7 +81,7 @@ const overview = (over: Partial<WebActivityOverview> = {}): WebActivityOverview 
   trend: [],
   visitorSegments: [{ key: 'Daily', label: 'Daily', count: 400, sharePct: 27 }],
   visitDepth: [{ key: '1 page', label: '1 page', count: 3840, sharePct: 32 }],
-  heatmap: [{ day: 0, hour: 9, pageViews: 500, visits: 120 }],
+  heatmap: [{ day: 0, hour: 9, pageViews: 500 }],
   topSites: [{ name: 'Contoso intranet', count: 20000, sharePct: 42 }],
   judgements: [
     {
@@ -318,6 +318,49 @@ describe('WebActivityPage', () => {
     // because a query timed out costs a day and fixes nothing.
     await screen.findByText(/could not be determined/);
     expect(screen.queryByText(/No SharePoint page views have been collected/)).not.toBeInTheDocument();
+  });
+
+  it('says a section of too few people is hidden, in place of its figures and its exports', async () => {
+    const withheld = {
+      window: window28,
+      queries: [{ key: 'pages-kpis', sql: 'SELECT 2', error: null, elapsedMs: 8 }],
+      kpis: null,
+      topPages: [],
+      slowestPages: [],
+      quietPages: [],
+      bySite: [],
+      periodOverTime: [],
+      minimumGroupSize: 5,
+      withheld: true,
+    };
+    mockPages.mockResolvedValue(withheld);
+
+    renderWithProvider(<WebActivityPage />);
+    await waitFor(() => expect(mockOverview).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('tab', { name: 'Page views' }));
+
+    await screen.findByText(
+      'Hidden to protect privacy: fewer than 5 people are behind this section in this period. A longer period may include enough people.',
+    );
+    expect(screen.queryByRole('button', { name: 'Export' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Pages nobody reads')).not.toBeInTheDocument();
+  });
+
+  it('does not say a section has too few people when they could not be counted', async () => {
+    mockOverview.mockResolvedValue({
+      ...overview(),
+      queries: [{ key: 'overview-people', sql: 'SELECT 1', error: 'Execution Timeout Expired.', elapsedMs: 25000 }],
+      kpis: null,
+      minimumGroupSize: 5,
+      withheld: true,
+    });
+
+    renderWithProvider(<WebActivityPage />);
+
+    await screen.findByText(
+      'Hidden to protect privacy: the number of people behind this section could not be counted this time. Refresh to try again.',
+    );
+    expect(screen.queryByText(/fewer than 5 people are behind this section/)).not.toBeInTheDocument();
   });
 
   it('exports the quiet-page list for the period on screen', async () => {

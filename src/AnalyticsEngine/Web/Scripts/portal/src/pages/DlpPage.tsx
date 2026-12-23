@@ -93,10 +93,16 @@ function percent(value: number): string {
   return formatNumber(value, { style: 'percent', maximumFractionDigits: 1 });
 }
 
+/** A count, or a dash when the server withheld it: never zero, which would say that nothing happened. */
+function countOrDash(value: number | null): string {
+  return value === null ? '—' : formatNumber(value);
+}
+
 /**
  * A per-interaction flag as a rate per 10,000, always beside what it is a rate of: the flagged interactions,
  * the interactions that reported the flag at all, and how much of the period that is. An interaction whose
- * flag was never reported is in none of those, because "not reported" is not "clean".
+ * flag was never reported is in none of those, because "not reported" is not "clean". A rate the server withheld
+ * says so: it is neither of the two.
  */
 function GovernanceRateCard({
   title,
@@ -111,7 +117,9 @@ function GovernanceRateCard({
 }) {
   const styles = useStyles();
   const t = useT();
-  const known = rate.ratePer10000 !== null && rate.ratePer10000 !== undefined && rate.reportedInteractions > 0;
+  const { flaggedInteractions: flagged, reportedInteractions: reported } = rate;
+  const known = rate.ratePer10000 !== null && rate.ratePer10000 !== undefined && flagged !== null && reported !== null && reported > 0;
+  const withheld = flagged === null || reported === null;
 
   return (
     <Card className={styles.governanceCard}>
@@ -121,23 +129,28 @@ function GovernanceRateCard({
       <span className={styles.governanceValue}>
         {known
           ? t('dlp.governance.rate.value', { rate: formatNumber(rate.ratePer10000 as number, { maximumFractionDigits: 1 }) })
-          : t('dlp.governance.rate.notReported')}
+          : withheld
+            ? '—'
+            : t('dlp.governance.rate.notReported')}
       </span>
-      {known ? (
+      {known || withheld ? (
         <>
           <Text size={200}>
-            {t('dlp.governance.rate.fraction', {
-              flagged: formatNumber(rate.flaggedInteractions),
-              reported: formatNumber(rate.reportedInteractions),
-            })}
+            {known
+              ? t('dlp.governance.rate.fraction', { flagged: formatNumber(flagged), reported: formatNumber(reported) })
+              : reported === null
+                ? t('dlp.governance.rate.reportedWithheld')
+                : t('dlp.governance.rate.flaggedWithheld')}
           </Text>
-          <Text size={100} className={styles.muted}>
-            {t('dlp.governance.rate.coverage', {
-              reported: formatNumber(rate.reportedInteractions),
-              interactions: formatNumber(interactions),
-              share: percent(interactions > 0 ? rate.reportedInteractions / interactions : 0),
-            })}
-          </Text>
+          {reported !== null && (
+            <Text size={100} className={styles.muted}>
+              {t('dlp.governance.rate.coverage', {
+                reported: formatNumber(reported),
+                interactions: formatNumber(interactions),
+                share: percent(interactions > 0 ? reported / interactions : 0),
+              })}
+            </Text>
+          )}
         </>
       ) : (
         <Text size={200}>{t('dlp.governance.rate.noneReported', { interactions: formatNumber(interactions) })}</Text>
@@ -228,7 +241,8 @@ function GovernanceSection({
   const styles = useStyles();
   const t = useT();
   const tNode = useTNode();
-  const blockedAgents = (summary.topAgents ?? []).filter((a) => a.blockedCount > 0).slice(0, 5);
+  const labels = governance?.sensitivityLabels;
+  const blockedAgents = (summary.topAgents ?? []).filter((a) => (a.blockedCount ?? 0) > 0).slice(0, 5);
 
   return (
     <section aria-label={t('dlp.governance.title')}>
@@ -257,13 +271,19 @@ function GovernanceSection({
         </MessageBar>
       )}
 
+      {copilotAvailable && !loading && governance && governance.interactions === null && (
+        <MessageBar intent="info" style={{ marginTop: '12px' }}>
+          <MessageBarBody>{t('dlp.governance.withheld')}</MessageBarBody>
+        </MessageBar>
+      )}
+
       {copilotAvailable && !loading && governance && governance.interactions === 0 && (
         <Text size={200} className={styles.muted} block style={{ marginTop: '8px' }}>
           {t('dlp.governance.noInteractions')}
         </Text>
       )}
 
-      {copilotAvailable && !loading && governance && governance.interactions > 0 && (
+      {copilotAvailable && !loading && governance && governance.interactions !== null && governance.interactions > 0 && (
         <>
           <div className={styles.kpiRow}>
             <GovernanceRateCard
@@ -283,22 +303,30 @@ function GovernanceSection({
                 {t('dlp.governance.labels.title')}
               </Text>
               <span className={styles.governanceValue}>
-                {governance.sensitivityLabels.share === null || governance.sensitivityLabels.share === undefined
-                  ? t('dlp.governance.labels.none')
-                  : percent(governance.sensitivityLabels.share)}
+                {labels?.labelledResources === null
+                  ? '—'
+                  : labels?.share === null || labels?.share === undefined
+                    ? t('dlp.governance.labels.none')
+                    : percent(labels.share)}
               </span>
               <Text size={200}>
-                {t('dlp.governance.labels.fraction', {
-                  labelled: formatNumber(governance.sensitivityLabels.labelledResources),
-                  resources: formatNumber(governance.sensitivityLabels.resources),
-                })}
+                {labels?.resources === null
+                  ? t('dlp.governance.labels.withheld')
+                  : labels?.labelledResources === null
+                    ? t('dlp.governance.labels.labelledWithheld', { resources: formatNumber(labels.resources) })
+                    : t('dlp.governance.labels.fraction', {
+                        labelled: formatNumber(labels?.labelledResources ?? 0),
+                        resources: formatNumber(labels?.resources ?? 0),
+                      })}
               </Text>
-              <Text size={100} className={styles.muted}>
-                {t('dlp.governance.labels.coverage', {
-                  withResources: formatNumber(governance.sensitivityLabels.interactionsWithResources),
-                  interactions: formatNumber(governance.interactions),
-                })}
-              </Text>
+              {labels?.interactionsWithResources !== null && (
+                <Text size={100} className={styles.muted}>
+                  {t('dlp.governance.labels.coverage', {
+                    withResources: formatNumber(labels?.interactionsWithResources ?? 0),
+                    interactions: formatNumber(governance.interactions),
+                  })}
+                </Text>
+              )}
             </Card>
             <Card className={styles.governanceCard}>
               <Text size={200} className={styles.muted}>
@@ -307,6 +335,7 @@ function GovernanceSection({
               <span className={styles.governanceValue}>
                 {summary.agentsImpacted == null ? '—' : formatNumber(summary.agentsImpacted)}
               </span>
+              {summary.agentsImpacted === null && <Text size={200}>{t('dlp.governance.agents.withheld')}</Text>}
               {summary.agentsImpacted !== null && (blockedAgents.length === 0 ? (
                 <Text size={200}>{summary.agentsImpacted === 0
                   ? t('dlp.governance.agents.none')
@@ -319,7 +348,7 @@ function GovernanceSection({
                   <ul className={styles.agentList}>
                     {blockedAgents.map((a, i) => (
                       <li key={a.id ?? `${a.name}-${i}`}>
-                        {a.name ?? '—'} · {t('dlp.governance.agents.blocked', { count: formatNumber(a.blockedCount) })}
+                        {a.name ?? '—'} · {t('dlp.governance.agents.blocked', { count: formatNumber(a.blockedCount ?? 0) })}
                       </li>
                     ))}
                   </ul>
@@ -338,20 +367,24 @@ function GovernanceSection({
               title={t('dlp.governance.models.title')}
               description={t('dlp.governance.models.description', {
                 interactions: formatNumber(governance.interactions),
-                withModel: formatNumber(governance.interactionsWithModel),
+                withModel: countOrDash(governance.interactionsWithModel),
               })}
               nameHeader={t('dlp.governance.column.model')}
-              emptyMessage={t('dlp.governance.models.empty')}
+              emptyMessage={
+                governance.interactionsWithModel === null ? t('dlp.governance.models.withheld') : t('dlp.governance.models.empty')
+              }
               rows={governance.models}
             />
             <GovernanceMixTable
               title={t('dlp.governance.plugins.title')}
               description={t('dlp.governance.plugins.description', {
                 interactions: formatNumber(governance.interactions),
-                withPlugin: formatNumber(governance.interactionsWithPlugin),
+                withPlugin: countOrDash(governance.interactionsWithPlugin),
               })}
               nameHeader={t('dlp.governance.column.plugin')}
-              emptyMessage={t('dlp.governance.plugins.empty')}
+              emptyMessage={
+                governance.interactionsWithPlugin === null ? t('dlp.governance.plugins.withheld') : t('dlp.governance.plugins.empty')
+              }
               rows={governance.plugins}
             />
           </div>
@@ -466,10 +499,10 @@ function ImpactTable({
                         (r.name ?? '—')
                       )}
                     </TableCell>
-                    <TableCell className={`${styles.td} ${r.blockedCount > 0 ? styles.blocked : ''}`}>
-                      {formatNumber(r.blockedCount)}
+                    <TableCell className={`${styles.td} ${(r.blockedCount ?? 0) > 0 ? styles.blocked : ''}`}>
+                      {countOrDash(r.blockedCount)}
                     </TableCell>
-                    <TableCell className={styles.td}>{formatNumber(r.auditedCount)}</TableCell>
+                    <TableCell className={styles.td}>{countOrDash(r.auditedCount)}</TableCell>
                     {showUsers && <TableCell className={styles.td}>{formatNumber(r.usersAffected ?? 0)}</TableCell>}
                   </TableRow>
 
@@ -495,10 +528,10 @@ function ImpactTable({
                               {policies.map((p, pi) => (
                                 <TableRow key={p.id ?? `${p.name}-${pi}`}>
                                   <TableCell className={styles.td}>{p.name ?? '—'}</TableCell>
-                                  <TableCell className={`${styles.td} ${p.blockedCount > 0 ? styles.blocked : ''}`}>
-                                    {formatNumber(p.blockedCount)}
+                                  <TableCell className={`${styles.td} ${(p.blockedCount ?? 0) > 0 ? styles.blocked : ''}`}>
+                                    {countOrDash(p.blockedCount)}
                                   </TableCell>
-                                  <TableCell className={styles.td}>{formatNumber(p.auditedCount)}</TableCell>
+                                  <TableCell className={styles.td}>{countOrDash(p.auditedCount)}</TableCell>
                                 </TableRow>
                               ))}
                             </TableBody>
@@ -602,8 +635,9 @@ export default function DlpPage() {
     };
   }, [days, reloadKey]);
 
-  const copilotWithheld = summary?.copilotBlockedCount === null;
-  const tenantWithheld = summary?.tenantBlockedCount === null;
+  // Everything the source recorded is about too few people. One of its counts can also be withheld on its own.
+  const copilotWithheld = summary?.copilotWithheld === true;
+  const tenantWithheld = summary?.tenantWithheld === true;
 
   return (
     <div>
@@ -689,6 +723,11 @@ export default function DlpPage() {
 
           {!copilotWithheld && (
             <>
+              {(summary.copilotBlockedCount === null || summary.copilotAuditedCount === null) && (
+                <Body1 block className={styles.muted} style={{ marginTop: '8px' }}>
+                  {t('dlp.kpi.withheldNote')}
+                </Body1>
+              )}
               <Text className={styles.sectionTitle} weight="semibold" size={500} block>
                 {t('dlp.affected.title')}
               </Text>
@@ -770,6 +809,12 @@ export default function DlpPage() {
                   <MessageBarBody>{t('dlp.tenantFiguresWithheld')}</MessageBarBody>
                 </MessageBar>
               ) : (
+                <>
+                {(summary.tenantBlockedCount === null || summary.tenantAuditedCount === null) && (
+                  <Body1 block className={styles.muted} style={{ marginTop: '8px' }}>
+                    {t('dlp.kpi.withheldNote')}
+                  </Body1>
+                )}
                 <ImpactTable
                   title={narrowedByAdmin ? t('dlp.tenant.policies.titleFiltered') : t('dlp.tenant.policies.title')}
                   description={narrowedByAdmin ? t('dlp.tenant.policies.descriptionFiltered') : t('dlp.tenant.policies.description')}
@@ -778,6 +823,7 @@ export default function DlpPage() {
                   showUsers={false}
                   withheld={summary.withheldRowsByTable?.tenantPolicies}
                 />
+                </>
               )}
             </>
           )}

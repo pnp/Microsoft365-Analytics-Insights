@@ -1299,7 +1299,7 @@ namespace Tests.UnitTests
             }
 
             var trimmed = CopilotAdoptionWorkbook.Build(analysis, includeIndividualData: false);
-            var finance = Rows(trimmed, "Finance").Where(r => r.Count >= 4).ToList();
+            var finance = Rows(trimmed, "Finance").Where(r => r.Count >= 3).ToList();
             Assert.AreEqual(1, finance.Count, "Only the side-by-side table still names Finance, for its unlicensed side.");
             Assert.IsFalse(finance.Single().ContainsKey("B"), "Its seat-holder columns are blank, never 0.");
             foreach (var department in screen.AdoptionByDepartment)
@@ -1656,15 +1656,23 @@ namespace Tests.UnitTests
             var trimmedFacts = SnapshotFactValues(trimmed);
             CollectionAssert.AreEqual(SnapshotFactKeyColumn(full), SnapshotFactKeyColumn(trimmed),
                 "Every Snapshot fact key must still be there, in the same order.");
+            // The two licence candidates, and the three agent users without a seat, are too few people for a figure (#844).
+            bool FewPeople(string key) => Regex.IsMatch(key, @"^licence\w+Estimate(\.|$)|^licenceEstimatesWithheld")
+                || new[] { "agents.licensedAgentUsers", "agents.licensedSplitWithheld", "unlicensed.agentUsers", "unlicensed.agentUsersWithheld" }.Contains(key);
+            Assert.AreEqual(string.Empty, trimmedFacts["licenceOpportunityEstimate.cohortUsers"]);
+            Assert.AreEqual(string.Empty, trimmedFacts["agents.licensedAgentUsers"]);
+            var changed = new List<string>();
             foreach (var key in fullFacts.Keys)
             {
                 if (key == "accountabilityRollup.count"
-                    || key.StartsWith("cowork", StringComparison.Ordinal))
+                    || key.StartsWith("cowork", StringComparison.Ordinal)
+                    || FewPeople(key))
                 {
                     continue;
                 }
-                Assert.AreEqual(fullFacts[key], trimmedFacts[key], "An unrelated aggregate changed: " + key);
+                if (fullFacts[key] != trimmedFacts[key]) changed.Add(key);
             }
+            Assert.AreEqual("", string.Join(", ", changed), "An unrelated aggregate changed.");
             Assert.AreEqual("0", trimmedFacts["accountabilityRollup.count"]);
             Assert.AreEqual(SmallGroupWithheldReasons.FewPeople, trimmedFacts["coworkWithoutLicenceWithheld"]);
             Assert.AreEqual(string.Empty, trimmedFacts["coworkWithoutLicenceEstimate.hoursPerMonthHigh"]);
@@ -2812,7 +2820,7 @@ namespace Tests.UnitTests
         }
 
         /// <summary>All worksheet XML concatenated and XML-decoded, for asserting on visible content.</summary>
-        private static string SheetText(byte[] bytes)
+        internal static string SheetText(byte[] bytes)
         {
             var builder = new StringBuilder();
 

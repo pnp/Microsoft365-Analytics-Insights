@@ -86,9 +86,12 @@ export default function ConversationsPanel({ data }: { data: TeamsConversations 
   const sentimentSeries = [
     {
       name: t('teamsExplorer.column.sentiment'),
-      points: data.sentimentTrend.map((p) => ({ weekStart: p.weekStart, value: p.sentiment })),
+      points: data.sentimentTrend.map((p) => ({ weekStart: p.weekStart, value: p.sentiment, withheld: p.withheld })),
     },
   ];
+  const weeksWithheld = data.sentimentTrend.some((p) => p.withheld)
+    ? t('teamsExplorer.conversations.sentimentOverTime.withheld', { count: minimumText })
+    : undefined;
 
   return (
     <div>
@@ -122,8 +125,12 @@ export default function ConversationsPanel({ data }: { data: TeamsConversations 
           description={t('teamsExplorer.conversations.sentimentOverTime.description')}
           query={queryFor(data.queries, 'conv-sentiment-trend')}
           isEmpty={data.sentimentTrend.every((p) => p.sentiment === null)}
-          emptyMessage={t('teamsExplorer.conversations.sentimentOverTime.empty')}
-          note={sentimentScaleNoteText}
+          emptyMessage={weeksWithheld ?? t('teamsExplorer.conversations.sentimentOverTime.empty')}
+          note={
+            weeksWithheld && data.sentimentTrend.some((p) => p.sentiment !== null)
+              ? `${sentimentScaleNoteText} ${weeksWithheld}`
+              : sentimentScaleNoteText
+          }
         >
           <TimeSeriesChart series={sentimentSeries} valueLabel={t('teamsExplorer.column.sentiment')} height={220} />
         </SectionCard>
@@ -199,11 +206,13 @@ export default function ConversationsPanel({ data }: { data: TeamsConversations 
         </SectionCard>
       </div>
 
-      <Text size={200} className={styles.muted} style={{ marginTop: '12px', display: 'block' }}>
-        {t('teamsExplorer.conversations.scoredChannelDays', {
-          count: formatCount(data.scoredChannelDays),
-        })}
-      </Text>
+      {data.scoredChannelDays != null && (
+        <Text size={200} className={styles.muted} style={{ marginTop: '12px', display: 'block' }}>
+          {t('teamsExplorer.conversations.scoredChannelDays', {
+            count: formatCount(data.scoredChannelDays),
+          })}
+        </Text>
+      )}
     </div>
   );
 }

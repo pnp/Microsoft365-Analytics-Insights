@@ -111,7 +111,7 @@ namespace Common.Entities.CopilotAdoption
         public bool IsCustomAgent => IsCustomerBuilt;
 
         [JsonProperty("interactions")]
-        public long Interactions { get; set; }
+        public long? Interactions { get; set; }
 
         /// <summary>
         /// Interactions inside the selected reporting period, as opposed to across the whole inventory
@@ -119,26 +119,26 @@ namespace Common.Entities.CopilotAdoption
         /// the other's denominator inflates the result by the ratio of the two windows.
         /// </summary>
         [JsonProperty("windowInteractions")]
-        public long WindowInteractions { get; set; }
+        public long? WindowInteractions { get; set; }
 
         [JsonProperty("users")]
-        public int Users { get; set; }
+        public int? Users { get; set; }
 
         [JsonProperty("licensedUsers")]
-        public int LicensedUsers { get; set; }
+        public int? LicensedUsers { get; set; }
 
         [JsonProperty("activeDays")]
-        public int ActiveDays { get; set; }
+        public int? ActiveDays { get; set; }
 
         /// <summary>
         /// Distinct Copilot surfaces the agent was invoked from - its versatility. An agent that only
         /// ever runs in one host is doing a narrower job than its interaction count suggests.
         /// </summary>
         [JsonProperty("appsUsed")]
-        public int AppsUsed { get; set; }
+        public int? AppsUsed { get; set; }
 
         [JsonProperty("interactionsPerUser")]
-        public double InteractionsPerUser { get; set; }
+        public double? InteractionsPerUser { get; set; }
 
         [JsonProperty("firstUsedUtc")]
         public DateTime? FirstUsedUtc { get; set; }
@@ -191,6 +191,61 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("homeDepartmentSharePct")]
         public double? HomeDepartmentSharePct { get; set; }
+
+        /// <summary>
+        /// True when every figure on this row is withheld from a reader without See PII, because one to four people used
+        /// the agent or because it is the row that would give such an agent's figures back (#844). Never on a cached row.
+        /// </summary>
+        [JsonProperty("figuresWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? FiguresWithheld { get; set; }
+
+        /// <summary>The same for the reporting-period figures alone, when only those are about one to four people.</summary>
+        [JsonProperty("periodFiguresWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? PeriodFiguresWithheld { get; set; }
+
+        /// <summary>True when only the seat-holder split is withheld: it, or the rest of the agent's users, is one to four people.</summary>
+        [JsonProperty("licensedUsersWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? LicensedUsersWithheld { get; set; }
+
+        /// <summary>A copy that still says which agent it is and what the verdict on it is, and nothing about its use.</summary>
+        internal AgentUsageRow WithoutFigures()
+        {
+            var copy = WithoutPeriodFigures();
+            copy.PeriodFiguresWithheld = null;
+            copy.FiguresWithheld = true;
+            copy.Interactions = null;
+            copy.Users = null;
+            copy.LicensedUsers = null;
+            copy.ActiveDays = null;
+            copy.AppsUsed = null;
+            copy.InteractionsPerUser = null;
+            copy.FirstUsedUtc = null;
+            copy.LastUsedUtc = null;
+            copy.DaysSinceLastUse = null;
+            // The sentence quotes the user count and the days since last use.
+            copy.HealthReason = null;
+            return copy;
+        }
+
+        internal AgentUsageRow WithoutPeriodFigures()
+        {
+            var copy = (AgentUsageRow)MemberwiseClone();
+            copy.PeriodFiguresWithheld = true;
+            copy.WindowInteractions = null;
+            copy.WindowUsers = null;
+            copy.Departments = null;
+            copy.HomeDepartment = null;
+            copy.HomeDepartmentSharePct = null;
+            return copy;
+        }
+
+        internal AgentUsageRow WithoutLicensedUsers()
+        {
+            var copy = (AgentUsageRow)MemberwiseClone();
+            copy.LicensedUsersWithheld = true;
+            copy.LicensedUsers = null;
+            return copy;
+        }
     }
 
     /// <summary>
@@ -410,6 +465,21 @@ namespace Common.Entities.CopilotAdoption
         /// </remarks>
         [JsonProperty("growth")]
         public List<AgentGrowthWindow> Growth { get; set; } = new List<AgentGrowthWindow>();
+
+        /// <summary>
+        /// True when the period's totals are withheld from a reader without See PII, because one to four people used an
+        /// agent in it (#844). Never on a cached summary.
+        /// </summary>
+        [JsonProperty("totalsWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? TotalsWithheld { get; set; }
+
+        /// <summary>True when only the split of the agent users by licence is withheld: one side of it is one to four people.</summary>
+        [JsonProperty("licensedSplitWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? LicensedSplitWithheld { get; set; }
+
+        /// <summary>True when agents are missing from <see cref="UsageByAgent"/> and the headline picks because their figures are withheld.</summary>
+        [JsonProperty("agentsWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? AgentsWithheld { get; set; }
     }
 
     /// <summary>
@@ -468,6 +538,25 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("copilotStudioBilledAgents")]
         public int? CopilotStudioBilledAgents { get; set; }
+
+        /// <summary>
+        /// True when the window's user-initiated figures are withheld from a reader without See PII, because one to four
+        /// people are behind them (#844) - so a blank is not read as "not measured". Never on a cached summary.
+        /// </summary>
+        [JsonProperty("withheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Withheld { get; set; }
+
+        internal AgentGrowthWindow WithoutFigures()
+        {
+            var copy = (AgentGrowthWindow)MemberwiseClone();
+            copy.Withheld = true;
+            copy.ActiveAgents = null;
+            copy.UnknownOriginAgents = null;
+            copy.AgentUsers = null;
+            copy.AgentInteractions = null;
+            copy.InteractionsPerAgentUser = null;
+            return copy;
+        }
     }
 
     /// <summary>

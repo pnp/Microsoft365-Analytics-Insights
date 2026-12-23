@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   makeStyles,
   tokens,
@@ -28,7 +28,14 @@ import { usePrintAllRows } from '../shared/printPreparation';
 import { KpiGrid, formatCount, formatDate } from '../shared/KpiGrid';
 import type { KpiDefinition } from '../shared/KpiGrid';
 import { serverPlaceholderText } from '../shared/serverPlaceholder';
-import { PartialPrintNote, PrintedFilters, printedSearch, useAdoptionTableStyles } from './adoptionShared';
+import {
+  PRIVACY_FLOOR,
+  PartialPrintNote,
+  PrintedFilters,
+  SmallestGroupWithheldNote,
+  printedSearch,
+  useAdoptionTableStyles,
+} from './adoptionShared';
 import { formatNumber, useT, type TFunction } from '../../i18n';
 import { agentHealthReason, agentOriginLabel } from './serverText';
 import { AgentReachCells, AgentReachHeaderCells } from './AgentReachColumns';
@@ -199,6 +206,7 @@ export default function AgentsPanel({
   topUsers,
   topUsersCapped = false,
   canSeePii = false,
+  smallestGroupsWithheld,
 }: {
   estate: AgentEstateSummary;
   agents: AgentUsageRow[];
@@ -211,6 +219,8 @@ export default function AgentsPanel({
   topUsersCapped?: boolean;
   /** Whether the reader holds the See PII permission - without it the list is withheld, and says so. */
   canSeePii?: boolean;
+  /** The summary's `smallestGroupsWithheld`: whether the by-department chart leaves out one more department (#844). */
+  smallestGroupsWithheld?: readonly string[] | null;
 }) {
   const styles = useStyles();
   const table = useAdoptionTableStyles();
@@ -282,7 +292,7 @@ export default function AgentsPanel({
             {t('copilotAdoptionAgents.agents.empty.description')}
           </Text>
         </Card>
-        {(estate.growth ?? []).some((w) => w.activeAgents !== null) && growthLine}
+        {(estate.growth ?? []).some((w) => w.activeAgents !== null || w.withheld) && growthLine}
       </div>
     );
   }
@@ -360,7 +370,19 @@ export default function AgentsPanel({
             {estate.usageByAgent.length > 0 ? (
               <TreemapChart categories={estate.usageByAgent} valueLabel={t('copilotAdoptionAgents.agents.unit.interactions')} />
             ) : (
-              <div className={styles.empty}>{t('copilotAdoptionAgents.agents.effort.empty')}</div>
+              <div className={styles.empty}>
+                {t(
+                  estate.agentsWithheld
+                    ? 'copilotAdoptionAgents.agents.withheld.effortEmpty'
+                    : 'copilotAdoptionAgents.agents.effort.empty',
+                  { min: formatCount(PRIVACY_FLOOR) },
+                )}
+              </div>
+            )}
+            {estate.agentsWithheld && estate.usageByAgent.length > 0 && (
+              <Text size={200} block className={styles.muted}>
+                {t('copilotAdoptionAgents.agents.withheld.effort', { min: formatCount(PRIVACY_FLOOR) })}
+              </Text>
             )}
           </div>
         </Card>
@@ -402,6 +424,7 @@ export default function AgentsPanel({
           </div>
           <div className={styles.cardBody}>
             <CategoryBarChart categories={estate.usageByDepartment} valueLabel={t('copilotAdoptionAgents.agents.unit.interactionsTitle')} />
+            <SmallestGroupWithheldNote withheld={smallestGroupsWithheld} breakdowns={['agentUseDepartments']} />
           </div>
         </Card>
       )}
@@ -409,7 +432,7 @@ export default function AgentsPanel({
       {/* Named people: shown to a See PII reader only, and stated as hidden - never left empty - otherwise. A
           period that does not end today names nobody, whoever reads it, and says so rather than leaving a gap. */}
       {!canSeePii
-        ? (estate.agentUsers ?? 0) > 0 && <PiiHiddenNote />
+        ? ((estate.agentUsers ?? 0) > 0 || estate.totalsWithheld) && <PiiHiddenNote />
         : pastRange
           ? (estate.agentUsers ?? 0) > 0 && (
               <MessageBar intent="info">
@@ -569,17 +592,27 @@ export default function AgentsPanel({
                         </td>
                         <td className={table.td}>{agentOriginLabel(t, agent.origin)}</td>
                         <td className={`${table.td} ${table.tdNumeric}`}>
-                          {formatCount(agent.users)}
+                          <AgentFigure withheld={agent.figuresWithheld}>{formatCount(agent.users)}</AgentFigure>
                           <Text size={100} block className={table.tdSub}>
-                            {t('copilotAdoptionAgents.agents.table.licensedUsers', { count: formatCount(agent.licensedUsers) })}
+                            {agent.figuresWithheld
+                              ? t('copilotAdoptionAgents.agents.withheld.cell')
+                              : agent.licensedUsersWithheld
+                                ? t('copilotAdoptionAgents.agents.withheld.licensedUsers')
+                                : t('copilotAdoptionAgents.agents.table.licensedUsers', { count: formatCount(agent.licensedUsers) })}
                           </Text>
                         </td>
-                        <td className={`${table.td} ${table.tdNumeric}`}>{formatCount(agent.interactions)}</td>
-                        <td className={`${table.td} ${table.tdNumeric}`}>{agent.interactionsPerUser}</td>
-                        <td className={`${table.td} ${table.tdNumeric}`}>{agent.appsUsed}</td>
+                        <td className={`${table.td} ${table.tdNumeric}`}>
+                          <AgentFigure withheld={agent.figuresWithheld}>{formatCount(agent.interactions)}</AgentFigure>
+                        </td>
+                        <td className={`${table.td} ${table.tdNumeric}`}>
+                          <AgentFigure withheld={agent.figuresWithheld}>{agent.interactionsPerUser}</AgentFigure>
+                        </td>
+                        <td className={`${table.td} ${table.tdNumeric}`}>
+                          <AgentFigure withheld={agent.figuresWithheld}>{agent.appsUsed}</AgentFigure>
+                        </td>
                         <AgentReachCells agent={agent} minSeatsPerSegment={options.minSeatsPerSegment} />
                         <td className={table.td}>
-                          {formatDate(agent.lastUsedUtc)}
+                          <AgentFigure withheld={agent.figuresWithheld}>{formatDate(agent.lastUsedUtc)}</AgentFigure>
                           {agent.daysSinceLastUse !== null && agent.daysSinceLastUse > 0 && (
                             <Text size={100} block className={table.tdSub}>
                               {t('common.time.daysAgo', { days: agent.daysSinceLastUse })}
@@ -625,6 +658,12 @@ export default function AgentsPanel({
                 )}
               </div>
 
+              {visible.some((a) => a.figuresWithheld || a.periodFiguresWithheld || a.licensedUsersWithheld) && (
+                <Text size={200} block className={styles.muted}>
+                  {t('copilotAdoptionAgents.agents.withheld.inventory', { min: formatCount(PRIVACY_FLOOR) })}
+                </Text>
+              )}
+
               {visible.some((a) => a.agentKey) && (
                 <Text size={200} block className={styles.muted} data-print="hide">
                   {t('copilotAdoptionAgents.agents.inventory.profileNote', { days: formatCount(profileDays) })}
@@ -649,6 +688,15 @@ export default function AgentsPanel({
         </div>
       </Card>
     </div>
+  );
+}
+
+/** A figure in the inventory, or a dash that says it is hidden and not missing (#844). */
+function AgentFigure({ withheld, children }: { withheld?: boolean; children: ReactNode }) {
+  const t = useT();
+  if (!withheld) return <>{children}</>;
+  return (
+    <span title={t('copilotAdoption.shared.fewPeopleOrReveals', { min: formatCount(PRIVACY_FLOOR) })}>{'\u2014'}</span>
   );
 }
 
@@ -834,6 +882,7 @@ function buildAgentKpis(
   const retire = estate.healthBreakdown.find((h) => h.label === 'Retire')?.value ?? 0;
   // An unavailable population is not a measured zero or a partial inventory's figure.
   const notMeasured = t('copilotAdoptionAgents.agents.kpi.notMeasuredForPeriod');
+  const withheld = t('copilotAdoption.shared.fewPeople', { min: formatCount(PRIVACY_FLOOR) });
 
   return [
     {
@@ -864,9 +913,13 @@ function buildAgentKpis(
       key: 'users',
       label: t('copilotAdoptionAgents.agents.kpi.users.label'),
       value: formatCount(estate.agentUsers),
-      hint: estate.agentUsers === null
-        ? notMeasured
-        : t('copilotAdoptionAgents.agents.kpi.users.hint', { licensed: formatCount(estate.licensedAgentUsers) }),
+      hint: estate.totalsWithheld
+        ? withheld
+        : estate.agentUsers === null
+          ? notMeasured
+          : estate.licensedSplitWithheld
+            ? t('copilotAdoptionAgents.agents.withheld.licensedUsers')
+            : t('copilotAdoptionAgents.agents.kpi.users.hint', { licensed: formatCount(estate.licensedAgentUsers) }),
       info: {
         what: period
           ? t('copilotAdoptionAgents.agents.kpi.users.what.range', { from: period.from, to: period.to })
@@ -882,9 +935,11 @@ function buildAgentKpis(
       value: estate.interactionsPerAgentUser === null
         ? '\u2014'
         : formatNumber(estate.interactionsPerAgentUser, { maximumFractionDigits: 1 }),
-      hint: estate.agentInteractions === null
-        ? notMeasured
-        : t('copilotAdoptionAgents.agents.kpi.intensity.hint', { interactions: formatCount(estate.agentInteractions) }),
+      hint: estate.totalsWithheld
+        ? withheld
+        : estate.agentInteractions === null
+          ? notMeasured
+          : t('copilotAdoptionAgents.agents.kpi.intensity.hint', { interactions: formatCount(estate.agentInteractions) }),
       info: {
         what: t('copilotAdoptionAgents.agents.kpi.intensity.what'),
         how: t('copilotAdoptionAgents.agents.kpi.intensity.how'),
@@ -895,7 +950,9 @@ function buildAgentKpis(
       key: 'popular',
       label: t('copilotAdoptionAgents.agents.kpi.popular.label'),
       value: <span style={{ fontSize: '20px' }}>{estate.mostPopularAgent ?? '\u2014'}</span>,
-      hint: t('copilotAdoptionAgents.agents.kpi.popular.hint'),
+      hint: estate.agentsWithheld && !estate.mostPopularAgent
+        ? t('copilotAdoption.shared.fewPeopleOrReveals', { min: formatCount(PRIVACY_FLOOR) })
+        : t('copilotAdoptionAgents.agents.kpi.popular.hint'),
       info: {
         what: t('copilotAdoptionAgents.agents.kpi.popular.what'),
         how: t('copilotAdoptionAgents.agents.kpi.popular.how'),
@@ -906,7 +963,9 @@ function buildAgentKpis(
       key: 'versatile',
       label: t('copilotAdoptionAgents.agents.kpi.versatile.label'),
       value: <span style={{ fontSize: '20px' }}>{estate.mostVersatileAgent ?? '\u2014'}</span>,
-      hint: t('copilotAdoptionAgents.agents.kpi.versatile.hint'),
+      hint: estate.agentsWithheld && !estate.mostVersatileAgent
+        ? t('copilotAdoption.shared.fewPeopleOrReveals', { min: formatCount(PRIVACY_FLOOR) })
+        : t('copilotAdoptionAgents.agents.kpi.versatile.hint'),
       info: {
         what: t('copilotAdoptionAgents.agents.kpi.versatile.what'),
         how: t('copilotAdoptionAgents.agents.kpi.versatile.how'),

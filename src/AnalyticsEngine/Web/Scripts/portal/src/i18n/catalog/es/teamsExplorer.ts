@@ -44,6 +44,7 @@ const teamsExplorer: Record<keyof typeof en, string> = {
     'Para proteger la privacidad, estas cifras solo cuentan a las personas cuya cuenta está habilitada en el directorio y omiten los grupos de menos de {count} personas, así que sus totales pueden diferir ligeramente de los que ve alguien con el permiso Ver PII.',
   'teamsExplorer.privacy.withheld': 'Oculto: menos de {count} personas',
   'teamsExplorer.privacy.withheldHint': 'Oculto para proteger la privacidad',
+  'teamsExplorer.privacy.withheldOrReveals': 'Oculto: hay menos de {count} personas detrás de esta cifra, o permitiría deducir otra que está en ese caso',
 
   'teamsExplorer.source.usageReports': 'Informes de uso de Microsoft 365.',
   'teamsExplorer.source.graphCallRecords': 'Notificaciones de cambios de registros de llamadas de Graph (la importación de llamadas de Teams).',
@@ -307,6 +308,7 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.meetings.source.graphCallRecordsSessions': 'Registros de llamadas de Graph y sus sesiones por asistente.',
   'teamsExplorer.meetings.kpi.calls.label': 'Llamadas',
   'teamsExplorer.meetings.kpi.calls.hint': '{group} de grupo, {peer} uno a uno',
+  'teamsExplorer.meetings.kpi.calls.typesWithheld': 'Tipos de llamada ocultos para proteger la privacidad',
   'teamsExplorer.meetings.kpi.calls.what': 'Llamadas y reuniones cuyos registros llegaron desde Microsoft Graph en este periodo.',
   'teamsExplorer.meetings.kpi.attendeeHours.label': 'Horas de asistentes',
   'teamsExplorer.meetings.kpi.attendeeHours.hint': '{hours} de tiempo real de reunión',
@@ -318,10 +320,12 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.meetings.kpi.averageAttendees.what': 'El número medio de sesiones registradas por llamada, no el número de personas. Una persona puede tener más de una sesión.',
   'teamsExplorer.meetings.kpi.outOfHours.label': 'Fuera de horario',
   'teamsExplorer.meetings.kpi.outOfHours.hint': '{pct} en fin de semana',
+  'teamsExplorer.meetings.kpi.outOfHours.weekendWithheld': 'Proporción en fin de semana oculta para proteger la privacidad',
   'teamsExplorer.meetings.kpi.outOfHours.what': 'Llamadas que empiezan fuera del intervalo {workingHours}, o en sábado o domingo.',
   'teamsExplorer.meetings.kpi.outOfHours.formula': 'llamadas fuera de horario / todas las llamadas x 100',
   'teamsExplorer.meetings.kpi.organiserConcentration.label': 'Concentración de organizadores',
   'teamsExplorer.meetings.kpi.organiserConcentration.hint': 'Proporción de reuniones dirigidas por la décima parte de organizadores con más actividad',
+  'teamsExplorer.meetings.kpi.organiserConcentration.withheld': 'Oculto: la décima parte de organizadores con más actividad son menos de {count} personas',
   'teamsExplorer.meetings.kpi.organiserConcentration.what': 'Qué parte de la organización de reuniones recae en un grupo pequeño.',
   'teamsExplorer.meetings.kpi.organiserConcentration.how': 'Con una contribución perfectamente uniforme, esto mostraría 10%. Cuanto más se acerque al 100%, más depende la carga de reuniones de un puñado de personas: normal en una función de coordinación, un cuello de botella en cualquier otro lugar.',
   'teamsExplorer.meetings.kpi.organiserConcentration.formula': 'reuniones organizadas por el 10% superior de organizadores / todas las reuniones x 100',
@@ -345,6 +349,17 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.meetings.whenMeetingsHappen.description': 'Llamadas por día de la semana y hora, en UTC.',
   'teamsExplorer.meetings.valueLabel.calls': 'llamadas',
   'teamsExplorer.meetings.whenMeetingsHappen.footnote': 'Día laborable asumido: {workingHours}.',
+  'teamsExplorer.meetings.whenMeetingsHappen.leftOut.one':
+    'Una hora con llamadas se deja en blanco para proteger la privacidad, de modo que ninguna hora con menos de {minimum} personas pueda verse ni deducirse de los totales.',
+  'teamsExplorer.meetings.whenMeetingsHappen.leftOut.other':
+    '{count} horas con llamadas se dejan en blanco para proteger la privacidad, de modo que ninguna hora con menos de {minimum} personas pueda verse ni deducirse de los totales.',
+  'teamsExplorer.meetings.peopleNotCounted':
+    'Algunas cifras de esta pestaña se ocultan para proteger la privacidad: esta vez no se pudo contar cuántas personas hay detrás de ellas. Actualice para volver a intentarlo.',
+  'teamsExplorer.meetings.buckets.other': 'Todas las demás, combinadas',
+  'teamsExplorer.meetings.buckets.otherNote':
+    'Las filas con menos de {count} personas se combinan en una sola para que no se pueda identificar a nadie.',
+  'teamsExplorer.meetings.buckets.allSmall':
+    'Todas las filas tienen menos de {count} personas, así que se ocultan para proteger su privacidad.',
   'teamsExplorer.meetings.meetingSize.title': 'Llamadas por número de sesiones',
   'teamsExplorer.meetings.meetingSize.description': 'Llamadas agrupadas por número de sesiones registradas, incluidas las que no tienen ninguna.',
   'teamsExplorer.meetings.meetingLength.title': 'Duración de reunión',
@@ -377,6 +392,10 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.meetings.callExperience.note': 'La ausencia de comentarios no prueba calidad. Trátelos como un mínimo de problemas, nunca como una medida de la experiencia de llamada.',
   'teamsExplorer.meetings.callExperience.feedbackSubmissions': '{count} envíos de comentarios',
   'teamsExplorer.meetings.valueLabel.submissions': 'envíos',
+  'teamsExplorer.meetings.callExperience.feedbackWithheld':
+    'Los comentarios se ocultan para proteger la privacidad: los dejaron menos de {count} personas.',
+  'teamsExplorer.meetings.callExperience.failuresWithheld':
+    'Los errores de llamada se ocultan para proteger la privacidad: en las llamadas con errores participaron menos de {count} personas.',
   'teamsExplorer.meetings.callExperience.recordedCallFailures': '{count} errores de llamada registrados',
   'teamsExplorer.meetings.callExperience.failureReasonsAria': 'Motivos de error de llamada',
   'teamsExplorer.meetings.callExperience.column.reason': 'Motivo',
@@ -400,6 +419,7 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.collaboration.kpi.ownerlessTeams.source': 'Análisis profundos de Teams (propietarios de equipo).',
   'teamsExplorer.collaboration.kpi.activeChannels.label': 'Canales activos',
   'teamsExplorer.collaboration.kpi.activeChannels.hint': '{count} mensajes',
+  'teamsExplorer.collaboration.kpi.activeChannels.messagesWithheld': 'Mensajes ocultos para proteger la privacidad',
   'teamsExplorer.collaboration.kpi.activeChannels.what': 'Canales con al menos un mensaje en el periodo, de entre todos los canales conocidos.',
   'teamsExplorer.collaboration.kpi.reactions.label': 'Reacciones',
   'teamsExplorer.collaboration.kpi.reactions.hint': 'Respuestas con emoji a publicaciones de canal',
@@ -459,6 +479,8 @@ const teamsExplorer: Record<keyof typeof en, string> = {
     'Oculto para proteger la privacidad: las frases clave se toman de lo que escribieron las personas, y nada de lo registrado indica cuántas personas escribieron cada una.',
   'teamsExplorer.conversations.sentimentOverTime.title': 'Sentimiento a lo largo del tiempo',
   'teamsExplorer.conversations.sentimentOverTime.description': 'Ponderado por el número de mensajes puntuados, semana a semana.',
+  'teamsExplorer.conversations.sentimentOverTime.withheld':
+    'Una semana se oculta para proteger la privacidad cuando todos los equipos con mensajes puntuados tenían menos de {count} miembros.',
   'teamsExplorer.conversations.sentimentOverTime.empty': 'No hay datos de sentimiento disponibles para este periodo.',
   'teamsExplorer.conversations.languages.title': 'Idiomas en uso',
   'teamsExplorer.conversations.languages.description': 'En qué escribe realmente la organización.',

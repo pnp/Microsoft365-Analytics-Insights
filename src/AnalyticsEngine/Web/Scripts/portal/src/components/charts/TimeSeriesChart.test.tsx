@@ -109,4 +109,22 @@ describe('TimeSeriesChart gaps', () => {
     expect(path?.getAttribute('d')).toContain('M ');
     expect((path?.getAttribute('d')?.match(/M /g) ?? [])).toHaveLength(2);
   });
+
+  it.each([
+    { language: 'en' as const, withheld: 'Withheld' },
+    { language: 'es' as const, withheld: 'Oculto' },
+  ])('says a withheld week is withheld rather than without data ($language)', async ({ language, withheld }) => {
+    await loadCatalog(language);
+    const { getByRole } = renderWithProvider(<TimeSeriesChart valueLabel="Users" series={[{ name: 'Teams', points: [
+      { weekStart: '2026-03-02', value: 8 },
+      { weekStart: '2026-03-09', value: null, withheld: true },
+    ] }]} />, { language });
+    const chart = getByRole('img');
+    vi.spyOn(chart.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 960, 300));
+    const plot = chart.querySelector('rect[fill="transparent"]')!;
+    fireEvent.mouseMove(plot, { clientX: 52 });
+    expect(within(getByRole('tooltip')).getByText('8')).toBeVisible();
+    fireEvent.mouseMove(plot, { clientX: 942 });
+    expect(within(getByRole('tooltip')).getByText(withheld)).toBeVisible();
+  });
 });

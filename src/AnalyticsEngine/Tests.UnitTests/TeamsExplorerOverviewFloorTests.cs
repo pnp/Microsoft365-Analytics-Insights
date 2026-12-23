@@ -206,6 +206,50 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow(0, 60, 0, true, DisplayName = "Nobody outside hours, sixty organisers")]
+        [DataRow(1, 60, 1, false)]
+        [DataRow(4, 60, 4, false)]
+        [DataRow(5, 60, 5, true)]
+        [DataRow(20, 60, 20, true)]
+        [DataRow(20, 60, 4, false, DisplayName = "Few outside hours before the night")]
+        public void Overview_TheFindingAboutCalls_IsNeitherChosenNorWordedByAShareOfFewerThanFivePeople(
+            int outOfHours, int inHours, int beforeNight, bool shown)
+        {
+            var overview = PopulationStore.Overview(directory: true);
+            overview.CallFinding.Inputs.AfterHoursPct = 40;
+            overview.CallFinding.OutOfHoursAttendees = outOfHours;
+            overview.CallFinding.InHoursAttendees = inHours;
+            overview.CallFinding.OutOfHoursBeforeNightAttendees = beforeNight;
+            overview.Judgements = TeamsExplorerScoring.Judgements(overview.CallFinding.Inputs);
+            Assert.IsTrue(overview.Judgements.Any(j => j.Key == "after-hours"));
+
+            var reader = overview.WithoutSmallGroups(Floor);
+            Assert.AreEqual(shown, reader.Judgements.Any(j => j.Key == "after-hours"));
+            Assert.AreEqual(!shown, reader.Judgements.Any(j => j.Key == "meeting-load"), "The finding falls back to the usage reports' meetings.");
+            Assert.AreEqual(overview.Judgements.Count, reader.Judgements.Count);
+            Assert.IsTrue(overview.Judgements.Any(j => j.Key == "after-hours"), "The cached section is never edited.");
+        }
+
+        [DataTestMethod]
+        [DataRow(1, false)]
+        [DataRow(40, false)]
+        [DataRow(41, true)]
+        [DataRow(200, true)]
+        public void Overview_TheBusiestTenthOfOrganisers_IsQuotedOnlyWhenItIsFivePeople(int organisers, bool shown)
+        {
+            var overview = PopulationStore.Overview(directory: true);
+            overview.CallFinding.Inputs.OrganiserConcentrationPct = 80;
+            overview.CallFinding.Organisers = organisers;
+            overview.Judgements = TeamsExplorerScoring.Judgements(overview.CallFinding.Inputs);
+            Assert.IsTrue(overview.Judgements.Any(j => j.Key == "organiser-concentration"));
+            Assert.AreEqual(shown, overview.WithoutSmallGroups(Floor).Judgements.Any(j => j.Key == "organiser-concentration"));
+
+            overview.CallFinding = null;
+            Assert.IsFalse(overview.WithoutSmallGroups(Floor).Judgements.Any(j => TeamsExplorerScoring.CallSelectedJudgementKeys.Contains(j.Key)),
+                "Without the people behind it, no finding about calls is quoted.");
+        }
+
         #endregion
 
         #region The adoption tab, served
@@ -566,7 +610,7 @@ namespace Tests.UnitTests
                 {
                     Slice("Power", 3, 3 / 1.18), Slice("Regular", 25, 25 / 1.18), Slice("Light", 12, 12 / 1.18), Slice("Dormant", 78, 78 / 1.18),
                 });
-                overview.Judgements = TeamsExplorerScoring.Judgements(new TeamsJudgementInputs
+                var inputs = new TeamsJudgementInputs
                 {
                     ActiveUsers = 40,
                     KnownUsers = 120,
@@ -577,7 +621,9 @@ namespace Tests.UnitTests
                     UsageReportsAvailable = true,
                     CallsAvailable = true,
                     TeamsAnalyticsAvailable = true,
-                });
+                };
+                overview.Judgements = TeamsExplorerScoring.Judgements(inputs);
+                overview.CallFinding = new TeamsCallFindingFacts { Inputs = inputs, InHoursAttendees = 30, Organisers = 20 };
                 return overview;
             }
 

@@ -516,6 +516,8 @@ export interface SeatHolderActionProjection {
   action: SeatHolderAction;
   /** Observed actions a month across the seat holders modelled. Measured, not modelled. */
   volume: number;
+  /** True when the count is withheld from this reader (#844): the kind adds no hours here, and is not a zero. */
+  withheld: boolean;
   /** The minutes credited to each action. */
   minutesEach: number;
   /** Modelled hours a month at the full credit, unrounded. */
@@ -540,12 +542,7 @@ export interface SeatHolderTimeSavedProjection {
 }
 
 /** Observed actions as the model counts them: whole, never negative - as the server reads them. */
-function seatHolderCounts(source: {
-  observedOutlookActions: number;
-  observedOfficeActions: number;
-  observedTeamsMeetingActions: number;
-  observedUncreditedActions: number;
-}): Record<SeatHolderAction, number> {
+function seatHolderCounts(source: SeatHolderObservedActions): Record<SeatHolderAction, number> {
   return {
     outlook: Math.round(nonNegative(source.observedOutlookActions)),
     office: Math.round(nonNegative(source.observedOfficeActions)),
@@ -553,6 +550,11 @@ function seatHolderCounts(source: {
     other: Math.round(nonNegative(source.observedUncreditedActions)),
   };
 }
+
+type SeatHolderObservedActions = Pick<
+  SeatHolderTimeSavedSegment,
+  'observedOutlookActions' | 'observedOfficeActions' | 'observedTeamsMeetingActions' | 'observedUncreditedActions'
+>;
 
 /** Observed actions times the minutes credited to each, summed in the server's order. */
 function seatHolderMinutes(counts: Record<SeatHolderAction, number>, assumptions: TimeSavedAssumptions): number {
@@ -572,9 +574,16 @@ export function projectSeatHolderTimeSaved(
   const minutes = seatHolderMinutes(counts, assumptions);
   const hoursHigh = Math.round(minutes / 60);
 
+  const withheld: Record<SeatHolderAction, boolean> = {
+    outlook: estimate.observedOutlookActions === null,
+    office: estimate.observedOfficeActions === null,
+    meetings: estimate.observedTeamsMeetingActions === null,
+    other: estimate.observedUncreditedActions === null,
+  };
   const raw = SEAT_HOLDER_ACTIONS.map((action) => ({
     action,
     volume: counts[action],
+    withheld: withheld[action],
     minutesEach: nonNegative(assumptions[SEAT_HOLDER_ACTION_ASSUMPTION[action]]),
   }));
   const hours = raw.map((r) => (r.volume * r.minutesEach) / 60);
@@ -602,12 +611,14 @@ export function projectSeatHolderTimeSaved(
  * One segment of the seat-holder estimate - a department - under the reader's assumptions.
  *
  * The server sends each segment's hours at the product defaults; recomputed here so the breakdown
- * follows the figures the reader typed, exactly as the total above it does.
+ * follows the figures the reader typed, exactly as the total above it does. Null hours for a row the
+ * server withheld (#844).
  */
 export function projectSeatHolderSegment(
   segment: SeatHolderTimeSavedSegment,
   assumptions: TimeSavedAssumptions,
-): { hoursLow: number; hoursHigh: number } {
+): { hoursLow: number | null; hoursHigh: number | null } {
+  if (segment.withheld) return { hoursLow: null, hoursHigh: null };
   const minutes = seatHolderMinutes(seatHolderCounts(segment), assumptions);
   const ratio = clamp(nonNegative(assumptions.conservativeRatio), 0, 1);
   return { hoursLow: Math.round((minutes * ratio) / 60), hoursHigh: Math.round(minutes / 60) };

@@ -168,9 +168,12 @@ namespace Common.Entities.ActivityAnalysis
         [JsonProperty("metric")]
         public string Metric { get; set; }
 
-        /// <summary>The metric's total per week, aligned with <see cref="ActivityAnalysisReport.WeekStarts"/>.</summary>
+        /// <summary>
+        /// The metric's total per week, aligned with <see cref="ActivityAnalysisReport.WeekStarts"/>. <c>null</c> for a week
+        /// withheld from a reader without See PII: 1 to 4 people were active in the metric, or the week protects one like that.
+        /// </summary>
         [JsonProperty("sum")]
-        public long[] Sum { get; set; }
+        public long?[] Sum { get; set; }
 
         /// <summary>How many of the matching people had a value above zero each week.</summary>
         [JsonProperty("activePeople")]
@@ -225,11 +228,14 @@ namespace Common.Entities.ActivityAnalysis
         [JsonProperty("metric")]
         public string Metric { get; set; }
 
-        /// <summary>The metric summed over the people and the weeks.</summary>
+        /// <summary>
+        /// The metric summed over the people and the weeks. <c>null</c> when withheld from a reader without See PII:
+        /// <see cref="Unique"/> is 1 to 4, or the sum protects one like that. Nobody at all is a true zero.
+        /// </summary>
         [JsonProperty("sum")]
-        public long Sum { get; set; }
+        public long? Sum { get; set; }
 
-        /// <summary>How many of the people have a total above zero.</summary>
+        /// <summary>How many of the people have a total above zero. Always sent.</summary>
         [JsonProperty("unique")]
         public int Unique { get; set; }
     }

@@ -196,6 +196,8 @@ export const copilotInvestment = {
   'copilotInvestment.exec.trajectory.noData': 'Not enough complete weeks to show a trend yet.',
   'copilotInvestment.exec.trajectory.week': 'Week of {date}: {count} active ({share})',
   'copilotInvestment.exec.trajectory.notCovered': 'Week of {date}: not covered by the audit import',
+  'copilotInvestment.exec.trajectory.withheld': 'Week of {date}: not shown, because fewer than {count} people used Copilot',
+  'copilotInvestment.exec.trajectory.withheldNote': 'Weeks in which fewer than {count} licensed users used Copilot are not shown.',
 
   'copilotInvestment.exec.findings.title': 'What the evidence says',
   'copilotInvestment.exec.findings.empty': 'Nothing in this period stands out.',

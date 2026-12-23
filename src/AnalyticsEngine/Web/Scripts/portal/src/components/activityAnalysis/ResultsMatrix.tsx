@@ -18,6 +18,7 @@ import type {
   ActivityAnalysisReport,
 } from '../../types/activityAnalysis';
 import InfoTip from '../shared/InfoTip';
+import { figureOrWithheld } from '../teamsExplorer/teamsShared';
 import { groupName } from './ActivePeopleCharts';
 import { formatMetricValue, metricLabel, metricLabelWithUnit } from './metrics';
 import { useActivityTableStyles } from './tableStyles';
@@ -62,7 +63,8 @@ export function departmentKey(row: Pick<ActivityAnalysisDepartmentRow, 'name' | 
   return row.name == null ? '\u0000none' : `=${row.name}`;
 }
 
-function valueOf(row: ActivityAnalysisDepartmentRow, column: SortColumn): number {
+/** The figure a row sorts by; null when it is a sum withheld from this reader. */
+function valueOf(row: ActivityAnalysisDepartmentRow, column: SortColumn): number | null {
   if (column.kind === 'people') return row.people;
   if (column.kind === 'name') return 0;
   const value = row.values.find((v) => v.metric === column.metric);
@@ -73,6 +75,7 @@ function valueOf(row: ActivityAnalysisDepartmentRow, column: SortColumn): number
  * The departments in the order the reader asked for. The server's order (by name, "not set" last) is
  * the default; the roll-up of small groups always stays at the foot, and "not set" stays below the
  * named departments when sorting by name, so neither is mistaken for a real department in the list.
+ * Departments whose sum is withheld come after the rest either way: their place among them would hint at it.
  */
 export function sortDepartments(rows: readonly ActivityAnalysisDepartmentRow[], sort: SortState | null): ActivityAnalysisDepartmentRow[] {
   if (!sort) return [...rows];
@@ -85,7 +88,10 @@ export function sortDepartments(rows: readonly ActivityAnalysisDepartmentRow[], 
       if (a.name == null || b.name == null) return a.name == null ? (b.name == null ? 0 : 1) : -1;
       return direction * compareStrings(a.name, b.name);
     }
-    const difference = valueOf(a, sort.column) - valueOf(b, sort.column);
+    const left = valueOf(a, sort.column);
+    const right = valueOf(b, sort.column);
+    if ((left === null) !== (right === null)) return left === null ? 1 : -1;
+    const difference = (left ?? 0) - (right ?? 0);
     if (difference !== 0) return direction * difference;
     return compareStrings(a.name ?? '\uffff', b.name ?? '\uffff');
   });
@@ -323,6 +329,11 @@ export default function ResultsMatrix({
 
   const title = t('activityAnalysis.matrix.title');
   const span = 2 + report.metrics.length * 2;
+  const withheld = [report.total, ...report.departments].some((r) => r.values.some((v) => v.sum === null));
+  const sumCell = (metricKey: string, value: ActivityAnalysisMetricValue | undefined) =>
+    value
+      ? figureOrWithheld(value.sum, (sum) => formatMetricValue(metrics.get(metricKey), sum), t('activityAnalysis.withheld.reason'))
+      : '\u2013';
 
   return (
     <Card className={styles.card}>
@@ -457,9 +468,7 @@ export default function ResultsMatrix({
                       const value = values.get(metricKey);
                       return (
                         <Fragment key={metricKey}>
-                          <td className={mergeClasses(table.td, table.groupStart)}>
-                            {value ? formatMetricValue(metrics.get(metricKey), value.sum) : '\u2013'}
-                          </td>
+                          <td className={mergeClasses(table.td, table.groupStart)}>{sumCell(metricKey, value)}</td>
                           <td className={table.td}>{value ? formatNumber(value.unique) : '\u2013'}</td>
                         </Fragment>
                       );
@@ -507,9 +516,7 @@ export default function ResultsMatrix({
                 const value = total.get(metricKey);
                 return (
                   <Fragment key={metricKey}>
-                    <td className={mergeClasses(table.td, table.groupStart)}>
-                      {value ? formatMetricValue(metrics.get(metricKey), value.sum) : '\u2013'}
-                    </td>
+                    <td className={mergeClasses(table.td, table.groupStart)}>{sumCell(metricKey, value)}</td>
                     <td className={table.td}>{value ? formatNumber(value.unique) : '\u2013'}</td>
                   </Fragment>
                 );
@@ -519,6 +526,11 @@ export default function ResultsMatrix({
         </table>
       </div>
 
+      {withheld && (
+        <Text size={200} className={styles.note}>
+          {t('activityAnalysis.withheld.matrixNote')}
+        </Text>
+      )}
       {!seePii && (
         <Text size={200} className={styles.note}>
           {t('activityAnalysis.matrix.piiNote', { role: roles.seePii })}

@@ -1686,7 +1686,8 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
         {
             return
                 "SELECT TOP (@top) x.Label AS Label,\r\n" +
-                "       CAST(SUM(x.Interactions) AS float) AS Value\r\n" +
+                "       CAST(SUM(x.Interactions) AS float) AS Value,\r\n" +
+                "       COUNT(*) AS People\r\n" +
                 "FROM (SELECT ISNULL(NULLIF(LTRIM(RTRIM(dept.name)), ''), '(no department)') AS Label,\r\n" +
                 "             c.user_id AS user_id,\r\n" +
                 "             COUNT_BIG(*) AS Interactions\r\n" +
@@ -2517,12 +2518,12 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
                 "       CAST(v.Value AS float) AS Value\r\n" +
                 "FROM Weekly AS w\r\n" +
                 "CROSS APPLY (VALUES\r\n" +
-                "    ('Active licensed users', w.ActiveUsers),\r\n" +
+                $"    ('{ActiveLicensedUsersSeries}', w.ActiveUsers),\r\n" +
                 "    ('Cowork users', w.CoworkUsers),\r\n" +
-                "    ('Active unlicensed users', w.UnlicensedUsers),\r\n" +
+                $"    ('{ActiveUnlicensedUsersSeries}', w.UnlicensedUsers),\r\n" +
                 "    ('Agent users', w.AgentUsers),\r\n" +
-                "    ('Licensed interactions', w.LicensedInteractions),\r\n" +
-                "    ('Unlicensed interactions', w.UnlicensedInteractions)\r\n" +
+                $"    ('{LicensedInteractionsSeries}', w.LicensedInteractions),\r\n" +
+                $"    ('{UnlicensedInteractionsSeries}', w.UnlicensedInteractions)\r\n" +
                 ") AS v(SeriesName, Value)\r\n" +
                 "WHERE NOT (v.SeriesName IN ('Cowork users', 'Agent users', 'Active unlicensed users')\r\n" +
                 "           AND v.Value = 0)\r\n" +
@@ -2537,9 +2538,14 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
         /// </summary>
         public static readonly string[] VolumeTrendSeries =
         {
-            "Licensed interactions",
-            "Unlicensed interactions",
+            LicensedInteractionsSeries,
+            UnlicensedInteractionsSeries,
         };
+
+        internal const string ActiveLicensedUsersSeries = "Active licensed users";
+        internal const string ActiveUnlicensedUsersSeries = "Active unlicensed users";
+        internal const string LicensedInteractionsSeries = "Licensed interactions";
+        internal const string UnlicensedInteractionsSeries = "Unlicensed interactions";
 
         #endregion
         #region Helpers

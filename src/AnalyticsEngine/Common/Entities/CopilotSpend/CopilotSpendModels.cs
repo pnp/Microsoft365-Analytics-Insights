@@ -113,6 +113,9 @@ namespace Common.Entities.CopilotSpend
                     copy.Balances.Credits = null;
                     copy.Balances.CreditsWithheld = true;
                 }
+                // The pools, which only an unfiltered view has, count the same credits as that total.
+                copy.Balances.TenantBalances = CopilotInvestmentTenantBalanceRow.WithoutFewPeoplesUse(
+                    Balances.TenantBalances, copy.Balances.CreditsWithheld, CopilotSpendCalculator.DefaultMinGroupSize);
             }
             return copy;
         }

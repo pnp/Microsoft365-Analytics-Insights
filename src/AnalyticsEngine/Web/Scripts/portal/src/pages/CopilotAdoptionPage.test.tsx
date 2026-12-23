@@ -747,6 +747,33 @@ describe('CopilotAdoptionPage view split', () => {
     expect(screen.queryByRole('button', { name: 'SQL' })).not.toBeInTheDocument();
   });
 
+  it.each(['Executive view', 'Analyst view'])('says once, on the %s, that what fewer than five licensed people did is hidden (#844)', async (tab) => {
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({
+      licensedActivityWithheld: true,
+      habitualUsers: null,
+      habitRatePct: null,
+      averageAdoptionScore: null,
+      medianAdoptionScore: null,
+      totalInteractions: null,
+      funnel: [],
+      bandBreakdown: [],
+      habitBuckets: [],
+      actionPlan: [],
+      adoptionByDepartment: [],
+      habitByDepartment: [],
+      weeklyTrend: [],
+      scoreProfiles: [],
+      concentration: [],
+    }));
+    await renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: tab }));
+
+    expect(await screen.findAllByText(/Fewer than 5 licensed people used Copilot in this period, so what they did is hidden/)).toHaveLength(1);
+    expect(screen.queryByText('Department league table')).not.toBeInTheDocument();
+    expect(screen.queryByText('Enablement plan')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Adoption rate')[0]).toBeVisible();
+  });
+
   it('shows a dash, not zero candidates, for a league-table department whose count is withheld', async () => {
     await renderPage();
 
@@ -854,6 +881,25 @@ describe('CopilotAdoptionPage view split', () => {
     expect((await screen.findAllByText(departments, {}, { timeout: 5000 })).length).toBeGreaterThanOrEqual(3);
     expect(screen.getByText(countries)).toBeVisible();
     expect(screen.getByText(builders)).toBeVisible();
+  });
+
+  it('shows dashes, never 0, for the averages of a department where few people used Copilot, and says why it is not plotted (#844)', async () => {
+    const base = summary();
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(summary({
+      adoptionByDepartment: base.adoptionByDepartment.map((row) => ({ ...row, averageAdoptionScore: null })),
+      combinedByDepartment: base.combinedByDepartment.map((row) => ({ ...row, interactionsPerLicensedUser: null })),
+      intensityByDepartment: [],
+      smallestGroupsWithheld: ['fewActiveDepartments'],
+    }));
+    await renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Analyst view' }));
+    await screen.findByText('Usage frequency and intensity', {}, { timeout: 5000 });
+
+    // One score a department, and Finance's interactions per licence in the side-by-side table.
+    const dashes = screen.getAllByTitle(/^Hidden: fewer than 5 people are behind this figure/);
+    expect(dashes).toHaveLength(base.adoptionByDepartment.length + 1);
+    expect(dashes.every((dash) => dash.textContent === '\u2014')).toBe(true);
+    expect(screen.getByText(/^A department is also missing from this chart when too few people used Copilot in it/)).toBeVisible();
   });
 
   it.each([
@@ -1952,6 +1998,32 @@ describe('CopilotAdoptionPage modelled time saved', () => {
 
     expect(await screen.findByText('(sin departamento)')).toBeVisible();
     expect(screen.queryByText('(no department)')).toBeNull();
+  });
+
+  it('shows a dash, not a share of 0%, for a department or an action whose figures are withheld', async () => {
+    const finance = seatHolderEstimate.byDepartment[0];
+    vi.mocked(fetchAdoptionSummary).mockResolvedValue(withEstimate({
+      seatHolderTimeSavedEstimate: {
+        ...seatHolderEstimate,
+        observedTeamsMeetingActions: null,
+        actionsWithheld: true,
+        byDepartment: [finance, { ...finance, segment: 'Legal', withheld: true, observedOutlookActions: null, observedOfficeActions: null, observedTeamsMeetingActions: null, observedUncreditedActions: null, hoursPerMonthLow: null, hoursPerMonthHigh: null }],
+      },
+    }));
+
+    await renderPage();
+    fireEvent.click(screen.getByRole('tab', { name: 'Licensed users' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Time saved' }));
+
+    const model = screen.getByRole('tabpanel', { name: 'Time saved' });
+    const row = (name: string) => within(model).getByText(name).closest('tr') as HTMLElement;
+    for (const name of ['Legal', 'Teams meetings']) {
+      const share = row(name).lastElementChild as HTMLElement;
+      expect(share).toHaveTextContent(/^\u2014$/);
+      expect(share.title).toMatch(/fewer than 5 people/i);
+      expect(within(row(name)).queryByTitle('0%')).toBeNull();
+    }
+    expect(within(row('Finance')).getByTitle(/^\d+%$/)).toBeInTheDocument();
   });
 
   it('does not offer to open the hidden Licensed users tab without See PII', async () => {

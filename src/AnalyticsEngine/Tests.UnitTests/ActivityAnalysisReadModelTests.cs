@@ -258,8 +258,8 @@ namespace Tests.UnitTests
             var other = report.Departments[1];
             Assert.IsTrue(other.Other);
             Assert.AreEqual(5, other.People, "Marketing (2), the Greek department (1) and \"not set\" (2).");
-            Assert.AreEqual(18, Value(other.Values, "teams.calls").Sum);
             Assert.AreEqual(4, Value(other.Values, "teams.calls").Unique);
+            Assert.IsNull(Value(other.Values, "teams.calls").Sum, "Five people are folded, but only four of them had a call.");
             Assert.AreEqual(3, report.OtherDepartments);
 
             CollectionAssert.AreEqual(new[] { ("Sales", false, 4), ((string)null, true, 5) },
@@ -272,8 +272,95 @@ namespace Tests.UnitTests
                 "figures, Contoso (7) is folded with them.");
             Assert.AreEqual(3, report.ByCompany.OtherGroups);
 
-            Assert.AreEqual(Value(report.Total.Values, "teams.calls").Sum, report.Departments.Sum(d => Value(d.Values, "teams.calls").Sum),
-                "Folding moves figures, it never drops them.");
+            Assert.AreEqual(35, Value(report.Total.Values, "teams.calls").Sum, "Eight people's calls.");
+            Assert.AreEqual(report.Total.People, report.Departments.Sum(d => d.People), "Folding moves people, it never drops them.");
+        }
+
+        /// <summary>
+        /// #844. Nineteen people in three departments of six or seven, none small enough to fold - but only two in Sales
+        /// had a call, and only three people, all in Finance, went to a meeting.
+        /// </summary>
+        private static ActivityAnalysisReport FewActiveInLargeDepartments(bool seePii)
+        {
+            var source = new ActivityAnalysisFakeSource();
+            var people = new List<(int, string, string, string)>();
+            void Add(string department, int first, int count)
+            {
+                for (var id = first; id < first + count; id++)
+                    people.Add((id, "user" + id + "@contoso.com", department, "Contoso"));
+            }
+
+            Add("Sales", 1, 6);
+            Add("Support", 11, 7);
+            Add("Finance", 21, 6);
+            foreach (var id in new[] { 1, 2 }) source.Week(id, Week0, ("teams.calls", 10));
+            foreach (var id in new[] { 3, 4, 5, 6, 16, 17 }) source.Week(id, Week0);
+            for (var id = 11; id <= 15; id++) source.Week(id, Week0, ("teams.calls", 5));
+            for (var id = 21; id <= 23; id++) source.Week(id, Week0, ("teams.calls", 4), ("teams.meetings", 7));
+            for (var id = 24; id <= 26; id++) source.Week(id, Week0, ("teams.calls", 4));
+            foreach (var id in new[] { 1, 11 }) source.Week(id, Week0.AddDays(7), ("teams.calls", 1));
+            for (var id = 21; id <= 26; id++) source.Week(id, Week0.AddDays(14), ("teams.calls", 2));
+            foreach (var id in new[] { 11, 12, 13, 14, 15, 21, 22 }) source.Week(id, Week0.AddDays(28), ("teams.calls", 3));
+
+            var evaluation = source.Build(FiveWeeks).Evaluate(Query(), Audience(seePii, ActivityAnalysisTestDirectory.Build(people.ToArray())));
+            return evaluation.BuildReport(null, null);
+        }
+
+        private static List<(string, long?, int)> DepartmentValues(ActivityAnalysisReport report, string metric) =>
+            report.Departments.Select(d => (d.Name, Value(d.Values, metric).Sum, Value(d.Values, metric).Unique)).ToList();
+
+        [TestMethod]
+        public void ReaderWithoutSeePii_IsNotGivenADepartmentsSum_WhenFewerThanFiveOfItsPeopleAreBehindIt()
+        {
+            var report = FewActiveInLargeDepartments(seePii: false);
+
+            Assert.IsFalse(report.Departments.Any(d => d.Other), "Every department is big enough to be named.");
+            CollectionAssert.AreEqual(
+                new[] { ("Finance", (long?)42, 6), ("Sales", null, 2), ("Support", null, 5) },
+                DepartmentValues(report, "teams.calls"),
+                "Sales' calls are two people's. The total less Finance and Support would give them back, so Support, the next " +
+                "smallest, is withheld too. How many people had a call is always shown.");
+            Assert.AreEqual(104, Value(report.Total.Values, "teams.calls").Sum);
+            Assert.AreEqual(13, Value(report.Total.Values, "teams.calls").Unique);
+        }
+
+        [TestMethod]
+        public void ReaderWithoutSeePii_IsNotGivenATotal_WhenFewerThanFivePeopleAreBehindIt_AndNobodyIsATrueZero()
+        {
+            var report = FewActiveInLargeDepartments(seePii: false);
+
+            Assert.IsNull(Value(report.Total.Values, "teams.meetings").Sum);
+            Assert.AreEqual(3, Value(report.Total.Values, "teams.meetings").Unique);
+            CollectionAssert.AreEqual(
+                new[] { ("Finance", (long?)null, 3), ("Sales", 0, 0), ("Support", 0, 0) },
+                DepartmentValues(report, "teams.meetings"),
+                "No meetings at all is not somebody's figure.");
+            CollectionAssert.AreEqual(new long?[] { null, 0, 0, 0, 0 }, report.Series.Single(s => s.Metric == "teams.meetings").Sum);
+        }
+
+        [TestMethod]
+        public void ReaderWithoutSeePii_IsNotGivenAWeeksSum_WhenFewerThanFivePeopleAreBehindIt()
+        {
+            var calls = FewActiveInLargeDepartments(seePii: false).Series.Single(s => s.Metric == "teams.calls");
+
+            CollectionAssert.AreEqual(new[] { 13, 2, 6, 0, 7 }, calls.ActivePeople);
+            CollectionAssert.AreEqual(new long?[] { 69, null, null, 0, 21 }, calls.Sum,
+                "The second week is two people's, and the period's total less the other weeks would give it back, so the " +
+                "third, with the fewest people of the rest, is withheld too.");
+        }
+
+        [TestMethod]
+        public void ReaderWithSeePii_IsGivenEverySum_HoweverFewPeopleAreBehindIt()
+        {
+            var report = FewActiveInLargeDepartments(seePii: true);
+
+            CollectionAssert.AreEqual(
+                new[] { ("Finance", (long?)42, 6), ("Sales", 21, 2), ("Support", 41, 5) }, DepartmentValues(report, "teams.calls"));
+            CollectionAssert.AreEqual(
+                new[] { ("Finance", (long?)21, 3), ("Sales", 0, 0), ("Support", 0, 0) }, DepartmentValues(report, "teams.meetings"));
+            Assert.AreEqual(21, Value(report.Total.Values, "teams.meetings").Sum);
+            CollectionAssert.AreEqual(new long?[] { 69, 2, 12, 0, 21 }, report.Series.Single(s => s.Metric == "teams.calls").Sum);
+            CollectionAssert.AreEqual(new long?[] { 21, 0, 0, 0, 0 }, report.Series.Single(s => s.Metric == "teams.meetings").Sum);
         }
 
         [TestMethod]
@@ -439,10 +526,10 @@ namespace Tests.UnitTests
             var report = evaluation.BuildReport(null, null);
             Assert.AreEqual(6, report.WeekStarts.Count);
             var calls = report.Series.Single(s => s.Metric == "teams.calls");
-            CollectionAssert.AreEqual(new long[] { 6, 3, 6, 16, 4, 0 }, calls.Sum);
+            CollectionAssert.AreEqual(new long?[] { 6, 3, 6, 16, 4, 0 }, calls.Sum);
             CollectionAssert.AreEqual(new[] { 3, 2, 1, 2, 1, 0 }, calls.ActivePeople);
             var meetings = report.Series.Single(s => s.Metric == "teams.meetings");
-            CollectionAssert.AreEqual(new long[] { 0, 5, 0, 0, 2, 0 }, meetings.Sum);
+            CollectionAssert.AreEqual(new long?[] { 0, 5, 0, 0, 2, 0 }, meetings.Sum);
         }
 
         [TestMethod]
@@ -453,13 +540,13 @@ namespace Tests.UnitTests
             var audience = Audience(true, userFilter: "[{\"d\":\"department\",\"v\":[\"Sales\"]}]");
 
             var calls = await service.GetReportAsync(Query(metrics: "teams.calls"), audience, null, CancellationToken.None);
-            CollectionAssert.AreEqual(new long[] { 4, 2, 0, 7, 4 }, calls.Series.Single().Sum);
+            CollectionAssert.AreEqual(new long?[] { 4, 2, 0, 7, 4 }, calls.Series.Single().Sum);
             CollectionAssert.AreEqual(new[] { 2, 1, 0, 1, 1 }, calls.Series.Single().ActivePeople);
             Assert.AreEqual(1, source.WeeklyTotalsLoads);
             CollectionAssert.AreEqual(new[] { 1, 2, 3, 4, 5 }, source.WeeklyTotalsRequests.Single(), "Ascending user ids.");
 
             var meetings = await service.GetReportAsync(Query(metrics: "teams.meetings,teams.calls"), audience, null, CancellationToken.None);
-            CollectionAssert.AreEqual(new long[] { 0, 0, 0, 0, 2 }, meetings.Series[0].Sum);
+            CollectionAssert.AreEqual(new long?[] { 0, 0, 0, 0, 2 }, meetings.Series[0].Sum);
             Assert.AreEqual(1, source.WeeklyTotalsLoads, "Every metric was read the first time: changing the selection reads nothing.");
             Assert.AreEqual(1, source.ReadModelLoads);
 
@@ -479,10 +566,10 @@ namespace Tests.UnitTests
             Assert.AreEqual(8, report.MatchingPeople);
             CollectionAssert.AreEqual(new[] { 4, 6 }, source.WeeklyTotalsRequests.Single(), "Only the two who do not match are read.");
             var calls = report.Series.Single(s => s.Metric == "teams.calls");
-            CollectionAssert.AreEqual(new long[] { 4, 3, 6, 9, 4 }, calls.Sum);
+            CollectionAssert.AreEqual(new long?[] { 4, 3, 6, 9, 4 }, calls.Sum);
             CollectionAssert.AreEqual(new[] { 2, 2, 1, 1, 1 }, calls.ActivePeople);
             var meetings = report.Series.Single(s => s.Metric == "teams.meetings");
-            CollectionAssert.AreEqual(new long[] { 0, 5, 0, 0, 2 }, meetings.Sum);
+            CollectionAssert.AreEqual(new long?[] { 0, 5, 0, 0, 2 }, meetings.Sum);
             CollectionAssert.AreEqual(new[] { 0, 1, 0, 0, 1 }, meetings.ActivePeople);
             AssertSameSeries(Report(Model(), Query(licences: "7"), Audience(true)), report);
         }
@@ -500,7 +587,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(7, report.MatchingPeople);
             CollectionAssert.AreEqual(new[] { 5, 7, 10 }, source.WeeklyTotalsRequests.Single(),
                 "Fabrikam's two and the person missing from the directory.");
-            CollectionAssert.AreEqual(new long[] { 6, 3, 6, 7, 0 }, report.Series.Single(s => s.Metric == "teams.calls").Sum);
+            CollectionAssert.AreEqual(new long?[] { 6, 3, 6, 7, 0 }, report.Series.Single(s => s.Metric == "teams.calls").Sum);
             AssertSameSeries(Report(Model(), Query(), audience), report);
         }
 
@@ -515,7 +602,7 @@ namespace Tests.UnitTests
 
             CollectionAssert.AreEqual(new[] { 1, 2, 3, 5, 7, 8, 9, 10 }, source.WeeklyTotalsRequests.Single(),
                 "Everyone's figures less the others' would include the person left out.");
-            CollectionAssert.AreEqual(new long[] { 4, 3, 6, 9, 4 }, report.Series.Single(s => s.Metric == "teams.calls").Sum);
+            CollectionAssert.AreEqual(new long?[] { 4, 3, 6, 9, 4 }, report.Series.Single(s => s.Metric == "teams.calls").Sum);
         }
 
         [TestMethod]
@@ -533,7 +620,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, source.WeeklyTotalsLoads, "The others, then - the weeks having changed - the matching people.");
             CollectionAssert.AreEqual(new[] { 4, 6 }, source.WeeklyTotalsRequests[0]);
             CollectionAssert.AreEqual(new[] { 1, 2, 3, 5, 7, 8, 9, 10 }, source.WeeklyTotalsRequests[1]);
-            CollectionAssert.AreEqual(new long[] { 0, 3, 6, 9, 4 }, report.Series.Single(s => s.Metric == "teams.calls").Sum,
+            CollectionAssert.AreEqual(new long?[] { 0, 3, 6, 9, 4 }, report.Series.Single(s => s.Metric == "teams.calls").Sum,
                 "Not everyone's 6 calls in the deleted week, less the others' none.");
         }
 

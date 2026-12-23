@@ -385,8 +385,22 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("averageCoordinationLoad")]
         public double? AverageCoordinationLoad { get; set; }
 
+        /// <summary>
+        /// Null - never 0 - only for a reader without See PII, when one to four active people make it or it would give
+        /// such a department's back (#844). The department is then left out of the readiness quadrant.
+        /// </summary>
         [JsonProperty("averageFluency")]
-        public double AverageFluency { get; set; }
+        public double? AverageFluency { get; set; }
+
+        /// <summary>The people behind <see cref="AverageFluency"/>, and those of them it was raised for because they used an agent. Never serialised (#844).</summary>
+        [JsonIgnore]
+        internal int FluentPeople { get; set; }
+
+        [JsonIgnore]
+        internal int AgentUplifts { get; set; }
+
+        /// <summary>A copy, so a reader's trimmed summary never edits the cached row.</summary>
+        internal CoworkSegmentRow Clone() => (CoworkSegmentRow)MemberwiseClone();
     }
 
     /// <summary>One Cowork tier with how many seat holders are in it.</summary>

@@ -2082,13 +2082,9 @@ namespace Common.Entities.CopilotAdoption
                 return estimate;
             }
 
-            var minutes = estimate.ObservedOutlookActions * estimate.Credits.OutlookMinutesPerAction
-                        + estimate.ObservedOfficeActions * estimate.Credits.OfficeMinutesPerAction
-                        + estimate.ObservedTeamsMeetingActions * estimate.Credits.TeamsMeetingMinutesPerAction
-                        + estimate.ObservedUncreditedActions * estimate.Credits.UncreditedMinutesPerAction;
-
-            estimate.HoursPerMonthHigh = Round(minutes / 60d, 0);
-            estimate.HoursPerMonthLow = Round(minutes * estimate.Credits.LowerBoundRatio / 60d, 0);
+            (estimate.HoursPerMonthLow, estimate.HoursPerMonthHigh) = SeatHolderHours(
+                estimate.ObservedOutlookActions, estimate.ObservedOfficeActions, estimate.ObservedTeamsMeetingActions,
+                estimate.ObservedUncreditedActions, estimate.Credits);
 
             var assumptions = new List<string>
             {
@@ -2108,6 +2104,17 @@ namespace Common.Entities.CopilotAdoption
             estimate.Assumptions.AddRange(assumptions);
 
             return estimate;
+        }
+
+        /// <summary>The modelled hours of these action counts; a withheld count (null) adds nothing.</summary>
+        internal static (double Low, double High) SeatHolderHours(
+            double? outlookActions, double? officeActions, double? teamsMeetingActions, double? uncreditedActions, SeatHolderTimeSavedCredits credits)
+        {
+            var minutes = (outlookActions ?? 0) * credits.OutlookMinutesPerAction
+                        + (officeActions ?? 0) * credits.OfficeMinutesPerAction
+                        + (teamsMeetingActions ?? 0) * credits.TeamsMeetingMinutesPerAction
+                        + (uncreditedActions ?? 0) * credits.UncreditedMinutesPerAction;
+            return (Round(minutes * credits.LowerBoundRatio / 60d, 0), Round(minutes / 60d, 0));
         }
 
         public static SeatHolderTimeSavedSegment ModelSeatHolderTimeSavedSegment(

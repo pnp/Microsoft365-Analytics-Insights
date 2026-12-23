@@ -1,3 +1,4 @@
+using Common.Entities.CopilotInvestment;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
@@ -164,6 +165,32 @@ namespace Web.AnalyticsWeb.Models
         /// </summary>
         [JsonProperty("incomplete", DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool Incomplete { get; set; }
+
+        /// <summary>
+        /// True when, for a reader without See PII, <see cref="Value"/> is null because one to four people are behind the
+        /// week, or because it would give such a week away (#844): not a gap in the data, and never zero. Sent only when true.
+        /// </summary>
+        [JsonProperty("withheld", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Withheld { get; set; }
+
+        /// <summary>
+        /// The distinct people behind the week's value, on a chart that counts them apart (<see cref="ReportWeekPeople.Counted"/>);
+        /// null when they could not be counted. Internal, so never sent.
+        /// </summary>
+        internal int? People { get; set; }
+    }
+
+    /// <summary>How a weekly chart knows how many people are behind each of its weeks (#844).</summary>
+    internal enum ReportWeekPeople
+    {
+        /// <summary>It doesn't: the weeks are not floored.</summary>
+        NotCounted,
+
+        /// <summary>The week's value is itself a number of people.</summary>
+        IsTheValue,
+
+        /// <summary>The value is an amount of activity, and each point carries its people (<see cref="ReportTimePoint.People"/>).</summary>
+        Counted,
     }
 
     /// <summary>A named line in a time-series chart (e.g. one workload, or "Page views").</summary>
@@ -347,6 +374,38 @@ namespace Web.AnalyticsWeb.Models
         public int WithheldItems { get; set; }
 
         /// <summary>
+        /// True when a reader without See PII is given none of the chart's period figures - its bars, or its
+        /// <see cref="Coverage"/> - because one to four people are behind the whole of them (#844). Sent only when true.
+        /// </summary>
+        [JsonProperty("periodWithheld", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool PeriodWithheld { get; set; }
+
+        /// <summary>
+        /// True when the figures were withheld from a reader without See PII because the people behind them could not be
+        /// counted this time, not because they are few. Sent only when true.
+        /// </summary>
+        [JsonProperty("peopleUnchecked", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool PeopleUnchecked { get; set; }
+
+        /// <summary>How <see cref="WithoutSmallGroups"/> knows the people behind each week of <see cref="Series"/>.</summary>
+        internal ReportWeekPeople WeekPeople { get; set; }
+
+        /// <summary>
+        /// The area also gives the total the weeks add up to, so a single withheld week would be that total less the weeks
+        /// shown: another week is then withheld with it.
+        /// </summary>
+        internal bool WeeksAddUpToAShownTotal { get; set; }
+
+        /// <summary>
+        /// The bars, or the <see cref="Coverage"/>, describe everyone in the period together, and are withheld when
+        /// <see cref="PeriodPeople"/> is small or unknown.
+        /// </summary>
+        internal bool FlooredOnPeriodPeople { get; set; }
+
+        /// <summary>The distinct people behind the whole period; null when they could not be counted. Internal, so never sent.</summary>
+        internal int? PeriodPeople { get; set; }
+
+        /// <summary>
         /// For a chart of the most-used N (the top Copilot agents), the bars that rank just below its
         /// <see cref="Categories"/>, each used by at least the minimum number of people: a reader without See PII is shown
         /// them in place of the bars left out, so their chart is the top N of what they may see. Empty when nothing ranks
@@ -360,8 +419,10 @@ namespace Web.AnalyticsWeb.Models
         /// <summary>
         /// This chart for a reader who does not hold the portal's See PII permission, when it counts the people behind its
         /// parts (#844): a bar, word or line fewer than <paramref name="minimumPeople"/> people are behind is left out; a
-        /// matrix column of fewer people is left out, and a cell of one to four people withheld. A chart that counts nobody
-        /// is returned as it is. A copy: areas are cached and shared between readers.
+        /// matrix column of fewer people is left out, and a cell of one to four people withheld. A week one to four people are
+        /// behind is withheld (<see cref="WeekPeople"/>), and so are the period's figures when the whole period is that few
+        /// (<see cref="FlooredOnPeriodPeople"/>). A chart that counts nobody is returned as it is. A copy: areas are cached
+        /// and shared between readers.
         /// </summary>
         /// <remarks>
         /// A chart of the most-used N (<see cref="CategoriesBelowTheTop"/> or <see cref="SeriesBelowTheTop"/> set) becomes
@@ -370,9 +431,23 @@ namespace Web.AnalyticsWeb.Models
         /// that changes with a name filter would say whether a small part by that name exists. So it is floored even when
         /// it is empty, and reads the same whether the parts left out are none or many.
         /// </remarks>
-        internal ReportChart WithoutSmallGroups(int minimumPeople)
+        internal ReportChart WithoutSmallGroups(int minimumPeople) =>
+            WithoutSmallParts(minimumPeople).WithoutSmallWeeks(minimumPeople).WithoutSmallPeriod(minimumPeople);
+
+        private ReportChart WithoutSmallParts(int minimumPeople)
         {
-            if (Matrix?.ColumnPeople != null)
+            if (Matrix != null && Matrix.ColumnPeople == null)
+            {
+                if (!Matrix.Cells.Any(cell => IsSmall(cell.Value, minimumPeople))) return this;
+
+                var grid = (ReportChart)MemberwiseClone();
+                grid.Matrix = Matrix.Copy();
+                grid.Matrix.Cells = WithoutSmallCells(Matrix.Cells, minimumPeople);
+                grid.MinimumGroupSize = minimumPeople;
+                return grid;
+            }
+
+            if (Matrix != null)
             {
                 var columns = Matrix.Columns
                     .Where(c => Matrix.ColumnPeople.TryGetValue(c, out var people) && people >= minimumPeople)
@@ -380,12 +455,7 @@ namespace Web.AnalyticsWeb.Models
                 var shown = new HashSet<string>(columns, StringComparer.Ordinal);
                 var matrix = Matrix.Copy();
                 matrix.Columns = columns;
-                matrix.Cells = Matrix.Cells
-                    .Where(cell => shown.Contains(cell.Column))
-                    .Select(cell => cell.Value > 0 && cell.Value < minimumPeople
-                        ? new ReportMatrixCell { Row = cell.Row, Column = cell.Column, Value = null, Withheld = true }
-                        : cell)
-                    .ToList();
+                matrix.Cells = WithoutSmallCells(Matrix.Cells.Where(cell => shown.Contains(cell.Column)), minimumPeople);
 
                 var copy = (ReportChart)MemberwiseClone();
                 copy.Matrix = matrix;
@@ -405,8 +475,21 @@ namespace Web.AnalyticsWeb.Models
             var leftOut = 0;
             if (categoriesCountPeople)
             {
-                trimmed.Categories = categories.Where(c => (c.People ?? 0) >= minimumPeople).ToList();
-                leftOut += Categories.Count(c => (c.People ?? 0) < minimumPeople);
+                // A bar of nothing with nobody behind it is a true zero, and stays.
+                bool Shown(ReportCategory c) => (c.People ?? 0) >= minimumPeople || (c.People == 0 && c.Value == 0);
+                trimmed.Categories = categories.Where(Shown).ToList();
+                leftOut += Categories.Count(c => !Shown(c));
+                if (ShowShare && leftOut > 0)
+                {
+                    // The bars split the people between them, so one left out would be everyone less the bars shown,
+                    // and a share worked out from the bars that are left would be of the wrong total.
+                    var people = categories.Select(c => new[] { c.People ?? 0 }).ToList();
+                    var withheld = categories.Select(c => !Shown(c)).ToArray();
+                    SmallPopulations.WithholdComplements(people, withheld, minimumPeople);
+                    trimmed.Categories = categories.Where((c, i) => !withheld[i]).ToList();
+                    leftOut = withheld.Count(w => w);
+                    trimmed.ShowShare = false;
+                }
             }
 
             if (seriesCountPeople)
@@ -420,6 +503,70 @@ namespace Web.AnalyticsWeb.Models
             trimmed.MinimumGroupSize = minimumPeople;
             trimmed.WithheldItems = rankedTop ? 0 : leftOut;
             return trimmed;
+        }
+
+        private static bool IsSmall(double? people, int minimumPeople) => people > 0 && people < minimumPeople;
+
+        private static List<ReportMatrixCell> WithoutSmallCells(IEnumerable<ReportMatrixCell> cells, int minimumPeople) => cells
+            .Select(cell => IsSmall(cell.Value, minimumPeople)
+                ? new ReportMatrixCell { Row = cell.Row, Column = cell.Column, Value = null, Withheld = true }
+                : cell)
+            .ToList();
+
+        /// <summary>
+        /// The weekly lines without the weeks one to four people are behind. A week nothing happened in, or whose activity
+        /// belongs to nobody the import could identify, is shown; a week whose people could not be counted is not.
+        /// </summary>
+        private ReportChart WithoutSmallWeeks(int minimumPeople)
+        {
+            if (WeekPeople == ReportWeekPeople.NotCounted || Series == null) return this;
+
+            var anyWithheld = false;
+            var anyUnchecked = false;
+            var series = Series.Select(line =>
+            {
+                var people = line.Points.Select(p => !p.Value.HasValue ? 0
+                    : WeekPeople == ReportWeekPeople.IsTheValue ? (int)Math.Ceiling(p.Value.Value)
+                    : p.People ?? 0).ToList();
+                var uncounted = line.Points
+                    .Select(p => WeekPeople == ReportWeekPeople.Counted && p.Value.HasValue && !p.People.HasValue).ToList();
+                var withheld = people.Select((count, i) => uncounted[i] || SmallPopulations.IsSmall(count, minimumPeople)).ToArray();
+                anyUnchecked |= uncounted.Contains(true);
+                if (WeeksAddUpToAShownTotal) SmallPopulations.WithholdOverlappingComplement(people, withheld, minimumPeople);
+                if (!withheld.Any(w => w)) return line;
+
+                anyWithheld = true;
+                return new ReportSeries
+                {
+                    Name = line.Name,
+                    People = line.People,
+                    Points = line.Points
+                        .Select((p, i) => withheld[i] ? new ReportTimePoint { WeekStart = p.WeekStart, Withheld = true } : p)
+                        .ToList(),
+                };
+            }).ToList();
+            if (!anyWithheld) return this;
+
+            var copy = (ReportChart)MemberwiseClone();
+            copy.Series = series;
+            copy.PeopleUnchecked = anyUnchecked;
+            copy.MinimumGroupSize = minimumPeople;
+            return copy;
+        }
+
+        private ReportChart WithoutSmallPeriod(int minimumPeople)
+        {
+            var hasFigures = (Categories != null && Categories.Count > 0) || (Coverage != null && Coverage.Total > 0);
+            if (!FlooredOnPeriodPeople || !hasFigures
+                || (PeriodPeople.HasValue && !SmallPopulations.IsSmall(PeriodPeople.Value, minimumPeople))) return this;
+
+            var copy = (ReportChart)MemberwiseClone();
+            copy.Categories = Categories == null ? null : new List<ReportCategory>();
+            copy.Coverage = null;
+            copy.PeriodWithheld = true;
+            copy.PeopleUnchecked = PeopleUnchecked || !PeriodPeople.HasValue;
+            copy.MinimumGroupSize = minimumPeople;
+            return copy;
         }
 
         internal ReportChart WithoutRevealingMatrixGroups(int minimumPeople, ReportChart department, ReportChart domain)

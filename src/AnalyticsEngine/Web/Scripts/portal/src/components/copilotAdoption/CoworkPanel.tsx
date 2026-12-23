@@ -52,6 +52,7 @@ import {
   DetailStats,
   ExpandAllButton,
   ExpandableUserCell,
+  FewPeopleDash,
   PartialPrintNote,
   PrintedFilters,
   ScoreBar,
@@ -740,8 +741,10 @@ export default function CoworkPanel({
         <Text size={200} className={styles.sectionNote}>
           {t('copilotAdoptionCowork.departmentReadiness.guidance')}
         </Text>
-        <CoworkQuadrant points={summary.coworkQuadrant} options={options} />
-        <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments']} />
+        {(summary.coworkQuadrant.length > 0 || !summary.smallestGroupsWithheld?.includes('fewActiveDepartments')) && (
+          <CoworkQuadrant points={summary.coworkQuadrant} options={options} />
+        )}
+        <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments', 'fewActiveDepartments']} />
       </Card>
       </div>
 
@@ -799,7 +802,9 @@ export default function CoworkPanel({
                     <td className={`${table.td} ${table.tdNumeric}`}>
                       {formatCount(row.averageCoordinationLoad)}
                     </td>
-                    <td className={`${table.td} ${table.tdNumeric}`}>{Math.round(row.averageFluency)}</td>
+                    <td className={`${table.td} ${table.tdNumeric}`}>
+                      {row.averageFluency === null ? <FewPeopleDash /> : Math.round(row.averageFluency)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

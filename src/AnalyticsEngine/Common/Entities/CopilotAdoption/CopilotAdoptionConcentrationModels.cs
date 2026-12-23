@@ -56,7 +56,10 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("licensedActiveUsers")]
         public int? LicensedActiveUsers { get; set; }
 
-        /// <summary>Interactions per licensed seat, normalised to a month - including idle seats.</summary>
+        /// <summary>
+        /// Interactions per licensed seat, normalised to a month - including idle seats. Null on its own, with the seats
+        /// shown, for a reader without See PII when one to four people made them or they would give such a department's back.
+        /// </summary>
         [JsonProperty("interactionsPerLicensedUser")]
         public double? InteractionsPerLicensedUser { get; set; }
 
@@ -148,6 +151,24 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>The fewest people a figure on this row may describe, when any of them is withheld for a reader without See PII.</summary>
         [JsonProperty("minimumPeople", NullValueHandling = NullValueHandling.Ignore)]
         public int? MinimumPeople { get; set; }
+
+        /// <summary>The people behind the two agent-user shares. Never serialised: what a reader without See PII is given is decided on them (#844).</summary>
+        [JsonIgnore]
+        internal int LicensedAgentPeople { get; set; }
+
+        /// <summary>The people behind <see cref="InteractionsPerLicensedUser"/>, likewise.</summary>
+        [JsonIgnore]
+        internal int LicensedAuditActivePeople { get; set; }
+
+        [JsonIgnore]
+        internal int UnlicensedAgentPeople { get; set; }
+
+        /// <summary>
+        /// Why both sides' agent-user shares are withheld when the rest of the row is not: one to four of a side's people used
+        /// an agent, or the tenant's agent users less the departments shown would give such a side back.
+        /// </summary>
+        [JsonProperty("agentUserPctWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public string AgentUserPctWithheld { get; set; }
 
         /// <summary>A copy, so a reader's trimmed summary never edits the cached row.</summary>
         internal AdoptionCombinedSegmentRow Clone() => (AdoptionCombinedSegmentRow)MemberwiseClone();

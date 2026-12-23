@@ -500,6 +500,9 @@ export const copilotAdoption = {
   'copilotAdoption.page.bottomRightFrequentButShallowThoseUsersNeedRicher': 'Bottom-right is frequent but shallow - those users need richer scenarios. Top-left is deep but occasional - those users need a reason to come back tomorrow.',
   'copilotAdoption.page.howConcentratedUsage': 'How concentrated usage is',
   'copilotAdoption.page.concentrationWithheld': 'This breakdown is hidden to protect small groups.',
+  'copilotAdoption.page.licensedActivityWithheld': 'Fewer than {min} licensed people used Copilot in this period, so what they did is hidden. Licence counts and the adoption rate are still shown.',
+  'copilotAdoption.page.championProfileWithheld': 'Champions are not compared here: there are fewer than {min} of them, or fewer than {min} other active users.',
+  'copilotAdoption.page.compositionHiddenFewPeople': 'Composition is hidden because fewer than {min} people are behind at least one week. Use the line chart below, which leaves those weeks out.',
   'copilotAdoption.page.shareAllCopilotActivityCohortActiveLicensedUsersHeaviest': 'Share of all Copilot activity by cohort of active licensed users, heaviest first.',
   'copilotAdoption.page.howConcentratedUsage2': 'How concentrated usage is',
   'copilotAdoption.page.activeLicensedUsersRankedInteractionCountCutCohortsShowing': 'Active licensed users ranked by interaction count and cut into cohorts, showing what share of all activity each accounts for.',
@@ -849,6 +852,12 @@ export const copilotAdoption = {
   // A side, the agent figures or the builders of a department withheld from a reader without See PII (#844)
   'copilotAdoption.combinedViews.segment.withheld.revealsSmallerGroup':
     'Hidden: with the tenant\u2019s figures, this department\u2019s would reveal those of a department too small to list',
+  'copilotAdoption.combinedViews.segment.agentShares.withheld':
+    'Hidden: fewer than {count} agent users in this department, or its figures would reveal those of a department like that',
+  'copilotAdoption.combinedViews.agents.withheld':
+    'Fewer than {count} people used an agent in this period, so how many did, and what they did, is hidden. A dash is not a zero.',
+  'copilotAdoption.combinedViews.agents.departmentsFloored':
+    'The department figures count only departments with at least {count} active people.',
   'copilotAdoption.combinedViews.segment.builders.fewPeople': 'Hidden: fewer than {count} agent builders in this department',
   'copilotAdoption.combinedViews.segment.builders.revealsSmallerGroup':
     'Hidden: with the tenant\u2019s agent builders, this count would reveal a department with fewer than {count}',
@@ -899,6 +908,13 @@ export const copilotAdoption = {
     'The unlicensed users of one more department, the smallest listed, are hidden too, so that the tenant\u2019s unlicensed users less the departments shown cannot reveal a department too small to list.',
   'copilotAdoption.shared.smallestGroupWithheld.agentDepartments':
     'The agent figures of one more department, the smallest shown, are hidden too, so that the tenant\u2019s active users less the departments shown cannot reveal one too small to list.',
+  'copilotAdoption.shared.smallestGroupWithheld.agentUseDepartments':
+    'One more department, the smallest listed, is left out as well as those with too few agent users to list, so that the tenant\u2019s agent interactions less the departments shown cannot reveal one of those.',
+  // A figure hidden from a reader without See PII because one to four people are behind it (#844)
+  'copilotAdoption.shared.fewPeople': 'Hidden: fewer than {min} people are behind this figure.',
+  'copilotAdoption.shared.smallestGroupWithheld.fewActiveDepartments':
+    'A department is also missing from this chart when too few people used Copilot in it to plot, or when its position would reveal the figures of one of those.',
+  'copilotAdoption.shared.fewPeopleOrReveals': 'Hidden: fewer than {min} people are behind this figure, or it would reveal another figure that is.',
   'copilotAdoption.shared.smallestGroupWithheld.builderDepartments':
     'Agent builders are hidden for a department with too few of them to show, and for one more, the smallest shown, so that the tenant\u2019s builders less the departments shown cannot reveal a smaller count.',
   'copilotAdoption.shared.expandableUser.hideAssessment': 'Hide the full assessment for {user}',
@@ -1037,6 +1053,7 @@ export const copilotAdoption = {
   'copilotAdoption.leadership.reason.stateUnavailable': 'its settings storage could not be reached.',
   'copilotAdoption.leadership.reason.membershipChanging': 'the membership is being updated. Reload in a moment.',
   'copilotAdoption.leadership.reason.complementTooSmall': 'Hidden: fewer than {min} licensed people are outside the leadership group, so comparing it with the whole tenant would single them out.',
+  'copilotAdoption.leadership.reason.tooFewActive': 'Hidden: fewer than {min} licensed people used Copilot in this period, in the leadership group or outside it.',
   'copilotAdoption.leadership.points': '{value} pts',
   'copilotAdoption.leadership.cohort': '{licensed} licensed leaders, {active} of them active. Membership read on {date}.',
   'copilotAdoption.leadership.column.measure': 'Measure',

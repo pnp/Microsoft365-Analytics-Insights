@@ -47,13 +47,13 @@ namespace Web.AnalyticsWeb.Models.Dlp
         [JsonProperty("name")]
         public string Name { get; set; }
 
-        /// <summary>Policy matches that actually denied content.</summary>
+        /// <summary>Policy matches that actually denied content. Null when withheld from a reader without See PII: see <see cref="BlockedPeople"/>.</summary>
         [JsonProperty("blockedCount")]
-        public int BlockedCount { get; set; }
+        public int? BlockedCount { get; set; }
 
-        /// <summary>Policy matches that only matched and audited/notified.</summary>
+        /// <summary>Policy matches that only matched and audited/notified. Null when withheld, as <see cref="BlockedCount"/> is.</summary>
         [JsonProperty("auditedCount")]
-        public int AuditedCount { get; set; }
+        public int? AuditedCount { get; set; }
 
         /// <summary>Distinct users affected. Null where the dimension is itself a user.</summary>
         [JsonProperty("usersAffected")]
@@ -64,6 +64,15 @@ namespace Web.AnalyticsWeb.Models.Dlp
         /// agent, a tenant-wide policy). Only decides what a reader without See PII is shown; internal, so never sent.
         /// </summary>
         internal int People { get; set; }
+
+        /// <summary>
+        /// Distinct people behind <see cref="BlockedCount"/>. A row can hold enough people and still have been blocked for
+        /// only one of them, so each verdict is withheld on its own people (#844). Internal, so never sent.
+        /// </summary>
+        internal int BlockedPeople { get; set; }
+
+        /// <summary>Distinct people behind <see cref="AuditedCount"/>; internal, as <see cref="BlockedPeople"/> is.</summary>
+        internal int AuditedPeople { get; set; }
 
         /// <summary>
         /// For an agent row, the individual policies that affected it, ranked the same way. Null on
@@ -79,7 +88,7 @@ namespace Web.AnalyticsWeb.Models.Dlp
         public List<DlpImpactRow> Policies { get; set; }
 
         [JsonProperty("totalCount")]
-        public int TotalCount => BlockedCount + AuditedCount;
+        public int? TotalCount => BlockedCount + AuditedCount;
     }
 
     /// <summary>A day's block/audit counts, for the trend chart.</summary>
@@ -87,10 +96,16 @@ namespace Web.AnalyticsWeb.Models.Dlp
     {
         [JsonProperty("date")]
         public DateTime Date { get; set; }
+        /// <summary>Null when fewer than five people were blocked that day, or to protect such a day, for a reader without See PII.</summary>
         [JsonProperty("blockedCount")]
-        public int BlockedCount { get; set; }
+        public int? BlockedCount { get; set; }
+        /// <summary>Null when withheld, as <see cref="BlockedCount"/> is.</summary>
         [JsonProperty("auditedCount")]
-        public int AuditedCount { get; set; }
+        public int? AuditedCount { get; set; }
+
+        /// <summary>Distinct people behind each count. Internal, so never sent.</summary>
+        internal int BlockedPeople { get; set; }
+        internal int AuditedPeople { get; set; }
     }
 
     /// <summary>The rows each table left out for a reader without See PII (#844). Counts of rows, never of people or matches.</summary>
@@ -119,11 +134,25 @@ namespace Web.AnalyticsWeb.Models.Dlp
         [JsonProperty("toUtc")]
         public DateTime ToUtc { get; set; }
 
-        /// <summary>Copilot policy matches that denied a resource. Null when the source's figures are withheld.</summary>
+        /// <summary>
+        /// True when fewer than five people are behind every Copilot match in the window, so a reader without See PII is
+        /// given none of the Copilot figures. Sent only when true.
+        /// </summary>
+        [JsonProperty("copilotWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? CopilotWithheld { get; set; }
+
+        /// <summary>The same for the tenant-wide DLP.All figures.</summary>
+        [JsonProperty("tenantWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? TenantWithheld { get; set; }
+
+        /// <summary>
+        /// Copilot policy matches that denied a resource. For a reader without See PII, null when fewer than five people were
+        /// blocked, as are <see cref="UsersImpacted"/> and <see cref="AgentsImpacted"/>, which describe the same people.
+        /// </summary>
         [JsonProperty("copilotBlockedCount")]
         public int? CopilotBlockedCount { get; set; } = 0;
 
-        /// <summary>Copilot policy matches in the window that only audited/notified.</summary>
+        /// <summary>Copilot policy matches in the window that only audited/notified. Null when fewer than five people are behind them.</summary>
         [JsonProperty("copilotAuditedCount")]
         public int? CopilotAuditedCount { get; set; } = 0;
 
@@ -182,11 +211,11 @@ namespace Web.AnalyticsWeb.Models.Dlp
         [JsonProperty("tenantTopPolicies")]
         public List<DlpImpactRow> TenantTopPolicies { get; set; } = new List<DlpImpactRow>();
 
-        /// <summary>Blocked rule matches across the tenant. Null when the source's figures are withheld.</summary>
+        /// <summary>Blocked rule matches across the tenant. Null when fewer than five people are behind them, for a reader without See PII.</summary>
         [JsonProperty("tenantBlockedCount")]
         public int? TenantBlockedCount { get; set; } = 0;
 
-        /// <summary>Audited-only rule matches across the tenant in the window.</summary>
+        /// <summary>Audited-only rule matches across the tenant in the window. Null as <see cref="TenantBlockedCount"/> is.</summary>
         [JsonProperty("tenantAuditedCount")]
         public int? TenantAuditedCount { get; set; } = 0;
     }

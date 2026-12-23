@@ -10,7 +10,9 @@ import type {
   WebActivityJudgement,
   WebActivityNamedCount,
   WebActivityQueryInfo,
+  WebActivitySection,
   WebActivityStackPoint,
+  WebActivityTrendPoint,
   WebActivityWindow,
 } from '../../types/webActivity';
 
@@ -90,8 +92,9 @@ export function judgementIntent(tone: WebActivityJudgement['tone']): 'success' |
   }
 }
 
-/** Whole number with thousands separators. */
-export function formatCount(value: number): string {
+/** Whole number with thousands separators, or a dash for a figure that was not sent. */
+export function formatCount(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '\u2014';
   return formatNumber(Math.round(value));
 }
 
@@ -224,23 +227,41 @@ export function translatedBucketsToCategories(t: TFunction, group: string, bucke
  * Every series is padded to the full set of weeks with zeros rather than left sparse. A stacked
  * chart whose bands have different x positions does not stack - it interleaves - and the resulting
  * picture is wrong in a way that looks plausible.
+ *
+ * A withheld week (#844) is null in every series, which the chart draws as a gap when it is given a `withheldLabel`.
  */
 export function toStackedSeries(points: WebActivityStackPoint[]): ReportSeries[] {
+  const withheld = new Set(points.filter((p) => p.withheld).map((p) => p.weekStart));
   const weeks = Array.from(new Set(points.map((p) => p.weekStart))).sort();
   const names = Array.from(new Set(points.map((p) => p.name)));
 
   const byKey = new Map<string, number>();
   for (const point of points) {
-    byKey.set(`${point.name}\u0000${point.weekStart}`, point.count);
+    byKey.set(`${point.name}\u0000${point.weekStart}`, point.count ?? 0);
   }
 
   return names.map((name) => ({
     name,
     points: weeks.map((weekStart) => ({
       weekStart,
-      value: byKey.get(`${name}\u0000${weekStart}`) ?? 0,
+      value: withheld.has(weekStart) ? null : (byKey.get(`${name}\u0000${weekStart}`) ?? 0),
     })),
   }));
+}
+
+/** One line of a weekly chart. A withheld week (#844) is a gap that says so, never a zero. */
+export function toTimeSeries(
+  name: string,
+  trend: WebActivityTrendPoint[],
+  figure: (point: WebActivityTrendPoint) => number | null | undefined,
+): ReportSeries {
+  return {
+    name,
+    points: trend.map((p) => {
+      const value = figure(p) ?? null;
+      return value === null ? { weekStart: p.weekStart, value, withheld: true } : { weekStart: p.weekStart, value };
+    }),
+  };
 }
 
 /** Looks up one section's query diagnostics by key. */
@@ -266,6 +287,42 @@ export function leftOutNote(
     count: formatCount(leftOut),
     minimum: formatCount(minimumGroupSize),
   });
+}
+
+/** The note a weekly chart shows when the server withheld some of its weeks from a reader without See PII (#844). */
+export function weeksLeftOutNote(
+  t: TFunction,
+  minimumGroupSize: number | null | undefined,
+  leftOut: number | undefined,
+): string | undefined {
+  if (minimumGroupSize == null || !leftOut) return undefined;
+  return t(plural(leftOut, 'webActivity.privacy.weeksLeftOut.one', 'webActivity.privacy.weeksLeftOut.other'), {
+    count: formatCount(leftOut),
+    minimum: formatCount(minimumGroupSize),
+  });
+}
+
+/** The hint of a headline figure the server withheld from a reader without See PII (#844), shown under its dash. */
+export function figureWithheldHint(t: TFunction, minimumGroupSize: number | null | undefined): string {
+  return t('webActivity.privacy.figureWithheld', { minimum: formatCount(minimumGroupSize) });
+}
+
+/**
+ * The bars of a distribution, with what the server left out of it (#844) as one last bar, so that the shares of those shown
+ * are still of the whole.
+ */
+export function distributionCategories(
+  t: TFunction,
+  group: string,
+  buckets: WebActivityBucket[],
+  leftOut: number | undefined,
+  total: number,
+): ReportCategory[] {
+  return withRemainder(
+    translatedBucketsToCategories(t, group, buckets),
+    leftOut ? total : 0,
+    t('webActivity.privacy.leftOutSlice'),
+  );
 }
 
 /** A card's own note and a privacy note together; undefined when there is neither. */
@@ -473,6 +530,30 @@ export function WindowNote({ window: reportWindow }: { window: WebActivityWindow
         workingDays: formatCount(reportWindow.workingDays),
       })}
     </Text>
+  );
+}
+
+/**
+ * What a tab shows a reader without See PII when the server withheld all of it (#844): why, in place of the panel - no
+ * figure, no empty chart that would read as "nothing happened", and no export.
+ */
+export function WithheldSection({ section }: { section: WebActivitySection }) {
+  const t = useT();
+  const notCounted = section.queries.some((q) => q.error && q.key.endsWith('-people'));
+
+  return (
+    <div>
+      <div style={{ marginTop: '12px' }}>
+        <WindowNote window={section.window} />
+      </div>
+      <MessageBar intent={notCounted ? 'warning' : 'info'} style={{ marginTop: '12px' }}>
+        <MessageBarBody>
+          {notCounted
+            ? t('webActivity.privacy.sectionNotCounted')
+            : t('webActivity.privacy.sectionWithheld', { minimum: formatCount(section.minimumGroupSize) })}
+        </MessageBarBody>
+      </MessageBar>
+    </div>
   );
 }
 

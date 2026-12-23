@@ -1,4 +1,4 @@
-using Common.Entities.UserFilters;
+﻿using Common.Entities.UserFilters;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using System;
@@ -228,7 +228,7 @@ namespace Common.Entities.TeamsExplorer
             model.Dormancy = Dormancy(coverageTask.Result);
             model.SegmentMix = BuildSegmentMix(segmentTask.Result.Rows, window.WorkingDays, model.Dormancy);
 
-            model.Judgements = TeamsExplorerScoring.Judgements(new TeamsJudgementInputs
+            var inputs = new TeamsJudgementInputs
             {
                 ActiveUsers = usageRow.ActiveUsers,
                 KnownUsers = usageRow.KnownUsers,
@@ -243,7 +243,16 @@ namespace Common.Entities.TeamsExplorer
                 UsageReportsAvailable = sources.UsageReports,
                 CallsAvailable = sources.Calls && callRow != null,
                 TeamsAnalyticsAvailable = sources.TeamsAnalytics,
-            });
+            };
+            model.Judgements = TeamsExplorerScoring.Judgements(inputs);
+            model.CallFinding = callRow?.OutOfHoursAttendees == null ? null : new TeamsCallFindingFacts
+            {
+                Inputs = inputs,
+                Organisers = organiserTask.Result.Rows.Count(r => r.Calls > 0),
+                OutOfHoursAttendees = callRow.OutOfHoursAttendees ?? 0,
+                InHoursAttendees = callRow.InHoursAttendees ?? 0,
+                OutOfHoursBeforeNightAttendees = callRow.OutOfHoursBeforeNightAttendees ?? 0,
+            };
 
             return model;
         }
@@ -518,9 +527,21 @@ namespace Common.Entities.TeamsExplorer
             var ratingTask = RunAsync<FeedbackRatingRow>("calls-ratings", TeamsExplorerSql.CallFeedbackRatings, query, championDays);
             var failureTask = RunAsync<FailureRow>("calls-failures", TeamsExplorerSql.CallFailures, query, championDays);
 
+            // Only the reader without See PII is floored by the people behind each figure (TeamsMeetings.WithoutSmallGroups).
+            var peopleTasks = query.DirectoryPopulation
+                ? new[]
+                {
+                    RunAsync<CallPeopleRow>("calls-people", TeamsExplorerSql.CallPeople(), query, championDays),
+                    RunAsync<CallPeopleRow>("calls-quality-people", TeamsExplorerSql.CallQualityPeople(), query, championDays),
+                }
+                : new Task<QueryResult<CallPeopleRow>>[0];
+
             await Task.WhenAll(
-                    kpiTask, organiserVolumeTask, trendTask, sizeTask, durationTask, heatTask,
-                    modalityTask, organiserTask, attendeeTask, ratingTask, failureTask)
+                    new Task[]
+                    {
+                        kpiTask, organiserVolumeTask, trendTask, sizeTask, durationTask, heatTask,
+                        modalityTask, organiserTask, attendeeTask, ratingTask, failureTask,
+                    }.Concat(peopleTasks))
                 .ConfigureAwait(false);
 
             var model = new TeamsMeetings
@@ -537,6 +558,9 @@ namespace Common.Entities.TeamsExplorer
                 modalityTask.Result.Info, organiserTask.Result.Info, attendeeTask.Result.Info,
                 ratingTask.Result.Info, failureTask.Result.Info,
             });
+            model.Queries.AddRange(peopleTasks.Select(t => t.Result.Info));
+            if (query.DirectoryPopulation) model.People = TeamsCallPeople.From(peopleTasks.SelectMany(t => t.Result.Rows));
+            model.Organisers = organiserVolumeTask.Result.Rows.Count(r => r.Calls > 0);
 
             var kpi = kpiTask.Result.Rows.FirstOrDefault();
 
@@ -585,96 +609,24 @@ namespace Common.Entities.TeamsExplorer
         }
 
         /// <summary>Recorded session counts per call, bucketed in C#.</summary>
-        private static List<TeamsBucketRow> BuildSizeBuckets(List<CallSizeRow> rows)
-        {
-            var buckets = new[]
-            {
-                new { Key = "1", Label = "0 or 1", Max = 1L },
-                new { Key = "2", Label = "2", Max = 2L },
-                new { Key = "3-5", Label = "3-5", Max = 5L },
-                new { Key = "6-10", Label = "6-10", Max = 10L },
-                new { Key = "11-25", Label = "11-25", Max = 25L },
-                new { Key = "26-50", Label = "26-50", Max = 50L },
-                new { Key = "50+", Label = "More than 50", Max = long.MaxValue },
-            };
-
-            var counts = buckets.ToDictionary(b => b.Key, b => 0L);
-
-            foreach (var row in rows)
-            {
-                var bucket = buckets.First(b => row.Attendees <= b.Max);
-                counts[bucket.Key] += row.Calls;
-            }
-
-            var total = counts.Values.Sum();
-
-            return buckets
-                .Select(b => new TeamsBucketRow
-                {
-                    Key = b.Key,
-                    Label = b.Label,
-                    Count = counts[b.Key],
-                    SharePct = TeamsExplorerScoring.Percentage(counts[b.Key], total),
-                })
-                .ToList();
-        }
+        private static List<TeamsBucketRow> BuildSizeBuckets(List<CallSizeRow> rows) =>
+            BuildBuckets(TeamsCallBuckets.Size, rows, r => r.Attendees, r => r.Calls);
 
         /// <summary>Call-duration buckets, in minutes.</summary>
-        private static List<TeamsBucketRow> BuildDurationBuckets(List<CallDurationRow> rows)
-        {
-            var buckets = new[]
-            {
-                new { Key = "<5", Label = "Under 5 minutes", Max = 4 },
-                new { Key = "5-15", Label = "5-15 minutes", Max = 15 },
-                new { Key = "15-30", Label = "15-30 minutes", Max = 30 },
-                new { Key = "30-60", Label = "30-60 minutes", Max = 60 },
-                new { Key = "60-120", Label = "1-2 hours", Max = 120 },
-                new { Key = "120+", Label = "More than 2 hours", Max = int.MaxValue },
-            };
-
-            var counts = buckets.ToDictionary(b => b.Key, b => 0L);
-
-            foreach (var row in rows)
-            {
-                var bucket = buckets.First(b => row.Minutes <= b.Max);
-                counts[bucket.Key] += row.Calls;
-            }
-
-            var total = counts.Values.Sum();
-
-            return buckets
-                .Select(b => new TeamsBucketRow
-                {
-                    Key = b.Key,
-                    Label = b.Label,
-                    Count = counts[b.Key],
-                    SharePct = TeamsExplorerScoring.Percentage(counts[b.Key], total),
-                })
-                .ToList();
-        }
+        private static List<TeamsBucketRow> BuildDurationBuckets(List<CallDurationRow> rows) =>
+            BuildBuckets(TeamsCallBuckets.Duration, rows, r => r.Minutes, r => r.Calls);
 
         /// <summary>
         /// The archived Power BI report's "period of day", rebuilt from the heatmap rather than from a
         /// second query - the hour buckets already contain the answer.
         /// </summary>
-        private static List<TeamsBucketRow> BuildPeriodOfDay(List<HeatRow> rows)
+        private static List<TeamsBucketRow> BuildPeriodOfDay(List<HeatRow> rows) =>
+            BuildBuckets(TeamsCallBuckets.Period, rows, r => r.Hour, r => r.Calls);
+
+        private static List<TeamsBucketRow> BuildBuckets<T>(IReadOnlyList<TeamsCallBucket> buckets, List<T> rows, Func<T, long> value, Func<T, long> calls)
         {
-            var buckets = new[]
-            {
-                new { Key = "early", Label = "Early morning (before 09:00)", Max = 8 },
-                new { Key = "late-morning", Label = "Late morning (09:00-12:00)", Max = 11 },
-                new { Key = "afternoon", Label = "Afternoon (12:00-17:00)", Max = 16 },
-                new { Key = "evening", Label = "Evening (17:00-21:00)", Max = 20 },
-                new { Key = "night", Label = "Night (after 21:00)", Max = 23 },
-            };
-
             var counts = buckets.ToDictionary(b => b.Key, b => 0L);
-
-            foreach (var row in rows)
-            {
-                var bucket = buckets.First(b => row.Hour <= b.Max);
-                counts[bucket.Key] += row.Calls;
-            }
+            foreach (var row in rows) counts[TeamsCallBuckets.KeyOf(buckets, value(row))] += calls(row);
 
             var total = counts.Values.Sum();
 
@@ -691,11 +643,9 @@ namespace Common.Entities.TeamsExplorer
 
         private static TeamsCallQuality BuildQuality(List<FeedbackRatingRow> ratings, List<FailureRow> failures)
         {
-            var quality = new TeamsCallQuality
-            {
-                FeedbackCount = ratings.Sum(r => r.Feedback),
-                FailureCount = failures.Sum(f => f.Failures),
-            };
+            var feedbackCount = ratings.Sum(r => r.Feedback);
+            var failureCount = failures.Sum(f => f.Failures);
+            var quality = new TeamsCallQuality { FeedbackCount = feedbackCount, FailureCount = failureCount };
 
             quality.Ratings = ratings
                 .Select(r => new TeamsBucketRow
@@ -703,7 +653,7 @@ namespace Common.Entities.TeamsExplorer
                     Key = r.Rating,
                     Label = r.Rating,
                     Count = r.Feedback,
-                    SharePct = TeamsExplorerScoring.Percentage(r.Feedback, quality.FeedbackCount),
+                    SharePct = TeamsExplorerScoring.Percentage(r.Feedback, feedbackCount),
                 })
                 .ToList();
 
@@ -714,7 +664,7 @@ namespace Common.Entities.TeamsExplorer
                     Key = g.Key,
                     Label = g.Key,
                     Count = g.Sum(f => f.Failures),
-                    SharePct = TeamsExplorerScoring.Percentage(g.Sum(f => f.Failures), quality.FailureCount),
+                    SharePct = TeamsExplorerScoring.Percentage(g.Sum(f => f.Failures), failureCount),
                 })
                 .OrderByDescending(b => b.Count)
                 .ToList();
@@ -726,7 +676,7 @@ namespace Common.Entities.TeamsExplorer
                     Key = g.Key,
                     Label = g.Key,
                     Count = g.Sum(f => f.Failures),
-                    SharePct = TeamsExplorerScoring.Percentage(g.Sum(f => f.Failures), quality.FailureCount),
+                    SharePct = TeamsExplorerScoring.Percentage(g.Sum(f => f.Failures), failureCount),
                 })
                 .OrderByDescending(b => b.Count)
                 .ToList();
@@ -775,6 +725,7 @@ namespace Common.Entities.TeamsExplorer
                 ActiveChannels = kpi.ActiveChannels,
                 ChannelMessages = kpi.ChannelMessages,
                 Reactions = kpi.Reactions,
+                ReactingPeople = kpi.ReactingPeople,
             };
 
             model.Teams = teamTask.Result.Rows
@@ -865,6 +816,7 @@ namespace Common.Entities.TeamsExplorer
                     WeekStart = r.WeekStart,
                     Sentiment = r.Sentiment,
                     Messages = r.Messages,
+                    Members = r.Members,
                 })
                 .ToList();
 

@@ -300,22 +300,41 @@ function chartHasData(chart: ReportChart): boolean {
 const AGENT_CHART_KEYS = new Set(['copilot-agent-totals', 'copilot-agent-interactions']);
 const OFFICE_APP_POPULARITY_KEY = 'office-apps-popularity';
 
-/** Which sentence says what a reader without See PII is not shown in this chart. */
-function withheldNoteKey(chart: ReportChart): TranslationKey {
-  if (chart.type === 'matrix') return 'reports.withheld.matrix';
-  if (chart.key === OFFICE_APP_POPULARITY_KEY) return 'reports.withheld.officeApps';
-  if (AGENT_CHART_KEYS.has(chart.key)) return 'reports.withheld.agents';
-  return 'reports.withheld.prompts';
+const OFFICE_APP_PLATFORM_MATRIX_KEY = 'office-apps-platform-matrix';
+/** The charts that name what the person asked about, or in which language. */
+const PROMPT_BREAKDOWN_KEYS = new Set(['copilot-key-phrases', 'copilot-languages']);
+
+/** Which sentences say what a reader without See PII is not shown in this chart. */
+function withheldNoteKeys(chart: ReportChart): TranslationKey[] {
+  if (chart.minimumGroupSize == null) return [];
+  // An empty chart says it in the chart's place instead.
+  if (chart.periodWithheld) return [];
+
+  const keys: TranslationKey[] = [];
+  if (chart.type === 'matrix')
+    keys.push(chart.key === OFFICE_APP_PLATFORM_MATRIX_KEY ? 'reports.withheld.cells' : 'reports.withheld.matrix');
+  else if (chart.key === OFFICE_APP_POPULARITY_KEY) keys.push('reports.withheld.officeApps');
+  else if (AGENT_CHART_KEYS.has(chart.key)) keys.push('reports.withheld.agents');
+  else if (PROMPT_BREAKDOWN_KEYS.has(chart.key)) keys.push('reports.withheld.prompts');
+  else if (chart.type === 'bar' && chart.withheldItems && chartHasData(chart)) keys.push('reports.withheld.bars');
+
+  if (chartHasData(chart) && chart.series?.some((s) => s.points.some((p) => p.withheld)))
+    keys.push(chart.peopleUnchecked ? 'reports.withheld.unchecked' : 'reports.withheld.weeks');
+  return keys;
 }
 
 /**
- * The server does not say whether anything was left out of these charts. "No data" would
- * wrongly imply that nobody used the apps or agents.
+ * What an empty chart says when its figures were withheld. For the agents and the most used apps the server does not
+ * say whether anything was left out. "No data" would wrongly imply that nobody did anything.
  */
 function withheldEmptyStateKey(chart: ReportChart, agentName: string): TranslationKey | null {
   if (chart.minimumGroupSize == null || chartHasData(chart)) return null;
+  if (chart.peopleUnchecked) return 'reports.withheld.unchecked';
+  if (chart.series?.some((s) => s.points.some((p) => p.withheld))) return 'reports.withheld.weeksNone';
+  if (chart.periodWithheld) return 'reports.withheld.period';
   if (chart.key === OFFICE_APP_POPULARITY_KEY) return 'reports.withheld.officeAppsNone';
-  if (!AGENT_CHART_KEYS.has(chart.key)) return null;
+  if (!AGENT_CHART_KEYS.has(chart.key))
+    return chart.withheldItems && !PROMPT_BREAKDOWN_KEYS.has(chart.key) ? 'reports.withheld.barsNone' : null;
   return agentName ? 'reports.withheld.agentsNoneMatching' : 'reports.withheld.agentsNone';
 }
 
@@ -687,13 +706,11 @@ function ReportAreaView({
               <Text size={200} block className={styles.muted}>
                 {description}
               </Text>
-              {chart.minimumGroupSize != null && (
-                <Text size={200} block className={styles.muted}>
-                  {t(withheldNoteKey(chart), {
-                    count: formatNumber(chart.minimumGroupSize),
-                  })}
+              {withheldNoteKeys(chart).map((noteKey) => (
+                <Text key={noteKey} size={200} block className={styles.muted}>
+                  {t(noteKey, { count: formatNumber(chart.minimumGroupSize ?? 0) })}
                 </Text>
-              )}
+              ))}
             </div>
             <SqlPopover sql={chart.sql} title={t('reports.chart.sqlTitle')} />
           </div>

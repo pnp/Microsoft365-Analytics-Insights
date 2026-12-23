@@ -53,7 +53,8 @@ namespace Web.AnalyticsWeb.Controllers
     /// <para>
     /// The same reader is held to that floor in the other sections too (#844): meetings withholds a week of fewer than
     /// five attendees - with the week of fewest attendees still shown, so that the calls and call hours less the weeks shown
-    /// are never one week's - the distributions when fewer than five people attended at all, and folds modalities used by fewer;
+    /// are never one week's - the distributions when fewer than five people attended at all, folds the sizes, lengths, times of
+    /// day and modalities of fewer, and withholds the shares, call types, hours, feedback and failures of fewer;
     /// collaboration leaves out teams - and the channels of teams - with fewer than five members, withholds reactions one
     /// to four people made, folds rarely-used reactions and withholds the tab list; conversations withholds the key phrases
     /// and languages and leaves out the sentiment of teams with fewer than five members. Each such list leaves out the smallest
@@ -186,7 +187,11 @@ namespace Web.AnalyticsWeb.Controllers
             var query = await BuildQueryAsync(days, TeamsExplorerQuery.DefaultGrouping, top).ConfigureAwait(false);
             Func<TeamsMeetings, TeamsMeetings> forReader = null;
             if (!PortalAccess.Evaluate(Request, User).SeePii)
+            {
+                // Read with the people behind each figure, and cached apart from a See PII reader's section.
+                query = query.WithDirectoryPopulation();
                 forReader = m => m.WithoutIndividualData().WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+            }
             return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader,
                 privateResponse: true).ConfigureAwait(false);
         }
