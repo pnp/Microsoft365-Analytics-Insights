@@ -91,11 +91,23 @@ omitting the deployment switch does not remove settings from an earlier incremen
 To stop collection, remove only the `telemetry-platform-audit` setting from each resource and
 restore the drift parameter to `false`. Previously collected data follows the workspace's retention.
 
+### History retention
+
+Uploaded history is kept for at most one year. The template sets `defaultTtl` on the `History` container
+to 31,536,000 seconds, counted from each record's last write. The current record for each install and the
+maintainer annotations have no expiry.
+
+**The first infrastructure deployment with this setting permanently deletes history that is already more
+than a year old**, including the records written without a partition key. Cosmos DB does it in the
+background, and only restoring the account from a backup brings it back, so export anything that must be
+kept before running `deploy.ps1`. The account is serverless, so these deletions are charged as request
+units, most of them just after that first deployment. Merging the template changes nothing by itself: `telemetry-service.yml` deploys the application, not the
+infrastructure. Until `deploy.ps1` has run, the weekly drift check reports the missing `defaultTtl`.
+
 ### Optional Cosmos History storage alerts
 
-The new-write partition key does not redistribute history already written without a key. Keep
-`defaultTtl` unset in the template: enabling expiry can delete existing documents, so treat retention
-and historical relocation as separate, explicitly approved changes. Monitor
+The new-write partition key does not redistribute history already written without a key, but that history
+leaves with the one-year limit above. Monitor
 `Telemetry` / `History` with two independent signals. Neither is enabled by default:
 
 | Alert rule | Signal and threshold | Deployment options |
@@ -145,8 +157,8 @@ in `TELEMETRY_INFRA_PARAMETERS` out of band to match the authorised deployment. 
 delete the applicable alert rule first and, if stopping log collection, remove only the
 `telemetry-history-partition-statistics` diagnostic setting from the Cosmos account. Reset the drift
 parameters accordingly. Omitting options on an incremental deployment does not delete previously
-deployed resources. Collected logs follow workspace retention. These options do not set Cosmos TTL,
-move records, or change the service's upload or authentication behaviour.
+deployed resources. Collected logs follow workspace retention. These options do not change History
+retention, move records, or change the service's upload or authentication behaviour.
 
 ## The ignore rules
 

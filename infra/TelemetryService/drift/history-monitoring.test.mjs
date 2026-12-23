@@ -45,6 +45,18 @@ test('drift accepts collection without an alert but rejects incomplete or invali
   assert.throws(() => build({ historyAlertActionGroupId: 'https://contoso.invalid' }), /historyAlertActionGroupId/);
 });
 
+test('uploaded history expires after one year, and nothing else expires', () => {
+  const containers = groupTemplate.resources.filter(({ type }) =>
+    type === 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers');
+  assert.equal(containers.length, 3);
+  assert.deepEqual(
+    containers.filter(({ properties }) => 'defaultTtl' in properties.resource).map(({ properties }) => properties.resource.id),
+    ["[variables('historyContainerName')]"]);
+  const history = containers.find(({ properties }) => properties.resource.id === "[variables('historyContainerName')]");
+  assert.equal(history.properties.resource.defaultTtl, "[variables('historyRetentionSeconds')]");
+  assert.equal(groupTemplate.variables.historyRetentionSeconds, '[mul(mul(mul(365, 24), 60), 60)]');
+});
+
 test('the byte budget uses a History-only platform metric', () => {
   const rule = groupTemplate.resources.find(({ type }) => type === 'Microsoft.Insights/metricAlerts');
   assert.ok(rule);
