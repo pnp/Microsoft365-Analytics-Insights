@@ -1427,7 +1427,8 @@ namespace Tests.UnitTests.InstallTests
                     await Assert.ThrowsAsync<InstallException>(() => job.Install());
                 Assert.AreEqual(0, arm.Mutations.Count, "Unexpected requests: " + string.Join(", ", ConfigurationRequests(arm)));
                 Assert.AreEqual(0, checkpoints.Count);
-                if (recheckMissing) Assert.AreEqual(2, missingSiteReads, "Cleanup must corroborate the same missing site before proceeding.");
+                // Preflight, then cleanup's own recheck, then the read-only list of leftovers reported because cleanup stopped.
+                if (recheckMissing) Assert.AreEqual(3, missingSiteReads, "Cleanup must corroborate the same missing site before proceeding.");
                 if (scenario == "omitted configured plan")
                     Assert.IsTrue(arm.Requests.Any(r => r.Method == "GET" && r.Path.Equals(Plans + "/" + config.AppServicePlanName, StringComparison.OrdinalIgnoreCase)));
                 Assert.AreEqual("Private", config.PrivateNetworking.AppliedTopology);
@@ -1982,6 +1983,90 @@ namespace Tests.UnitTests.InstallTests
                 Tags = tags?.ToList() ?? new List<AzTag>()
             };
 
+        // ---------------------------------------------------------------- Private networking left after a move to public (#229)
+
+        [DataTestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task FullUpgrade_EndsWithTheManualNetworkCleanupTheOperatorHasToDo(bool stopsInstaller)
+        {
+            const string vnet = Rg + "/providers/Microsoft.Network/virtualNetworks/contoso-vnet";
+            using (var arm = new FakeArm())
+            {
+                var config = BackendConfig("contoso-web", "contoso-web");
+                var logger = new CapturingLogger();
+                arm.AddBackendInventory(config);
+                arm.AddSite("1.2", stopsInstaller ? vnet + "/subnets/integration" : null);
+                AddStaleSqlDns(arm, vnet);
+
+                await new FixtureSolutionInstaller(config, logger, arm.Subscription).InstallOrUpdate();
+
+                var messages = logger.Lines.Select(l => l.Message).ToList();
+                var log = string.Join("\n", messages);
+                Assert.AreEqual(stopsInstaller, messages.Any(m => m.Contains("transition BLOCKED")), log);
+                Assert.AreEqual(!stopsInstaller, arm.Requests.Any(r => r.Path == Rg + "/providers/Microsoft.Sql/servers"),
+                    "Leftovers that don't break a public deployment must not stop the install from going on to its resources.\n" + log);
+                Assert.IsFalse(arm.Mutations.Any(m => m.Method == "DELETE" || m.Path.Contains("/Microsoft.Network/")), log);
+                Assert.AreEqual(1, logger.Lines.Count(l => l.Level == LogLevel.Warning && l.Message.StartsWith("Manual cleanup needed")), log);
+                var start = messages.IndexOf("=== Private networking to clean up manually ===");
+                Assert.IsTrue(start > messages.FindIndex(m => m.Contains("Install summary")), log);
+                Assert.AreEqual("=== End of private networking cleanup ===", messages.Last());
+                Assert.IsTrue(messages.Skip(start).Any(m => m.Contains("az network private-dns link vnet delete --ids '" + SqlDnsLink + "'")), log);
+                Assert.AreEqual(stopsInstaller, messages.Skip(start).Any(m => m.Contains("az webapp vnet-integration remove")), log);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("leftovers", "Manual cleanup needed")]
+        [DataRow("denied", "Couldn't check for leftover private networking (Azure returned HTTP 403")]
+        [DataRow("other group", "Couldn't check for leftover private networking (the saved networking record is for a different resource group)")]
+        [DataRow("clean", null)]
+        [DataRow("private", null)]
+        public async Task TestConfiguration_ReportsPrivateNetworkingAPublicDeploymentNoLongerNeeds(string state, string warning)
+        {
+            const string zones = Rg + "/providers/Microsoft.Network/privateDnsZones";
+            using (var arm = new FakeArm())
+            {
+                var config = BackendConfig("contoso-web", "contoso-web");
+                var logger = new CapturingLogger();
+                arm.AddBackendInventory(config);
+                if (state != "clean") AddStaleSqlDns(arm, Rg + "/providers/Microsoft.Network/virtualNetworks/contoso-vnet");
+                if (state == "denied")
+                    arm.OverrideResponse = (method, path) => path == zones ? FakeArm.Json(HttpStatusCode.Forbidden, new JObject()) : null;
+                if (state == "other group") config.PrivateNetworking.ResourceGroupId = Rg + "-other";
+                if (state == "private") config.NetworkConfig.Enabled = true;
+
+                await new SolutionInstallVerifier(config, logger, null).VerifyPrivateNetworkLeftovers(arm.Group);
+
+                Assert.IsTrue(arm.Requests.All(r => r.Method == "GET"));
+                if (warning != null)
+                {
+                    StringAssert.StartsWith(logger.Single(LogLevel.Warning), warning);
+                    Assert.AreEqual("=== End of private networking cleanup ===", logger.Lines.Last().Message);
+                }
+                else if (state == "clean")
+                    StringAssert.StartsWith(logger.Lines.Single().Message, "No private networking from this deployment is left over");
+                else
+                    Assert.AreEqual(0, logger.Lines.Count + arm.Requests.Count, "A private deployment still needs its private networking.");
+            }
+        }
+
+        private const string SqlDnsLink = Rg + "/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net/virtualNetworkLinks/contoso-link";
+
+        private static void AddStaleSqlDns(FakeArm arm, string vnetId)
+        {
+            const string zone = Rg + "/providers/Microsoft.Network/privateDnsZones/privatelink.database.windows.net";
+            arm.KnownLists.Add(zone + "/ALL");
+            arm.Add(zone, new JObject
+            {
+                ["name"] = "privatelink.database.windows.net", ["type"] = "Microsoft.Network/privateDnsZones", ["location"] = "global", ["properties"] = new JObject()
+            });
+            arm.Add(SqlDnsLink, new JObject
+            {
+                ["name"] = "contoso-link", ["type"] = "Microsoft.Network/privateDnsZones/virtualNetworkLinks", ["location"] = "global",
+                ["properties"] = new JObject { ["virtualNetwork"] = new JObject { ["id"] = vnetId }, ["registrationEnabled"] = false }
+            });
+        }
         // ---------------------------------------------------------------- Runtime RBAC (R11-8)
 
         [TestMethod]
