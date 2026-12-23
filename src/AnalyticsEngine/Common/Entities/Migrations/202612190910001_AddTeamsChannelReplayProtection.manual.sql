@@ -1,6 +1,9 @@
 -- Add the empty Teams channel replay tables and stamp the unchanged EF model.
 -- Stop the activity importer before deploying the replay-aware WebJob; do not overlap old and new writers.
 
+SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR(N'AddTeamsChannelReplayProtection: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);

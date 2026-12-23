@@ -6,6 +6,8 @@ Candidate mode keeps older matches for rendered-text verification. Use the same 
 returned capture_version and resume key to continue the search. Direct SQL keyword mode is unchanged.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR(N'PreserveConversationKeywordCandidates: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);

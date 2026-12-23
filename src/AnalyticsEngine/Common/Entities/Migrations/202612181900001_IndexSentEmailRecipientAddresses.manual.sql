@@ -6,6 +6,8 @@ No backfill. Attempts online when supported, otherwise builds offline and can bl
 Apply it before running the updated portal. Safe to re-run.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR(N'IndexSentEmailRecipientAddresses: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);
@@ -38,7 +40,8 @@ BEGIN
         SET @builtOnline = 1;
     END TRY
     BEGIN CATCH
-        RAISERROR(N'IndexSentEmailRecipientAddresses: online build unavailable; retrying offline.', 0, 1) WITH NOWAIT;
+        DECLARE @why nvarchar(2048) = CONCAT(N'IndexSentEmailRecipientAddresses: online build failed with error ', ERROR_NUMBER(), N' (', ERROR_MESSAGE(), N'); retrying offline.');
+        RAISERROR(N'%s', 0, 1, @why) WITH NOWAIT;
     END CATCH;
 
     IF @builtOnline = 0

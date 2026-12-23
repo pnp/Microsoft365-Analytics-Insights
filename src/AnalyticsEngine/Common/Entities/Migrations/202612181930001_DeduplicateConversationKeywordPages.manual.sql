@@ -7,6 +7,8 @@ Pass @candidate_stream = 1 only when checking rendered candidates yourself; a th
 a markup-only match. The existing portal uses that stream without changing its call shape.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
     RAISERROR(N'DeduplicateConversationKeywordPages: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);

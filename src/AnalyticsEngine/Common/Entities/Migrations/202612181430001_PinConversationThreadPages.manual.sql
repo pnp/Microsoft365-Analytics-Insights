@@ -6,6 +6,8 @@ Adds nullable capture-version metadata and replaces procedures without backfilli
 Existing content remains readable. Deploy the matching portal before resuming reads; restart old listings.
 */
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 SET XACT_ABORT ON;
 IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
 BEGIN
@@ -23,6 +25,15 @@ IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory
  WHERE MigrationId = N'202612181000001_BoundConversationCaptureGapStatus' AND ContextKey = N'Common.Entities.Migrations.Configuration')
 BEGIN
  RAISERROR(N'PinConversationThreadPages: NOT stamped - first apply 202612181000001_BoundConversationCaptureGapStatus.manual.sql.', 16, 1);
+ SET NOEXEC ON;
+END;
+GO
+
+-- Later migrations replace these procedures, so running this script again must not put its own versions back.
+IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory
+ WHERE MigrationId = N'202612181430001_PinConversationThreadPages' AND ContextKey = N'Common.Entities.Migrations.Configuration')
+BEGIN
+ RAISERROR(N'PinConversationThreadPages: already applied; nothing to do.', 0, 1) WITH NOWAIT;
  SET NOEXEC ON;
 END;
 GO
