@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Tests.UnitTests.FakeLoaderClasses;
 
 namespace Tests.UnitTests
 {
@@ -208,7 +209,9 @@ namespace Tests.UnitTests
             var retryContent = new PausedBodyContent();
             var handler = new PausedRetryHandler(clock, "9", throttledContent, retryContent);
 
-            using (var client = NewClient(handler, clock, retryBudgetSeconds: 30))
+            // A streamed body still has to fit in the total budget; a buffered one is complete once the call returns.
+            var retryBudgetSeconds = completionOption == HttpCompletionOption.ResponseContentRead ? 30 : 40;
+            using (var client = NewClient(handler, clock, retryBudgetSeconds))
             {
                 var call = client.GetAsyncWithThrottleRetries("https://contoso.example/reports", completionOption,
                     AnalyticsLogger.ConsoleOnlyTracer());
@@ -495,6 +498,199 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task ExecuteHttpCallWithThrottleRetries_LogsTimeoutRatherThanThrottlingWithoutRawDetails()
+        {
+            const string url = "https://graph.microsoft.com/v1.0/users/contoso@example.invalid/messages?$skiptoken=SYNTHETIC";
+            const string endpoint = "graph.microsoft.com/v1.0/users/{id}/messages";
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = new TimeoutThenOkHandler(clock, int.MaxValue, "Transport error: " + url);
+            var log = new RecordingLogger();
+
+            using (var client = new AutoThrottleHttpClient(handler, log, clock) { MaxRetries = 2 })
+            {
+                var error = await AssertThrowsAsync<TaskCanceledException>(
+                    () => client.GetAsyncWithThrottleRetries(url, log));
+
+                Assert.IsFalse(error.ToString().Contains("SYNTHETIC") || error.ToString().Contains("contoso@example.invalid"));
+                StringAssert.Contains(error.Message, endpoint);
+                Assert.AreEqual(0, client.ThrottledCalls);
+            }
+
+            var entries = log.Entries.ToArray();
+            Assert.AreEqual(2, entries.Length);
+            Assert.AreEqual(Microsoft.Extensions.Logging.LogLevel.Warning, entries[0].Level);
+            Assert.AreEqual(Microsoft.Extensions.Logging.LogLevel.Error, entries[1].Level);
+            foreach (var entry in entries)
+            {
+                StringAssert.Contains(entry.Message, "HTTP attempt timed out");
+                StringAssert.Contains(entry.Message, endpoint);
+                var loggedText = entry.Message + entry.Exception;
+                Assert.IsFalse(loggedText.Contains("SYNTHETIC") || loggedText.Contains("contoso@example.invalid"));
+            }
+            AssertAttemptOffsets(clock, handler, 0, 2);
+        }
+
+        /// <summary>
+        /// The longest one request can hold an import section, as <see cref="AutoThrottleHttpClient"/> documents it: 30 minutes for
+        /// a service that never answers, and 45 for one that answers at the last moment and then stalls (plus the 2 and 4 second
+        /// waits between attempts). Uses the default limits, so changing one means revisiting that promise.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(null, "response-headers", 600, 3 * 600 + 6, HttpCompletionOption.ResponseContentRead)]
+        [DataRow(null, "response-headers", 600, 3 * 600 + 6, HttpCompletionOption.ResponseHeadersRead)]
+        [DataRow(599, "response-stall", 300, 3 * (599 + 1 + 300) + 6, HttpCompletionOption.ResponseContentRead)]
+        [Timeout(30000)]
+        public async Task ResponseTimeLimits_ADeadEndpointHoldsItsCallerNoLongerThanTheDocumentedWorstCase(
+            int? secondsToHeaders, string limitName, int limitSeconds, int worstCaseSeconds, HttpCompletionOption completionOption)
+        {
+            const string url = "https://graph.microsoft.com/v1.0/users/contoso@example.invalid/messages?$skiptoken=SYNTHETIC";
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = new PacedHandler(clock, secondsToHeaders, () => new PacedBody(clock, 1, null));
+            var log = new RecordingLogger();
+
+            using (var client = new AutoThrottleHttpClient(handler, log, clock))
+            {
+                var error = await AssertThrowsAsync<TaskCanceledException>(() => client.GetAsyncWithThrottleRetries(url, completionOption, log));
+
+                Assert.AreEqual(TimeSpan.FromSeconds(worstCaseSeconds), clock.Elapsed);
+                Assert.AreEqual(3, handler.Requests.Count, "A timeout costs minutes, so it is retried far less than a quick failure.");
+                Assert.AreEqual(limitName, AutoThrottleHttpClient.GetTimeoutReason(error));
+                Assert.AreEqual(0, client.ThrottledCalls);
+                Assert.IsFalse(error.ToString().Contains("SYNTHETIC") || error.ToString().Contains("contoso@example.invalid"));
+            }
+
+            Assert.AreEqual(3, log.Entries.Count);
+            foreach (var entry in log.Entries)
+            {
+                StringAssert.Contains(entry.Message, $"HTTP attempt timed out calling graph.microsoft.com/v1.0/users/{{id}}/messages (limit={limitName}, {limitSeconds}s)");
+                Assert.IsFalse((entry.Message + entry.Exception).Contains("SYNTHETIC"));
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(HttpCompletionOption.ResponseContentRead)]
+        [DataRow(HttpCompletionOption.ResponseHeadersRead)]
+        [Timeout(30000)]
+        public async Task ResponseTimeLimits_ASlowDownloadThatKeepsArrivingCompletes(HttpCompletionOption completionOption)
+        {
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = new PacedHandler(clock, 500, () => new PacedBody(clock, Enumerable.Repeat((int?)250, 12).ToArray()));
+
+            using (var client = new AutoThrottleHttpClient(handler, AnalyticsLogger.ConsoleOnlyTracer(), clock))
+            using (var response = await client.GetAsyncWithThrottleRetries("https://contoso.example/report", completionOption, AnalyticsLogger.ConsoleOnlyTracer()))
+            {
+                Assert.AreEqual(12, (await response.Content.ReadAsByteArrayAsync()).Length);
+            }
+
+            Assert.AreEqual(TimeSpan.FromSeconds(500 + 12 * 250), clock.Elapsed, "Longer than both limits together, and still inside the total budget.");
+            Assert.AreEqual(1, handler.Requests.Count);
+        }
+
+        [DataTestMethod]
+        [DataRow("buffered")]
+        [DataRow("streamed")]
+        [DataRow("tokenless")]
+        [DataRow("direct")]
+        [Timeout(30000)]
+        public async Task ResponseTimeLimits_TheTotalBudgetEndsEvenADownloadThatKeepsArriving(string call)
+        {
+            const string url = "https://contoso.example/report";
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var handler = new PacedHandler(clock, 1, () => new PacedBody(clock, Enumerable.Repeat((int?)250, 100).ToArray()));
+
+            using (var client = new AutoThrottleHttpClient(handler, AnalyticsLogger.ConsoleOnlyTracer(), clock))
+            {
+                var error = await AssertThrowsAsync<AutoThrottleHttpClient.HttpRetryBudgetExpiredException>(async () =>
+                {
+                    using (var response = call == "direct" ? await client.GetAsync(url)
+                        : call == "tokenless" ? await client.ExecuteHttpCallWithThrottleRetries(() => client.GetAsync(url), url)
+                        : await client.GetAsyncWithThrottleRetries(url, call == "streamed" ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead,
+                            AnalyticsLogger.ConsoleOnlyTracer()))
+                    {
+                        await response.Content.ReadAsByteArrayAsync();
+                    }
+                });
+
+                Assert.AreEqual("retry-budget", AutoThrottleHttpClient.GetTimeoutReason(error));
+            }
+
+            Assert.AreEqual(TimeSpan.FromHours(1), clock.Elapsed);
+            Assert.AreEqual(1, handler.Requests.Count);
+        }
+
+        [DataTestMethod]
+        [DataRow(null, 3 * 20 + 6)]
+        [DataRow(19, 3 * (19 + 1 + 7) + 6)]
+        [DoNotParallelize]
+        [Timeout(30000)]
+        public async Task ResponseTimeLimits_ConfiguredForTheProcessReachTheClientsBuiltOnThisOne(int? secondsToHeaders, int givesUpAfterSeconds)
+        {
+            var clock = new FakeRetryClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            var log = AnalyticsLogger.ConsoleOnlyTracer();
+            try
+            {
+                HttpResponseTimeLimits.HeadersTimeoutSeconds = 20;
+                HttpResponseTimeLimits.StallTimeoutSeconds = 7;
+                using (var client = new WebJob.Office365ActivityImporter.Engine.Graph.ManualGraphCallClient(
+                    new PacedHandler(clock, secondsToHeaders, () => new PacedBody(clock, 1, null)), log, clock))
+                {
+                    await AssertThrowsAsync<TaskCanceledException>(() => client.GetStringAsyncWithThrottleRetries("https://contoso.example/page"));
+                }
+                Assert.AreEqual(TimeSpan.FromSeconds(givesUpAfterSeconds), clock.Elapsed);
+            }
+            finally
+            {
+                HttpResponseTimeLimits.HeadersTimeoutSeconds = HttpResponseTimeLimits.DefaultHeadersTimeoutSeconds;
+                HttpResponseTimeLimits.StallTimeoutSeconds = HttpResponseTimeLimits.DefaultStallTimeoutSeconds;
+            }
+        }
+
+        /// <summary>
+        /// The real .NET Framework transport, which a cancellation token doesn't interrupt once a body read is pending. The response
+        /// has no Content-Length, so an abandoned body that looks complete would be accepted as a short report.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow("buffered")]
+        [DataRow("streamed")]
+        [DataRow("streamed-sync")]
+        [Timeout(60000)]
+        public async Task ResponseTimeLimits_AStalledBodyOnTheRealTransportFailsAsATimeout(string read)
+        {
+            var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                using (var client = new AutoThrottleHttpClient(new HttpClientHandler { UseProxy = false }, AnalyticsLogger.ConsoleOnlyTracer())
+                    { ResponseHeadersTimeoutSeconds = 30, ResponseStallTimeoutSeconds = 1 })
+                {
+                    var accept = listener.AcceptTcpClientAsync();
+                    var download = Task.Run(async () =>
+                    {
+                        using (var response = await client.GetAsync("http://" + listener.LocalEndpoint + "/report",
+                            read == "buffered" ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead))
+                        using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync()))
+                        {
+                            return read == "streamed-sync" ? reader.ReadToEnd() : await reader.ReadToEndAsync();
+                        }
+                    });
+                    using (var service = await accept)
+                    {
+                        var prefix = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfirst,row\r\n");
+                        await service.GetStream().WriteAsync(prefix, 0, prefix.Length);
+
+                        Assert.AreSame(download, await Task.WhenAny(download, Task.Delay(TimeSpan.FromSeconds(20))), "The server never closes the body.");
+                        var error = await AssertThrowsAsync<AutoThrottleHttpClient.HttpResponseTimeoutException>(() => download);
+                        Assert.AreEqual("response-stall", error.LimitName);
+                    }
+                }
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
+        [TestMethod]
         public async Task RetryLogging_NamesTheEndpointShapeNeverTheUrl()
         {
             // The URL of a Graph call carries the mailbox's UPN and the sync token; the retry lines are logged at every attempt.
@@ -586,6 +782,31 @@ namespace Tests.UnitTests
             public DateTimeOffset UtcNow { get; private set; }
             public TimeSpan Elapsed => UtcNow - StartUtc;
             public Action<TimeSpan, CancellationToken> BeforeDelay { get; set; }
+            private bool _serverIsBusy;
+
+            /// <summary>
+            /// The service taking this long, or for ever. Time jumps to whichever deadline is due first, the service's or one of the
+            /// client's, as soon as the client has put a time limit on it.
+            /// </summary>
+            public async Task ServerTakesAsync(int? seconds, CancellationToken cancellationToken)
+            {
+                var timer = new TaskCompletionSource<bool>();
+                lock (_deadlines)
+                {
+                    _deadlines.Add(timer, seconds.HasValue ? UtcNow.AddSeconds(seconds.Value) : DateTimeOffset.MaxValue);
+                    _serverIsBusy = true;
+                }
+                try
+                {
+                    using (cancellationToken.Register(() => timer.TrySetCanceled()))
+                        await timer.Task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_deadlines)
+                        _deadlines.Remove(timer);
+                }
+            }
 
             public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
             {
@@ -611,8 +832,14 @@ namespace Tests.UnitTests
             async Task IAutoThrottleHttpClientDeadlineClock.WaitForDeadlineAsync(TimeSpan delay, CancellationToken cancellationToken)
             {
                 var timer = new TaskCompletionSource<bool>();
+                TimeSpan? jump = null;
                 lock (_deadlines)
+                {
                     _deadlines.Add(timer, UtcNow + delay);
+                    if (_serverIsBusy) jump = _deadlines.Values.Min() - UtcNow;
+                    _serverIsBusy = false;
+                }
+                if (jump.HasValue) Advance(jump.Value);
                 try
                 {
                     using (cancellationToken.Register(() => timer.TrySetCanceled()))
@@ -683,10 +910,12 @@ namespace Tests.UnitTests
         {
             private int _callCount;
             private readonly int _timeoutsBeforeSuccess;
+            private readonly string _message;
 
-            public TimeoutThenOkHandler(FakeRetryClock clock, int timeoutsBeforeSuccess) : base(clock)
+            public TimeoutThenOkHandler(FakeRetryClock clock, int timeoutsBeforeSuccess, string message = "Simulated HTTP timeout.") : base(clock)
             {
                 _timeoutsBeforeSuccess = timeoutsBeforeSuccess;
+                _message = message;
             }
 
             protected override Task<HttpResponseMessage> SendRecordedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -694,7 +923,7 @@ namespace Tests.UnitTests
                 _callCount++;
                 if (_callCount <= _timeoutsBeforeSuccess)
                 {
-                    return Task.FromException<HttpResponseMessage>(new TaskCanceledException("Simulated HTTP timeout."));
+                    return Task.FromException<HttpResponseMessage>(new TaskCanceledException(_message));
                 }
 
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
@@ -711,6 +940,96 @@ namespace Tests.UnitTests
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
                 throw new InvalidOperationException("The stalled request must be cancelled.");
+            }
+        }
+
+        /// <summary>A service that takes this long, or for ever, to send its headers.</summary>
+        internal sealed class PacedHandler : RecordingHandler
+        {
+            private readonly FakeRetryClock _clock;
+            private readonly int? _secondsToHeaders;
+            private readonly Func<HttpContent> _newBody;
+
+            public PacedHandler(FakeRetryClock clock, int? secondsToHeaders, Func<HttpContent> newBody = null) : base(clock)
+            {
+                _clock = clock;
+                _secondsToHeaders = secondsToHeaders;
+                _newBody = newBody;
+            }
+
+            protected override async Task<HttpResponseMessage> SendRecordedAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                await _clock.ServerTakesAsync(_secondsToHeaders, cancellationToken).ConfigureAwait(false);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = _newBody?.Invoke() };
+            }
+        }
+
+        /// <summary>
+        /// A body that sends one byte after each gap, in seconds; a null gap never ends. As on .NET Framework, a pending read ignores
+        /// its cancellation token, and closing the body makes that read look like the end of a complete response.
+        /// </summary>
+        private sealed class PacedBody : HttpContent
+        {
+            private readonly PacedStream _stream;
+
+            public PacedBody(FakeRetryClock clock, params int?[] gaps)
+            {
+                _stream = new PacedStream(clock, gaps);
+            }
+
+            protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult<Stream>(_stream);
+            protected override Task SerializeToStreamAsync(Stream stream, TransportContext context) => _stream.CopyToAsync(stream);
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 0;
+                return false;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) _stream.Dispose();
+                base.Dispose(disposing);
+            }
+
+            private sealed class PacedStream : MemoryStream
+            {
+                private readonly FakeRetryClock _clock;
+                private readonly Queue<int?> _gaps;
+                private readonly CancellationTokenSource _closed = new CancellationTokenSource();
+
+                public PacedStream(FakeRetryClock clock, IEnumerable<int?> gaps)
+                {
+                    _clock = clock;
+                    _gaps = new Queue<int?>(gaps);
+                }
+
+                public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+                {
+                    if (_gaps.Count == 0) return 0;
+                    try
+                    {
+                        await _clock.ServerTakesAsync(_gaps.Dequeue(), _closed.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return 0;
+                    }
+                    buffer[offset] = (byte)'x';
+                    return 1;
+                }
+
+                public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+                {
+                    var buffer = new byte[1];
+                    while (await ReadAsync(buffer, 0, 1, cancellationToken).ConfigureAwait(false) > 0) destination.WriteByte(buffer[0]);
+                }
+
+                protected override void Dispose(bool disposing)
+                {
+                    if (disposing) _closed.Cancel();
+                    base.Dispose(disposing);
+                }
             }
         }
 

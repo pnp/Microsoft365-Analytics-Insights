@@ -20,6 +20,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph
         public ManualGraphCallClient(HttpMessageHandler server, ILogger logger) : base(server, logger)
         {
         }
+        internal ManualGraphCallClient(HttpMessageHandler server, ILogger logger, IAutoThrottleHttpClientClock clock) : base(server, logger, clock)
+        {
+        }
         public ManualGraphCallClient(ImportAppIndentityOAuthContext appIndentity, ILogger logger) : base(appIndentity, false, logger)
         {
         }

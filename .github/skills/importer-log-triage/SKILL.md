@@ -136,13 +136,23 @@ Area timing lines (`SentEmailChunk` `*Ms`, audit `save-phase timing` / `metadata
 
 Each area lists key lines (`{}` are values), what healthy looks like, a decision table and a query. Lines are `traces` unless marked event.
 
-Across the activity import, exception `HTTP retry budget exhausted calling {endpoint}.` with inner
-`The total HTTP retry deadline elapsed.` means a manual HTTP call ran out of its total retry budget
-(one hour by default), not that the service throttled it. The endpoint is a redacted shape. The
-deadline covers token-aware sends through response headers for streamed downloads, or through
-buffering for buffered callers. It does not time the body after the headers have been returned.
-`Retry deadline for {endpoint} exceeds the remaining retry budget` instead means the next wait
-would not fit. The client stopped instead of shortening a server Retry-After or its fallback delay.
+**HTTP time limits.** Every manual HTTP call in the importers (Graph, Management Activity, Power Platform, Cost Management)
+is held to three limits. The activity importer's startup line `HTTP time limits: {n}s for a response to begin, {n}s without data while it arrives.`
+gives the first two. Every line below names the endpoint's shape, never its URL.
+
+| Line | What it proves |
+|---|---|
+| Warning `HTTP attempt timed out calling {endpoint} (limit=response-headers, {n}s). Waiting ...s before retry (timeout retry #{i} of 2)...` | The service had not begun to answer within the limit (`HttpResponseHeadersTimeoutSeconds`, 600 by default) |
+| The same with `limit=response-stall` | The answer began, then no data arrived for the limit (`HttpResponseStallTimeoutSeconds`, 300 by default). A slow download that keeps arriving never logs this |
+| Error `HTTP attempt timed out calling {endpoint} (limit=...). Giving up after {n} attempts.` | Two retries timed out as well. At the defaults that is about 30 minutes for `response-headers` and up to 45 for `response-stall`. The exception is a `TaskCanceledException` with the same text |
+| `HTTP attempt timed out calling {endpoint}` with no `limit=` | Something below this client timed out, normally the access token request. Retried up to 10 times |
+| Exception `HTTP response timed out: no data arrived from {endpoint} for {n}s while reading the response body.` | A streamed Microsoft 365 Copilot CSV stalled. The incomplete report is discarded: not read again this run, and not replaced by another report |
+| Exception `HTTP retry budget exhausted calling {endpoint}.` or `... while reading the response body from {endpoint}.`, inner `The total HTTP retry deadline elapsed.` | All attempts, waits and body reads of one request together reached the total budget (one hour). Not a sign of throttling by itself |
+| `Retry deadline for {endpoint} exceeds the remaining retry budget` | The next wait would not fit in that budget. The client stopped rather than shorten a server Retry-After or its own fallback delay |
+| `Retryable HTTP 429` or `Retryable HTTP 503` | The service answered and asked the client to wait. Not a timeout |
+
+Builds before these limits stopped any buffered download after one hour, however well it was progressing, and did not time a
+streamed body at all.
 
 ### 3.1 User import and identity reconciliation
 
@@ -297,6 +307,7 @@ Stage `ActivityImport` (plus the enrichment retry pass). Prefix **`Audit events 
 - `Audit events import: Got {n} audit events from {m} summary reports. {i} imported, {p} processed already, {u} URLs out of scope ...`.
 - Outcome, exactly one per cycle: Information `all save batches committed successfully this cycle.` **or** Error `COMPLETED WITH FAILURES - {n} save batch(es) (~{m} event(s)) could not be committed this cycle after retries. Their content blobs were NOT checkpointed and will be retried next cycle`.
 - Warnings: `DOWNLOAD ERRORS DETECTED - {n} metadata download failures, {m} report download failures` (retried next cycle); `{n} audit record(s) were SKIPPED this cycle because they could not be deserialised, and will not be retried`; `blob checkpoint read failed (...); processing all content blobs`. Error `batch save FAILED after retries for {n} event(s)`.
+- Error `Timed out downloading activity {content|metadata}: endpoint={shape}; reason={response-headers|response-stall|retry-budget|attempt}.` The report or metadata page was not read; the importer counts it as a download failure and tries again next cycle. The reasons are the limits in *HTTP time limits* at the start of this section; `attempt` is the timeout with no `limit=`. The line never contains the tenant ID, blob ID or continuation query.
 - Progress: `processed {n}% activity report data...`; `blob checkpoint skipped {n} of {m} content blobs already committed in a previous cycle`.
 - A save batch whose merge failed carries `Couldn't merge batch insert using given SQL: {SQL Server's message, values as <redacted>}` (any importer that stages through `InsertBatch`); `SqlErrorNumber` says which error. Warning `Could not find SP event for audit-log content ID {id} in cached SP events when assigning web for its site|item URL`: by content id, not by the file's or site's address (#853).
 - **Timing**: `save-phase timing (aggregate ...): dedup+scope {s}s, staging+merge {s}s, metadata {s}s.`; `metadata breakdown - EF-load {s}s, Copilot resource resolution {s}s, Copilot SQL commit {s}s, Power Platform {s}s, EF save-changes {s}s.`; `Copilot commit timing: SP-docs ..., Teams ..., chat-only ...` (Information only when the commit took 5 s or more).

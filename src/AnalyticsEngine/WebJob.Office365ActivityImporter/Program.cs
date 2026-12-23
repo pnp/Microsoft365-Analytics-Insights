@@ -181,6 +181,10 @@ namespace WebJob.Office365ActivityImporter
             HostRuntime.Attach(logger, ImporterHeartbeat.ActivityJob, configuredSettings.BuildLabel);
             MessageTraceBlobUploader messageTraceUploader = ConfigureMessageTracing(configuredSettings, logger);
 
+            // Apply the HTTP time limits process-wide, before anything creates a client that uses them.
+            DataUtils.Http.HttpResponseTimeLimits.HeadersTimeoutSeconds = configuredSettings.HttpResponseHeadersTimeoutSeconds;
+            DataUtils.Http.HttpResponseTimeLimits.StallTimeoutSeconds = configuredSettings.HttpResponseStallTimeoutSeconds;
+
             // The UserGroupsFilter scope, shared by every import in this process - the Graph sections, the audit
             // import, the calls queue and the agent-cost import - so they all apply the same resolution and the
             // groups are read once per refresh interval, not once per import. Process-lifetime for the same reason
@@ -734,6 +738,7 @@ namespace WebJob.Office365ActivityImporter
             logger.LogInformation($"Import aggressiveness='{settings.ImportAggressiveness}' (audit-load threads={settings.MaxAuditReportLoadConcurrency}, " +
                 $"SQL-commit threads={settings.MaxSqlCommitConcurrency}, " +
                 $"cycle pause={settings.ImportCyclePauseMinutes} min, non-fresh Graph import interval={settings.GraphMetadataImportIntervalHours}h).");
+            logger.LogInformation($"HTTP time limits: {settings.HttpResponseHeadersTimeoutSeconds}s for a response to begin, {settings.HttpResponseStallTimeoutSeconds}s without data while it arrives.");
 
             // Print & verify O365 workloads to import
             var validWorkloadsConfig = false;
