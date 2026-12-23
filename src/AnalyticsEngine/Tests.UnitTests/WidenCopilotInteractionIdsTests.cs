@@ -1,6 +1,7 @@
 using App.ControlPanel.Engine;
 using App.ControlPanel.Engine.InstallerTasks;
 using App.ControlPanel.Engine.Entities;
+using App.ControlPanel.Engine.Models;
 using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.ConversationContent;
@@ -13,6 +14,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data.Entity.Infrastructure;
 using System.Data.Entity.Migrations;
@@ -274,6 +276,8 @@ EXEC (@sql);");
                         Assert.AreEqual(Tables.Sum(t => Convert.ToInt64(db.Scalar($"SELECT COUNT(*) FROM {t}"))), rows);
                     }
                 }
+                StringAssert.StartsWith((string)db.Scalar($"EXECUTE AS USER = N'contoso_reader';\n{script}\nREVERT;"), "DON'T USE THESE FIGURES",
+                    "Tables that an account can't see are left out of the figures.");
                 CollectionAssert.AreEqual(before, Definitions(db));
             }
         }
@@ -307,6 +311,112 @@ EXEC (@sql);");
                 AssertWidened(db, before, data);
                 Assert.AreEqual(1, Stamps(db));
                 Assert.AreEqual(0, Convert.ToInt32(db.Scalar("SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_type = 'APPLICATION' AND resource_database_id = DB_ID()")), "The lock is given back.");
+            }
+        }
+
+        /// <summary>A second run through the installer used to wait for the first and then fail, because the change it was about
+        /// to record had been recorded by then: the new version was never deployed. Both then reach the installer's own scripts,
+        /// which drop and create what they install, at the same moment.</summary>
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task TheInstallersUpgrade_CarriesOn_WhenAnotherRunFinishesItFirst(bool manualScriptFirst)
+        {
+            using (var db = PredecessorWithData("WidenIdsOvertaken"))
+            using (var holder = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString))
+            {
+                RunInstallerScripts(db);
+                var before = Definitions(db);
+                var data = Data(db);
+                holder.Open();
+                using (var take = new SqlCommand("EXEC sys.sp_getapplock @Resource = N'WidenCopilotInteractionIds', @LockMode = N'Exclusive', @LockOwner = N'Session';", holder))
+                    take.ExecuteNonQuery();
+
+                var firstLog = new ConcurrentQueue<string>();
+                var secondLog = new ConcurrentQueue<string>();
+                var first = Task.Run(() =>
+                {
+                    if (manualScriptFirst) Assert.AreEqual(0, RunManualScript(db).Count);
+                    else DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, firstLog.Enqueue);
+                });
+                await WaitForRunsHeldUp(db, 1, first);
+                var second = Task.Run(() => DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, secondLog.Enqueue));
+                await WaitForRunsHeldUp(db, 2, first, second);
+
+                holder.Close();
+                await Task.WhenAll(first, second);
+
+                Assert.AreEqual(1, firstLog.Concat(secondLog).Count(m => m.Contains(MigrationId) && m.Contains("outcome=AppliedByAnotherRun")));
+                foreach (var log in manualScriptFirst ? new[] { secondLog } : new[] { firstLog, secondLog })
+                {
+                    Assert.IsTrue(log.Any(m => m.Contains("migration=ModelValidation") && m.Contains("outcome=Succeeded")));
+                    StringAssert.Contains(log.Last(), "Database initialised successfully");
+                    Assert.IsFalse(log.Any(m => m.Contains("outcome=Failed")));
+                }
+                AssertWidened(db, before, data);
+                Assert.AreEqual(1, Stamps(db));
+            }
+        }
+
+        /// <summary>What the last install left behind.</summary>
+        private static void RunInstallerScripts(ScratchDatabase db)
+        {
+            var resources = new ProjectResourceReader(typeof(DatabaseUpgrader).Assembly);
+            foreach (var name in resources.GetResourceNamesMatchingPathRoot("App.ControlPanel.Engine.SqlExtentions").OrderBy(n => n, StringComparer.Ordinal))
+                foreach (var statement in StringUtils.SplitSqlStatements(resources.ReadResourceString(name))) db.Execute(statement);
+        }
+
+        private static async Task WaitForRunsHeldUp(ScratchDatabase db, int count, params Task[] runs)
+        {
+            for (var i = 0; i < 1200; i++)
+            {
+                if (Convert.ToInt32(db.Scalar("SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_type = 'APPLICATION' AND request_status = 'WAIT' AND resource_database_id = DB_ID()")) == count) return;
+                foreach (var run in runs.Where(r => r.IsCompleted)) await run;
+                await Task.Delay(100);
+            }
+            Assert.Fail($"{count} run(s) should be waiting for the lock.");
+        }
+
+        /// <summary>An older installer downloads this build and runs its upgrade with the site already stopped, and has no check
+        /// of its own for an upgrade long enough to lose Teams calls.</summary>
+        [TestMethod]
+        public void AnOlderInstaller_IsRefusedAnUpgradeThatWouldLoseTeamsCalls_BeforeAnythingChanges()
+        {
+            using (var db = PredecessorWithData("WidenIdsOldInstaller"))
+            {
+                var before = Definitions(db);
+                var log = new List<string>();
+                var asked = 0;
+                void Upgrade(bool lengthChecked)
+                {
+                    log.Clear();
+                    DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString, UpgradeLengthChecked = lengthChecked }, log.Add,
+                        () => { asked++; return new InteractionIdsUpgradeEstimate { Text = "Synthetic estimate.", MinutesTo = 241 }; });
+                }
+                void SaveInstall(bool calls)
+                {
+                    var config = new SolutionInstallConfig();
+                    config.SolutionConfig.ImportTaskSettings.Calls = calls;
+                    db.Execute($"INSERT dbo.sys_configs (date_applied, config_json) VALUES ('20260101', N'{config.ToDatabaseSnapshotJson().Replace("'", "''")}');");
+                }
+
+                SaveInstall(calls: false);
+                SaveInstall(calls: true);
+                var refused = Assert.ThrowsException<UnexpectedInstallException>(() => Upgrade(lengthChecked: false));
+                StringAssert.Contains(refused.Message, "Synthetic estimate.");
+                StringAssert.Contains(refused.Message, "the database has not been changed");
+                Assert.AreEqual(refused.Message, log.Last(), "The older installer shows the last line it was sent.");
+                Assert.AreEqual(0, Stamps(db));
+                CollectionAssert.AreEqual(before, Definitions(db));
+
+                Upgrade(lengthChecked: true);
+                Assert.AreEqual(1, asked, "This release's installer has checked already, with the configuration being installed.");
+                Assert.AreEqual("bigint", IdType(db));
+
+                SaveInstall(calls: false);
+                Upgrade(lengthChecked: false);
+                Assert.AreEqual(2, asked);
+                StringAssert.Contains(log.Last(), "Database initialised successfully");
             }
         }
 

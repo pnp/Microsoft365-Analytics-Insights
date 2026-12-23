@@ -8,6 +8,8 @@ PURPOSE
 
 SAFETY
   100% READ-ONLY: only catalog views, so it takes no locks on the tables and finishes at once, whatever their size.
+  Run it with the account that will run the upgrade. SQL Server hides tables an account has no rights to, and the figures
+  would leave them out; the status says so when that can be the case.
   On Azure SQL the time needs VIEW DATABASE STATE, or the server administrator on Basic, S0, S1 and elastic pools. Without
   that, on a Managed Instance and on SQL Server, it says to time the upgrade on a copy of the database.
 
@@ -61,7 +63,8 @@ SET @estimate = CONCAT(N'dbo.copilot_interactions has ', @rows, N' rows, and the
  CASE WHEN @free_mb < @need_mb THEN CONCAT(N' Warning: the database has room for only ', @free_mb, N' MB more before it reaches its maximum size. Raise that size first if you can.') ELSE N'' END);
 
 -- 1. The answer.
-SELECT status = CASE WHEN OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NOT NULL THEN N'STARTED, NOT FINISHED - run the upgrade again; the figures are for a whole run'
+SELECT status = CASE WHEN HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'VIEW DEFINITION') = 0 THEN N'DON''T USE THESE FIGURES - this account may not see every table; run this with the account that will run the upgrade'
+   WHEN OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NOT NULL THEN N'STARTED, NOT FINISHED - run the upgrade again; the figures are for a whole run'
    WHEN c.type_name = N'bigint' THEN N'DONE - nothing left to do; the figures are for a whole run' WHEN c.type_name = N'int' THEN N'TO DO'
    ELSE N'NO TABLE - this database is older than the Copilot interaction tables, so the upgrade takes seconds' END,
  service_objective = CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'ServiceObjective')), interactions = @rows, tables_mb = @size_mb, long_texts_mb = @kept_mb,

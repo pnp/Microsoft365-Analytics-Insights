@@ -131,6 +131,7 @@ namespace Tests.UnitTests.InstallTests
 
                 Assert.AreEqual(dbInfo.ConnectionString, received.ConnectionString);
                 CollectionAssert.AreEqual(payload.OrgURLs, received.OrgURLs);
+                Assert.IsTrue(received.UpgradeLengthChecked, "This installer checks the upgrade's length itself, before it stops the site.");
                 Assert.AreEqual(entraOnly, received.HasEntraCredential);
                 var builder = new SqlConnectionStringBuilder(received.ConnectionString);
                 Assert.AreEqual(entraOnly ? "" : "sqladmin", builder.UserID);

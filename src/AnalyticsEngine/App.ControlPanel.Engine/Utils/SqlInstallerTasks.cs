@@ -218,7 +218,9 @@ namespace App.ControlPanel.Engine.InstallerTasks
             var upgradeInfo = new DatabaseUpgradeInfo
             {
                 ConnectionString = _dbInfo.ConnectionString,
-                OrgURLs = targetSites
+                OrgURLs = targetSites,
+                // By CheckDatabaseSizeBeforeUpgradeAsync, with the configuration being installed.
+                UpgradeLengthChecked = true
             };
             if (AzureSqlTokenAuth.NeedsAccessToken(upgradeInfo.ConnectionString))
             {

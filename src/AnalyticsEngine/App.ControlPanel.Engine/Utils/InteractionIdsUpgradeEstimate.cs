@@ -50,6 +50,14 @@ WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U') AND name = N'id' 
             }
         }
 
+        private bool CouldLoseCalls => MinutesTo > LongestOutageForCallsMinutes;
+
+        private const string CallsRisk = "This release's database upgrade could take more than 4 hours, and the site is stopped while it runs. Teams calls " +
+            "that end during a longer stop can be lost for good, because Microsoft Graph gives up on a call notification after 4 hours. ";
+
+        private const string CallsWayRound = " Either scale the database up for the upgrade and run the installer again, or have a DBA run this release's " +
+            "manual SQL scripts first, with the WebJobs stopped and the App Service left running, and then run the installer.";
+
         /// <summary>Why the upgrade must not start now, or null when it can.</summary>
         public string Refusal(bool importsCalls)
         {
@@ -57,13 +65,19 @@ WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U') AND name = N'id' 
                 return "The database is too full for this release's database upgrade, so nothing has been paused, stopped or changed. " + Text +
                     " Raise the database's maximum size, then run the installer again. On Azure SQL that can need a higher tier: Basic can't go above 2 GB.";
 
-            if (importsCalls && MinutesTo > LongestOutageForCallsMinutes)
-                return "This release's database upgrade could take more than 4 hours, and the site is stopped while it runs. Teams calls that end " +
-                    "during a longer stop can be lost for good, because Microsoft Graph gives up on a call notification after 4 hours. So nothing has " +
-                    "been paused, stopped or changed. " + Text + " Either scale the database up for the upgrade and run the installer again, or have a DBA " +
-                    "run this release's manual SQL scripts first, with the WebJobs stopped and the App Service left running, and then run the installer.";
+            if (importsCalls && CouldLoseCalls)
+                return CallsRisk + "So nothing has been paused, stopped or changed. " + Text + CallsWayRound;
 
             return null;
         }
+
+        /// <summary>
+        /// The same refusal for an installer from before this check. It has stopped the site by the time it runs this build, and
+        /// starts it again when the upgrade fails.
+        /// </summary>
+        public string RefusalForOlderInstaller(bool importsCalls) => importsCalls && CouldLoseCalls
+            ? CallsRisk + "So the database has not been changed. " + Text + CallsWayRound + " Use the installer from this release: the one that started " +
+                "this upgrade is older, and stops the site before anything can check this."
+            : null;
     }
 }

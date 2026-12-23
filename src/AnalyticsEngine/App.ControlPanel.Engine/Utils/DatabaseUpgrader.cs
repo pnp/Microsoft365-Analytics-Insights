@@ -1,13 +1,17 @@
-﻿using App.ControlPanel.Engine.Models;
+﻿using App.ControlPanel.Engine.Entities;
+using App.ControlPanel.Engine.Models;
 using Common.Entities;
+using Common.Entities.Installer;
 using DataUtils;
 using DataUtils.Sql;
 using Microsoft.Data.SqlClient;
+using Newtonsoft.Json;
 using System;
 using System.Data.Entity.Infrastructure;
 using System.Data.Entity.Migrations;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 
 namespace App.ControlPanel.Engine
 {
@@ -29,7 +33,16 @@ namespace App.ControlPanel.Engine
         /// </remarks>
         public const string EntraAuthAnnouncement = "Authenticating to Azure SQL with Microsoft Entra ID";
 
-        public static void CheckDbUpgraded(DatabaseUpgradeInfo initInfo, Action<string> log)
+        public static void CheckDbUpgraded(DatabaseUpgradeInfo initInfo, Action<string> log) => CheckDbUpgraded(initInfo, log, null);
+
+        /// <summary>
+        /// The upgrade as an installer runs it in the build it downloaded, with the site stopped. That installer can be from an
+        /// older release, with no check for an upgrade long enough to lose Teams calls, so this build makes the check for it.
+        /// </summary>
+        public static void CheckDbUpgradedForInstaller(DatabaseUpgradeInfo initInfo, Action<string> log) => CheckDbUpgraded(initInfo, log,
+            () => InteractionIdsUpgradeEstimate.ReadAsync(initInfo.ConnectionString, CancellationToken.None).GetAwaiter().GetResult());
+
+        internal static void CheckDbUpgraded(DatabaseUpgradeInfo initInfo, Action<string> log, Func<InteractionIdsUpgradeEstimate> readEstimateForInstaller)
         {
             var thisAsembly = System.Reflection.Assembly.GetEntryAssembly();
             var buildLabel = Common.Entities.BuildConstants.BuildLabel;
@@ -58,6 +71,9 @@ namespace App.ControlPanel.Engine
                 }
             }
 
+            if (readEstimateForInstaller != null && !initInfo.UpgradeLengthChecked)
+                RefuseToLoseCalls(initInfo.ConnectionString, readEstimateForInstaller, log);
+
             log?.Invoke($"[{DateTime.Now}]: Connecting to database @ '{StringUtils.RedactSqlConnectionString(initInfo.ConnectionString)}' for explicit Entity Framework migrations...");
 
             // With MultipleActiveResultSets a lost connection is reported as error -1, which Entity Framework's retry doesn't
@@ -78,10 +94,12 @@ namespace App.ControlPanel.Engine
                     var pending = migrator.GetPendingMigrations().ToList();
                     foreach (var migration in pending)
                     {
-                        RunMigrationStep(migration, () => migrator.Update(migration), log);
+                        // Once another run has applied one of these, the list is out of date, and EF takes a database that is
+                        // already past the target it is given back to it. Update() below only goes forward.
+                        if (!RunMigrationStep(migration, () => migrator.Update(migration), log)) break;
                     }
                     // Keep EF's final model/snapshot validation and automatic-migration semantics.
-                    RunMigrationStep("ModelValidation", () => migrator.Update(), log);
+                    while (!RunMigrationStep("ModelValidation", () => migrator.Update(), log)) { }
                     log?.Invoke($"--Initializing context...");
                     context.Database.Initialize(true);
 
@@ -100,6 +118,7 @@ namespace App.ControlPanel.Engine
             var rr = new ProjectResourceReader(System.Reflection.Assembly.GetExecutingAssembly());
             try
             {
+                using (WaitForTurnToRunScripts(initInfo.ConnectionString, log))
                 using (var context = new AnalyticsEntitiesContext(initInfo.ConnectionString, true, false))
                 {
                     var sqlScriptNames = rr.GetResourceNamesMatchingPathRoot(SqlResourceNameStart);
@@ -139,7 +158,72 @@ namespace App.ControlPanel.Engine
             log?.Invoke($"[{DateTime.Now}]: Database initialised successfully. Everything worked.");
         }
 
-        private static void RunMigrationStep(string migration, Action apply, Action<string> log)
+        /// <summary>
+        /// Stops an upgrade that could lose Teams calls, going by the configuration saved with the last install: that is the one
+        /// whose calls would be lost. Not being able to tell never stops an upgrade.
+        /// </summary>
+        private static void RefuseToLoseCalls(string connectionString, Func<InteractionIdsUpgradeEstimate> readEstimate, Action<string> log)
+        {
+            string refusal;
+            try
+            {
+                refusal = readEstimate()?.RefusalForOlderInstaller(LastInstallImportsCalls(connectionString));
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"WARNING: could not check whether the upgrade is long enough to lose Teams calls ({ex.GetType().Name}: {ex.Message}). Continuing.");
+                return;
+            }
+            if (refusal == null) return;
+
+            // The installer shows the last line it is sent.
+            log?.Invoke(refusal);
+            throw new UnexpectedInstallException(refusal);
+        }
+
+        private static bool LastInstallImportsCalls(string connectionString)
+        {
+            // Not through the entity model, which only opens a database that is already upgraded.
+            using (var connection = AzureSqlTokenAuth.CreateConnection(connectionString))
+            using (var command = new SqlCommand("IF OBJECT_ID(N'dbo.sys_configs', N'U') IS NOT NULL SELECT TOP (1) config_json FROM dbo.sys_configs ORDER BY id DESC;", connection))
+            {
+                connection.Open();
+                var json = command.ExecuteScalar() as string;
+                return !string.IsNullOrEmpty(json)
+                    && JsonConvert.DeserializeObject<BaseSolutionInstallConfig>(json)?.SolutionConfig?.ImportTaskSettings?.Calls == true;
+            }
+        }
+
+        /// <summary>
+        /// The scripts drop and create what they install, so two runs that get here together, as they do when both were waiting
+        /// for the same migration, fail on each other's work. Closing the connection ends the turn. Not getting one never stops
+        /// an upgrade.
+        /// </summary>
+        private static SqlConnection WaitForTurnToRunScripts(string connectionString, Action<string> log)
+        {
+            SqlConnection connection = null;
+            try
+            {
+                connection = AzureSqlTokenAuth.CreateConnection(new SqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+                connection.Open();
+                using (var command = new SqlCommand("DECLARE @turn int; EXEC @turn = sys.sp_getapplock @Resource = N'AnalyticsInstallerScripts', " +
+                    "@LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 600000; SELECT @turn;", connection) { CommandTimeout = 660 })
+                {
+                    if (Convert.ToInt32(command.ExecuteScalar()) < 0)
+                        log?.Invoke("WARNING: another run of this upgrade has been running its SQL scripts for ten minutes. Continuing.");
+                }
+                return connection;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"WARNING: could not check whether another run of this upgrade is running its SQL scripts ({ex.GetType().Name}: {ex.Message}). Continuing.");
+                connection?.Dispose();
+                return null;
+            }
+        }
+
+        /// <summary>False when another run of the upgrade finished this step first, which leaves nothing of it to do.</summary>
+        private static bool RunMigrationStep(string migration, Action apply, Action<string> log)
         {
             var elapsed = Stopwatch.StartNew();
             log?.Invoke($"[{DateTime.UtcNow:O}] MigrationStarting: migration={migration} stage=apply.");
@@ -147,6 +231,13 @@ namespace App.ControlPanel.Engine
             {
                 apply();
                 log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=Succeeded elapsedMs={elapsed.ElapsedMilliseconds}.");
+                return true;
+            }
+            catch (Exception ex) when (IsAppliedByAnotherRun(ex))
+            {
+                log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=AppliedByAnotherRun elapsedMs={elapsed.ElapsedMilliseconds}. " +
+                    "Another run of this upgrade finished this step first. Carrying on.");
+                return false;
             }
             catch (Exception ex)
             {
@@ -157,6 +248,18 @@ namespace App.ControlPanel.Engine
                 if (advice != null) log?.Invoke($"[{DateTime.UtcNow:O}] MigrationAdvice: migration={migration} {advice}");
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Recording a migration is the last thing it does, so when only that fails, because the record is already there, all of
+        /// the migration's own statements have worked too.
+        /// </summary>
+        private static bool IsAppliedByAnotherRun(Exception error)
+        {
+            const int duplicateKey = 2627;
+            for (var current = error; current != null; current = current.InnerException)
+                if (current is SqlException sql && sql.Number == duplicateKey && sql.Message.Contains("__MigrationHistory")) return true;
+            return false;
         }
 
     }
