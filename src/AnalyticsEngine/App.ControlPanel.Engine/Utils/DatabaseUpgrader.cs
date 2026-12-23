@@ -71,9 +71,21 @@ namespace App.ControlPanel.Engine
                 }
             }
 
-            if (readEstimateForInstaller != null && !initInfo.UpgradeLengthChecked)
+            // Deploy-AppServiceContent.ps1 runs this from a WebJob, for which Kudu sets WEBJOBS_NAME, and leaves the site running,
+            // so no call is lost however long it takes.
+            var siteIsRunning = Environment.GetEnvironmentVariable("WEBJOBS_NAME") != null;
+            if (readEstimateForInstaller != null && !initInfo.UpgradeLengthChecked && !siteIsRunning)
                 RefuseToLoseCalls(initInfo.ConnectionString, readEstimateForInstaller, log);
 
+            using (var turn = new UpgradeTurn(initInfo.ConnectionString, log))
+            {
+                turn.Take();
+                Upgrade(initInfo, turn, log);
+            }
+        }
+
+        private static void Upgrade(DatabaseUpgradeInfo initInfo, UpgradeTurn turn, Action<string> log)
+        {
             log?.Invoke($"[{DateTime.Now}]: Connecting to database @ '{StringUtils.RedactSqlConnectionString(initInfo.ConnectionString)}' for explicit Entity Framework migrations...");
 
             // With MultipleActiveResultSets a lost connection is reported as error -1, which Entity Framework's retry doesn't
@@ -91,15 +103,21 @@ namespace App.ControlPanel.Engine
                     {
                         TargetDatabase = new DbConnectionInfo(migrationConnection, "Microsoft.Data.SqlClient")
                     }, context);
-                    var pending = migrator.GetPendingMigrations().ToList();
-                    foreach (var migration in pending)
+                    string NextPending()
                     {
-                        // Once another run has applied one of these, the list is out of date, and EF takes a database that is
-                        // already past the target it is given back to it. Update() below only goes forward.
-                        if (!RunMigrationStep(migration, () => migrator.Update(migration), log)) break;
+                        turn.Take();
+                        return migrator.GetPendingMigrations().FirstOrDefault();
+                    }
+                    // Never from a list made earlier: EF takes a database that is already past the migration it is given back to it.
+                    string applied = null;
+                    for (var next = NextPending(); next != null; next = NextPending())
+                    {
+                        if (next == applied) throw new UnexpectedInstallException($"The database does not record {next} as applied, although it has just been applied.");
+                        RunMigrationStep(next, () => migrator.Update(next), log);
+                        applied = next;
                     }
                     // Keep EF's final model/snapshot validation and automatic-migration semantics.
-                    while (!RunMigrationStep("ModelValidation", () => migrator.Update(), log)) { }
+                    RunMigrationStep("ModelValidation", () => migrator.Update(), log);
                     log?.Invoke($"--Initializing context...");
                     context.Database.Initialize(true);
 
@@ -118,7 +136,7 @@ namespace App.ControlPanel.Engine
             var rr = new ProjectResourceReader(System.Reflection.Assembly.GetExecutingAssembly());
             try
             {
-                using (WaitForTurnToRunScripts(initInfo.ConnectionString, log))
+                turn.Take();
                 using (var context = new AnalyticsEntitiesContext(initInfo.ConnectionString, true, false))
                 {
                     var sqlScriptNames = rr.GetResourceNamesMatchingPathRoot(SqlResourceNameStart);
@@ -195,35 +213,90 @@ namespace App.ControlPanel.Engine
         }
 
         /// <summary>
-        /// The scripts drop and create what they install, so two runs that get here together, as they do when both were waiting
-        /// for the same migration, fail on each other's work. Closing the connection ends the turn. Not getting one never stops
-        /// an upgrade.
+        /// Lets one run at a time change the database. Two at once fail on each other's work, or put back the older version of a
+        /// procedure that a later migration has already replaced, because many migrations commit as they go. Not being able to
+        /// tell never stops an upgrade; another run that is still working after an hour does.
         /// </summary>
-        private static SqlConnection WaitForTurnToRunScripts(string connectionString, Action<string> log)
+        private sealed class UpgradeTurn : IDisposable
         {
-            SqlConnection connection = null;
-            try
+            private const int NoSuchDatabase = 4060;
+            private const int LongestWaitMs = 60 * 60 * 1000;
+            private readonly string _connectionString;
+            private readonly Action<string> _log;
+            private SqlConnection _connection;
+            private bool _warned;
+
+            internal UpgradeTurn(string connectionString, Action<string> log)
             {
-                connection = AzureSqlTokenAuth.CreateConnection(new SqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
-                connection.Open();
-                using (var command = new SqlCommand("DECLARE @turn int; EXEC @turn = sys.sp_getapplock @Resource = N'AnalyticsInstallerScripts', " +
-                    "@LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 600000; SELECT @turn;", connection) { CommandTimeout = 660 })
-                {
-                    if (Convert.ToInt32(command.ExecuteScalar()) < 0)
-                        log?.Invoke("WARNING: another run of this upgrade has been running its SQL scripts for ten minutes. Continuing.");
-                }
-                return connection;
+                // Reconnecting would lose the lock without a word.
+                _connectionString = new SqlConnectionStringBuilder(connectionString) { Pooling = false, ConnectRetryCount = 0 }.ConnectionString;
+                _log = log;
             }
-            catch (Exception ex)
+
+            /// <summary>Called before each step, because the connection that holds the turn can drop during a long one.</summary>
+            internal void Take()
             {
-                log?.Invoke($"WARNING: could not check whether another run of this upgrade is running its SQL scripts ({ex.GetType().Name}: {ex.Message}). Continuing.");
-                connection?.Dispose();
-                return null;
+                if (IsHeld()) return;
+                Dispose();
+                try
+                {
+                    _connection = AzureSqlTokenAuth.CreateConnection(_connectionString);
+                    _connection.Open();
+                    if (TryTake(0)) return;
+                    _log?.Invoke($"[{DateTime.Now}]: another run of this upgrade is working on this database. Waiting up to an hour for it to finish.");
+                    if (TryTake(LongestWaitMs)) return;
+                }
+                catch (Exception ex)
+                {
+                    Dispose();
+                    var newDatabase = ex is SqlException sql && sql.Number == NoSuchDatabase;
+                    if (!newDatabase && !_warned)
+                    {
+                        _warned = true;
+                        _log?.Invoke($"WARNING: could not check whether another run of this upgrade is working on this database ({ex.GetType().Name}: {ex.Message}). Continuing.");
+                    }
+                    return;
+                }
+                const string refusal = "Another run of this upgrade is still working on this database after an hour, so this one has stopped. " +
+                    "Wait until it has finished, then run the upgrade again: it does whatever is left.";
+                _log?.Invoke(refusal);
+                throw new UnexpectedInstallException(refusal);
+            }
+
+            private bool IsHeld()
+            {
+                if (_connection == null) return false;
+                try
+                {
+                    using (var command = new SqlCommand("SELECT APPLOCK_MODE(N'public', N'AnalyticsDatabaseUpgrade', N'Session');", _connection))
+                        return command.ExecuteScalar() as string == "Exclusive";
+                }
+                catch (Exception ex) when (ex is SqlException || ex is InvalidOperationException)
+                {
+                    return false;
+                }
+            }
+
+            private bool TryTake(int waitMs)
+            {
+                using (var command = new SqlCommand("DECLARE @turn int; EXEC @turn = sys.sp_getapplock @Resource = N'AnalyticsDatabaseUpgrade', " +
+                    "@LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = @wait; SELECT @turn;", _connection) { CommandTimeout = waitMs / 1000 + 60 })
+                {
+                    command.Parameters.AddWithValue("@wait", waitMs);
+                    return Convert.ToInt32(command.ExecuteScalar()) >= 0;
+                }
+            }
+
+            public void Dispose()
+            {
+                _connection?.Dispose();
+                _connection = null;
             }
         }
 
-        /// <summary>False when another run of the upgrade finished this step first, which leaves nothing of it to do.</summary>
-        private static bool RunMigrationStep(string migration, Action apply, Action<string> log)
+        /// <summary>A step that another run finished first leaves nothing to do, so it is not a failure. That run can be the
+        /// manual script, which does not take turns.</summary>
+        private static void RunMigrationStep(string migration, Action apply, Action<string> log)
         {
             var elapsed = Stopwatch.StartNew();
             log?.Invoke($"[{DateTime.UtcNow:O}] MigrationStarting: migration={migration} stage=apply.");
@@ -231,13 +304,11 @@ namespace App.ControlPanel.Engine
             {
                 apply();
                 log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=Succeeded elapsedMs={elapsed.ElapsedMilliseconds}.");
-                return true;
             }
             catch (Exception ex) when (IsAppliedByAnotherRun(ex))
             {
                 log?.Invoke($"[{DateTime.UtcNow:O}] MigrationOutcome: migration={migration} stage=apply outcome=AppliedByAnotherRun elapsedMs={elapsed.ElapsedMilliseconds}. " +
                     "Another run of this upgrade finished this step first. Carrying on.");
-                return false;
             }
             catch (Exception ex)
             {

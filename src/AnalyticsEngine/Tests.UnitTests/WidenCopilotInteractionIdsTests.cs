@@ -41,6 +41,7 @@ namespace Tests.UnitTests
     {
         private const string MigrationId = "202612221200001_WidenCopilotInteractionIds";
         private const string PredecessorId = "202612190940001_CheckpointCopilotTurnRepair";
+        private const string SeveralBehindId = "202612190910001_AddTeamsChannelReplayProtection";
 
         /// <summary>2^53 + 1: JavaScript and SQL Server's float both read it as its neighbour.</summary>
         private const long WideId = 9007199254740993;
@@ -346,7 +347,8 @@ EXEC (@sql);");
                 holder.Close();
                 await Task.WhenAll(first, second);
 
-                Assert.AreEqual(1, firstLog.Concat(secondLog).Count(m => m.Contains(MigrationId) && m.Contains("outcome=AppliedByAnotherRun")));
+                Assert.AreEqual(manualScriptFirst ? 1 : 0, firstLog.Concat(secondLog).Count(m => m.Contains(MigrationId) && m.Contains("outcome=AppliedByAnotherRun")),
+                    "Two installers take turns. The manual script does not know about that turn, only about the migration's own lock.");
                 foreach (var log in manualScriptFirst ? new[] { secondLog } : new[] { firstLog, secondLog })
                 {
                     Assert.IsTrue(log.Any(m => m.Contains("migration=ModelValidation") && m.Contains("outcome=Succeeded")));
@@ -355,6 +357,61 @@ EXEC (@sql);");
                 }
                 AssertWidened(db, before, data);
                 Assert.AreEqual(1, Stamps(db));
+            }
+        }
+
+        /// <summary>Several changes behind, as an upgrade from the last stable release is, a run that kept to the list it started
+        /// with took the database back to the next change on it once another run had finished them all, undoing the later ones.</summary>
+        [TestMethod]
+        public void TheInstallersUpgrade_NeverGoesBackwards_WhenAnotherRunGetsAhead()
+        {
+            using (var db = ScratchDatabase.Create("WidenIdsNoWayBack"))
+            {
+                Migrator(db).Update(SeveralBehindId);
+                var log = new List<string>();
+                var overtaken = false;
+                const string turn = "FROM sys.dm_tran_locks WHERE resource_type = 'APPLICATION' AND resource_database_id = DB_ID() AND resource_description LIKE '%AnalyticsDatabaseUpgrade%'";
+                var turnsHeldAtTheEnd = 0;
+                DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, line =>
+                {
+                    log.Add(line);
+                    if (line.Contains("MigrationStarting: migration=ModelValidation")) turnsHeldAtTheEnd = Convert.ToInt32(db.Scalar("SELECT COUNT(*) " + turn));
+                    if (overtaken || !line.Contains("outcome=Succeeded")) return;
+                    overtaken = true;
+                    // The connection that holds this run's turn drops, which is how another run gets in.
+                    db.Execute($"DECLARE @kill nvarchar(20) = CONCAT(N'KILL ', (SELECT request_session_id {turn})); EXEC (@kill);");
+                    Migrator(db).Update();
+                    // Undoing the last change refuses to lose this ID, so going back cannot pass unnoticed.
+                    db.Execute($"DBCC CHECKIDENT ('dbo.copilot_interactions', RESEED, {WideId}) WITH NO_INFOMSGS;");
+                });
+
+                Assert.IsTrue(overtaken);
+                Assert.AreEqual(1, turnsHeldAtTheEnd, "It takes its turn again.");
+                Assert.IsFalse(log.Any(m => m.Contains("is now int")), string.Join("\n", log));
+                Assert.AreEqual("bigint", IdType(db));
+                Assert.AreEqual(0, Migrator(db).GetPendingMigrations().Count());
+                StringAssert.Contains(log.Last(), "Database initialised successfully");
+            }
+        }
+
+        [TestMethod]
+        public async Task TwoInstallerUpgradesAtOnce_TakeTurns_AndApplyEachChangeOnce()
+        {
+            using (var db = ScratchDatabase.Create("WidenIdsTurns"))
+            {
+                Migrator(db).Update(SeveralBehindId);
+                var pending = Migrator(db).GetPendingMigrations().ToList();
+                Assert.IsTrue(pending.Count >= 3);
+                var logs = new[] { new ConcurrentQueue<string>(), new ConcurrentQueue<string>() };
+                await Task.WhenAll(logs.Select(log => Task.Run(() =>
+                    DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, log.Enqueue))));
+
+                CollectionAssert.AreEqual(pending, logs.SelectMany(l => l).Select(m => Regex.Match(m, @"MigrationOutcome: migration=(\d{15}_\w+) stage=apply outcome=Succeeded"))
+                    .Where(m => m.Success).Select(m => m.Groups[1].Value).ToList());
+                Assert.AreEqual(1, logs.Count(l => l.Any(m => m.Contains("another run of this upgrade is working on this database"))), "The one that waits says so.");
+                foreach (var log in logs) StringAssert.Contains(log.Last(), "Database initialised successfully");
+                Assert.AreEqual("bigint", IdType(db));
+                db.Execute("EXEC conversation_content.validate_install;");
             }
         }
 
@@ -412,6 +469,11 @@ EXEC (@sql);");
                 Upgrade(lengthChecked: true);
                 Assert.AreEqual(1, asked, "This release's installer has checked already, with the configuration being installed.");
                 Assert.AreEqual("bigint", IdType(db));
+
+                Environment.SetEnvironmentVariable("WEBJOBS_NAME", "DbUpgrade");
+                try { Upgrade(lengthChecked: false); }
+                finally { Environment.SetEnvironmentVariable("WEBJOBS_NAME", null); }
+                Assert.AreEqual(1, asked, "Deploy-AppServiceContent.ps1 upgrades from a WebJob while the site runs, so no call is lost.");
 
                 SaveInstall(calls: false);
                 Upgrade(lengthChecked: false);
