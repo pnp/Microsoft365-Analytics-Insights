@@ -282,7 +282,7 @@ WHERE EXISTS (
         /// <remarks>
         /// A catalog view, deliberately, not <c>sys.dm_db_partition_stats</c>. That DMV needs VIEW DATABASE STATE
         /// (VIEW DATABASE PERFORMANCE STATE on Azure SQL), and on an Entra-only server the web app signs in as its
-        /// managed identity, which the installer makes only db_datareader, db_datawriter and db_ddladmin - so the
+        /// managed identity, which gets scoped dbo staging grants, not VIEW DATABASE STATE - so the
         /// DMV failed on every such deployment, and every figure behind it fell back to a scan or to nothing. A
         /// catalog view shows a table, and its row count, to anyone allowed to read the table.
         /// </remarks>
