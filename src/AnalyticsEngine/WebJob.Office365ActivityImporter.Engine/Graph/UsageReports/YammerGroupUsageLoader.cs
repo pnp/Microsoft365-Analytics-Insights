@@ -18,6 +18,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.UsageReports
             : base(client, logger)
         {
         }
+
+        // Graph exposes community display names but no immutable ID in this report.
+        protected override bool RejectDuplicateDailyLookupIds => true;
+
         protected override void PopulateReportSpecificMetadata(YammerGroupActivityLog todaysLog, YammerGroupActivityDetail userActivityReportPage)
         {
             // Convert serialised object to DB object

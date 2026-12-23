@@ -2,7 +2,7 @@ import { Text } from '@fluentui/react-components';
 import type { AgentUsageRow } from '../../types/copilotAdoption';
 import { useT } from '../../i18n';
 import { formatCount, formatPct } from '../shared/KpiGrid';
-import { useAdoptionTableStyles } from './adoptionShared';
+import { PRIVACY_FLOOR, useAdoptionTableStyles } from './adoptionShared';
 
 const NOT_MEASURED = '\u2014';
 
@@ -39,13 +39,17 @@ export function AgentReachCells({ agent, minSeatsPerSegment }: { agent: AgentUsa
   const t = useT();
   const table = useAdoptionTableStyles();
   const share = agent.homeDepartmentSharePct;
+  const withheldTitle =
+    agent.figuresWithheld || agent.periodFiguresWithheld
+      ? t('copilotAdoption.shared.fewPeopleOrReveals', { min: formatCount(PRIVACY_FLOOR) })
+      : undefined;
 
   return (
     <>
-      <td className={`${table.td} ${table.tdNumeric}`}>
+      <td className={`${table.td} ${table.tdNumeric}`} title={withheldTitle}>
         {agent.departments === null || agent.departments === undefined ? NOT_MEASURED : formatCount(agent.departments)}
       </td>
-      <td className={table.td}>
+      <td className={table.td} title={withheldTitle}>
         {share === null || share === undefined ? (
           NOT_MEASURED
         ) : (

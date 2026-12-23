@@ -1,14 +1,13 @@
 using Common.Entities;
 using DataUtils;
 using Common.Entities.Copilot;
+using Common.Entities.Migrations;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Threading.Tasks;
 using ActivityImporter.Engine.ActivityAPI.Copilot;
@@ -60,74 +59,111 @@ FROM sys.all_objects a CROSS JOIN sys.all_objects b;");
             }
         }
 
-        [TestMethod]
-        public async Task Repair_RestoresOnlyUnsupportedEchoMappings_InBoundedResumableBatches()
+        [DataTestMethod]
+        [DataRow(1)]
+        [DataRow(2)]
+        public async Task Repair_BoundsScannedMappings_AndRevisitsLegacyWritesBehindItsCursor(int firstPageReason)
         {
-            using (var db = new AnalyticsEntitiesContext())
-            using (var transaction = db.Database.BeginTransaction())
+            using (var db = NewTurnRepairDatabase())
             {
-                var audit = new CommonAuditEvent
-                {
-                    Id = Guid.NewGuid(),
-                    TimeStamp = new DateTime(2026, 1, 5),
-                    User = new User { UserPrincipalName = "history." + Guid.NewGuid().ToString("N") + "@contoso.com" },
-                    Operation = new EventOperation { Name = "Contoso history repair" }
-                };
-                db.AuditEventsCommon.Add(audit);
-                await db.SaveChangesAsync();
-                await db.Database.ExecuteSqlCommandAsync(@"
-DELETE FROM dbo.copilot_chat_duplicates WHERE reason = 2;
-CREATE TABLE #history_events (id uniqueidentifier NOT NULL PRIMARY KEY);
-INSERT #history_events SELECT TOP (50002) NEWID() FROM sys.all_objects a CROSS JOIN sys.all_objects b;
-INSERT dbo.audit_events (id, time_stamp, user_id, operation_id)
-SELECT h.id, '20260105', a.user_id, a.operation_id
-FROM #history_events h CROSS JOIN dbo.audit_events a WHERE a.id = @audit;
-INSERT dbo.copilot_chats (event_id, time_stamp, app_host, copilot_credit_estimate_total)
-SELECT id, '20260105', N'Microsoft Teams', 0 FROM #history_events;
-DECLARE @counted uniqueidentifier = NEWID(), @pair uniqueidentifier = (SELECT TOP (1) id FROM #history_events ORDER BY id);
+                db.Execute($@"
+INSERT dbo.copilot_chats (event_id)
+SELECT TOP (50001) CONVERT(uniqueidentifier, CONVERT(binary(16), ROW_NUMBER() OVER (ORDER BY (SELECT NULL))))
+FROM sys.all_objects a CROSS JOIN sys.all_objects b;
 INSERT dbo.copilot_chat_duplicates (event_id, time_stamp, counted_event_id, reason)
-SELECT id, '20260105', @counted, CASE WHEN id = @pair THEN 1 ELSE 2 END FROM #history_events;",
-                    new SqlParameter("@audit", audit.Id));
-                Assert.AreEqual(50000, (await Repair(db)).RestoredTurns);
-                Assert.AreEqual(1, (await Repair(db)).RestoredTurns);
-                Assert.AreEqual(0, (await Repair(db)).RestoredTurns);
-                Assert.AreEqual(1, await db.Database.SqlQuery<int>(@"
-SELECT COUNT(*) FROM dbo.copilot_chat_duplicates d JOIN dbo.audit_events a ON a.id = d.event_id
-WHERE a.user_id = @user", new SqlParameter("@user", audit.UserId)).SingleAsync());
-                Assert.AreEqual(50002, await db.Database.SqlQuery<int>(@"
-SELECT COUNT(*) FROM dbo.copilot_chats c JOIN dbo.audit_events a ON a.id = c.event_id
-WHERE a.user_id = @user AND c.copilot_credit_estimate_total = 0",
-                    new SqlParameter("@user", audit.UserId)).SingleAsync(), "Never invent credits or delete audit records.");
+SELECT event_id, '20260105', '00000000-0000-0000-0000-000000000000',
+    CASE WHEN event_id = '00000000-0000-0000-0000-00000000C351' THEN 2 ELSE {firstPageReason} END
+FROM dbo.copilot_chats;");
+                var first = await RepairTurnPage(db);
+                Assert.AreEqual(50000, first.ScannedTurnMappings);
+                Assert.AreEqual(firstPageReason == 2 ? 50000 : 0, first.RestoredTurns);
+
+                // An older importer can write with an arbitrarily old timestamp and a key below the cursor.
+                db.Execute(@"
+INSERT dbo.copilot_chats (event_id) VALUES
+    ('00000000-0000-0000-0000-000000000000'), ('00000000-0000-0000-0000-00000000C352');
+INSERT dbo.copilot_chat_duplicates (event_id, time_stamp, counted_event_id, reason) VALUES
+    ('00000000-0000-0000-0000-000000000000', '20000101', '00000000-0000-0000-0000-000000000001', 2),
+    ('00000000-0000-0000-0000-00000000C352', '20000101', '00000000-0000-0000-0000-000000000001', 1);");
+                var second = await RepairTurnPage(db);
+                Assert.AreEqual(1, second.ScannedTurnMappings, "The pass must end at its original upper key.");
+                Assert.AreEqual(1, second.RestoredTurns);
+                Assert.AreEqual(0, (await RepairTurnPage(db)).ScannedTurnMappings, "A quiet pass must not rescan the mappings.");
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_chat_duplicates WHERE reason = 2"));
+
+                db.Execute("UPDATE dbo.copilot_turn_repair_checkpoint SET next_sweep_utc = '20000101'");
+                Assert.AreEqual(1, (await RepairTurnPage(db)).RestoredTurns, "A new pass must revisit the late older write.");
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_chat_duplicates WHERE reason = 2"));
+                Assert.AreEqual(firstPageReason == 2 ? 1 : 50001,
+                    db.Scalar("SELECT COUNT(*) FROM dbo.copilot_chat_duplicates WHERE reason = 1"));
+                Assert.AreEqual(50003, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_chats"));
             }
         }
 
         [TestMethod]
-        public async Task Templates_EmbedTheExactSql_AndOriginMatchesTheSharedClassifier()
+        public async Task Repair_LeavesThePageForRetry_IfAnotherRepairOwnsItOrTheDeleteFails()
         {
-            var root = ReportDirectory();
-            foreach (var template in new[] { "Copilot Agent Interactions.pbit", "Copilot Activity Dashboard.pbit" })
-                using (var zip = ZipFile.OpenRead(Path.Combine(root, template)))
+            using (var db = NewTurnRepairDatabase())
+            {
+                db.Execute(@"
+INSERT dbo.copilot_chats (event_id) VALUES ('00000000-0000-0000-0000-000000000001');
+INSERT dbo.copilot_chat_duplicates (event_id, time_stamp, counted_event_id, reason) VALUES
+    ('00000000-0000-0000-0000-000000000001', '20000101', '00000000-0000-0000-0000-000000000000', 2);");
+                using (var other = db.OpenWithin(10))
+                using (var transaction = other.BeginTransaction())
+                using (var claim = new SqlCommand(@"
+EXEC sys.sp_getapplock @Resource=N'HistoricalCopilotTurnRepair', @LockMode='Exclusive', @LockOwner='Transaction';",
+                    other, transaction))
                 {
-                    JObject model;
-                    using (var reader = new StreamReader(zip.GetEntry("DataModelSchema").Open(), System.Text.Encoding.Unicode))
-                        model = JObject.Parse(reader.ReadToEnd());
-                    foreach (var table in model["model"]["tables"])
-                    {
-                        var file = new System.Collections.Generic.Dictionary<string, string>
-                        {
-                            ["Copilot Agents"] = "agents.sql",
-                            ["Copilot Chats"] = "chats.sql",
-                            ["Copilot Accessed Resource Lookups"] = "resources.sql",
-                            ["CopilotActivity"] = "activity.sql"
-                        };
-                        if (!file.TryGetValue((string)table["name"], out var source)) continue;
-                        var expression = table["partitions"][0]["source"]["expression"].Values<string>()
-                            .Single(l => l.Contains("[Query=\""));
-                        var sql = expression.Substring(expression.IndexOf("[Query=\"", StringComparison.Ordinal) + 8);
-                        sql = sql.Substring(0, sql.Length - 3).Replace("\"\"", "\"").Replace("#(lf)", "\n");
-                        Assert.AreEqual(File.ReadAllText(Path.Combine(root, source)).Trim().Replace("\r\n", "\n"), sql);
-                    }
+                    await claim.ExecuteNonQueryAsync();
+                    Assert.AreEqual(0, (await RepairTurnPage(db)).ScannedTurnMappings);
                 }
+
+                db.Execute(@"CREATE TRIGGER dbo.ContosoMappingRepairFailure ON dbo.copilot_chat_duplicates
+AFTER DELETE AS THROW 51000, 'Contoso repair failure', 1;");
+                await Assert.ThrowsExceptionAsync<SqlException>(() => RepairTurnPage(db));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_turn_repair_checkpoint"));
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_chat_duplicates"));
+
+                db.Execute("DROP TRIGGER dbo.ContosoMappingRepairFailure;");
+                var results = await Task.WhenAll(RepairTurnPage(db), RepairTurnPage(db));
+                Assert.AreEqual(1, results.Sum(page => page.RestoredTurns));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_chat_duplicates"));
+                Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_chats"));
+            }
+        }
+
+        private static ScratchDatabase NewTurnRepairDatabase()
+        {
+            var db = ScratchDatabase.Create("CopilotTurnRepair");
+            try
+            {
+                db.Execute("CREATE TABLE dbo.copilot_chats (event_id uniqueidentifier NOT NULL PRIMARY KEY);");
+                db.Execute(CopilotTurnPairing.Up_Sql);
+                db.Execute(CheckpointCopilotTurnRepair.Up_Sql);
+                return db;
+            }
+            catch
+            {
+                db.Dispose();
+                throw;
+            }
+        }
+
+        private static async Task<RepairResult> RepairTurnPage(ScratchDatabase db)
+        {
+            using (var connection = db.OpenWithin(10))
+            using (var command = new SqlCommand(RepairSql(), connection))
+            using (var reader = await command.ExecuteReaderAsync())
+            {
+                Assert.IsTrue(await reader.ReadAsync());
+                return new RepairResult
+                {
+                    ClassifiedAgents = (int)reader["ClassifiedAgents"],
+                    RestoredTurns = (int)reader["RestoredTurns"],
+                    ScannedTurnMappings = (int)reader["ScannedTurnMappings"]
+                };
+            }
         }
 
         [TestMethod]
@@ -262,6 +298,34 @@ WHERE r.copilot_chat_id = @id", new SqlParameter("@id", proven)).SingleAsync());
             foreach (var id in ids) Assert.AreEqual(0, await Credit(id));
         }
 
+        [DataTestMethod]
+        [DataRow("Messages")]
+        [DataRow("AccessedResources")]
+        [DataRow("ModelTransparencyDetails")]
+        public async Task Replay_SkipsNullEvidenceItems_AndResumesToAPricedRecord(string collection)
+        {
+            var at = new DateTime(2007, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(
+                new Random(Guid.NewGuid().GetHashCode()).Next(1, 10000000));
+            const string valid = @"{""AppHost"":""Office"",""Messages"":[{""Id"":""response"",""isPrompt"":false}]}";
+            var malformed = Newtonsoft.Json.Linq.JObject.Parse(valid);
+            malformed[collection] = Newtonsoft.Json.Linq.JArray.Parse("[null]");
+            var skipped = await AddHistorical(at, "CopilotStudio.CustomEngine." + Guid.NewGuid(), malformed.ToString());
+            var recoverable = await AddHistorical(at.AddSeconds(1), "CopilotStudio.CustomEngine." + Guid.NewGuid(), valid);
+
+            var first = await CopilotHistoricalRepair.RunBatchAsync(_Connection(), at, at.AddMinutes(1),
+                null, null, 1, NullLogger.Instance);
+            Assert.AreEqual(1, first.Unrecoverable, $"A null {collection} item is not evidence.");
+            Assert.AreEqual(0, first.Replayed);
+            Assert.AreEqual(skipped, first.AfterEventId);
+            Assert.AreEqual(0, await Credit(skipped));
+
+            var second = await CopilotHistoricalRepair.RunBatchAsync(_Connection(), at, at.AddMinutes(1),
+                first.AfterTime, first.AfterEventId, 1, NullLogger.Instance, first.AfterUserId);
+            Assert.AreEqual(1, second.Replayed);
+            Assert.AreEqual(recoverable, second.AfterEventId);
+            Assert.AreEqual(2, await Credit(recoverable), "A malformed neighbor must not block a supported estimate.");
+        }
+
         [TestMethod]
         public async Task Replay_KeysetRetainsAllUsersAtTheSameTimestampIncludingNullUser()
         {
@@ -394,17 +458,18 @@ WHERE event_id = @id", new SqlParameter("@total", (object)total ?? DBNull.Value)
             throw new DirectoryNotFoundException("Repository Copilot report sources not found.");
         }
 
-        private static async Task<RepairResult> Repair(AnalyticsEntitiesContext db)
-        {
-            var resource = new ProjectResourceReader(typeof(CopilotAuditEventManager).Assembly).ReadResourceString(
+        private static string RepairSql()
+            => new ProjectResourceReader(typeof(CopilotAuditEventManager).Assembly).ReadResourceString(
                 "WebJob.Office365ActivityImporter.Engine.ActivityAPI.Copilot.SQL.repair_historical_copilot_evidence.sql");
-            return await db.Database.SqlQuery<RepairResult>(resource).SingleAsync();
-        }
+
+        private static Task<RepairResult> Repair(AnalyticsEntitiesContext db)
+            => db.Database.SqlQuery<RepairResult>(RepairSql()).SingleAsync();
 
         public class RepairResult
         {
             public int ClassifiedAgents { get; set; }
             public int RestoredTurns { get; set; }
+            public int ScannedTurnMappings { get; set; }
         }
         public class OriginRow { public string Origin { get; set; } }
         public class EstimateRow

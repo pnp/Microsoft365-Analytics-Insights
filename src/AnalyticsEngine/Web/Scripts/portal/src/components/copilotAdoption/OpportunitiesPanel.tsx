@@ -16,7 +16,6 @@ import {
   Tooltip,
 } from '@fluentui/react-components';
 import {
-  ArrowDownload16Regular,
   ArrowClockwise16Regular,
   Clock20Regular,
   PeopleList20Regular,
@@ -29,6 +28,7 @@ import {
   opportunitiesExportUrl,
   type AdoptionFailure,
 } from '../../api/copilotAdoptionApi';
+import ReportCsvExportButton from '../shared/ReportCsvExportButton';
 import type {
   AdoptionFilterOptions,
   AdoptionGuidanceLink,
@@ -50,6 +50,7 @@ import {
   ExpandAllButton,
   ExpandableUserCell,
   PartialPrintNote,
+  PRIVACY_FLOOR,
   PrintedFilters,
   ScoreBar,
   SortableTh,
@@ -379,10 +380,8 @@ export default function OpportunitiesPanel({
     setFilters((f) => ({ ...f, sortBy, sortDesc }));
   };
 
-  const exportUrl = useMemo(
-    () => opportunitiesExportUrl(windowDays, filters, seatLicenceTypeIds, ...(dateRange ? [dateRange] as const : [])),
-    [windowDays, filters, seatLicenceTypeIds],
-  );
+  const exportUrl = (excelLocale?: string) =>
+    opportunitiesExportUrl(windowDays, filters, seatLicenceTypeIds, dateRange, excelLocale);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
@@ -468,9 +467,7 @@ export default function OpportunitiesPanel({
         >
           {t('copilotAdoptionUsers.common.refresh')}
         </Button>
-        <Button size="small" icon={<ArrowDownload16Regular />} as="a" href={exportUrl}>
-          {t('copilotAdoptionUsers.common.exportCsv')}
-        </Button>
+        <ReportCsvExportButton appearance="secondary" label={t('copilotAdoptionUsers.common.exportCsv')} exportUrl={exportUrl} />
       </div>
 
       <PrintedFilters
@@ -850,13 +847,23 @@ export default function OpportunitiesPanel({
   // headline is the only place the candidate cap was said: a view whose people all ranked below the
   // tenant-wide cut-off would otherwise read as "nobody qualifies", when nobody below it was ranked.
   if (!sectioned) {
-    return candidatesCapped ? (
+    const estimatesWithheld = (summary?.licenceEstimatesWithheld ?? []).length > 0;
+    return candidatesCapped || estimatesWithheld ? (
       <div>
-        <MessageBar intent="warning" style={{ marginBottom: '12px' }}>
-          <MessageBarBody>
-            {t('copilotAdoptionUsers.opportunities.cappedNotice', { cap: formatCount(options.maxOpportunityCandidates) })}
-          </MessageBarBody>
-        </MessageBar>
+        {candidatesCapped && (
+          <MessageBar intent="warning" style={{ marginBottom: '12px' }}>
+            <MessageBarBody>
+              {t('copilotAdoptionUsers.opportunities.cappedNotice', { cap: formatCount(options.maxOpportunityCandidates) })}
+            </MessageBarBody>
+          </MessageBar>
+        )}
+        {estimatesWithheld && (
+          <MessageBar intent="info" style={{ marginBottom: '12px' }}>
+            <MessageBarBody>
+              {t('copilotAdoptionTimeSaved.licence.hero.withheld', { min: formatCount(PRIVACY_FLOOR) })}
+            </MessageBarBody>
+          </MessageBar>
+        )}
         {list}
       </div>
     ) : list;

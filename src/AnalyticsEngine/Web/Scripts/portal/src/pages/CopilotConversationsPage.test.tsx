@@ -64,7 +64,7 @@ function thread(conversationId: number, overrides: Partial<ConversationThread> =
     messageCount: 5,
     promptCount: 2,
     earlierNotKept: false,
-    opening: { interactionId: conversationId * 100, kind: 'prompt', text: `Opening prompt ${conversationId}`, clipped: false, summary: null },
+    opening: { interactionId: String(conversationId * 100), kind: 'prompt', text: `Opening prompt ${conversationId}`, clipped: false, summary: null },
     ...overrides,
   };
 }
@@ -92,7 +92,7 @@ function message(
   overrides: Partial<ConversationThreadMessage> = {},
 ): ConversationThreadMessage {
   return {
-    interactionId,
+    interactionId: String(interactionId),
     createdUtc: `2026-12-01T09:${String(interactionId % 60).padStart(2, '0')}:00`,
     kind,
     turn,
@@ -182,7 +182,7 @@ describe('Copilot conversations page', () => {
     const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: ['bizchat', outlook] });
     const match: ConversationMatch = {
-      interactionId: 350, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
+      interactionId: '350', app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
       foundIn: 'message', before: '', text: '', after: 'The Contoso Outlook reply is ready', clippedStart: false, clippedEnd: false,
     };
     vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
@@ -226,11 +226,37 @@ describe('Copilot conversations page', () => {
     expect(listConversationThreads).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])('lets the reader open a conversation whose retained message is too long to preview (app filter: %s)', async (appFiltered) => {
+    const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
+    const omitted = { interactionId: '300', kind: 'prompt' as const, text: null, clipped: true, summary: null };
+    const match: ConversationMatch = {
+      interactionId: '400', app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 1,
+      foundIn: 'message', before: '', text: '', after: '', clippedStart: false, clippedEnd: true,
+    };
+    vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: [outlook] });
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
+      threads: [thread(3, appFiltered ? { matchedApp: outlook, match } : { opening: omitted })],
+    }));
+    vi.mocked(readConversationThread).mockResolvedValue(threadPage({
+      messages: [message(appFiltered ? 400 : 300, 1, appFiltered ? 'response' : 'prompt', 'The retained Contoso message', { app: outlook })],
+    }));
+
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+    await runSearch(user, { app: appFiltered ? outlook : undefined });
+
+    const card = await screen.findByRole('button', { name: /too long to preview.*open the conversation/i });
+    expect(screen.queryByText(/text.*not kept/i)).toBeNull();
+    await user.click(card);
+    expect(await screen.findByText('The retained Contoso message')).toBeTruthy();
+    expect(readConversationThread).toHaveBeenCalledWith({ conversationId: 3 }, expect.any(AbortSignal));
+  });
+
   it('requires both the selected app and keyword before marking additional loaded messages', async () => {
     const outlook = 'IPM.SkypeTeams.Message.Copilot.Outlook';
     vi.mocked(fetchConversationStatus).mockResolvedValue({ ...READY, apps: [outlook] });
     const match: ConversationMatch = {
-      interactionId: 350, app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
+      interactionId: '350', app: outlook, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 2,
       foundIn: 'message', before: 'The ', text: 'budget', after: ' reply', clippedStart: false, clippedEnd: false,
     };
     vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({
@@ -270,8 +296,8 @@ describe('Copilot conversations page', () => {
       threadsPage({
         coverage: { text: 'partial', summaries: 'partial', reasons: ['beforeFullCapture'] },
         threads: [
-          thread(3, { opening: { interactionId: 7, kind: 'prompt', text: 'Summarise the <b>Contoso</b> launch plan', clipped: true, summary: null } }),
-          thread(4, { app: null, earlierNotKept: true, opening: { interactionId: 9, kind: 'response', text: null, clipped: false, summary: 'Launch timing for Contoso.' } }),
+          thread(3, { opening: { interactionId: '7', kind: 'prompt', text: 'Summarise the <b>Contoso</b> launch plan', clipped: true, summary: null } }),
+          thread(4, { app: null, earlierNotKept: true, opening: { interactionId: '9', kind: 'response', text: null, clipped: false, summary: 'Launch timing for Contoso.' } }),
         ],
       }),
     );
@@ -329,7 +355,7 @@ describe('Copilot conversations page', () => {
         threads: [
           thread(3, {
             match: {
-              interactionId: 309,
+              interactionId: '309',
               createdUtc: '2026-12-01T09:39:00',
               kind: 'response',
               turn: 3,
@@ -343,7 +369,7 @@ describe('Copilot conversations page', () => {
           }),
           thread(4, {
             match: {
-              interactionId: 401,
+              interactionId: '401',
               createdUtc: '2026-12-01T09:01:00',
               kind: 'prompt',
               turn: 1,
@@ -411,15 +437,40 @@ describe('Copilot conversations page', () => {
     ).toBeTruthy();
     const cursors = vi.mocked(listConversationThreads).mock.calls.map((call) => call[0].cursor);
     expect(cursors).toEqual([undefined, 'cursor-1', 'cursor-2', 'cursor-3', 'cursor-4', 'cursor-5']);
-    expect(screen.queryByText(/No conversation was found/)).toBeNull();
+    expect(screen.queryByText(/No matches were found/)).toBeNull();
 
     await user.click(keepSearching);
-    // A search that took more than one call can't vouch for the whole period, so it says only that nothing was found.
-    expect(await screen.findByText('No conversation was found in this period that holds \u201Cbudget\u201D.')).toBeTruthy();
+    expect(await screen.findByText('No matches were found for \u201Cbudget\u201D. Search can miss words in conversations that are kept.')).toBeTruthy();
     expect(listConversationThreads).toHaveBeenCalledTimes(7);
     expect(vi.mocked(listConversationThreads).mock.calls[6][0]).toMatchObject({ search: 'budget', cursor: 'cursor-6' });
     expect(screen.queryByRole('button', { name: 'Keep searching' })).toBeNull();
     expect(screen.queryByText(/Access audit reference/)).toBeNull();
+  });
+
+  it('does not claim absence even when an older server reports no matches and complete retention', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'noMatches' }),
+    );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { keyword: 'quarterly forecast' });
+
+    expect(await screen.findByText('No matches were found for \u201Cquarterly forecast\u201D. Search can miss words in conversations that are kept.')).toBeTruthy();
+  });
+
+  it('explains that a keyword search can miss retained text when an app filter is selected', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'unavailable' }),
+    );
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user, { keyword: 'budget', app: 'IPM.SkypeTeams.Message.Copilot.Word' });
+
+    expect(await screen.findByText('No matches were found for \u201Cbudget\u201D in Word. Search can miss words in conversations that are kept.')).toBeTruthy();
   });
 
   it('loads more conversations on request and shows a thread that comes back on a later page only once', async () => {
@@ -429,7 +480,7 @@ describe('Copilot conversations page', () => {
       .mockResolvedValueOnce(
         threadsPage({
           auditId: 42,
-          threads: [thread(2, { opening: { interactionId: 1, kind: 'prompt', text: 'Repeated thread', clipped: false, summary: null } }), thread(5)],
+          threads: [thread(2, { opening: { interactionId: '1', kind: 'prompt', text: 'Repeated thread', clipped: false, summary: null } }), thread(5)],
         }),
       );
     const user = userEvent.setup();
@@ -451,10 +502,68 @@ describe('Copilot conversations page', () => {
     expect(screen.queryByRole('button', { name: 'Load more conversations' })).toBeNull();
   });
 
+  it('keeps the first page’s known gaps and check limit when later pages do not recheck', async () => {
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads)
+      .mockResolvedValueOnce(threadsPage({
+        threads: [thread(1)],
+        coverage: { text: 'partial', summaries: 'partial', reasons: ['captureFailures', 'captureGapsLowerBound'] },
+        moreAvailable: true,
+        nextCursor: 'cursor-1',
+      }))
+      .mockResolvedValueOnce(threadsPage({
+        threads: [thread(2)],
+        coverage: { text: 'partial', summaries: 'partial', reasons: ['captureGapsNotRechecked'] },
+      }));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+
+    await runSearch(user);
+    expect(await screen.findByText(/Some messages in this period could not be stored/)).toBeTruthy();
+    expect(screen.getByText(/capture-gap check reached its limit/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Load more conversations' }));
+
+    expect(await screen.findByText(/Capture gaps are checked on the first page/)).toBeTruthy();
+    expect(screen.getByText(/Some messages in this period could not be stored/)).toBeTruthy();
+    expect(screen.getByText(/capture-gap check reached its limit/)).toBeTruthy();
+  });
+
+  it('tells apart messages whose 64-bit IDs would be the same JavaScript number', async () => {
+    const before = '9007199254740992';
+    const matched = '9007199254740993';
+    expect(Number(before)).toBe(Number(matched));
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    const match: ConversationMatch = {
+      interactionId: matched, createdUtc: '2026-12-01T09:50:00Z', kind: 'response', turn: 1,
+      foundIn: 'message', before: 'The ', text: 'budget', after: ' for Contoso', clippedStart: false, clippedEnd: false,
+    };
+    vi.mocked(listConversationThreads).mockResolvedValue(threadsPage({ searched: true, threads: [thread(3, { match })] }));
+    vi.mocked(readConversationThread)
+      .mockResolvedValueOnce(threadPage({
+        moreAvailable: true, nextCursor: `639056970000000000.${before}`,
+        messages: [message(1, 1, 'prompt', 'What will the offsite cost?', { interactionId: before })],
+      }))
+      .mockResolvedValueOnce(threadPage({
+        messages: [message(2, 1, 'response', 'The budget for Contoso', { interactionId: matched, createdUtc: match.createdUtc })],
+      }));
+    const user = userEvent.setup();
+    renderPage({ access: CONTENT_READER });
+    await runSearch(user, { keyword: 'budget' });
+    await user.click(await screen.findByRole('button', { name: /budget for Contoso/ }));
+
+    const prompt = await screen.findByText('What will the offsite cost?');
+    await waitFor(() => expect(document.activeElement?.textContent).toContain('The budget for Contoso'));
+    expect(readConversationThread).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: `639056970000000000.${before}` }), expect.any(AbortSignal));
+    expect(within(prompt.closest('article')!).queryByText('Search match')).toBeNull();
+    expect(within(document.activeElement as HTMLElement).getByText('Search match')).toBeTruthy();
+    expect(document.activeElement?.id).toContain(matched);
+  });
+
   it('opens a thread found by a search, reads on to the message that matched and marks it, and goes back without reading the list again', async () => {
     vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
     const match: ConversationMatch = {
-      interactionId: 350,
+      interactionId: '350',
       createdUtc: '2026-12-01T09:50:00',
       kind: 'response',
       turn: 5,
@@ -671,6 +780,20 @@ describe('Copilot conversations page', () => {
       ),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Cambiar la búsqueda' })).toBeTruthy();
+  });
+
+  it('explains the keyword search limitation in Spanish even when the period is covered', async () => {
+    await loadCatalog('es');
+    vi.mocked(fetchConversationStatus).mockResolvedValue(READY);
+    vi.mocked(listConversationThreads).mockResolvedValue(
+      threadsPage({ threads: [], searched: true, coverage: COVERED, resultState: 'unavailable' }),
+    );
+    renderPage({ language: 'es', access: CONTENT_READER });
+
+    fireEvent.change(await screen.findByLabelText('Palabra clave o frase (opcional)'), { target: { value: 'presupuesto' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mostrar conversaciones' }));
+
+    expect(await screen.findByText('No se encontraron coincidencias para «presupuesto». La búsqueda puede omitir palabras de las conversaciones conservadas.')).toBeTruthy();
   });
 
   it('with no import that read everyone, says so, and a covered person search shows its own result without contradicting it', async () => {

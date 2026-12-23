@@ -15,6 +15,9 @@ namespace Web.AnalyticsWeb.Models
         [JsonProperty("dateApplied")]
         public DateTime DateApplied { get; set; }
 
+        [JsonProperty("dateAppliedWithOffset", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTimeOffset? DateAppliedWithOffset { get; set; }
+
         [JsonProperty("installedByUser")]
         public string InstalledByUser { get; set; }
 

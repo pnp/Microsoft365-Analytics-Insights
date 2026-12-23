@@ -28,8 +28,9 @@ namespace Web.AnalyticsWeb.Models.Health
         /// <summary>Per-query SQL timeout for the heavy Data-section scans.</summary>
         public const int SqlQueryTimeoutSecs = 20;
 
-        /// <summary>The overall roll-up only needs "can we reach the DB?", so its probe is capped even shorter.</summary>
+        /// <summary>Per-query timeout for the lightweight reachability probe.</summary>
         public const int DbProbeTimeoutSecs = 10;
+        private const int IdentityProbeTimeoutSecs = 3;
 
         private readonly IAnalyticsDbContextFactory _contextFactory;
 
@@ -50,13 +51,45 @@ namespace Web.AnalyticsWeb.Models.Health
                 {
                     db.Database.CommandTimeout = DbProbeTimeoutSecs;
                     await db.Database.SqlQuery<int>("SELECT 1").ToListAsync();
+
+                    var result = new DatabaseProbeResult();
+                    try
+                    {
+                        db.Database.CommandTimeout = IdentityProbeTimeoutSecs;
+                        // IDENT_CURRENT includes rolled-back and deleted IDs and requires only existing table
+                        // access, not VIEW DATABASE STATE. Guard the seed and increment the percentage assumes. The limit is
+                        // the column's own type: int until the database upgrade that widens it to bigint.
+                        var current = await db.Database.SqlQuery<IdentityPosition>(@"
+SELECT TRY_CONVERT(bigint, IDENT_CURRENT(N'dbo.copilot_interactions')) AS [Current],
+       CASE TYPE_NAME(system_type_id) WHEN N'int' THEN CONVERT(bigint, 2147483647)
+            WHEN N'bigint' THEN CONVERT(bigint, 9223372036854775807) END AS [Maximum]
+FROM sys.identity_columns
+WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U') AND name = N'id'
+  AND seed_value = CONVERT(sql_variant, 1) AND increment_value = CONVERT(sql_variant, 1);").SingleOrDefaultAsync();
+
+                        if (current?.Current > 0 && current.Maximum.HasValue)
+                        {
+                            result.CopilotInteractionIdentity = current.Current;
+                            result.CopilotInteractionIdentityMaximum = current.Maximum;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Unknown identity headroom does not undo the successful reachability probe.
+                    }
+                    return result;
                 }
-                return new DatabaseProbeResult();
             }
             catch (Exception ex)
             {
                 return new DatabaseProbeResult { Error = HealthDataSectionRules.InnermostMessage(ex) };
             }
+        }
+
+        private sealed class IdentityPosition
+        {
+            public long? Current { get; set; }
+            public long? Maximum { get; set; }
         }
 
         public async Task<DatabaseCountsResult> GetDatabaseCountsAsync(bool includeAgent365CatalogHealth)
@@ -258,7 +291,7 @@ namespace Web.AnalyticsWeb.Models.Health
         /// <remarks>
         /// A catalog view, deliberately, not <c>sys.dm_db_partition_stats</c>. That DMV needs VIEW DATABASE STATE
         /// (VIEW DATABASE PERFORMANCE STATE on Azure SQL), and on an Entra-only server the web app signs in as its
-        /// managed identity, which the installer makes only db_datareader, db_datawriter and db_ddladmin - so the
+        /// managed identity, which gets scoped dbo staging grants, not VIEW DATABASE STATE - so the
         /// DMV failed on every such deployment, and every figure behind it fell back to a scan or to nothing. A
         /// catalog view shows a table, and its row count, to anyone allowed to read the table.
         /// </remarks>

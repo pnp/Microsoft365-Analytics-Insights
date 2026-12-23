@@ -43,6 +43,7 @@ const useStyles = makeStyles({
   label: {
     fontWeight: tokens.fontWeightSemibold,
     width: '260px',
+    '@media (max-width: 720px)': { width: '40%' },
     verticalAlign: 'top',
   },
   value: {
@@ -158,6 +159,17 @@ function WebhookSubscriptionBadge({ status }: { status: SystemStatus }) {
             {tNode('admin.serviceConfiguration.webhook.missingHelp', {
               permission: <code>{t('admin.serviceConfiguration.webhook.callRecordsPermission')}</code>,
             })}
+          </Text>
+        </div>
+      );
+    case 'MissingRuntimeSecret':
+      return (
+        <div>
+          <Badge appearance="filled" color="warning" style={{ height: 'auto', minHeight: 20, whiteSpace: 'normal' }}>
+            {t('admin.serviceConfiguration.webhook.runtimeSecretRequired')}
+          </Badge>
+          <Text size={200} block style={{ marginTop: 4 }}>
+            {t('health.reason.teamsCallRecordsNeedRuntimeSecret')}
           </Text>
         </div>
       );
@@ -451,6 +463,11 @@ export default function ServiceConfigurationPage() {
                 <MessageBarBody>
                   {t('admin.serviceConfiguration.importsAndSchema.configLoadFailed', { error: health.configError })}
                 </MessageBarBody>
+              </MessageBar>
+            )}
+            {health.reasons?.includes('health.reason.teamsChannelContentNeedsRuntimeSecret') && (
+              <MessageBar intent="warning">
+                <MessageBarBody>{t('health.reason.teamsChannelContentNeedsRuntimeSecret')}</MessageBarBody>
               </MessageBar>
             )}
 

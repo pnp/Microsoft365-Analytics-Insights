@@ -75,6 +75,7 @@ const STATUS_KEYS: Record<string, TranslationKey> = {
   throttled: 'admin.costConnection.throttled',
   sourceUnavailable: 'admin.costConnection.sourceUnavailable',
   sourceFailure: 'admin.costConnection.sourceUnavailable',
+  schemaMismatch: 'admin.costConnection.schemaMismatch',
   notFound: 'admin.costConnection.sourceNotFound',
   invalidResponse: 'admin.costConnection.invalidResponse',
   invalidPage: 'admin.costConnection.invalidPage',

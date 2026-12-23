@@ -183,6 +183,20 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(advice, MigrationFailureAdvice.For(new AggregateException(new Exception(InteractionsLockTimeoutText))));
         }
 
+        /// <summary>The usual failure is a full log or a size limit, whose text never names the upgrade.</summary>
+        [TestMethod]
+        public void WideInteractionIdsFailure_GetsRunAgainAdvice_ButItsSuccessDoesNot()
+        {
+            const string line = "[2000-01-01T00:00:00.0000000Z] MigrationOutcome: migration=202612221200001_WidenCopilotInteractionIds stage=apply outcome=";
+
+            var advice = SqlInstallerTasks.KnownUpgradeFailureAdvice(
+                line + "Failed elapsedMs=1000 exceptionType=SqlException sqlError=9002.\r\nThe transaction log for database 'contoso' is full.", null);
+
+            StringAssert.Contains(advice, "run the upgrade again: it carries on from where it stopped");
+            StringAssert.Contains(advice, "full transaction log");
+            Assert.AreEqual(string.Empty, SqlInstallerTasks.KnownUpgradeFailureAdvice(line + "Succeeded elapsedMs=1000.", null));
+        }
+
         [TestMethod]
         public void OtherUpgradeFailures_GetNoAdvice()
         {

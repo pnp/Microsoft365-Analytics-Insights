@@ -27,6 +27,15 @@ try {
     Assert-SignatureFails $file $certificate.Thumbprint
     Set-AuthenticodeSignature -FilePath $file -Certificate $certificate -HashAlgorithm SHA256 | Out-Null
     & "$PSScriptRoot\Test-InstallerSignature.ps1" -Path $file -ExpectedThumbprint $certificate.Thumbprint | Out-Null
+    $publicTrustRejected = $false
+    try {
+        & "$PSScriptRoot\Test-InstallerSignature.ps1" -Path $file -ExpectedPublisherSubject $certificate.Subject | Out-Null
+    }
+    catch {
+        if ($_.Exception.Message -ne 'Installer must have a trusted embedded Authenticode signature and timestamp.') { throw }
+        $publicTrustRejected = $true
+    }
+    if (-not $publicTrustRejected) { throw 'A private-CA signature without a timestamp passed public trust validation.' }
     Assert-SignatureFails $file ('0' * 40)
     $valid = [IO.File]::ReadAllBytes($file)
     $pe = [Reflection.PortableExecutable.PEReader]::new([IO.MemoryStream]::new($valid, $false))
@@ -48,7 +57,7 @@ try {
     $changed[$contentOffset] = $changed[$contentOffset] -bxor 1
     [IO.File]::WriteAllBytes($file, $changed)
     Assert-SignatureFails $file $certificate.Thumbprint
-    Write-Output 'Private-CA signer, unsigned-file, wrong-signer, broken-signature and modified-file checks passed.'
+    Write-Output 'Private-CA, public trust rejection, unsigned-file, wrong-signer, broken-signature and modified-file checks passed.'
 }
 finally {
     if ($certificate) {

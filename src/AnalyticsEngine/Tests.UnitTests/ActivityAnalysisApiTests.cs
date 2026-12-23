@@ -65,7 +65,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual(false, (bool)availability["available"]);
                 Assert.AreEqual("notInstalled", (string)availability["reason"]);
 
-                foreach (var url in new[] { Report, "api/ActivityAnalysis/people?" + Period + "&metrics=teams.calls" })
+                foreach (var url in new[] { Report, Report.Replace("/report?", "/export?"), "api/ActivityAnalysis/people?" + Period + "&metrics=teams.calls" })
                 {
                     var response = await app.Host.Client.GetAsync(url);
                     Assert.AreEqual(HttpStatusCode.PreconditionFailed, response.StatusCode, url);
@@ -315,6 +315,162 @@ namespace Tests.UnitTests
                 var everyone = await app.Json("api/ActivityAnalysis/people?" + Period + "&metrics=teams.calls&top=500");
                 Assert.AreEqual(5, (int)everyone["totalPeople"], "Nobody outside the administrator's filter is listed.");
             }
+        }
+
+        [TestMethod]
+        public async Task Export_UsesThePeriodSelectedMetricsAndEveryFilter_OverTheSharedReadModel()
+        {
+            using (var app = new Harness(globalFilter: "[{\"d\":\"companyName\",\"v\":[\"Contoso\"]}]"))
+            {
+                app.Host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var parameters = Period + "&metrics=teams.meetings,teams.calls&licences=7&ranges=teams.calls:5:"
+                    + "&userFilter=" + Uri.EscapeDataString("[{\"d\":\"department\",\"v\":[\"Sales\"]}]");
+                var report = await app.Json("api/ActivityAnalysis/report?" + parameters);
+                var response = await app.Host.Client.GetAsync("api/ActivityAnalysis/export?" + parameters);
+
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                Assert.AreEqual("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", response.Content.Headers.ContentType.MediaType);
+                Assert.AreEqual("attachment", response.Content.Headers.ContentDisposition.DispositionType);
+                StringAssert.Contains(response.Content.Headers.ContentDisposition.FileName, "activity-analysis-2026-01-05-2026-02-02.xlsx");
+                Assert.IsTrue(response.Headers.CacheControl.NoStore);
+                Assert.IsTrue(response.Headers.CacheControl.Private);
+                var sheets = CopilotInvestmentWorkbookLanguageTests.Sheets(await response.Content.ReadAsByteArrayAsync());
+                CollectionAssert.AreEqual(new[] { "Summary", "Weekly metrics", "Companies", "Departments", "Department results" },
+                    sheets.Select(s => s.Name).ToList());
+                Assert.AreEqual("7", WorkbookProperty(sheets[0].Cells, "People in the reporting population"));
+                Assert.AreEqual(((int)report["matchingPeople"]).ToString(), WorkbookProperty(sheets[0].Cells, "Matching people"));
+                Assert.AreEqual("1", WorkbookProperty(sheets[0].Cells, "Matching people"),
+                    "Only user1 passes Contoso AND Sales AND E3 AND at least five calls.");
+                var texts = CopilotInvestmentWorkbookLanguageTests.Texts(sheets);
+                CollectionAssert.Contains(texts, "Microsoft 365 E3");
+                Assert.IsTrue(texts.Any(t => t.Contains("Sales") && t.Contains("Department")));
+                Assert.IsTrue(texts.Any(t => t.Contains("Contoso") && t.Contains("Company")));
+                Assert.IsTrue(texts.Any(t => t.Contains("at least 5")));
+                Assert.IsFalse(texts.Any(t => t.Contains("@")), "This export has no named-person rows.");
+
+                var weekly = sheets[1].Cells;
+                Assert.AreEqual("3", weekly.Single(c => c.Ref == "D3").Value);
+                Assert.AreEqual("2", weekly.Single(c => c.Ref == "D4").Value);
+                var matrix = sheets[4].Cells;
+                Assert.AreEqual("Sales", matrix.Single(c => c.Ref == "A3").Text);
+                Assert.AreEqual("0", matrix.Single(c => c.Ref == "C3").Value, "Meetings were selected first.");
+                Assert.AreEqual("5", matrix.Single(c => c.Ref == "E3").Value, "Calls are second, not catalogue order.");
+                Assert.AreEqual("1", matrix.Single(c => c.Ref == "F3").Value);
+                Assert.AreEqual(1, app.Source.ReadModelLoads, "Export reuses the page's read model, not a per-person query.");
+            }
+        }
+
+        [TestMethod]
+        public async Task Export_WithoutSeePii_FoldsGroupsAndSuppressesSmallPopulations()
+        {
+            using (var app = new Harness())
+            {
+                var response = await app.Host.Client.GetAsync(Report.Replace("/report?", "/export?"));
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                var sheets = CopilotInvestmentWorkbookLanguageTests.Sheets(await response.Content.ReadAsByteArrayAsync());
+                var texts = CopilotInvestmentWorkbookLanguageTests.Texts(sheets);
+                CollectionAssert.Contains(texts, "Other groups (fewer than 5 people each)");
+                CollectionAssert.DoesNotContain(texts, "Marketing");
+                CollectionAssert.DoesNotContain(texts, "Fabrikam");
+                CollectionAssert.DoesNotContain(texts, "Καλημέρα κόσμε");
+                CollectionAssert.DoesNotContain(texts, "Microsoft 365 E3", "Do not export the filter picker's licence populations.");
+                Assert.IsFalse(texts.Any(t => t.Contains("@")));
+                Assert.AreEqual("5", sheets[4].Cells.Single(c => c.Ref == "B4").Value,
+                    "Small departments and the smallest complementary group remain folded.");
+
+                var suppressed = await app.Host.Client.GetAsync(
+                    "api/ActivityAnalysis/export?from=2026-01-26&to=2026-02-02&metrics=teams.calls,teams.meetings");
+                Assert.AreEqual(HttpStatusCode.OK, suppressed.StatusCode);
+                var hidden = CopilotInvestmentWorkbookLanguageTests.Sheets(await suppressed.Content.ReadAsByteArrayAsync());
+                Assert.AreEqual(1, hidden.Count, "No activity worksheet is emitted for a suppressed report.");
+                CollectionAssert.Contains(CopilotInvestmentWorkbookLanguageTests.Texts(hidden), "Figures hidden");
+                CollectionAssert.DoesNotContain(CopilotInvestmentWorkbookLanguageTests.Texts(hidden), "Active people");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("en", "Withheld", "Fewer than 5 people had any of that activity")]
+        [DataRow("es", "Oculto", "Menos de 5 personas tuvieron esa actividad")]
+        public async Task Export_WithoutSeePii_SaysWhichSumsAreWithheld_InTheReadersLanguage(string language, string withheld, string reason)
+        {
+            using (var app = new Harness())
+            {
+                var url = Report.Replace("/report?", "/export?") + "&language=" + language;
+                var response = await app.Host.Client.GetAsync(url);
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                var sheets = CopilotInvestmentWorkbookLanguageTests.Sheets(await response.Content.ReadAsByteArrayAsync());
+                Assert.IsTrue(CopilotInvestmentWorkbookLanguageTests.Texts(sheets).Any(t => t.StartsWith(reason)), "The summary says why.");
+
+                var matrix = sheets[4].Cells;
+                Assert.AreEqual(withheld, matrix.Single(c => c.Ref == "C3").Text, "Four of Sales' five people had calls.");
+                Assert.AreEqual("4", matrix.Single(c => c.Ref == "D3").Value, "How many people had any is still given.");
+                Assert.AreEqual("35", matrix.Single(c => c.Ref == "C5").Value, "Eight people's calls altogether.");
+                Assert.AreEqual(withheld, matrix.Single(c => c.Ref == "E5").Text, "Two people's meetings altogether.");
+                Assert.AreEqual("2", matrix.Single(c => c.Ref == "F5").Value);
+                Assert.AreEqual(withheld, sheets[1].Cells.Single(c => c.Ref == "B3").Text, "Three people had calls that week.");
+
+                app.Host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var named = await app.Host.Client.GetAsync(url);
+                CollectionAssert.DoesNotContain(
+                    CopilotInvestmentWorkbookLanguageTests.Texts(CopilotInvestmentWorkbookLanguageTests.Sheets(await named.Content.ReadAsByteArrayAsync())),
+                    withheld);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("userFilter", "[{\"d\":\"department\",\"v\":[\"Sales\"]}]")]
+        [DataRow("licences", "7")]
+        [DataRow("ranges", "teams.calls:5:")]
+        public async Task Export_RefusesEveryNarrowingWithoutSeePii(string parameter, string value)
+        {
+            using (var app = new Harness())
+            {
+                var response = await app.Host.Client.GetAsync(Report.Replace("/report?", "/export?")
+                    + "&" + parameter + "=" + Uri.EscapeDataString(value));
+                Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+                var refusal = JObject.Parse(await response.Content.ReadAsStringAsync());
+                Assert.AreEqual("portalPermissionRequired", (string)refusal["code"]);
+                Assert.AreEqual("seePii", (string)refusal["permission"]);
+                Assert.AreEqual(0, app.Source.ReadModelLoads);
+            }
+        }
+
+        [TestMethod]
+        public async Task Export_IsTranslated_PreservesTenantText_AndWritesDurationsAsNumericHours()
+        {
+            using (var app = new Harness())
+            {
+                app.Host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                app.Source.Week(1, new DateTime(2026, 1, 5), ("teams.audioDuration", 5400));
+                var url = "api/ActivityAnalysis/export?" + Period + "&metrics=teams.audioDuration,teams.calls";
+                var english = await app.Host.Client.GetAsync(url + "&language=en");
+                var spanish = await app.Host.Client.GetAsync(url + "&language=es");
+                Assert.AreEqual(HttpStatusCode.OK, english.StatusCode);
+                Assert.AreEqual(HttpStatusCode.OK, spanish.StatusCode);
+                StringAssert.Contains(spanish.Content.Headers.ContentDisposition.FileName, "analisis-actividad-2026-01-05-2026-02-02.xlsx");
+                var en = CopilotInvestmentWorkbookLanguageTests.Sheets(await english.Content.ReadAsByteArrayAsync());
+                var es = CopilotInvestmentWorkbookLanguageTests.Sheets(await spanish.Content.ReadAsByteArrayAsync());
+
+                CollectionAssert.AreEqual(new[] { "Resumen", "Métricas semanales", "Empresas", "Departamentos", "Resultados por departamento" },
+                    es.Select(s => s.Name).ToList());
+                var texts = CopilotInvestmentWorkbookLanguageTests.Texts(es);
+                CollectionAssert.Contains(texts, "Καλημέρα κόσμε", "Tenant department names are not translated.");
+                CollectionAssert.Contains(texts, "Contoso");
+                Assert.IsTrue(texts.Any(t => t.Contains("Tiempo de audio en Teams (horas)")));
+                Assert.AreEqual("1.5", es[1].Cells.Single(c => c.Ref == "B3").Value);
+                Assert.IsNull(es[1].Cells.Single(c => c.Ref == "B3").Type, "A number, not a Spanish decimal string.");
+                CollectionAssert.AreEqual(
+                    en.SelectMany(s => s.Cells).Where(c => c.Value != null).Select(c => c.Ref + ":" + c.Value).ToList(),
+                    es.SelectMany(s => s.Cells).Where(c => c.Value != null).Select(c => c.Ref + ":" + c.Value).ToList());
+                Assert.IsFalse(es.SelectMany(s => s.Cells).Any(c => c.Formula));
+            }
+        }
+
+        private static string WorkbookProperty(List<CopilotInvestmentWorkbookLanguageTests.Cell> cells, string label)
+        {
+            var name = cells.Single(c => c.Text == label && c.Ref.StartsWith("A", StringComparison.Ordinal));
+            var value = cells.Single(c => c.Ref == "B" + name.Ref.Substring(1));
+            return value.Value ?? value.Text;
         }
 
         [TestMethod]

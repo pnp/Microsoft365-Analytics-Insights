@@ -1,5 +1,6 @@
 ﻿using App.ControlPanel.Engine.Entities;
 using App.ControlPanel.Engine.Models;
+using Common.Entities.Migrations;
 using DataUtils;
 using DataUtils.Sql;
 using Microsoft.Extensions.Logging;
@@ -16,6 +17,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
     {
         public CancellationToken CancellationToken { get; set; }
         internal bool SchemaUpgradeDeferred { get; private set; }
+        private bool _upgradeLengthChecked;
         private readonly SolutionInstallConfig _config;
         private readonly FileInfo _exeFile;
         private readonly DatabasePaaSInfo _dbInfo;
@@ -187,12 +189,47 @@ namespace App.ControlPanel.Engine.InstallerTasks
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Says how long this release's largest database upgrade should take, before the upgrade pauses the WebJobs and stops
+        /// the site, and refuses one that can't fit or that would lose Teams calls.
+        /// </summary>
+        internal async Task CheckDatabaseSizeBeforeUpgradeAsync(string connectionString = null)
+        {
+            if (!_config.TasksConfig.UpgradeSchema) return;
+
+            // The downloaded build runs the upgrade, so a release from before this change won't make it.
+            if (DownloadedBuildCapabilityProbe.HasMarker(_exeFile?.Directory, nameof(WidenCopilotInteractionIds)) == DownloadedBuildCapability.NotSupported) return;
+
+            InteractionIdsUpgradeEstimate estimate;
+            try
+            {
+                estimate = await InteractionIdsUpgradeEstimate.ReadAsync(connectionString ?? _dbInfo.ConnectionString, CancellationToken);
+            }
+            catch (Exception ex) when (!CancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning("Could not estimate how long the database upgrade will take ({ExceptionType}: {Message}). Continuing. On a large " +
+                    "database, stop here and run the release's .sizing.sql script first: the site is stopped while the upgrade runs.", ex.GetType().Name, ex.Message);
+                return;
+            }
+            var importsCalls = _config.SolutionConfig.ImportTaskSettings.Calls;
+            var refusal = estimate?.Refusal(importsCalls);
+            if (refusal != null) throw new UnexpectedInstallException(refusal);
+            _upgradeLengthChecked = true;
+            if (estimate == null) return;
+
+            _logger.LogInformation("The database upgrade changes the Copilot interaction IDs to 64-bit, and the site is stopped while it runs. {Estimate}", estimate.Text);
+            var warning = estimate.UnknownLengthWarning(importsCalls);
+            if (warning != null) _logger.LogWarning("{Warning}", warning);
+        }
+
         internal DatabaseUpgradeInfo CreateDatabaseUpgradeInfo(List<string> targetSites)
         {
             var upgradeInfo = new DatabaseUpgradeInfo
             {
                 ConnectionString = _dbInfo.ConnectionString,
-                OrgURLs = targetSites
+                OrgURLs = targetSites,
+                // With the configuration being installed. When that check could not be made, the upgrade makes its own.
+                UpgradeLengthChecked = _upgradeLengthChecked
             };
             if (AzureSqlTokenAuth.NeedsAccessToken(upgradeInfo.ConnectionString))
             {

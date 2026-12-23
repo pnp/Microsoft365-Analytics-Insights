@@ -20,9 +20,10 @@ import {
   searchRelianceTone,
   shortenUrl,
   toStackedSeries,
+  toTimeSeries,
   withRemainder,
 } from './webActivityShared';
-import type { WebActivityQueryInfo, WebActivityStackPoint } from '../../types/webActivity';
+import type { WebActivityQueryInfo, WebActivityStackPoint, WebActivityTrendPoint } from '../../types/webActivity';
 
 describe('webActivityShared thresholds', () => {
   // These MUST match WebActivityScoring on the server. The server decides the tone of its own
@@ -150,6 +151,38 @@ describe('toStackedSeries', () => {
 
   it('returns nothing for no points', () => {
     expect(toStackedSeries([])).toEqual([]);
+  });
+
+  it('leaves a withheld week empty in every series, and never as a zero', () => {
+    const series = toStackedSeries([
+      { weekStart: '2026-03-02T00:00:00Z', name: 'HR', count: 10 },
+      { weekStart: '2026-03-09T00:00:00Z', name: 'HR', count: null, withheld: true },
+      { weekStart: '2026-03-02T00:00:00Z', name: 'IT', count: 4 },
+    ]);
+
+    expect(series.map((s) => s.points.map((p) => p.value))).toEqual([
+      [10, null],
+      [4, null],
+    ]);
+  });
+});
+
+describe('toTimeSeries', () => {
+  it('marks a withheld week as withheld and keeps a week of nothing at zero', () => {
+    const week = (weekStart: string, visits: number | null): WebActivityTrendPoint => ({
+      weekStart,
+      pageViews: visits,
+      visits,
+      visitors: visits,
+      searches: visits,
+    });
+
+    const line = toTimeSeries('Visits', [week('2026-03-02T00:00:00Z', 0), week('2026-03-09T00:00:00Z', null)], (p) => p.visits);
+
+    expect(line.points).toEqual([
+      { weekStart: '2026-03-02T00:00:00Z', value: 0 },
+      { weekStart: '2026-03-09T00:00:00Z', value: null, withheld: true },
+    ]);
   });
 });
 

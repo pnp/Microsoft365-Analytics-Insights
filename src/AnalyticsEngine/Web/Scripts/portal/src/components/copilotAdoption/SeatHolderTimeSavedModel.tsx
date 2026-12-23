@@ -2,7 +2,7 @@ import { makeStyles, mergeClasses, Card, MessageBar, MessageBarBody, Text } from
 import type { CopilotAdoptionSummary } from '../../types/copilotAdoption';
 import { formatCount } from '../shared/KpiGrid';
 import { serverPlaceholderText } from '../shared/serverPlaceholder';
-import { SmallestGroupWithheldNote } from './adoptionShared';
+import { PRIVACY_FLOOR, SmallestGroupWithheldNote } from './adoptionShared';
 import { formatNumber, plural, useT, type TranslationKey } from '../../i18n';
 import {
   SEAT_HOLDER_ACTION_ASSUMPTION,
@@ -110,8 +110,22 @@ export default function SeatHolderTimeSavedModel({
       : null;
 
   const departments = (estimate.byDepartment ?? []).map((row) => ({ row, ...projectSeatHolderSegment(row, assumptions) }));
-  const hoursCell = (low: number, high: number) =>
-    t('copilotAdoptionTimeSaved.table.hoursValue', { hours: modelledRange(t, formatCount(low), formatCount(high)) });
+  const fewPeople = t('copilotAdoption.shared.fewPeople', { min: formatCount(PRIVACY_FLOOR) });
+
+  /** A row's share of the hours. A withheld row has no share to show: an empty bar would read as a real 0%. */
+  const shareCell = (sharePct: number, colour: string, withheld?: boolean) => (
+    <td className={styles.td} title={withheld ? fewPeople : undefined}>
+      {withheld ? '\u2014' : (
+        <div className={styles.shareBar} title={`${formatNumber(sharePct, { maximumFractionDigits: 0 })}%`}>
+          <div style={{ width: `${Math.max(0, Math.min(100, sharePct))}%`, height: '100%', backgroundColor: colour }} />
+        </div>
+      )}
+    </td>
+  );
+  const hoursCell = (low: number | null, high: number | null) =>
+    low === null || high === null
+      ? '\u2014'
+      : t('copilotAdoptionTimeSaved.table.hoursValue', { hours: modelledRange(t, formatCount(low), formatCount(high)) });
 
   return (
     <div className={styles.stack}>
@@ -166,7 +180,9 @@ export default function SeatHolderTimeSavedModel({
                             </span>
                           </span>
                         </td>
-                        <td className={mergeClasses(styles.td, styles.tdNumeric)}>{formatCount(a.volume)}</td>
+                        <td className={mergeClasses(styles.td, styles.tdNumeric)} title={a.withheld ? fewPeople : undefined}>
+                          {a.withheld ? '\u2014' : formatCount(a.volume)}
+                        </td>
                         <td className={styles.td}>
                           <AssumptionInput
                             field={field}
@@ -180,19 +196,9 @@ export default function SeatHolderTimeSavedModel({
                           />
                         </td>
                         <td className={mergeClasses(styles.td, styles.tdNumeric)}>
-                          {t('copilotAdoptionTimeSaved.table.hoursValue', { hours: formatCount(a.displayHours) })}
+                          {a.withheld ? '\u2014' : t('copilotAdoptionTimeSaved.table.hoursValue', { hours: formatCount(a.displayHours) })}
                         </td>
-                        <td className={styles.td}>
-                          <div className={styles.shareBar} title={`${formatNumber(a.sharePct, { maximumFractionDigits: 0 })}%`}>
-                            <div
-                              style={{
-                                width: `${Math.max(0, Math.min(100, a.sharePct))}%`,
-                                height: '100%',
-                                backgroundColor: SEAT_ACTION_COLOUR[a.action],
-                              }}
-                            />
-                          </div>
-                        </td>
+                        {shareCell(a.sharePct, SEAT_ACTION_COLOUR[a.action], a.withheld)}
                       </tr>
                     );
                   })}
@@ -235,6 +241,11 @@ export default function SeatHolderTimeSavedModel({
               </table>
             </div>
 
+            {estimate.actionsWithheld && (
+              <Text size={200} className={mergeClasses(styles.note, local.footnote)}>
+                {t('copilotAdoptionTimeSaved.seat.model.actionsWithheld', { min: formatCount(PRIVACY_FLOOR) })}
+              </Text>
+            )}
             {excludedText && (
               <Text size={200} className={mergeClasses(styles.note, local.footnote)}>
                 {excludedText}
@@ -285,7 +296,7 @@ export default function SeatHolderTimeSavedModel({
               </thead>
               <tbody>
                 {departments.map(({ row, hoursLow, hoursHigh }) => {
-                  const sharePct = projection.hoursHigh > 0 ? (hoursHigh / projection.hoursHigh) * 100 : 0;
+                  const sharePct = projection.hoursHigh > 0 ? ((hoursHigh ?? 0) / projection.hoursHigh) * 100 : 0;
                   return (
                     <tr key={row.segment}>
                       <td className={styles.td}>
@@ -294,24 +305,21 @@ export default function SeatHolderTimeSavedModel({
                         </Text>
                       </td>
                       <td className={mergeClasses(styles.td, styles.tdNumeric)}>{formatCount(row.cohortUsers)}</td>
-                      <td className={mergeClasses(styles.td, styles.tdNumeric)}>{hoursCell(hoursLow, hoursHigh)}</td>
-                      <td className={styles.td}>
-                        <div className={styles.shareBar} title={`${formatNumber(sharePct, { maximumFractionDigits: 0 })}%`}>
-                          <div
-                            style={{
-                              width: `${Math.max(0, Math.min(100, sharePct))}%`,
-                              height: '100%',
-                              backgroundColor: TIME_SAVED_ACTIVITY_COLOUR.meetings,
-                            }}
-                          />
-                        </div>
+                      <td className={mergeClasses(styles.td, styles.tdNumeric)} title={row.withheld ? fewPeople : undefined}>
+                        {hoursCell(hoursLow, hoursHigh)}
                       </td>
+                      {shareCell(sharePct, TIME_SAVED_ACTIVITY_COLOUR.meetings, row.withheld)}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+          {departments.some((d) => d.row.withheld) && (
+            <Text size={200} className={mergeClasses(styles.note, local.footnote)}>
+              {t('copilotAdoptionTimeSaved.seat.departments.withheld', { min: formatCount(PRIVACY_FLOOR) })}
+            </Text>
+          )}
           <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments']} />
         </Card>
       )}

@@ -102,7 +102,7 @@ namespace Tests.UnitTests
             var capture = Generate(options, t => t.Schema == "conversation_content"
                 || t == DemoTables.Interactions || t == DemoTables.InteractionWatermarks);
             var interactions = capture.For(DemoTables.Interactions)
-                .ToDictionary(r => (int)r[Col(DemoTables.Interactions, "id")]);
+                .ToDictionary(r => (long)r[Col(DemoTables.Interactions, "id")]);
             var bodies = capture.For(DemoTables.InteractionBodies);
             var outcomes = capture.For(DemoTables.ResponseSummaries);
             Assert.IsTrue(interactions.Count > 100);
@@ -115,7 +115,7 @@ namespace Tests.UnitTests
             bool renderedUnicode = false, renderedCardOnlyReply = false, sawFileReference = false;
             foreach (var body in bodies)
             {
-                var interaction = interactions[(int)body[0]];
+                var interaction = interactions[(long)body[0]];
                 Assert.AreEqual(interaction[Col(DemoTables.Interactions, "created_utc")], body[1]);
                 Assert.AreEqual(Convert.ToByte(interaction[Col(DemoTables.Interactions, "interaction_type_id")]), body[2]);
                 string original = ConversationContentCodec.Decompress((byte[])body[5]);
@@ -145,7 +145,7 @@ namespace Tests.UnitTests
             }
             foreach (var outcome in outcomes)
             {
-                Assert.AreEqual(2, interactions[(int)outcome[0]][Col(DemoTables.Interactions, "interaction_type_id")]);
+                Assert.AreEqual(2, interactions[(long)outcome[0]][Col(DemoTables.Interactions, "interaction_type_id")]);
                 Assert.AreEqual((byte)ResponseSummaryOutcome.Summary == (byte)outcome[2], outcome[3] != null);
             }
             if (summaries)
@@ -186,17 +186,17 @@ namespace Tests.UnitTests
                 t => t == DemoTables.Interactions || t == DemoTables.InteractionBodies || t == DemoTables.ResponseSummaries
                     || t == DemoTables.PromptClassifications);
             int id = Col(DemoTables.Interactions, "id"), request = Col(DemoTables.Interactions, "request_id");
-            var interactions = capture.For(DemoTables.Interactions).ToDictionary(r => (int)r[id]);
+            var interactions = capture.For(DemoTables.Interactions).ToDictionary(r => (long)r[id]);
             var replies = interactions.Values.Where(r => (int)r[Col(DemoTables.Interactions, "interaction_type_id")] == 2)
                 .ToDictionary(r => (string)r[request]);
-            var bodies = capture.For(DemoTables.InteractionBodies).ToDictionary(r => (int)r[0], r =>
+            var bodies = capture.For(DemoTables.InteractionBodies).ToDictionary(r => (long)r[0], r =>
                 ConversationContentRendering.ToPlainText((ConversationContentFormat)(byte)r[3], ConversationContentCodec.Decompress((byte[])r[5])));
-            var summaries = capture.For(DemoTables.ResponseSummaries).Where(r => r[3] != null).ToDictionary(r => (int)r[0], r => (string)r[3]);
+            var summaries = capture.For(DemoTables.ResponseSummaries).Where(r => r[3] != null).ToDictionary(r => (long)r[0], r => (string)r[3]);
             Assert.IsTrue(summaries.Values.Distinct().Count() > summaries.Count / 2,
                 "The data should offer more than one generic summary per workstream.");
 
             var analysisTurns = capture.For(DemoTables.PromptClassifications).Where(r => (string)r[1] == "analysis")
-                .Select(r => (Prompt: (int)r[0], Reply: (int)replies[(string)interactions[(int)r[0]][request]][id]))
+                .Select(r => (Prompt: (long)r[0], Reply: (long)replies[(string)interactions[(long)r[0]][request]][id]))
                 .Where(turn => summaries.ContainsKey(turn.Reply)).ToArray();
             Assert.IsTrue(analysisTurns.Length > 1);
             bool foundShortfall = false, foundBuffer = false;
@@ -502,7 +502,7 @@ namespace Tests.UnitTests
             var options = Options();
             var population = new DemoPopulation(options);
             var sink = Generate(options, t => t == DemoTables.CopilotUsage || t == DemoTables.CopilotCounts);
-            var details = sink.For(DemoTables.CopilotUsage);
+            var details = sink.For(DemoTables.CopilotUsage).Where(r => (int)r[3] == 28).ToList();
             // The official report now covers every reported day, exactly like the M365 daily tables: the
             // rolling 28-day counters are warmed up before the window starts rather than inside it.
             Assert.AreEqual(population.Skus[1].Members * (options.Days - 2), details.Count);
@@ -518,7 +518,6 @@ namespace Tests.UnitTests
                     Assert.IsTrue(date >= options.Start && date <= options.ReportEnd);
                     int end = (int)(date - options.Start).TotalDays;
                     var window = Enumerable.Range(end - 27, 28).Select(timeline.Day).ToList();
-                    Assert.AreEqual(28, row[3]);
                     Assert.AreEqual(window.Sum(d => d.CopilotTurns), row[4]);
                     Assert.AreEqual(window.Count(d => d.CopilotTurns > 0), row[7]);
                     Assert.AreEqual(0, row[6]);
@@ -541,6 +540,44 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow("2026-09-01", 4)]
+        [DataRow("2026-09-02", 5)]
+        public void WeeklyCopilotReadings_AreLicensedSundaySnapshotsWithSevenDaysOfCounters(string asOf, int weeks)
+        {
+            var options = DemoOptions.Parse(new[] { "--preview", "--users", "40", "--days", "31",
+                "--as-of", asOf }, DateTime.UtcNow);
+            var population = new DemoPopulation(options);
+            var details = Generate(options, t => t == DemoTables.CopilotUsage).For(DemoTables.CopilotUsage);
+            var weekly = details.Where(r => (int)r[3] == 7).ToArray();
+            var daily = details.Where(r => (int)r[3] == 28).ToDictionary(r => (r[0], r[1]));
+            var firstSunday = new DateTime(2026, 8, 2);
+            var sundays = Enumerable.Range(0, weeks).Select(w => firstSunday.AddDays(7 * w)).ToArray();
+            var licensedUsers = Enumerable.Range(1, options.Users).Where(id => population.User(id).CopilotLicensed).ToArray();
+            CollectionAssert.AreEquivalent(licensedUsers, weekly.Select(r => (int)r[0]).Distinct().ToArray());
+            Assert.IsTrue(weekly.Any(r => (int)r[4] == 0), "A licensed user without use must still be measured.");
+            Assert.IsTrue(weekly.Any(r => (int)r[4] > 0), "The fixture must exercise non-zero weekly counters.");
+            foreach (var group in weekly.GroupBy(r => (int)r[0]))
+            {
+                CollectionAssert.AreEqual(sundays, group.Select(r => (DateTime)r[1]).ToArray());
+                var timeline = new DemoTimeline(options, population.User(group.Key));
+                foreach (var row in group)
+                {
+                    int end = ((DateTime)row[1] - options.Start).Days;
+                    var offsets = Enumerable.Range(end - 6, 7).ToArray();
+                    Assert.AreEqual(offsets.Sum(d => timeline.Day(d).CopilotTurns), row[4]);
+                    Assert.AreEqual(offsets.Sum(d => Enumerable.Range(0, timeline.Day(d).CopilotTurns)
+                        .Count(slot => timeline.HostIndex(d, slot) == 0)), row[5]);
+                    Assert.AreEqual(0, row[6]);
+                    Assert.AreEqual(offsets.Count(d => timeline.Day(d).CopilotTurns > 0), row[7]);
+                    var sameDate = daily[(row[0], row[1])];
+                    Assert.AreEqual(sameDate[2], row[2], "The overall last activity is as of the refresh date.");
+                    CollectionAssert.AreEqual(sameDate.Skip(8).ToArray(), row.Skip(8).ToArray(),
+                        "Per-app last activity and identity flags agree across periods for the same refresh date.");
+                }
+            }
+        }
+
         [TestMethod]
         public void PromptCategories_CoverEveryPromptAndDefaultCategoryWithoutClassifyingResponses()
         {
@@ -554,13 +591,13 @@ namespace Tests.UnitTests
             Assert.AreEqual(taxonomy.Version, stored[0]);
             Assert.AreEqual(JsonConvert.SerializeObject(taxonomy.Categories), stored[1]);
             var interactions = sink.For(DemoTables.Interactions)
-                .ToDictionary(r => (int)r[Col(DemoTables.Interactions, "id")]);
+                .ToDictionary(r => (long)r[Col(DemoTables.Interactions, "id")]);
             var facts = sink.For(DemoTables.PromptClassifications);
             Assert.AreEqual(interactions.Count / 2, facts.Count);
             Assert.AreEqual(facts.Count, facts.Select(r => r[0]).Distinct().Count());
             foreach (var fact in facts)
             {
-                var prompt = interactions[(int)fact[0]];
+                var prompt = interactions[(long)fact[0]];
                 Assert.AreEqual(1, prompt[Col(DemoTables.Interactions, "interaction_type_id")]);
                 Assert.AreEqual(taxonomy.Version, fact[2]);
                 Assert.AreEqual(taxonomy.Categories.Single(c => c.Id == (string)fact[1]).HumanMode, fact[3]);
@@ -568,7 +605,7 @@ namespace Tests.UnitTests
             CollectionAssert.AreEquivalent(taxonomy.Categories.Select(c => c.Id).ToArray(),
                 facts.Select(r => (string)r[1]).Distinct().ToArray());
             foreach (var group in facts.GroupBy(r => (string)r[1]))
-                Assert.IsTrue(group.Select(r => interactions[(int)r[0]][Col(DemoTables.Interactions, "user_id")])
+                Assert.IsTrue(group.Select(r => interactions[(long)r[0]][Col(DemoTables.Interactions, "user_id")])
                     .Distinct().Count() >= 10, "Every category must clear the real report's privacy threshold.");
 
             var full = Generate(DemoOptions.Parse(new[] { "--preview", "--users", "200", "--days", "35",
@@ -1032,12 +1069,12 @@ namespace Tests.UnitTests
             Assert.IsTrue(keywords.Values.Any(k => k.Contains("Προϋπολογισμός")),
                 "A key phrase is customer text, so the demo must carry Unicode ones.");
 
-            var phrases = sink.For(DemoTables.InteractionKeywords).GroupBy(r => (int)r[0])
+            var phrases = sink.For(DemoTables.InteractionKeywords).GroupBy(r => (long)r[0])
                 .ToDictionary(g => g.Key, g => g.Select(r => (int)r[1]).ToList());
             int analysed = 0, unanalysed = 0;
             foreach (var row in sink.For(DemoTables.Interactions))
             {
-                phrases.TryGetValue((int)row[Col(DemoTables.Interactions, "id")], out var ids);
+                phrases.TryGetValue((long)row[Col(DemoTables.Interactions, "id")], out var ids);
                 bool prompt = (int)row[Col(DemoTables.Interactions, "interaction_type_id")] == 1;
                 if (!prompt || row[Col(DemoTables.Interactions, "language_id")] == null)
                 {
@@ -1064,13 +1101,13 @@ namespace Tests.UnitTests
                 "--as-of", "2026-09-01", "--areas", "copilot-history" }, DateTime.UtcNow);
             var sink = Generate(options, t => t == DemoTables.Interactions || t == DemoTables.PromptClassifications);
             var population = new DemoPopulation(options);
-            var department = sink.For(DemoTables.Interactions).ToDictionary(r => (int)r[Col(DemoTables.Interactions, "id")],
+            var department = sink.For(DemoTables.Interactions).ToDictionary(r => (long)r[Col(DemoTables.Interactions, "id")],
                 r => SeedDataCatalogue.Departments[population.User((int)r[Col(DemoTables.Interactions, "user_id")]).Department]);
             var facts = sink.For(DemoTables.PromptClassifications);
-            foreach (var group in facts.GroupBy(f => department[(int)f[0]]).OrderBy(g => g.Key))
+            foreach (var group in facts.GroupBy(f => department[(long)f[0]]).OrderBy(g => g.Key))
                 TestContext.WriteLine("{0}: {1}", group.Key, string.Join(", ", group.GroupBy(f => (string)f[1])
                     .OrderByDescending(c => c.Count()).Select(c => c.Key + " " + (c.Count() / (double)group.Count()).ToString("P0"))));
-            var top = facts.GroupBy(f => department[(int)f[0]]).ToDictionary(g => g.Key,
+            var top = facts.GroupBy(f => department[(long)f[0]]).ToDictionary(g => g.Key,
                 g => g.GroupBy(f => (string)f[1]).OrderByDescending(c => c.Count()).First().Key);
             Assert.AreEqual("analysis", top["Finance"]);
             Assert.AreEqual("content-drafting", top["Sales"]);
@@ -1229,7 +1266,7 @@ namespace Tests.UnitTests
             TestContext.WriteLine(JsonConvert.SerializeObject(summary, Formatting.Indented));
         }
 
-        private static RecordingSink Generate(DemoOptions options, Func<DemoTable, bool> capture)
+        internal static RecordingSink Generate(DemoOptions options, Func<DemoTable, bool> capture)
         {
             var recording = new RecordingSink(capture);
             var summary = DemoCommand.NewSummary(options);

@@ -127,6 +127,46 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        [DataRow(',', "Line,User,Line,Reason", "Line")]
+        [DataRow(';', "Línea;Usuario;Contoso;Motivo", "Contoso")]
+        public void ReadsARepairedPortalDownloadWithoutImportingItsDiagnosticColumns(char separator, string header, string typeName)
+        {
+            var result = Parse(
+                header + "\r\n"
+                + $"9{separator}contoso@contoso.com{separator}\"Contoso; Área, \"\"Ελλάδα\"\"\"{separator}Contoso\r\n"
+                + $"10{separator}contoso-clear@contoso.com{separator}{separator}Contoso\r\n",
+                new UTF8Encoding(true),
+                new UserOrgCsvParseOptions { OrgTypeName = typeName });
+
+            Assert.IsNull(result.Blocking);
+            Assert.IsTrue(result.HeaderDetected);
+            Assert.AreEqual(separator, result.Delimiter);
+            Assert.AreEqual(0, result.Problems.Count);
+            Assert.AreEqual(2, result.Rows.Count);
+            Assert.AreEqual("contoso@contoso.com", result.Rows[0].Upn);
+            Assert.AreEqual("Contoso; Área, \"Ελλάδα\"", result.Rows[0].OrgValue);
+            Assert.AreEqual("contoso-clear@contoso.com", result.Rows[1].Upn);
+            Assert.IsNull(result.Rows[1].OrgValue);
+        }
+
+        [TestMethod]
+        public void RepairDownloadForADifferentOrgTypeRequiresAColumnChoice()
+        {
+            const string csv = "Línea;Usuario;Contoso;Motivo\r\n9;contoso@contoso.com;Contoso Área;Contoso\r\n";
+            var result = Parse(csv, new UTF8Encoding(true), new UserOrgCsvParseOptions { OrgTypeName = "Contoso Norte" });
+
+            Assert.AreEqual(UserOrgCsvBlockingCodes.ChooseColumns, result.Blocking?.Code);
+            Assert.IsTrue(result.HeaderDetected);
+            Assert.AreEqual(0, result.Rows.Count);
+
+            var chosen = Parse(csv, new UTF8Encoding(true),
+                new UserOrgCsvParseOptions { OrgTypeName = "Contoso Norte", UserColumn = 1, ValueColumn = 2 });
+            Assert.IsNull(chosen.Blocking);
+            Assert.AreEqual(0, chosen.Problems.Count);
+            Assert.AreEqual("Contoso Área", chosen.Rows.Single().OrgValue);
+        }
+
+        [TestMethod]
         public void DetectsATabDelimitedFile()
         {
             var result = Parse("UPN\tOrgName\r\na@contoso.com\tRetail\r\n");

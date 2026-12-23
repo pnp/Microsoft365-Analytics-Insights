@@ -13,6 +13,7 @@ namespace Web.AnalyticsWeb
     {
         protected void Application_Start(object sender, EventArgs e)
         {
+            MvcHandler.DisableMvcResponseHeader = true;
             AreaRegistration.RegisterAllAreas();
             FilterConfig.RegisterGlobalFilters(GlobalFilters.Filters);
             RouteConfig.RegisterRoutes(RouteTable.Routes);

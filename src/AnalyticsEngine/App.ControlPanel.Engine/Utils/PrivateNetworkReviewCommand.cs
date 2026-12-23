@@ -60,10 +60,7 @@ namespace App.ControlPanel.Engine
             var manifest = config.PrivateNetworking ?? new PrivateNetworkManifest();
             if (manifest.ResourceGroupId != null && !PrivateNetworkProvenance.Same(manifest.ResourceGroupId, group.Id.ToString()))
                 throw new InvalidOperationException("The saved networking manifest belongs to a different resource group.");
-            var targets = AzurePaaSInstallJob.NetworkingTargets(config, group.Id.ToString());
-            var client = new PrivateNetworkCleanupClient(group, manifest,
-                targets.Select(t => t.Item1), targets.Select(t => t.Item2));
-            return await client.Review(ct);
+            return await PrivateNetworkCleanupClient.FromConfig(group, manifest, config).Review(ct);
         }
     }
 }

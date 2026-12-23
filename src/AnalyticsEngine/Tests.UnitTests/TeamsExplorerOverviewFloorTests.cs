@@ -170,6 +170,86 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow(90L, 4, true)]
+        [DataRow(90L, 0, true)]
+        [DataRow(90L, null, true)]
+        [DataRow(90L, 5, false)]
+        [DataRow(0L, 0, false)]
+        public async Task Overview_CallFiguresAndCallSelectedFindings_RequireAttendeeEvidence(long calls, int? attendees, bool withheld)
+        {
+            var store = new PopulationStore { CallCount = calls, CallAttendees = attendees };
+            using (var cache = new MemoryCache("overview-call-headline-floor"))
+            using (var host = Host(store, cache))
+            {
+                foreach (var seePii in new[] { false, true, false })
+                {
+                    host.Principal = seePii ? PortalTestHost.SignedIn(PortalRoles.SeePii) : PortalTestHost.SignedIn();
+                    using (var response = await host.Client.GetAsync("api/TeamsExplorer/overview?days=28"))
+                    {
+                        response.EnsureSuccessStatusCode();
+                        Assert.IsTrue(response.Headers.CacheControl?.Private == true && response.Headers.CacheControl.NoStore);
+                        var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+                        Assert.AreEqual(withheld && !seePii ? (long?)null : calls, (long?)json["kpis"]["calls"]);
+                        Assert.IsNull(json["callAttendees"], "Attendee evidence is only used on the server.");
+                        Assert.AreEqual(40, (int)json["kpis"]["activeUsers"]);
+                        Assert.AreEqual(5d, (double)json["kpis"]["meetingsPerActiveUser"]);
+                        Assert.AreEqual(12, (int)json["kpis"]["activeTeams"]);
+                        var keys = json["judgements"].Select(j => (string)j["key"]).ToArray();
+                        CollectionAssert.Contains(keys, "team-sprawl");
+                        Assert.AreEqual(seePii || (!withheld && calls > 0), keys.Contains("meeting-load"),
+                            "Even the usage-report fallback is selected based on the private call-record figures.");
+                    }
+                }
+
+                CollectionAssert.AreEqual(new[] { true, false }, store.OverviewPopulations.ToArray());
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(0, 60, 0, true, DisplayName = "Nobody outside hours, sixty organisers")]
+        [DataRow(1, 60, 1, false)]
+        [DataRow(4, 60, 4, false)]
+        [DataRow(5, 60, 5, true)]
+        [DataRow(20, 60, 20, true)]
+        [DataRow(20, 60, 4, false, DisplayName = "Few outside hours before the night")]
+        public void Overview_TheFindingAboutCalls_IsNeitherChosenNorWordedByAShareOfFewerThanFivePeople(
+            int outOfHours, int inHours, int beforeNight, bool shown)
+        {
+            var overview = PopulationStore.Overview(directory: true);
+            overview.CallFinding.Inputs.AfterHoursPct = 40;
+            overview.CallFinding.OutOfHoursAttendees = outOfHours;
+            overview.CallFinding.InHoursAttendees = inHours;
+            overview.CallFinding.OutOfHoursBeforeNightAttendees = beforeNight;
+            overview.Judgements = TeamsExplorerScoring.Judgements(overview.CallFinding.Inputs);
+            Assert.IsTrue(overview.Judgements.Any(j => j.Key == "after-hours"));
+
+            var reader = overview.WithoutSmallGroups(Floor);
+            Assert.AreEqual(shown, reader.Judgements.Any(j => j.Key == "after-hours"));
+            Assert.AreEqual(!shown, reader.Judgements.Any(j => j.Key == "meeting-load"), "The finding falls back to the usage reports' meetings.");
+            Assert.AreEqual(overview.Judgements.Count, reader.Judgements.Count);
+            Assert.IsTrue(overview.Judgements.Any(j => j.Key == "after-hours"), "The cached section is never edited.");
+        }
+
+        [DataTestMethod]
+        [DataRow(1, false)]
+        [DataRow(40, false)]
+        [DataRow(41, true)]
+        [DataRow(200, true)]
+        public void Overview_TheBusiestTenthOfOrganisers_IsQuotedOnlyWhenItIsFivePeople(int organisers, bool shown)
+        {
+            var overview = PopulationStore.Overview(directory: true);
+            overview.CallFinding.Inputs.OrganiserConcentrationPct = 80;
+            overview.CallFinding.Organisers = organisers;
+            overview.Judgements = TeamsExplorerScoring.Judgements(overview.CallFinding.Inputs);
+            Assert.IsTrue(overview.Judgements.Any(j => j.Key == "organiser-concentration"));
+            Assert.AreEqual(shown, overview.WithoutSmallGroups(Floor).Judgements.Any(j => j.Key == "organiser-concentration"));
+
+            overview.CallFinding = null;
+            Assert.IsFalse(overview.WithoutSmallGroups(Floor).Judgements.Any(j => TeamsExplorerScoring.CallSelectedJudgementKeys.Contains(j.Key)),
+                "Without the people behind it, no finding about calls is quoted.");
+        }
+
         #endregion
 
         #region The adoption tab, served
@@ -461,6 +541,8 @@ namespace Tests.UnitTests
 
             /// <summary>The people active in the directory population; 40 unless a test needs a handful.</summary>
             internal int DirectoryActiveUsers { get; set; } = 40;
+            internal long CallCount { get; set; } = 90;
+            internal int? CallAttendees { get; set; } = 30;
 
             internal IReadOnlyList<bool> OverviewPopulations { get { lock (_overview) return _overview.ToList(); } }
             internal IReadOnlyList<bool> AdoptionPopulations { get { lock (_adoption) return _adoption.ToList(); } }
@@ -469,6 +551,8 @@ namespace Tests.UnitTests
             {
                 lock (_overview) _overview.Add(query.DirectoryPopulation);
                 var overview = Overview(query.DirectoryPopulation);
+                overview.Kpis.Calls = CallCount;
+                overview.CallAttendees = CallAttendees;
                 if (DirectoryActiveUsers != 40) overview.Kpis.ActiveUsers = DirectoryActiveUsers;
                 return Task.FromResult(overview);
             }
@@ -484,6 +568,7 @@ namespace Tests.UnitTests
                 var disabled = directory ? 0 : 1;
                 var overview = new TeamsOverview
                 {
+                    CallAttendees = 30,
                     Kpis = new TeamsOverviewKpis
                     {
                         KnownUsers = 120,
@@ -525,7 +610,7 @@ namespace Tests.UnitTests
                 {
                     Slice("Power", 3, 3 / 1.18), Slice("Regular", 25, 25 / 1.18), Slice("Light", 12, 12 / 1.18), Slice("Dormant", 78, 78 / 1.18),
                 });
-                overview.Judgements = TeamsExplorerScoring.Judgements(new TeamsJudgementInputs
+                var inputs = new TeamsJudgementInputs
                 {
                     ActiveUsers = 40,
                     KnownUsers = 120,
@@ -536,7 +621,9 @@ namespace Tests.UnitTests
                     UsageReportsAvailable = true,
                     CallsAvailable = true,
                     TeamsAnalyticsAvailable = true,
-                });
+                };
+                overview.Judgements = TeamsExplorerScoring.Judgements(inputs);
+                overview.CallFinding = new TeamsCallFindingFacts { Inputs = inputs, InHoursAttendees = 30, Organisers = 20 };
                 return overview;
             }
 

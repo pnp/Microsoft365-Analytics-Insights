@@ -105,6 +105,7 @@ const admin: Record<keyof typeof en, string> = {
   'admin.costConnection.directoryUnavailable': 'La aplicación no ha podido iniciar sesión para leer la lista de usuarios. Pida a un administrador de Entra que compruebe su secreto o certificado y el permiso de aplicación User.Read.All de Microsoft Graph con consentimiento de administrador.',
   'admin.costConnection.throttled': 'Microsoft ha solicitado una espera mayor. El bloque actual se ha aplazado; vuelva a intentarlo más tarde.',
   'admin.costConnection.sourceUnavailable': 'El origen no está disponible. No se ha deducido un consumo de cero. Vuelva a intentarlo más tarde.',
+  'admin.costConnection.schemaMismatch': 'Microsoft Graph no reconoce la ruta solicitada de la API de costes. Compruebe si hay una actualización del producto o notifique el problema. Volver a conectar no corregirá esta solicitud.',
   'admin.costConnection.invalidResponse': 'Microsoft Graph ha devuelto datos que esta versión de la aplicación no puede leer de forma segura: pueden faltar campos obligatorios, tener un formato inesperado o ser demasiado grandes. Esto no significa que el saldo sea cero ni demuestra por sí solo un problema de permisos. Ejecute o reanude la comprobación de datos una vez más. Si se repite, anote el último paso de abajo e informe al responsable de la aplicación; puede ser necesario investigar la respuesta de la API preliminar. No publique respuestas sin procesar ni datos de cuentas en una incidencia pública.',
   'admin.costConnection.invalidPage': 'Microsoft Graph ha devuelto un enlace inesperado o repetido a la siguiente página de resultados. La aplicación se ha detenido para no seguir un enlace inseguro ni contar datos incompletos. Reintente la comprobación; si se repite, informe del último paso al responsable de la aplicación sin compartir respuestas sin procesar.',
   'admin.costConnection.pageLimit': 'La comprobación ha alcanzado su límite de seguridad de páginas. No se ha comprobado todo. Informe del último paso al responsable de la aplicación antes de empezar de nuevo.',
@@ -440,6 +441,7 @@ const admin: Record<keyof typeof en, string> = {
   'admin.serviceConfiguration.webhook.active': 'Activo',
   'admin.serviceConfiguration.webhook.callRecordsPermission': 'CallRecords.Read.All',
   'admin.serviceConfiguration.webhook.couldNotCheck': 'No se pudo comprobar',
+  'admin.serviceConfiguration.webhook.runtimeSecretRequired': 'Se requiere un secreto de cliente',
   'admin.serviceConfiguration.webhook.detail.subscriptionsUnreadable':
     'Microsoft Graph respondió sin una lista legible de suscripciones, por lo que no se pudo comprobar el webhook. Vuelva a cargar la página para intentarlo de nuevo.',
   'admin.serviceConfiguration.webhook.detail.webAppUrlMissing': 'WebAppURL no está configurado, por lo que no se puede determinar la dirección URL de suscripción del webhook.',
@@ -565,9 +567,9 @@ const admin: Record<keyof typeof en, string> = {
   'admin.profiling.title': 'Generación de perfiles',
   'admin.profiling.traceLogs.ariaLabel': 'Registros de seguimiento de generación de perfiles',
   'admin.profiling.traceLogs.columnMessage': 'Mensaje',
-  'admin.profiling.traceLogs.columnWhen': 'Cuándo',
+  'admin.profiling.traceLogs.columnWhen': 'Hora de la base de datos',
   'admin.profiling.traceLogs.description':
-    'Salida de seguimiento escrita por los runbooks de generación de perfiles (profiling.TraceLogs), primero la más reciente.',
+    'Salida de seguimiento escrita por los runbooks de generación de perfiles (profiling.TraceLogs), primero la más reciente. Las horas se muestran tal como las registró la base de datos, sin conversión. Azure SQL Database usa UTC; SQL Server y Azure SQL Managed Instance usan su zona horaria configurada.',
   'admin.profiling.traceLogs.loading': 'Cargando…',
   'admin.profiling.traceLogs.loadingTraceLogs': 'Cargando registros de seguimiento...',
   'admin.profiling.traceLogs.next': 'Siguiente',
@@ -581,6 +583,8 @@ const admin: Record<keyof typeof en, string> = {
   'admin.profiling.traceLogs.title': 'Registros de seguimiento',
 
   // Install log.
+  'admin.installLog.appliedLegacy': '{date} (hora del instalador; zona no registrada)',
+  'admin.installLog.appliedUtc': '{date} (hora UTC)',
   'admin.installLog.ariaLabel': 'Registro de instalación',
   'admin.installLog.close': 'Cerrar',
   'admin.installLog.columnApplied': 'Aplicado',
@@ -703,7 +707,7 @@ const admin: Record<keyof typeof en, string> = {
   'admin.userScope.purge.intro':
     'La purga elimina datos de análisis de cada usuario de la base de datos que está fuera del ámbito resuelto. Nunca toca a las personas dentro del ámbito ni los agregados de todo el inquilino.',
   'admin.userScope.purge.deleteList':
-    'Elimina sus eventos de registro de auditoría y detalles de Copilot; sesiones web, vistas de página, clics y búsquedas; comentarios y Me gusta de páginas; registros de correos enviados; propiedad, pertenencia y reacciones de Teams; filas de uso de Microsoft 365, Copilot y Cowork y los perfiles de actividad semanales compilados a partir de ellas; estadísticas del historial de interacciones de Copilot, y las indicaciones, respuestas y resúmenes de respuestas completos que se conserven de ellas; asignaciones de licencias, créditos por usuario de Copilot Studio, lecturas del historial de créditos de Copilot (versión preliminar) y exclusiones de recuperación de Copilot; lo que una función retirada dejó sobre ellas en una tabla que una actualización conservó; los textos de búsqueda, las frases de indicaciones de Copilot y las direcciones de correo propias que ya nada más utiliza; y finalmente su registro de usuario.',
+    'Elimina sus eventos de registro de auditoría y detalles de Copilot; sesiones web, vistas de página, clics y búsquedas; comentarios y Me gusta de páginas; registros de correos enviados y las direcciones de destinatarios que quedan sin uso al borrarlos; propiedad, pertenencia y reacciones de Teams; filas de uso de Microsoft 365, Copilot y Cowork y los perfiles de actividad semanales compilados a partir de ellas; estadísticas del historial de interacciones de Copilot, y las indicaciones, respuestas y resúmenes de respuestas completos que se conserven de ellas; asignaciones de licencias, créditos por usuario de Copilot Studio, lecturas del historial de créditos de Copilot (versión preliminar) y exclusiones de recuperación de Copilot; lo que una función retirada dejó sobre ellas en una tabla que una actualización conservó; los textos de búsqueda, las frases de indicaciones de Copilot y las direcciones de correo propias que ya nada más utiliza; y finalmente su registro de usuario.',
   'admin.userScope.purge.anonymiseList':
     'Anonimiza en vez de eliminar cuando otras personas dependen de ellas: las llamadas de Teams muestran el usuario anónimo Unknown User y pierden sus comentarios; las llamadas sin nadie dentro del ámbito se eliminan; los recursos compartidos de Power App y flujos se conservan sin destinatario; las respuestas a sus comentarios de páginas y a sus mensajes de Viva Engage se conservan sin el vínculo con ellas; las personas que gestionaban se conservan sin responsable.',
   'admin.userScope.purge.keptList':

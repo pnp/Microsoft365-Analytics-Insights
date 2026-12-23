@@ -232,6 +232,8 @@ const copilotAdoptionUsers: Record<keyof typeof en, string> = {
   'copilotAdoptionUsers.unlicensed.whereUsedSource': 'El uso sin licencia se concentra en Copilot Chat y Teams, porque eso es lo disponible sin licencia. Las licencias normalmente se venden por Word y Outlook: si el desglose con licencia se parece a este, las licencias no están comprando nada que la experiencia gratuita no ofrezca ya.',
   'copilotAdoptionUsers.unlicensed.sqlBehindChart': 'SQL detrás de este gráfico',
   'copilotAdoptionUsers.unlicensed.interactionsValueLabel': 'interacciones',
+  'copilotAdoptionUsers.unlicensed.activityWithheld':
+    'Menos de {min} personas sin licencia usaron Copilot en este periodo. Lo que hicieron está oculto, así que no hay desglose por aplicación, departamento ni hábito.',
   'copilotAdoptionUsers.unlicensed.noPerApp': 'No hay desglose por aplicación disponible.',
   'copilotAdoptionUsers.unlicensed.byDepartmentTitle': 'Uso sin licencia por departamento',
   'copilotAdoptionUsers.unlicensed.byDepartmentSubtitle': 'Dónde está realmente la demanda no cubierta.',

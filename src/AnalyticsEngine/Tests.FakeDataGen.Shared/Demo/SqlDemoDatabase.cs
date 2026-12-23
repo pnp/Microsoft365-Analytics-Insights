@@ -15,37 +15,45 @@ namespace Tests.FakeDataGen.Demo
         internal const string Marker = "M365AnalyticsSyntheticDemo";
         internal const string FingerprintMarker = "M365AnalyticsSyntheticDemoFingerprint";
         internal const string StateMarker = "M365AnalyticsSyntheticDemoState";
+        private const string DefaultDataSource = @"(localdb)\MSSQLLocalDB";
         private readonly DemoOptions _options;
         private readonly CancellationToken _cancellation;
+        private readonly string _dataSource;
         private SqlConnection _master;
         private SqlConnection _connection;
         private bool _ready;
         public bool AlreadyComplete { get; private set; }
-        public string ConnectionString => LocalConnection(_options.Database);
+        public string ConnectionString => LocalConnection(_options.Database, _dataSource);
 
-        public SqlDemoDatabase(DemoOptions options, CancellationToken cancellation)
+        public SqlDemoDatabase(DemoOptions options, CancellationToken cancellation, string dataSource = DefaultDataSource)
         {
             if (options == null || options.Preview || string.IsNullOrWhiteSpace(options.Database))
                 throw new ArgumentException("A parsed, non-preview demo database target is required.", nameof(options));
             _options = options;
             _cancellation = cancellation;
+            _dataSource = dataSource;
         }
 
-        internal static string LocalConnection(string database) => new SqlConnectionStringBuilder
+        internal static string LocalConnection(string database, string dataSource = DefaultDataSource)
         {
-            DataSource = @"(localdb)\MSSQLLocalDB",
-            InitialCatalog = database,
-            IntegratedSecurity = true,
-            Pooling = false,
-            ConnectTimeout = 30,
-            TrustServerCertificate = true,
-            ApplicationName = "Contoso synthetic demo generator"
-        }.ConnectionString;
+            if (dataSource == null || !dataSource.StartsWith(@"(localdb)\", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("A LocalDB instance is required.", nameof(dataSource));
+            return new SqlConnectionStringBuilder
+            {
+                DataSource = dataSource,
+                InitialCatalog = database,
+                IntegratedSecurity = true,
+                Pooling = false,
+                ConnectTimeout = 30,
+                TrustServerCertificate = true,
+                ApplicationName = "Contoso synthetic demo generator"
+            }.ConnectionString;
+        }
 
         public void Open(Action<string> progress)
         {
             if (_master != null) throw new InvalidOperationException("This demo target has already been opened.");
-            _master = new SqlConnection(LocalConnection("master"));
+            _master = new SqlConnection(LocalConnection("master", _dataSource));
             _master.Open();
             if (Convert.ToInt32(Scalar(_master, "SELECT CONVERT(int, SERVERPROPERTY('IsLocalDB'));")) != 1)
                 throw new InvalidOperationException("Refusing a non-LocalDB server.");

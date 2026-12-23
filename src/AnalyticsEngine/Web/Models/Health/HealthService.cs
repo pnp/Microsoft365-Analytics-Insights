@@ -41,6 +41,7 @@ namespace Web.AnalyticsWeb.Models.Health
     public class HealthService
     {
         public const int CacheSeconds = 60;
+        private const decimal CopilotInteractionIdWarningPercent = 75m;
 
         internal static readonly IReadOnlyDictionary<string, string> ImportLabelsBySettingProperty =
             new Dictionary<string, string>(StringComparer.Ordinal)
@@ -202,7 +203,12 @@ namespace Web.AnalyticsWeb.Models.Health
 
         public Task<ConfigSection> LoadConfigAsync(AppConfig config, CancellationToken cancellationToken = default(CancellationToken))
             => GetOrBuildAsync(ConfigKey, _configGate, ct => BuildConfigAsync(config, ct),
-                () => FinishConfig(new ConfigSection { ConfigError = TimedOutError() }),
+                () =>
+                {
+                    var section = CreateConfigSection(config);
+                    section.ConfigError = TimedOutError();
+                    return FinishConfig(section, config);
+                },
                 cancellationToken);
 
         /// <summary>The error a section that ran out of time carries - a fact for the page's "couldn't load" message.</summary>
@@ -289,7 +295,7 @@ namespace Web.AnalyticsWeb.Models.Health
 
             // Load the cheap-to-medium sections in parallel (each own context / cached credential) and
             // reuse their caches, so clicking into a tab afterwards is instant. The heavy SQL Data
-            // section is NOT loaded here - the roll-up only needs DB reachability (a cheap SELECT 1).
+            // section is NOT loaded here - the roll-up only needs DB reachability and identity metadata.
             var configTask = LoadConfigAsync(config);
             var componentsTask = LoadComponentsAsync(config);
             var livenessTask = LoadLivenessAsync(config);
@@ -301,17 +307,28 @@ namespace Web.AnalyticsWeb.Models.Health
             var components = componentsTask.Result;
             var liveness = livenessTask.Result;
             var exceptions = exceptionsTask.Result;
-            var dataError = dbProbeTask.Result?.Error;
+            var dbProbe = dbProbeTask.Result;
+            var dataError = dbProbe?.Error;
+            if (dbProbe?.Reachable == true && dbProbe.CopilotInteractionIdentity is long identity
+                && dbProbe.CopilotInteractionIdentityMaximum is long maximum && maximum > 0)
+            {
+                // Truncation keeps the displayed percentage below the warning threshold until actually reached.
+                summary.CopilotInteractionIdUsedPercent = Math.Floor(identity * 1000m / maximum) / 10m;
+            }
 
             var input = new HealthRollupInput
             {
                 NowUtc = summary.LoadedAtUtc,
                 DataError = dataError,
+                CopilotInteractionIdCapacityWarning = summary.CopilotInteractionIdUsedPercent >= CopilotInteractionIdWarningPercent,
+                CopilotInteractionIdCapacityExhausted = summary.CopilotInteractionIdUsedPercent >= 100m,
                 SchemaUpToDate = cfg.SchemaUpToDate,
                 PendingMigrationCount = cfg.PendingMigrations?.Count ?? 0,
                 SqlCapacityExceptions24h = exceptions.SqlCapacityExceptions24h,
                 CallsImportEnabled = cfg.CallsImportEnabled,
                 WebhookState = cfg.WebhookState,
+                TeamsChannelContentNeedsRuntimeSecret = TeamsChannelContentNeedsRuntimeSecret(config),
+                CallsNeedRuntimeSecret = SystemStatus.CallsNeedRuntimeSecret(config),
                 AppInsightsConfigured = summary.AppInsightsConfigured,
                 AnyTelemetryQueryError = !string.IsNullOrEmpty(liveness.LivenessError)
                     || !string.IsNullOrEmpty(exceptions.ExceptionsError)
@@ -370,9 +387,21 @@ namespace Web.AnalyticsWeb.Models.Health
 
         // --- Configuration (config + schema + webhook) ---
 
+        private static bool TeamsChannelContentNeedsRuntimeSecret(AppConfig config) =>
+            config?.ImportJobSettings?.GraphTeams == true && string.IsNullOrWhiteSpace(config.ClientSecret);
+
+        private static ConfigSection CreateConfigSection(AppConfig config) =>
+            SystemStatus.CallsNeedRuntimeSecret(config)
+                ? new ConfigSection
+                {
+                    CallsImportEnabled = true,
+                    WebhookState = nameof(CallWebhookSubscriptionState.MissingRuntimeSecret)
+                }
+                : new ConfigSection();
+
         private async Task<ConfigSection> BuildConfigAsync(AppConfig config, CancellationToken cancellationToken)
         {
-            var section = new ConfigSection();
+            var section = CreateConfigSection(config);
 
             // Schema / migration status: read-only, compares this build's migrations against
             // __MigrationHistory. Does NOT apply anything.
@@ -400,22 +429,25 @@ namespace Web.AnalyticsWeb.Models.Health
                     section.EnabledImports = DescribeEnabledImports(config.ImportJobSettings);
                 }
 
-                var webhook = await _dataSource.GetCallWebhookStatusAsync();
-                section.CallsImportEnabled = webhook.CallsImportEnabled;
-                section.WebhookState = webhook.WebhookState;
-                section.WebhookExpiryUtc = webhook.WebhookExpiryUtc;
-                section.WebhookDetail = webhook.WebhookDetail;
+                if (!SystemStatus.CallsNeedRuntimeSecret(config))
+                {
+                    var webhook = await _dataSource.GetCallWebhookStatusAsync();
+                    section.CallsImportEnabled = webhook.CallsImportEnabled;
+                    section.WebhookState = webhook.WebhookState;
+                    section.WebhookExpiryUtc = webhook.WebhookExpiryUtc;
+                    section.WebhookDetail = webhook.WebhookDetail;
+                }
             }
             catch (Exception ex)
             {
                 section.ConfigError = HealthDataSectionRules.InnermostMessage(ex);
             }
 
-            return FinishConfig(section);
+            return FinishConfig(section, config);
         }
 
         /// <summary>Sets the section's status from what it holds - shared by a completed build and one that ran out of time.</summary>
-        private static ConfigSection FinishConfig(ConfigSection section)
+        private static ConfigSection FinishConfig(ConfigSection section, AppConfig config)
         {
             var input = new HealthRollupInput
             {
@@ -423,7 +455,9 @@ namespace Web.AnalyticsWeb.Models.Health
                 SchemaUpToDate = section.SchemaUpToDate,
                 PendingMigrationCount = section.PendingMigrations.Count,
                 CallsImportEnabled = section.CallsImportEnabled,
-                WebhookState = section.WebhookState
+                WebhookState = section.WebhookState,
+                TeamsChannelContentNeedsRuntimeSecret = TeamsChannelContentNeedsRuntimeSecret(config),
+                CallsNeedRuntimeSecret = SystemStatus.CallsNeedRuntimeSecret(config)
             };
             HealthDataSectionRules.SetStatusFromRollup(section, input);
             if (!string.IsNullOrEmpty(section.ConfigError) || !string.IsNullOrEmpty(section.SchemaError))

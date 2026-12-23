@@ -187,7 +187,7 @@ public class UploadEndpointProtectionTests
         using var factory = new TelemetryWebAppFactory();
         using var client = factory.CreateApiClient();
 
-        var payload = SignedPayload("hostile-client");
+        var payload = SignedPayload();
         payload.Secret = UploadSignatureTests.WithCost(payload.Secret, "31");
 
         var response = await client.SendAsync(Upload(payload)).WaitAsync(NoHashingBudget);
@@ -202,7 +202,7 @@ public class UploadEndpointProtectionTests
         using var factory = new TelemetryWebAppFactory();
         using var client = factory.CreateApiClient();
 
-        var payload = SignedPayload("hostile-client");
+        var payload = SignedPayload();
         payload.Secret = "not-a-bcrypt-hash";
 
         var response = await client.SendAsync(Upload(payload));
@@ -218,7 +218,7 @@ public class UploadEndpointProtectionTests
         using var factory = new TelemetryWebAppFactory();
         using var client = factory.CreateApiClient();
 
-        var stats = LargePayloads.LargestRealisticReport("large-client", Generated);
+        var stats = LargePayloads.LargestRealisticReport(Guid.Empty.ToString("N"), Generated);
         var response = await client.SendAsync(Upload(new TelemetryPayload(stats, TelemetryWebAppFactory.SharedSecret)));
 
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
@@ -240,7 +240,7 @@ public class UploadEndpointProtectionTests
             .GetRequiredFeature<IServerAddressesFeature>().Addresses.First();
         using var client = new HttpClient { BaseAddress = new Uri(address) };
 
-        var stats = TestData.Client("oversized-client", Generated);
+        var stats = TestData.Client(Guid.Empty.ToString("N"), Generated);
         stats.TableStats = Enumerable.Range(0, 20_000)
             .Select(i => new AnonUsageStatsModel.TableStat { SchemaName = "dbo", TableName = $"table_{i:D6}", Rows = i, TotalSpaceMB = i })
             .ToList();
@@ -266,11 +266,11 @@ public class UploadEndpointProtectionTests
 
         for (var i = 0; i < WebAppConfig.DefaultMaxUploadsPerAddressPerHour; i++)
         {
-            var accepted = await client.SendAsync(Upload(SignedPayload($"client-{i}"), from: address));
+            var accepted = await client.SendAsync(Upload(SignedPayload(i), from: address));
             Assert.AreEqual(HttpStatusCode.OK, accepted.StatusCode, $"Upload {i + 1} is within the budget.");
         }
 
-        var refused = await client.SendAsync(Upload(SignedPayload("one-too-many"), from: address));
+        var refused = await client.SendAsync(Upload(SignedPayload(100), from: address));
 
         Assert.AreEqual(HttpStatusCode.TooManyRequests, refused.StatusCode,
             "429, not the rate limiter's default 503, which would read as an outage.");
@@ -289,12 +289,12 @@ public class UploadEndpointProtectionTests
         // Every signature check costs CPU, so failed attempts must use up the budget like successful ones.
         for (var i = 0; i < WebAppConfig.DefaultMaxUploadsPerAddressPerHour; i++)
         {
-            var wrongSecret = new TelemetryPayload(TestData.Client($"guess-{i}", Generated), "a-guessed-secret");
+            var wrongSecret = new TelemetryPayload(TestData.Client(i.ToString("x32"), Generated), "a-guessed-secret");
             var rejected = await client.SendAsync(Upload(wrongSecret, from: address));
             Assert.AreEqual(HttpStatusCode.Unauthorized, rejected.StatusCode);
         }
 
-        var genuine = await client.SendAsync(Upload(SignedPayload("genuine-client"), from: address));
+        var genuine = await client.SendAsync(Upload(SignedPayload(100), from: address));
 
         Assert.AreEqual(HttpStatusCode.TooManyRequests, genuine.StatusCode);
     }
@@ -307,18 +307,53 @@ public class UploadEndpointProtectionTests
 
         for (var i = 0; i <= WebAppConfig.DefaultMaxUploadsPerAddressPerHour; i++)
         {
-            await client.SendAsync(Upload(SignedPayload($"busy-{i}"), from: "203.0.113.30"));
+            await client.SendAsync(Upload(SignedPayload(i), from: "203.0.113.30"));
         }
 
-        var otherAddress = await client.SendAsync(Upload(SignedPayload("another-install"), from: "198.51.100.40"));
+        var otherAddress = await client.SendAsync(Upload(SignedPayload(100), from: "198.51.100.40"));
         Assert.AreEqual(HttpStatusCode.OK, otherAddress.StatusCode, "Each address has its own budget.");
 
         var health = await client.SendAsync(WithAddress(new HttpRequestMessage(HttpMethod.Get, "/health"), "203.0.113.30"));
         Assert.AreEqual(HttpStatusCode.OK, health.StatusCode, "Only the upload endpoint is rate limited.");
     }
 
-    private static TelemetryPayload SignedPayload(string clientId) =>
-        new(TestData.Client(clientId, Generated, build: "1801"), TelemetryWebAppFactory.SharedSecret);
+    [TestMethod]
+    [DataRow("not-a-client-id")]
+    [DataRow("0000000000000000000000000000000G")]
+    public async Task UnknownClientIdFormat_Returns400WithoutSaving(string clientId)
+    {
+        using var factory = new TelemetryWebAppFactory();
+        using var client = factory.CreateApiClient();
+        var stats = TestData.Client(clientId, Generated);
+
+        var response = await client.SendAsync(Upload(new TelemetryPayload(stats, TelemetryWebAppFactory.SharedSecret)));
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.IsEmpty(factory.Store.SavedModels);
+    }
+
+    [TestMethod]
+    [DataRow(1, -1L, 1)]
+    [DataRow(1, long.MaxValue, 1)]
+    [DataRow(1, 1L, -1)]
+    [DataRow(1, 1L, int.MaxValue)]
+    [DataRow(1025, 1L, 1)]
+    public async Task OutOfRangeTables_Return400WithoutSaving(int count, long rows, int space)
+    {
+        using var factory = new TelemetryWebAppFactory();
+        using var client = factory.CreateApiClient();
+        var stats = TestData.Client(Guid.Empty.ToString("N"), Generated)
+            .WithTables(Enumerable.Range(0, count)
+                .Select(i => ((string?)"dbo", $"synthetic_{i}", rows, (decimal)space)).ToArray());
+
+        var response = await client.SendAsync(Upload(new TelemetryPayload(stats, TelemetryWebAppFactory.SharedSecret)));
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.IsEmpty(factory.Store.SavedModels);
+    }
+
+    private static TelemetryPayload SignedPayload(int seed = 0) =>
+        new(TestData.Client(seed.ToString("x32"), Generated, build: "1801"), TelemetryWebAppFactory.SharedSecret);
 
     /// <summary>A POST serialised exactly as <c>WebApiStatsUploader</c> sends it: Newtonsoft, PascalCase.</summary>
     private static HttpRequestMessage Upload(TelemetryPayload payload, string? from = null)
@@ -349,7 +384,7 @@ public class TelemetryControllerSignatureTests
     {
         var store = new FakeTelemetryStore();
         var controller = BuildController(store);
-        var payload = new TelemetryPayload(TestData.Client("hostile", DateTime.UtcNow), Secret);
+        var payload = new TelemetryPayload(TestData.Client(Guid.Empty.ToString("N"), DateTime.UtcNow), Secret);
         payload.Secret = UploadSignatureTests.WithCost(payload.Secret, "31");
 
         var stopwatch = Stopwatch.StartNew();
@@ -371,7 +406,7 @@ public class TelemetryControllerSignatureTests
     {
         var store = new FakeTelemetryStore();
         var controller = BuildController(store);
-        var payload = new TelemetryPayload(TestData.Client("client", DateTime.UtcNow), Secret) { Secret = signature! };
+        var payload = new TelemetryPayload(TestData.Client(Guid.Empty.ToString("N"), DateTime.UtcNow), Secret) { Secret = signature! };
 
         var result = await controller.Post(payload);
 

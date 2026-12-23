@@ -52,31 +52,11 @@ namespace App.ControlPanel
                 // What special operation are we trying to do? 
                 if (args.Contains(InstallerConstants.PARAM_INITDB))
                 {
-                    // Base64 of a file holding the DatabaseUpgradeInfo, or from installers before that, base64 of the
-                    // DatabaseUpgradeInfo json itself (connection string). Both are accepted.
-                    DatabaseUpgradeInfo initInfo = null;
-                    try
-                    {
-                        initInfo = InstallerChildPayloadFile.ReadInitDbArgument(secondArgfullArgsString);
-                    }
-                    catch (FormatException)
-                    {
-                        InstallerLogs.AddToWindowsEventLog("Couldn't convert init param from base64; assuming the connection-string was sent in clear-text.");
-                        initInfo = new DatabaseUpgradeInfo() { ConnectionString = secondArgfullArgsString };
-                    }
-                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-                    {
-                        InstallerLogs.AddToWindowsEventLog($"Couldn't read the database upgrade details the installer passed in a file: {ex.Message}", true);
-                        Environment.ExitCode = 1;
-                        return;
-                    }
-
-                    // Attempt to upgrade/verify the DB is on the correct migration. Every log line is
-                    // mirrored to stdout so the parent installer process (which captures stdout) can echo
-                    // schema-upgrade progress live into the install log, instead of the operator having to
-                    // dig through Windows Event Viewer. AddToWindowsEventLog already writes to stdout, so
-                    // do NOT add a Console.Write here as well - that duplicated every line in the log.
-                    DatabaseUpgrader.CheckDbUpgraded(initInfo, msg => InstallerLogs.AddToWindowsEventLog(msg));
+                    // Every log line is mirrored to stdout so the parent installer process (which captures stdout) can echo
+                    // schema-upgrade progress live into the install log, instead of the operator having to dig through
+                    // Windows Event Viewer. AddToWindowsEventLog already writes to stdout, so do NOT add a Console.Write
+                    // here as well - that duplicated every line in the log.
+                    Environment.ExitCode = InitDbCommand.Run(secondArgfullArgsString, InstallerLogs.AddToWindowsEventLog);
                     return;
                 }
                 else if (args.Contains(InstallerConstants.PARAM_REGISTERCONFIG))
@@ -188,10 +168,12 @@ namespace App.ControlPanel
                     // If we're here, EF has successfully updated/verified the DB. Now register the config and events involved in the install.
                     // The snapshot is redacted here too, because an installer older than this build sends it with the
                     // encrypted SQL administrator password and app registration secrets in it.
+                    var applied = DateTimeOffset.Now;
                     db.ConfigStates.Add(new Common.Entities.Config.ConfigState
                     {
                         InstalledByUser = initInfo.SetupUserName,
-                        DateApplied = DateTime.Now,
+                        DateApplied = applied.DateTime,
+                        DateAppliedWithOffset = applied,
                         Messages = initInfo.Events.ToSingleString(),
                         ConfigJson = InstallConfigSnapshotRedactor.Redact(initInfo.ConfigurationJSon)
                     });

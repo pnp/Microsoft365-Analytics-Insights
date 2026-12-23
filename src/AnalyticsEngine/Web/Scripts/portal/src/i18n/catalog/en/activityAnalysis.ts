@@ -177,16 +177,49 @@ export const activityAnalysis = {
   'activityAnalysis.suppressed.title': 'Figures hidden',
   'activityAnalysis.suppressed.body':
     'Fewer than 5 people have recorded activity in this period, so the figures are hidden to protect their privacy. Try a longer period.',
+  'activityAnalysis.withheld.value': 'Withheld',
+  'activityAnalysis.withheld.reason': 'Withheld: fewer than 5 people had any, or it would reveal another withheld total',
+  'activityAnalysis.withheld.matrixNote':
+    'A dash means the total is withheld: fewer than 5 people had any of that activity, or the total would reveal one that is withheld. The number of people is still shown.',
+  'activityAnalysis.withheld.weeklyNote':
+    'Gaps are weeks whose total is withheld: fewer than 5 people had any of that activity, or the total would reveal one that is withheld. The number of active people is still shown.',
+  'activityAnalysis.withheld.workbook':
+    'Fewer than 5 people had any of that activity, or the total would reveal one that is withheld. The number of people is still shown.',
 
   'activityAnalysis.print.scope': 'Period: {period}. Metrics: {metrics}.',
   'activityAnalysis.print.filters': 'Filtered by: {filters}.',
   'activityAnalysis.print.noFilters': 'No filters: everyone with recorded activity in the period.',
+
+  'activityAnalysis.export.button': 'Export to Excel',
+  'activityAnalysis.export.fileName': 'activity-analysis-{from}-{to}.xlsx',
+  'activityAnalysis.export.exporting': 'Exporting…',
+  'activityAnalysis.export.tooltip':
+    'Export the summary, weekly figures and department results for the current period, selected metrics and applied filters. Named-person lists are not included.',
+  'activityAnalysis.export.failed': 'The Excel export could not be downloaded. Try again.',
+  'activityAnalysis.workbook.summary': 'Summary',
+  'activityAnalysis.workbook.property': 'Property',
+  'activityAnalysis.workbook.value': 'Value',
+  'activityAnalysis.workbook.generatedUtc': 'Data prepared (UTC)',
+  'activityAnalysis.workbook.populationPeople': 'People in the reporting population',
+  'activityAnalysis.workbook.matchingPeople': 'Matching people',
+  'activityAnalysis.workbook.noFilters': 'None',
+  'activityAnalysis.workbook.globalApplied': 'The administrator’s report filter is applied.',
+  'activityAnalysis.workbook.scope': 'Export scope',
+  'activityAnalysis.workbook.aggregateOnly': 'Aggregate figures only. Named-person lists and expanded department members are not included. Durations are in hours.',
+  'activityAnalysis.workbook.source': 'Source',
+  'activityAnalysis.workbook.week': 'Week starting',
+  'activityAnalysis.workbook.weekly': 'Weekly metrics',
+  'activityAnalysis.workbook.companies': 'Companies',
+  'activityAnalysis.workbook.departments': 'Departments',
+  'activityAnalysis.workbook.company': 'Company',
+  'activityAnalysis.workbook.results': 'Department results',
 
   'activityAnalysis.unit.withHours': '{metric} (hours)',
 
   'activityAnalysis.error.availabilityFailed': 'Couldn’t check whether activity analysis is available ({status}).',
   'activityAnalysis.error.reportFailed': 'Couldn’t load the activity analysis ({status}).',
   'activityAnalysis.error.peopleFailed': 'Couldn’t load the people ({status}).',
+  'activityAnalysis.error.exportFailed': 'Couldn’t download the Excel export ({status}).',
   'activityAnalysis.error.invalidPeriod':
     'The period isn’t valid. Choose a first week on or before the last week, within the longest period the report covers.',
   'activityAnalysis.error.invalidMetric': 'One of the selected metrics isn’t available any more. Reload the page to see the current list.',

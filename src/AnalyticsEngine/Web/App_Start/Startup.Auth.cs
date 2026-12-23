@@ -58,7 +58,16 @@ namespace Web.AnalyticsWeb
         {
             app.SetDefaultSignInAsAuthenticationType(CookieAuthenticationDefaults.AuthenticationType);
 
-            app.UseCookieAuthentication(new CookieAuthenticationOptions());
+            // The installer sets WebAppURL to the browser-facing HTTPS reply URL. The session cookie stays Secure
+            // even if TLS terminates before IIS. Keep the existing scheme-based behavior for local HTTP.
+            // This is only the portal session: Katana's nonce must still cross the Entra form_post (SameSite=None).
+            var httpsReply = Uri.TryCreate(openIdConnectOptions.RedirectUri, UriKind.Absolute, out var replyUri)
+                && replyUri.Scheme == Uri.UriSchemeHttps;
+            app.UseCookieAuthentication(new CookieAuthenticationOptions
+            {
+                CookieSecure = httpsReply ? CookieSecureOption.Always : CookieSecureOption.SameAsRequest,
+                CookieSameSite = SameSiteMode.Lax,
+            });
 
             ConfigureCostCallback(app);
             app.UseOpenIdConnectAuthentication(openIdConnectOptions);

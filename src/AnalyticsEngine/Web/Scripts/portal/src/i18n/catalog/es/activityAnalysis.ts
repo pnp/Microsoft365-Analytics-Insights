@@ -177,16 +177,49 @@ const activityAnalysis: Record<keyof typeof en, string> = {
   'activityAnalysis.suppressed.title': 'Cifras ocultas',
   'activityAnalysis.suppressed.body':
     'Menos de 5 personas tienen actividad registrada en este periodo, así que las cifras se ocultan para proteger su privacidad. Pruebe con un periodo más largo.',
+  'activityAnalysis.withheld.value': 'Oculto',
+  'activityAnalysis.withheld.reason': 'Oculto: menos de 5 personas tuvieron alguna, o permitiría deducir otro total oculto',
+  'activityAnalysis.withheld.matrixNote':
+    'Una raya indica que el total está oculto: menos de 5 personas tuvieron esa actividad, o el total permitiría deducir otro que está oculto. El número de personas sí se muestra.',
+  'activityAnalysis.withheld.weeklyNote':
+    'Los huecos son semanas cuyo total está oculto: menos de 5 personas tuvieron esa actividad, o el total permitiría deducir otro que está oculto. El número de personas activas sí se muestra.',
+  'activityAnalysis.withheld.workbook':
+    'Menos de 5 personas tuvieron esa actividad, o el total permitiría deducir otro que está oculto. El número de personas sí se muestra.',
 
   'activityAnalysis.print.scope': 'Periodo: {period}. Métricas: {metrics}.',
   'activityAnalysis.print.filters': 'Filtrado por: {filters}.',
   'activityAnalysis.print.noFilters': 'Sin filtros: todas las personas con actividad registrada en el periodo.',
+
+  'activityAnalysis.export.button': 'Exportar a Excel',
+  'activityAnalysis.export.fileName': 'analisis-actividad-{from}-{to}.xlsx',
+  'activityAnalysis.export.exporting': 'Exportando…',
+  'activityAnalysis.export.tooltip':
+    'Exporta el resumen, las cifras semanales y los resultados por departamento del periodo actual, con las métricas seleccionadas y los filtros aplicados. No incluye listas de personas identificadas.',
+  'activityAnalysis.export.failed': 'No se ha podido descargar la exportación a Excel. Vuelva a intentarlo.',
+  'activityAnalysis.workbook.summary': 'Resumen',
+  'activityAnalysis.workbook.property': 'Propiedad',
+  'activityAnalysis.workbook.value': 'Valor',
+  'activityAnalysis.workbook.generatedUtc': 'Datos preparados (UTC)',
+  'activityAnalysis.workbook.populationPeople': 'Personas en la población del informe',
+  'activityAnalysis.workbook.matchingPeople': 'Personas que coinciden',
+  'activityAnalysis.workbook.noFilters': 'Ninguno',
+  'activityAnalysis.workbook.globalApplied': 'Se aplica el filtro de informes del administrador.',
+  'activityAnalysis.workbook.scope': 'Alcance de la exportación',
+  'activityAnalysis.workbook.aggregateOnly': 'Solo cifras agregadas. No incluye listas de personas identificadas ni los miembros de los departamentos desplegados. Las duraciones se expresan en horas.',
+  'activityAnalysis.workbook.source': 'Origen',
+  'activityAnalysis.workbook.week': 'Semana que comienza el',
+  'activityAnalysis.workbook.weekly': 'Métricas semanales',
+  'activityAnalysis.workbook.companies': 'Empresas',
+  'activityAnalysis.workbook.departments': 'Departamentos',
+  'activityAnalysis.workbook.company': 'Empresa',
+  'activityAnalysis.workbook.results': 'Resultados por departamento',
 
   'activityAnalysis.unit.withHours': '{metric} (horas)',
 
   'activityAnalysis.error.availabilityFailed': 'No se pudo comprobar si el análisis de actividad está disponible ({status}).',
   'activityAnalysis.error.reportFailed': 'No se pudo cargar el análisis de actividad ({status}).',
   'activityAnalysis.error.peopleFailed': 'No se pudieron cargar las personas ({status}).',
+  'activityAnalysis.error.exportFailed': 'No se ha podido descargar la exportación a Excel ({status}).',
   'activityAnalysis.error.invalidPeriod':
     'El periodo no es válido. Elija una primera semana anterior o igual a la última, dentro del periodo más largo que abarca el informe.',
   'activityAnalysis.error.invalidMetric': 'Una de las métricas seleccionadas ya no está disponible. Vuelva a cargar la página para ver la lista actual.',

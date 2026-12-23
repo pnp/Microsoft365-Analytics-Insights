@@ -19,7 +19,9 @@ namespace Web.AnalyticsWeb.Models.Dlp
     /// </para>
     /// <para>
     /// <b>Aggregates only.</b> Nothing here names a person or carries prompt content, so every signed-in
-    /// reader may see it. Model and plugin names are Microsoft's identifiers, shown as reported.
+    /// reader may open it. A figure that is about fewer than five people is null for a reader without See PII
+    /// (<see cref="WithoutFewPeople"/>, #844): null is always "withheld" here, except in the ratios, which are also
+    /// null when they have no denominator. Model and plugin names are Microsoft's identifiers, shown as reported.
     /// </para>
     /// </remarks>
     public class DlpGovernanceSummary
@@ -32,7 +34,17 @@ namespace Web.AnalyticsWeb.Models.Dlp
 
         /// <summary>Copilot interactions in the window: the population every figure below is drawn from.</summary>
         [JsonProperty("interactions")]
-        public long Interactions { get; set; }
+        public long? Interactions { get; set; } = 0;
+
+        /// <summary>Distinct people behind <see cref="Interactions"/>. Only decides what a reader is shown; internal, so never sent.</summary>
+        internal long People { get; set; }
+
+        /// <summary>
+        /// True when fewer than five people are behind the window's interactions, so none of the section's figures is given
+        /// to a reader without See PII. Sent only when true.
+        /// </summary>
+        [JsonProperty("withheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Withheld { get; set; }
 
         /// <summary>Interactions with a prompt Microsoft flagged as a jailbreak attempt (<c>copilot_event_messages.jailbreak_detected</c>).</summary>
         [JsonProperty("jailbreak")]
@@ -54,7 +66,10 @@ namespace Web.AnalyticsWeb.Models.Dlp
         /// most Microsoft 365 Copilot interactions, so this is normally far below <see cref="Interactions"/>.
         /// </summary>
         [JsonProperty("interactionsWithModel")]
-        public long InteractionsWithModel { get; set; }
+        public long? InteractionsWithModel { get; set; } = 0;
+
+        /// <summary>Distinct people behind <see cref="InteractionsWithModel"/>; internal, so never sent.</summary>
+        internal long PeopleWithModel { get; set; }
 
         /// <summary>The models named, most used first, each as a share of <see cref="Interactions"/>.</summary>
         [JsonProperty("models")]
@@ -62,33 +77,97 @@ namespace Web.AnalyticsWeb.Models.Dlp
 
         /// <summary>Interactions on which Copilot invoked at least one AI system plugin, such as web search.</summary>
         [JsonProperty("interactionsWithPlugin")]
-        public long InteractionsWithPlugin { get; set; }
+        public long? InteractionsWithPlugin { get; set; } = 0;
+
+        /// <summary>Distinct people behind <see cref="InteractionsWithPlugin"/>; internal, so never sent.</summary>
+        internal long PeopleWithPlugin { get; set; }
 
         /// <summary>The plugins invoked, most used first, each as a share of <see cref="Interactions"/>.</summary>
         [JsonProperty("plugins")]
         public List<DlpGovernanceMixRow> Plugins { get; set; } = new List<DlpGovernanceMixRow>();
+
+        /// <summary>
+        /// The section for a reader without See PII: every total behind which there are fewer than
+        /// <paramref name="minimumPeople"/> people is null, with whatever is worked out from it. The models and plugins
+        /// themselves are Microsoft's, not anyone's group, so a rarely used one is still listed (#844) - unless the people
+        /// behind all of them together are that few.
+        /// </summary>
+        /// <returns>A copy. This object is cached and shared with readers who hold the permission, so it is never edited.</returns>
+        public DlpGovernanceSummary WithoutFewPeople(int minimumPeople)
+        {
+            if (DlpGovernanceMaths.IsFew(Interactions, People, minimumPeople))
+            {
+                return new DlpGovernanceSummary
+                {
+                    FromUtc = FromUtc,
+                    ToUtc = ToUtc,
+                    Withheld = true,
+                    Interactions = null,
+                    Jailbreak = DlpGovernanceRate.WithheldRate(),
+                    Xpia = DlpGovernanceRate.WithheldRate(),
+                    SensitivityLabels = DlpGovernanceLabelShare.WithheldShare(),
+                    InteractionsWithModel = null,
+                    InteractionsWithPlugin = null,
+                };
+            }
+
+            var fewWithModel = DlpGovernanceMaths.IsFew(InteractionsWithModel, PeopleWithModel, minimumPeople);
+            var fewWithPlugin = DlpGovernanceMaths.IsFew(InteractionsWithPlugin, PeopleWithPlugin, minimumPeople);
+            return new DlpGovernanceSummary
+            {
+                FromUtc = FromUtc,
+                ToUtc = ToUtc,
+                Interactions = Interactions,
+                Jailbreak = Jailbreak.WithoutFewPeople(minimumPeople),
+                Xpia = Xpia.WithoutFewPeople(minimumPeople),
+                SensitivityLabels = SensitivityLabels.WithoutFewPeople(minimumPeople),
+                InteractionsWithModel = fewWithModel ? null : InteractionsWithModel,
+                Models = fewWithModel ? new List<DlpGovernanceMixRow>() : Models,
+                InteractionsWithPlugin = fewWithPlugin ? null : InteractionsWithPlugin,
+                Plugins = fewWithPlugin ? new List<DlpGovernanceMixRow>() : Plugins,
+            };
+        }
     }
 
     /// <summary>A per-interaction flag, as a rate per 10,000 of the interactions it was reported on.</summary>
     public class DlpGovernanceRate
     {
-        /// <summary>The numerator: interactions on which the flag was reported TRUE at least once.</summary>
+        /// <summary>
+        /// The numerator: interactions on which the flag was reported TRUE at least once. Null for a reader without See PII
+        /// when fewer than five people had one: "somebody was flagged" is all they are told.
+        /// </summary>
         [JsonProperty("flaggedInteractions")]
-        public long FlaggedInteractions { get; set; }
+        public long? FlaggedInteractions { get; set; } = 0;
+
+        /// <summary>Distinct people behind each count. Only decide what a reader is shown; internal, so never sent.</summary>
+        internal long FlaggedPeople { get; set; }
+        internal long ReportedPeople { get; set; }
 
         /// <summary>
         /// The denominator: interactions on which the flag was reported at all, true or false. An interaction
         /// whose flag is NULL everywhere is in neither figure.
         /// </summary>
         [JsonProperty("reportedInteractions")]
-        public long ReportedInteractions { get; set; }
+        public long? ReportedInteractions { get; set; } = 0;
 
         /// <summary>
         /// Flagged interactions per 10,000 reported ones. Null - unknown, never 0 - when the flag was reported
-        /// on no interaction at all.
+        /// on no interaction at all, or when either count is withheld.
         /// </summary>
         [JsonProperty("ratePer10000")]
-        public double? RatePer10000 => DlpGovernanceMaths.PerTenThousand(FlaggedInteractions, ReportedInteractions);
+        public double? RatePer10000 => FlaggedInteractions.HasValue && ReportedInteractions.HasValue
+            ? DlpGovernanceMaths.PerTenThousand(FlaggedInteractions.Value, ReportedInteractions.Value)
+            : null;
+
+        internal static DlpGovernanceRate WithheldRate() => new DlpGovernanceRate { FlaggedInteractions = null, ReportedInteractions = null };
+
+        internal DlpGovernanceRate WithoutFewPeople(int minimumPeople)
+        {
+            if (DlpGovernanceMaths.IsFew(ReportedInteractions, ReportedPeople, minimumPeople)) return WithheldRate();
+            return DlpGovernanceMaths.IsFew(FlaggedInteractions, FlaggedPeople, minimumPeople)
+                ? new DlpGovernanceRate { FlaggedInteractions = null, ReportedInteractions = ReportedInteractions }
+                : this;
+        }
     }
 
     /// <summary>The share of the content Copilot used that carried a sensitivity label.</summary>
@@ -100,21 +179,41 @@ namespace Web.AnalyticsWeb.Models.Dlp
     /// </remarks>
     public class DlpGovernanceLabelShare
     {
-        /// <summary>Resources Copilot used that carried a sensitivity label.</summary>
+        /// <summary>
+        /// Resources Copilot used that carried a sensitivity label. Null for a reader without See PII when fewer than five
+        /// people used one.
+        /// </summary>
         [JsonProperty("labelledResources")]
-        public long LabelledResources { get; set; }
+        public long? LabelledResources { get; set; } = 0;
+
+        /// <summary>Distinct people behind the labelled resources, and behind all of them; internal, so never sent.</summary>
+        internal long LabelledPeople { get; set; }
+        internal long People { get; set; }
 
         /// <summary>The denominator: every resource Copilot used, counted once per interaction.</summary>
         [JsonProperty("resources")]
-        public long Resources { get; set; }
+        public long? Resources { get; set; } = 0;
 
         /// <summary>Interactions in which Copilot used at least one resource.</summary>
         [JsonProperty("interactionsWithResources")]
-        public long InteractionsWithResources { get; set; }
+        public long? InteractionsWithResources { get; set; } = 0;
 
-        /// <summary>Labelled resources as a fraction (0-1) of all resources. Null when Copilot used none.</summary>
+        /// <summary>Labelled resources as a fraction (0-1) of all resources. Null when Copilot used none, or when either count is withheld.</summary>
         [JsonProperty("share")]
-        public double? Share => DlpGovernanceMaths.Share(LabelledResources, Resources);
+        public double? Share => LabelledResources.HasValue && Resources.HasValue
+            ? DlpGovernanceMaths.Share(LabelledResources.Value, Resources.Value)
+            : null;
+
+        internal static DlpGovernanceLabelShare WithheldShare() =>
+            new DlpGovernanceLabelShare { LabelledResources = null, Resources = null, InteractionsWithResources = null };
+
+        internal DlpGovernanceLabelShare WithoutFewPeople(int minimumPeople)
+        {
+            if (DlpGovernanceMaths.IsFew(InteractionsWithResources, People, minimumPeople)) return WithheldShare();
+            return DlpGovernanceMaths.IsFew(LabelledResources, LabelledPeople, minimumPeople)
+                ? new DlpGovernanceLabelShare { LabelledResources = null, Resources = Resources, InteractionsWithResources = InteractionsWithResources }
+                : this;
+        }
     }
 
     /// <summary>One AI model or system plugin, and how many of the window's interactions used it.</summary>
@@ -160,6 +259,12 @@ namespace Web.AnalyticsWeb.Models.Dlp
 
             return flagged * (double)RateBase / reported;
         }
+
+        /// <summary>
+        /// Whether a count is about fewer than <paramref name="minimumPeople"/> people. Nothing counted is about nobody; a
+        /// count nobody was identified behind is treated as about few, because nothing says it is about more.
+        /// </summary>
+        internal static bool IsFew(long? count, long people, int minimumPeople) => count > 0 && people < minimumPeople;
 
         /// <summary><paramref name="part"/> as a fraction of <paramref name="whole"/>, or null when there is no whole.</summary>
         public static double? Share(long part, long whole)

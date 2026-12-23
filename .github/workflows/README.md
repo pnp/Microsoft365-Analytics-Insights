@@ -89,13 +89,36 @@ the reference to the project that actually needs it rather than relaxing the rul
 * `STATSAPISECRET` and `STATSAPIURL` go to the Office 365 importer's *Configure packages* step, which
   writes them into that importer's `App.Release.config` for the usage-stats upload. No other package's
   release config takes a secret.
-* `PFX_BASE64` and `PFX_KEY` go to *Sign and verify installer*, which runs in release builds only.
+* `PFX_BASE64` and `PFX_KEY` go to *Sign and verify installer with PFX*, which runs only for
+  the installer in signed builds using the existing PFX provider.
+* When Artifact Signing is selected, the signing credentials and profile settings go only to
+  *Sign installer with Azure Artifact Signing*. The expected publisher subject goes only to
+  *Verify publicly trusted installer signature*.
 
 No other step sees a secret: not the MSBuild step that runs the portal's `npm ci` and build, not
 AITracker's `npm ci`, and not the other third-party actions. `ci` and `pr` still pass
 `secrets: inherit`, but a secret that the workflow never names reaches no step. Put a new
-secret-backed value in the `env` of the step that consumes it, never in workflow- or job-level `env`,
+secret-backed value in the `env` or action inputs of the step that consumes it, never in workflow- or job-level `env`,
 where every step and every npm lifecycle script would get it.
+
+### Opting in to public installer signing
+
+Signed release builds use the existing PFX when `INSTALLER_SIGNING_PROVIDER` is unset or `pfx`.
+Ordinary on-demand packages remain unsigned. Before setting the repository variable to
+`artifact-signing`, complete [Artifact Signing identity validation](https://learn.microsoft.com/azure/artifact-signing/quickstart),
+create a **Public Trust** certificate profile, and grant the CI app the
+**Artifact Signing Certificate Profile Signer** role on that profile. Configure these repository secrets:
+
+* `SIGNING_AZURE_TENANT_ID`, `SIGNING_AZURE_CLIENT_ID` and `SIGNING_AZURE_CLIENT_SECRET`: the CI app identity and credential.
+* `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT_NAME` and `SIGNING_CERT_PROFILE_NAME`: the account's signing endpoint and profile.
+* `SIGNING_PUBLISHER_SUBJECT`: the full signing certificate subject as returned by Windows, not its rotating thumbprint.
+
+The selected provider signs only `AnalyticsInstaller.exe`. With Artifact Signing selected, a failed
+signing attempt or an invalid, wrong-publisher or untimestamped signature blocks packaging; it
+does not fall back to the PFX. Before relying on it for stable releases, download an authorized
+testing build and run `signtool verify /pa /v /tw AnalyticsInstaller.exe` on a clean Windows machine.
+Verify the publisher and test downloads on both default and managed Windows. A trusted signature
+does not guarantee that SmartScreen or an organization's application-control policy will allow it.
 
 ## SPFx package
 
@@ -183,11 +206,13 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
   in any workflow, because branch protection accepts a check run of that name from any of them. A
   job counts if its check run could have that name, taking an expression in the job's name to render
   as anything (as GitHub reads it, an expression ends at the first `}}` outside a quoted string) and
-  allowing for the matrix values GitHub adds to a matrix job's name. A job that calls a reusable
-  workflow doesn't report under its own name, so the job that owns a required check must have no
-  `uses` and no matrix, and report exactly that name. A required workflow's `pull_request` trigger
-  has no path or branch filter and runs at least on `opened`, `synchronize` and `reopened` (GitHub's
-  default), or its checks would never report on some pull requests and would block them for ever.
+  allowing for the matrix values GitHub adds to a matrix job's name. A block `strategy` without a
+  `matrix` does not rename a job; an opaque inline strategy is treated as possibly having a matrix.
+  A job that calls a reusable workflow doesn't report under its own name, so the job that owns a
+  required check must have no `uses` and no matrix, and report exactly that name. A required
+  workflow's `pull_request` trigger has no path or branch filter and runs at least on `opened`,
+  `synchronize` and `reopened` (GitHub's default), or its checks would never report on some pull
+  requests and would block them for ever.
   The job that reports `gitleaks` must be the one that runs the scan. No release-job step can be
   skipped or carried past on failure, and in every workflow only two steps can create or change a
   release: the release job's draft candidate, and its publication, which runs after the assets are
@@ -234,7 +259,13 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
     Each value is read whole, as YAML decodes it, so a quoted word may run over several lines. A
     redirection and its target (`2>&1`, `&>/dev/null`, `>out.json`) are not words, wherever they
     are written; a substitution (`$(...)`, `` `...` ``) or expansion is part of the word it is in,
-    so a `|` inside one ends no command; and `$'...'` is decoded.
+    so a `|` inside one ends no command. A Bash command substitution's comments and nested `$'...'`
+    quotes do not end it. The reader keeps `${...}` and arithmetic expansions (`$((...))`,
+    `$[...]`) together and decodes Bash ANSI-C quotes (`$'...'`) in UTF-8, including octal, hex,
+    Unicode, control escapes and NUL truncation. If it encounters brace expansion or extglob in
+    the command's words, or a `case` or here-document in a parenthesized substitution there, it
+    reports the step for review rather than guessing. Non-scalar ANSI-C Unicode escapes also require
+    review. Rewrite these as explicit shell words so the contract can check them.
     Each step is read as written, and as bash, PowerShell and cmd read a line continued with `\`, a
     backtick or `^`, so a command continued over several lines is read whole. It errs on the side
     of reporting: a command named in a comment counts, since cmd has no comments, and so does a
@@ -245,7 +276,8 @@ Run it locally before merging an affected PR. If it fails, rebuild the extension
     read from a file (`-K`, `.curlrc`, `--url @file`), an endpoint spelled other than as
     `releases` (percent-encoded, say), gh aliases and extensions, other HTTP clients
     (`Invoke-RestMethod`, `Invoke-WebRequest` and Windows PowerShell's `curl` alias for it,
-    `wget`, script libraries), PowerShell's and cmd's escapes inside a word, a release's tag
+    `wget`, script libraries), a command name with quoting or escaping inside the word (`c''url`),
+    arbitrary `${...}` inside `$((...))`, PowerShell's and cmd's escapes inside a word, a release's tag
     pushed, moved or deleted with git, a commit status or check run with a required check's name
     that the API or an app posts, an Octokit request whose method is set in an options object, or
     what a called script, an action or a composite action does. It guards against accidental

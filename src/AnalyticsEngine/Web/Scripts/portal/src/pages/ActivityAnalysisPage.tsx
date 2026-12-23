@@ -11,13 +11,14 @@ import {
   Spinner,
   Text,
   Title3,
+  Tooltip,
   makeStyles,
   mergeClasses,
   tokens,
 } from '@fluentui/react-components';
-import { Filter16Regular } from '@fluentui/react-icons';
-import { fetchActivityAnalysisAvailability, fetchActivityAnalysisReport } from '../api/activityAnalysisApi';
-import { formatList, formatNumber, plural, useT, type TranslationKey } from '../i18n';
+import { ArrowDownload16Regular, Filter16Regular } from '@fluentui/react-icons';
+import { downloadActivityAnalysisExport, fetchActivityAnalysisAvailability, fetchActivityAnalysisReport } from '../api/activityAnalysisApi';
+import { formatList, formatNumber, plural, useI18n, useT, type TranslationKey } from '../i18n';
 import { usePortalAccess } from '../access';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import InfoTip from '../components/shared/InfoTip';
@@ -112,6 +113,7 @@ const useStyles = makeStyles({
   actions: {
     display: 'flex',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: '8px',
     paddingTop: '18px',
   },
@@ -330,6 +332,7 @@ export default function ActivityAnalysisPage() {
 function ActivityAnalysisView({ availability }: { availability: ActivityAnalysisAvailability }) {
   const styles = useStyles();
   const t = useT();
+  const { language } = useI18n();
   const { seePii } = usePortalAccess();
   const periodLabelId = useId();
   const filtersPanelId = useId();
@@ -413,6 +416,32 @@ function ActivityAnalysisView({ availability }: { availability: ActivityAnalysis
   const reportQuery = result?.data ? result.query : null;
   const reportError = query && !loading && result?.error ? result.error : null;
 
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportController = useRef<AbortController | null>(null);
+  const canExport = report !== null && !report.suppressed && !loading && sameKeys(selected, requested);
+
+  useEffect(() => {
+    setExporting(false);
+    setExportError(null);
+    return () => exportController.current?.abort();
+  }, [requestId, selected, language]);
+
+  const onExport = async (): Promise<void> => {
+    if (!canExport || !reportQuery || exporting) return;
+    const controller = new AbortController();
+    exportController.current = controller;
+    setExporting(true);
+    setExportError(null);
+    try {
+      await downloadActivityAnalysisExport(reportQuery, language, controller.signal);
+    } catch (e: unknown) {
+      if (!controller.signal.aborted) setExportError(e instanceof Error ? e.message : t('activityAnalysis.export.failed'));
+    } finally {
+      if (!controller.signal.aborted) setExporting(false);
+    }
+  };
+
   const metricLabels = (report?.metrics ?? requested).map((key) => metricLabel(t, key, metrics.get(key)?.label));
   const periodSummary = period
     ? t(plural(weekCount(period), 'activityAnalysis.period.summary.one', 'activityAnalysis.period.summary.other'), {
@@ -470,6 +499,11 @@ function ActivityAnalysisView({ availability }: { availability: ActivityAnalysis
                 ? t('activityAnalysis.filters.buttonWithCount', { count: formatNumber(filterCount) })
                 : t('activityAnalysis.filters.button')}
             </Button>
+            <Tooltip relationship="description" content={t('activityAnalysis.export.tooltip')}>
+              <Button icon={<ArrowDownload16Regular />} disabled={!canExport || exporting} onClick={onExport}>
+                {exporting ? t('activityAnalysis.export.exporting') : t('activityAnalysis.export.button')}
+              </Button>
+            </Tooltip>
             <PrintButton tooltip={t('activityAnalysis.page.printTooltip')} />
           </div>
         </div>
@@ -533,6 +567,16 @@ function ActivityAnalysisView({ availability }: { availability: ActivityAnalysis
           licences={lastGood?.licences ?? []}
           echoNames={lastGood?.userFilter?.dimensionNames}
         />
+        {exportError && (
+          <MessageBar intent="error">
+            <MessageBarBody>{exportError}</MessageBarBody>
+            <MessageBarActions>
+              <Button size="small" disabled={!canExport || exporting} onClick={onExport}>
+                {t('activityAnalysis.page.retry')}
+              </Button>
+            </MessageBarActions>
+          </MessageBar>
+        )}
       </Card>
 
       {filtersOpen && (

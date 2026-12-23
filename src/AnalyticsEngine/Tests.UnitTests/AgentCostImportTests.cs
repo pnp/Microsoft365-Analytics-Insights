@@ -372,6 +372,34 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task AgentCostSources_StalledRetryFailsRatherThanReportingNoData(bool azureCostQuery)
+        {
+            const string scope = "/subscriptions/00000000-0000-0000-0000-000000000000";
+            var day = new DateTime(2026, 9, 16);
+            var clock = new AutoThrottleHttpClientTests.FakeRetryClock(new DateTimeOffset(day, TimeSpan.Zero));
+            var handler = new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9");
+
+            using (var client = new DataUtils.Http.AutoThrottleHttpClient(handler, Logger, clock) { MaxTotalRetryBudgetSeconds = 10 })
+            {
+                Task call = azureCostQuery
+                    ? (Task)new AzureCostManagementSource(client, new AzureCostImportSettings { Scopes = new[] { scope } }, Logger)
+                        .GetDailyCostsAsync(scope, day, day)
+                    : new PowerPlatformLicensingCreditSource(client, Logger).GetCapacityAsync();
+
+                Assert.AreEqual(TimeSpan.FromSeconds(9), clock.Elapsed);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                Assert.IsTrue(handler.RetryToken.IsCancellationRequested, "The cost source must pass the retry token to its send.");
+
+                var failure = await Assert.ThrowsAsync<HttpRequestException>(() => call);
+                Assert.IsInstanceOfType(failure.InnerException, typeof(TimeoutException));
+                Assert.AreEqual(2, handler.Requests.Count);
+                Assert.IsTrue(handler.Requests.All(request => request.Method == (azureCostQuery ? HttpMethod.Post : HttpMethod.Get)));
+            }
+        }
+
+        [DataTestMethod]
         [DataRow(1)]
         [DataRow(2)]
         public async Task AzureSource_ABlankOrRowlessSuccess_IsAnIncompleteRead_OnAnyPage(int failingPage)

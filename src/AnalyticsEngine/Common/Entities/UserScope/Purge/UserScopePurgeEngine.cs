@@ -607,7 +607,7 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.users u WHERE u.azure_ad_id = CONVERT(nvarch
             }
 
             string keyType;
-            var lateUsageGuard = "";
+            var lateCascadeGuard = "";
             var coverageSource = step.Schema == "dbo" && step.Kind == UserScopePurgeStepKind.Delete
                 ? UsageReportCoverageStore.WeeklySources.SingleOrDefault(source => step.Table == source + "_user_activity_log") : null;
             // No matching facts at preflight. Never delete a later arrival under an in-memory ledger;
@@ -632,7 +632,10 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.users u WHERE u.azure_ad_id = CONVERT(nvarch
                     // silently erasing an unstaged day or relying on an FK error to keep it.
                     foreach (var table in UsageReportCoverageStore.WeeklySources.Select(source => source + "_user_activity_log"))
                         if (await TableExistsAsync(connection, table).ConfigureAwait(false))
-                            lateUsageGuard += $" AND NOT EXISTS (SELECT 1 FROM dbo.[{table}] u WITH (HOLDLOCK, FORCESEEK) WHERE u.user_id = t.id)";
+                            lateCascadeGuard += $" AND NOT EXISTS (SELECT 1 FROM dbo.[{table}] u WITH (HOLDLOCK, FORCESEEK) WHERE u.user_id = t.id)";
+                    // A message that survived the sent-email step (or arrived later) must not cascade away its recipients.
+                    if (await TableExistsAsync(connection, "sent_emails").ConfigureAwait(false))
+                        lateCascadeGuard += " AND NOT EXISTS (SELECT 1 FROM dbo.sent_emails m WITH (HOLDLOCK, FORCESEEK) WHERE m.user_id = t.id)";
                 }
             }
 
@@ -659,15 +662,15 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.users u WHERE u.azure_ad_id = CONVERT(nvarch
                     try
                     {
                         result = await userDeletes.ExecuteAsync(dispatch => RunWindowAsync(session.Connection, step, keyType,
-                            job.StepAfter, window, unknownUserId, lateUsageGuard, dispatch), r => r.Affected).ConfigureAwait(false);
+                            job.StepAfter, window, unknownUserId, lateCascadeGuard, dispatch), r => r.Affected).ConfigureAwait(false);
                     }
                     catch (SqlException ex) when (ex.Number == 547)
                     {
-                        result = await DeleteUsersOneByOneAsync(session, keyType, job.StepAfter, window, lateUsageGuard, userDeletes).ConfigureAwait(false);
+                        result = await DeleteUsersOneByOneAsync(session, keyType, job.StepAfter, window, lateCascadeGuard, userDeletes).ConfigureAwait(false);
                     }
                 }
                 else result = await WithRetriesAsync(session, () => coverageSource == null
-                        ? RunWindowAsync(session.Connection, step, keyType, job.StepAfter, window, unknownUserId, lateUsageGuard)
+                        ? RunWindowAsync(session.Connection, step, keyType, job.StepAfter, window, unknownUserId, lateCascadeGuard)
                         : DeleteUsageWindowAsync(job, session, step, window, coverageSource, usageBatch, stopToken),
                     stopToken).ConfigureAwait(false);
                 if (result.Done)
@@ -1012,23 +1015,24 @@ SELECT DISTINCT report_day FROM #purge_usage_batch ORDER BY report_day;";
             }
         }
 
-        private Task<WindowResult> RunWindowAsync(SqlConnection connection, UserScopePurgeStep step, string keyType, string after, int window, int? unknownUserId, string lateUsageGuard, Action dispatch = null)
+        private Task<WindowResult> RunWindowAsync(SqlConnection connection, UserScopePurgeStep step, string keyType, string after, int window, int? unknownUserId, string lateCascadeGuard, Action dispatch = null)
         {
             var sql = step.Kind == UserScopePurgeStepKind.Calls ? BuildCallsWindowSql(keyType, after != null)
                 : IsWalkOfTheCandidates(step) ? BuildCandidateWindowSql(step, after != null)
-                : BuildWindowSql(step, keyType, after != null, lateUsageGuard);
+                : BuildWindowSql(step, keyType, after != null, lateCascadeGuard);
 
-            return ExecuteWindowAsync(connection, sql, keyType, after, window, unknownUserId, dispatch);
+            var batchSize = Math.Min(BatchSize, step.Lookup?.KeyRangeBatchSize ?? BatchSize);
+            return ExecuteWindowAsync(connection, sql, keyType, after, window, batchSize, unknownUserId, dispatch);
         }
 
         private async Task<WindowResult> ExecuteWindowAsync(SqlConnection connection, string sql, string keyType, string after,
-            int window, int? unknownUserId, Action dispatch)
+            int window, int batchSize, int? unknownUserId, Action dispatch)
         {
             using (var command = new SqlCommand(sql, connection))
             {
                 command.CommandTimeout = 600;
                 command.Parameters.Add("@window", SqlDbType.Int).Value = window;
-                command.Parameters.Add("@batch", SqlDbType.Int).Value = BatchSize;
+                command.Parameters.Add("@batch", SqlDbType.Int).Value = batchSize;
                 command.Parameters.Add("@unknownUserId", SqlDbType.Int).Value = (object)unknownUserId ?? DBNull.Value;
                 if (after != null)
                 {
@@ -1063,7 +1067,7 @@ SELECT DISTINCT report_day FROM #purge_usage_batch ORDER BY report_day;";
             }
         }
 
-        private async Task<WindowResult> DeleteUsersOneByOneAsync(UserScopePurgeSession session, string keyType, string after, int window, string lateUsageGuard, UserDeleteCheckpoint userDeletes)
+        private async Task<WindowResult> DeleteUsersOneByOneAsync(UserScopePurgeSession session, string keyType, string after, int window, string lateCascadeGuard, UserDeleteCheckpoint userDeletes)
         {
             var afterFilter = after == null ? "" : "WHERE t.[id] > @after ";
             var select = $@"
@@ -1106,7 +1110,7 @@ WHERE t.[id] <= @end{(after == null ? "" : " AND t.[id] > @after")}
                     deleted += await userDeletes.ExecuteAsync(async dispatch =>
                     {
                         using (var delete = new SqlCommand(
-                            $"DELETE t FROM dbo.users t WHERE t.id = @id AND NOT EXISTS (SELECT 1 FROM dbo.audit_events e WHERE e.user_id = @id){lateUsageGuard}; SELECT @@ROWCOUNT;", session.Connection))
+                            $"DELETE t FROM dbo.users t WHERE t.id = @id AND NOT EXISTS (SELECT 1 FROM dbo.audit_events e WHERE e.user_id = @id){lateCascadeGuard}; SELECT @@ROWCOUNT;", session.Connection))
                         {
                             delete.Parameters.Add("@id", SqlDbType.Int).Value = id;
                             dispatch();
@@ -1183,7 +1187,7 @@ WHERE t.[id] <= @end{(after == null ? "" : " AND t.[id] > @after")}
         /// events (20%) from 446 ms to 131 ms. <c>OPTION (RECOMPILE)</c> reached the same plan in most windows, but only most,
         /// and compiles on every one.
         /// </remarks>
-        internal static string BuildWindowSql(UserScopePurgeStep step, string keyType, bool hasAfter, string lateUsageGuard = "")
+        internal static string BuildWindowSql(UserScopePurgeStep step, string keyType, bool hasAfter, string lateCascadeGuard = "")
         {
             var key = $"t.[{step.KeyColumn}]";
             var afterWhere = hasAfter ? $"WHERE {key} > @after " : "";
@@ -1205,7 +1209,7 @@ WHERE t.[id] <= @end{(after == null ? "" : " AND t.[id] > @after")}
                     // deleting the user would silently orphan them. Any other reference fails the statement (error 547),
                     // which RunWindowAsync handles one user at a time.
                     action = $"DELETE TOP (@batch) t FROM {target} WHERE {key} <= @end{afterAnd} AND ({step.Match}) " +
-                             $"AND NOT EXISTS (SELECT 1 FROM dbo.audit_events e WHERE e.user_id = t.[id]){lateUsageGuard};";
+                             $"AND NOT EXISTS (SELECT 1 FROM dbo.audit_events e WHERE e.user_id = t.[id]){lateCascadeGuard};";
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(step));
@@ -1245,17 +1249,22 @@ END";
         /// snapshot (Azure SQL's default) a reference an importer has written but not yet committed is waited for rather
         /// than missed: <c>copilot_interaction_keywords</c> cascades, so a missed one would be deleted with the phrase. If an
         /// importer adds a reference between that check and the delete, the foreign key refuses the delete (error 547): the
-        /// statement alone is rolled back and tried again, when the new reference is seen and its lookup row kept. Counts
-        /// come back per table, like the calls window's.
+        /// statement alone is rolled back and tried again, when the new reference is seen and its lookup row kept.
+        /// Email address references are both indexed: hold their sought key ranges instead, so a writer cannot insert
+        /// a reference after the absence check. An unexpected FK conflict must not commit an edge delete without the prune.
+        /// Counts come back per table, like the calls window's.
         /// </remarks>
         private static string BuildReleasingWindowSql(UserScopePurgeStep step, string keyType, string key, string target,
             string afterWhere, string afterAnd, string resumeAt)
         {
             var lookup = step.Lookup;
+            var referenceHints = lookup.KeyRangeBatchSize.HasValue ? "HOLDLOCK, FORCESEEK" : "READCOMMITTEDLOCK";
+            var attemptLimit = lookup.KeyRangeBatchSize.HasValue ? " OR @attempt = 2" : "";
+            var recompile = lookup.KeyRangeBatchSize.HasValue ? " OPTION (RECOMPILE)" : "";
             var unreferenced = string.Concat(lookup.References.Select(reference =>
             {
                 var dot = reference.IndexOf('.');
-                return $"{Environment.NewLine}                      AND NOT EXISTS (SELECT 1 FROM dbo.[{reference.Substring(0, dot)}] x WITH (READCOMMITTEDLOCK) WHERE x.[{reference.Substring(dot + 1)}] = l.[id])";
+                return $"{Environment.NewLine}                      AND NOT EXISTS (SELECT 1 FROM dbo.[{reference.Substring(0, dot)}] x WITH ({referenceHints}) WHERE x.[{reference.Substring(dot + 1)}] = l.[id])";
             }));
 
             return $@"
@@ -1275,17 +1284,17 @@ BEGIN
         DELETE TOP (@batch) t OUTPUT deleted.[{lookup.Column}] INTO #released (id)
         FROM {target} WHERE {key} <= @end{afterAnd} AND ({step.Match});
         SET @affected = @@ROWCOUNT;
-        WHILE @attempt < 3
+        WHILE @affected > 0 AND @attempt < 3
         BEGIN
             BEGIN TRY
                 DELETE l FROM dbo.[{lookup.Table}] l
-                WHERE l.[id] IN (SELECT r.id FROM #released r WHERE r.id IS NOT NULL){unreferenced};
+                WHERE l.[id] IN (SELECT r.id FROM #released r WHERE r.id IS NOT NULL){unreferenced}{recompile};
                 SET @pruned = @@ROWCOUNT;
                 BREAK;
             END TRY
             BEGIN CATCH
                 -- An importer referred to one of them since the check: it is in use again, and stays.
-                IF ERROR_NUMBER() <> 547 OR XACT_STATE() <> 1
+                IF ERROR_NUMBER() <> 547 OR XACT_STATE() <> 1{attemptLimit}
                 BEGIN
                     ;THROW;
                 END

@@ -8,6 +8,7 @@ using CloudInstallEngine;
 using CloudInstallEngine.Azure;
 using CloudInstallEngine.Azure.InstallTasks;
 using CloudInstallEngine.Models;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
@@ -462,7 +463,7 @@ namespace Tests.UnitTests.InstallTests
         [TestMethod]
         public void DurableManifestCheckpointPreservesOperatorInputsAndUnicodeAndDoesNotClaimSuccess()
         {
-            var directory = Path.Combine(Environment.CurrentDirectory, "network-provenance-test-" + Guid.NewGuid().ToString("N"));
+            var directory = Path.Combine(Path.GetTempPath(), "network-provenance-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             try
             {
@@ -702,6 +703,294 @@ namespace Tests.UnitTests.InstallTests
             }
         }
 
+        [TestMethod]
+        public async Task CleanupAdvice_LegacyNetworkingIsListedInASafeOrderAndClearsAsTheOperatorWorksThroughIt()
+        {
+            const string recordId = ZoneId + "/A/contoso-sql", linkId = ZoneId + "/virtualNetworkLinks/privatelink.database.windows.net-vnet-link";
+            const string zone = "--subscription '00000000-0000-0000-0000-000000000000' --resource-group 'Contoso' --zone-name 'privatelink.database.windows.net'";
+            const string listRecords = "az network private-dns record-set list " + zone + " --query '[].{Name:name,Type:type}' --output table";
+            const string listLinks = "az network private-dns link vnet list " + zone + " --query '[].{Name:name,VirtualNetwork:virtualNetwork.id}' --output table";
+            var manifest = new PrivateNetworkManifest();
+            using (var handler = new NetworkingHandler("synthetic-foreign") { RecordPresent = true })
+            using (var http = new HttpClient(handler))
+            {
+                handler.SeedForeignDns();
+                var client = CleanupClient(http, manifest);
+                var report = await client.Review(CancellationToken.None);
+                var advice = report.ManualCleanup;
+
+                CollectionAssert.AreEqual(new[] { EndpointId, recordId, linkId, ZoneId }, advice.Items.Select(i => i.ResourceId).ToList());
+                CollectionAssert.AreEqual(new[] { true, true, true, false }, advice.Items.Select(i => i.StopsInstaller).ToList());
+                Assert.IsTrue(advice.Items.Take(3).All(i => i.Reason == PrivateNetworkCleanupReason.CreatorUnknown && i.WhyLeft.Contains("before 1854")));
+                Assert.AreEqual("DNS A record 'contoso-sql' in 'privatelink.database.windows.net', resource group 'Contoso'", advice.Items[1].Describe());
+                StringAssert.Contains(advice.Items[1].EffectIfLeft, "10.0.0.4 for contoso-sql.database.windows.net");
+                StringAssert.Contains(advice.Items[2].EffectIfLeft, "'contoso-vnet' keep getting the old private address");
+                CollectionAssert.AreEqual(new[]
+                {
+                    "az network private-endpoint show --ids '" + EndpointId +
+                        "' --query '[privateLinkServiceConnections,manualPrivateLinkServiceConnections][].privateLinkServiceId' --output tsv",
+                    listRecords, listLinks,
+                    "az network private-endpoint delete --ids '" + EndpointId + "'",
+                    "az network private-dns record-set a delete --ids '" + recordId + "'",
+                    "az network private-dns link vnet delete --ids '" + linkId + "'",
+                    listRecords, listLinks,
+                    "az network private-dns zone delete --ids '" + ZoneId + "'"
+                }, advice.Steps.SelectMany(s => s.Commands).ToList());
+                CollectionAssert.AreEqual(Enumerable.Range(1, 6).ToList(), advice.Steps.Select(s => s.Number).ToList());
+                StringAssert.Contains(advice.Steps[4].Title, "only if it's empty and unused");
+                var text = string.Join("\n", advice.Lines());
+                foreach (var item in advice.Items)
+                    StringAssert.Contains(text, $"{item.Describe()}.");
+                foreach (var expected in new[] { "delete it (step 2).", "delete it (step 3).", "unlink the virtual network (step 4).", "delete it if it's empty and nobody needs it (step 5)" })
+                    StringAssert.Contains(text, expected);
+                var json = JObject.FromObject(report)["ManualCleanup"];
+                Assert.AreEqual("CreatorUnknown", (string)json["Items"][0]["Reason"]);
+                Assert.AreEqual(6, json["Steps"].Count());
+                Assert.IsTrue(handler.Methods.All(m => m == HttpMethod.Get), "The installer only describes the commands.");
+
+                await AssertAdvice(client, manifest, LogLevel.Warning, true, "won't remove 4 private networking resources, and 3 of them stop");
+                CollectionAssert.AreEqual(advice.Lines().ToList(), (await client.CheckManualCleanup(CancellationToken.None)).Lines().ToList(), "Same answer on every run.");
+                handler.Stored.Remove(EndpointId);
+                await AssertAdvice(client, manifest, LogLevel.Warning, true, "won't remove 3 private networking resources, and 2 of them stop");
+                handler.RecordPresent = false;
+                await AssertAdvice(client, manifest, LogLevel.Warning, true, "won't remove 2 private networking resources, and 1 of them stops");
+                handler.Stored.Remove(linkId);
+                await AssertAdvice(client, manifest, LogLevel.Information, false, "Optional cleanup: 1 private DNS zone nothing uses");
+                handler.Stored.Remove(ZoneId);
+                var clean = await AssertAdvice(client, manifest, LogLevel.Information, false, "No private networking from this deployment is left over");
+                Assert.AreEqual(0, clean.Lines().Count);
+                Assert.AreEqual(0, handler.Puts + handler.Deletes.Count);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        public async Task CleanupAdvice_RecordedNetworkingSeparatesWhatTheInstallerRemovesFromWhatItLeaves(bool adoptedDns, bool sharedRecords)
+        {
+            const string linkId = ZoneId + "/virtualNetworkLinks/privatelink.database.windows.net-vnet-link";
+            var manifest = new PrivateNetworkManifest();
+            using (var handler = new NetworkingHandler(manifest.DeploymentToken))
+            using (var http = new HttpClient(handler))
+            {
+                if (adoptedDns) handler.SeedForeignDns();
+                var client = CleanupClient(http, manifest);
+                await ProvisionOwnedNetworking(http, manifest);
+                handler.ForeignRecordPresent = sharedRecords;
+                var puts = handler.Puts;
+
+                var before = await client.CheckManualCleanup(CancellationToken.None);
+                Assert.AreEqual(puts, handler.Puts);
+                Assert.AreEqual(0, handler.Deletes.Count);
+                CollectionAssert.Contains(before.InstallerWillRemove, "Private endpoint 'pe-contoso-sql-sql'");
+                Assert.AreEqual(adoptedDns || sharedRecords ? 1 : 2, before.InstallerWillRemove.Count);
+                Assert.IsFalse(before.Items.Any(i => i.ResourceId == EndpointId || i.StopsInstaller));
+                if (!adoptedDns && !sharedRecords)
+                    Assert.AreEqual(0, before.Items.Count(i => i.Reason != PrivateNetworkCleanupReason.DnsZoneKept));
+
+                var after = await AssertAdvice(client, manifest, adoptedDns || sharedRecords ? LogLevel.Warning : LogLevel.Information, false,
+                    adoptedDns || sharedRecords ? "Manual cleanup needed: the installer won't remove" : "Optional cleanup");
+                Assert.IsTrue(handler.Deletes.Contains(EndpointId), "Resources the installer can prove it created are still removed.");
+                after = await client.CheckManualCleanup(CancellationToken.None);
+                Assert.AreEqual(0, after.InstallerWillRemove.Count);
+                var link = after.Items.SingleOrDefault(i => i.ResourceId == linkId);
+                Assert.AreEqual(!sharedRecords, after.Items.Any(i => i.ResourceId == ZoneId), "A zone something else uses is never suggested for deletion.");
+                if (adoptedDns)
+                {
+                    Assert.AreEqual(PrivateNetworkCleanupReason.Adopted, link.Reason);
+                    StringAssert.Contains(link.EffectIfLeft, "'name not found' for database.windows.net names");
+                    handler.Stored.Remove(linkId);
+                }
+                else if (sharedRecords)
+                {
+                    Assert.AreEqual(PrivateNetworkCleanupReason.Shared, link.Reason);
+                    StringAssert.Contains(link.WhyLeft, "record 'foreign-service'");
+                    var commands = after.Steps.SelectMany(s => s.Commands).ToList();
+                    CollectionAssert.Contains(commands, "az network private-dns link vnet update --ids '" + linkId + "' --resolution-policy NxDomainRedirect");
+                    Assert.IsFalse(commands.Any(c => c.Contains(" delete ")), string.Join("\n", commands));
+                    Assert.IsTrue(after.Notes.Any(n => n.StartsWith("Keep private DNS zone 'privatelink.database.windows.net'")));
+                    handler.Stored[linkId]["properties"]["resolutionPolicy"] = "NxDomainRedirect";
+                }
+                else
+                    Assert.IsNull(link);
+                handler.Stored.Remove(adoptedDns ? ZoneId : "nothing");
+                await AssertAdvice(client, manifest, LogLevel.Information, false,
+                    adoptedDns || sharedRecords ? "No private networking from this deployment is left over" : "Optional cleanup");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("shared record", PrivateNetworkCleanupReason.Shared, "private endpoint 'pe-contoso-sql-sql-foreign'")]
+        [DataRow("owner tag", PrivateNetworkCleanupReason.NotMatching, "tag doesn't match this deployment")]
+        [DataRow("other target", PrivateNetworkCleanupReason.NotMatching, "connects to 'contoso-sql-other'")]
+        public async Task CleanupAdvice_EndpointTheTeardownRefusesIsNeverPromisedAsAutomatic(string problem, PrivateNetworkCleanupReason reason, string why)
+        {
+            var manifest = new PrivateNetworkManifest();
+            using (var handler = new NetworkingHandler(manifest.DeploymentToken))
+            using (var http = new HttpClient(handler))
+            {
+                var endpoint = handler.Stored[EndpointId];
+                if (problem == "other target")
+                    endpoint["properties"]["privateLinkServiceConnections"][0]["properties"]["privateLinkServiceId"] = SqlId + "-other";
+                else
+                    await ProvisionOwnedNetworking(http, manifest);
+                if (problem == "owner tag")
+                    endpoint["tags"][PrivateNetworkProvenance.OwnerTag] = "synthetic-foreign";
+                if (problem == "shared record")
+                {
+                    var otherId = EndpointId + "-foreign";
+                    var other = handler.Stored[otherId] = (JObject)endpoint.DeepClone();
+                    other["id"] = otherId;
+                    other["name"] = "foreign-endpoint";
+                    other["properties"]["privateLinkServiceConnections"][0]["properties"]["privateLinkServiceId"] = SqlId + "-foreign";
+                    var groupId = manifest.Artifacts.Single(a => a.Kind == PrivateNetworkProvenance.ZoneGroup).Id;
+                    var foreignGroup = handler.Stored[otherId + "/privateDnsZoneGroups/foreign-group"] = (JObject)handler.Stored[groupId].DeepClone();
+                    foreignGroup["id"] = otherId + "/privateDnsZoneGroups/foreign-group";
+                    foreignGroup["name"] = "foreign-group";
+                }
+
+                var advice = await AssertAdvice(CleanupClient(http, manifest), manifest, LogLevel.Warning, true,
+                    problem == "other target" ? "won't remove 1 private networking resource, and it stops the switch" : "won't remove 2 private networking resources, and 1 of them stops");
+                var item = advice.Items.Single(i => i.ResourceId == EndpointId);
+                Assert.AreEqual(reason, item.Reason);
+                StringAssert.Contains(item.WhyLeft, why);
+                Assert.AreEqual(problem != "owner tag", item.HowToRemove.Contains("first"), item.HowToRemove);
+                Assert.AreEqual(0, advice.InstallerWillRemove.Count(r => r.StartsWith("Private endpoint")));
+                Assert.AreEqual(0, handler.Deletes.Count);
+            }
+        }
+
+        [TestMethod]
+        public async Task CleanupAdvice_AppIntegrationAndVaultRuleGetTheirOwnSteps()
+        {
+            var vaultId = ResourceGroupId + "/providers/Microsoft.KeyVault/vaults/contoso";
+            var siteId = ResourceGroupId + "/providers/Microsoft.Web/sites/contoso";
+            const string scope = "--subscription '00000000-0000-0000-0000-000000000000' --resource-group 'Contoso' --name 'contoso'";
+            var manifest = new PrivateNetworkManifest();
+            using (var handler = new NetworkingHandler("synthetic-foreign"))
+            using (var http = new HttpClient(handler))
+            {
+                handler.Stored.Remove(EndpointId);
+                using (var vault = new ResourceHandler(vaultId, "Microsoft.KeyVault/vaults"))
+                using (var site = new ResourceHandler(siteId, "Microsoft.Web/sites"))
+                {
+                    vault.Stored["properties"]["networkAcls"]["virtualNetworkRules"] = new JArray(new JObject { ["id"] = SubnetId },
+                        new JObject { ["id"] = SubnetId.Replace("contoso-vnet", "contoso-admin-vnet") });
+                    site.Stored["properties"]["virtualNetworkSubnetId"] = SubnetId;
+                    handler.Stored[vaultId] = vault.Stored;
+                    handler.Stored[siteId] = site.Stored;
+                }
+                var client = new PrivateNetworkCleanupClient(Group(http), manifest, new[] { SqlId, vaultId, siteId }, new[] { "pe-contoso-sql-sql" },
+                    new ResourceIdentifier(SubnetId).Parent.ToString());
+
+                var advice = await AssertAdvice(client, manifest, LogLevel.Warning, true, "won't remove 2 private networking resources, and 1 of them stops");
+                Assert.AreEqual("Key vault subnet rule 'contoso-vnet/default' in 'contoso', resource group 'Contoso'", advice.Items[1].Describe(),
+                    "A rule an administrator added for another virtual network isn't a leftover.");
+                CollectionAssert.AreEqual(new[]
+                {
+                    "az webapp vnet-integration remove " + scope,
+                    "az keyvault network-rule remove " + scope + " --subnet '" + SubnetId + "'"
+                }, advice.Steps.SelectMany(s => s.Commands).ToList());
+
+                handler.Stored[siteId]["properties"]["virtualNetworkSubnetId"] = null;
+                await AssertAdvice(client, manifest, LogLevel.Warning, false, "won't remove 1 private networking resource. ");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("/privateEndpoints")]
+        [DataRow("/privateDnsZones")]
+        [DataRow("/ALL")]
+        [DataRow("/resources")]
+        public async Task CleanupAdvice_FailedCheckIsNeverReportedAsClean(string deniedSuffix)
+        {
+            var manifest = new PrivateNetworkManifest();
+            using (var handler = new NetworkingHandler("synthetic-foreign") { DeniedSuffix = deniedSuffix })
+            using (var http = new HttpClient(handler))
+            {
+                handler.SeedForeignDns();
+                var advice = await CleanupClient(http, manifest).CheckManualCleanup(CancellationToken.None);
+                var log = new CapturingLogger();
+                advice.LogHeadline(log, "below");
+                advice.LogDetails(log);
+                Assert.IsFalse(advice.Checked);
+                Assert.AreEqual("Couldn't check for leftover private networking (Azure returned HTTP 403 AuthorizationFailed). This doesn't mean nothing is left.",
+                    log.Single(LogLevel.Warning));
+                Assert.IsTrue(log.Lines.Any(l => l.Message.StartsWith("Something may still be left.")));
+                Assert.AreEqual(0, advice.Steps.Count);
+
+                using (var cancelled = new CancellationTokenSource())
+                {
+                    cancelled.Cancel();
+                    await Assert.ThrowsAsync<OperationCanceledException>(() => CleanupClient(http, manifest).CheckManualCleanup(cancelled.Token));
+                }
+            }
+        }
+
+        [TestMethod]
+        public void CleanupAdvice_CommandsQuoteEveryValueForBash()
+        {
+            Assert.AreEqual(@"'a'\''b $(c) `d` ""e""'", PrivateNetworkCleanupAdvice.Quote("a'b $(c) `d` \"e\""));
+            const string group = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/contoso (eu)/providers/";
+            var advice = PrivateNetworkCleanupAdvice.Create(group.Replace("/providers/", ""), new[]
+            {
+                new PrivateNetworkCleanupItem
+                {
+                    ResourceId = group + "Microsoft.Network/privateDnsZones/privatelink.database.windows.net/AAAA/contoso-sql",
+                    Action = PrivateNetworkCleanupAction.RemoveRecord
+                },
+                new PrivateNetworkCleanupItem
+                {
+                    ResourceId = group + "Microsoft.Web/sites/contoso", Action = PrivateNetworkCleanupAction.DisconnectApp
+                }
+            }, new string[0], new string[0]);
+            var commands = advice.Steps.SelectMany(s => s.Commands).ToList();
+            CollectionAssert.Contains(commands, "az network private-dns record-set aaaa delete --ids '" + advice.Items[0].ResourceId + "'");
+            CollectionAssert.Contains(commands, "az webapp vnet-integration remove --subscription '00000000-0000-0000-0000-000000000000' " +
+                "--resource-group 'contoso (eu)' --name 'contoso'");
+        }
+
+        private static PrivateNetworkCleanupClient CleanupClient(HttpClient http, PrivateNetworkManifest manifest) =>
+            new PrivateNetworkCleanupClient(Group(http), manifest, new[] { SqlId }, new[] { "pe-contoso-sql-sql" },
+                new ResourceIdentifier(SubnetId).Parent.ToString());
+
+        /// <summary>The advice must agree with the real teardown about what stops it, or it would mislead the operator.</summary>
+        private static async Task<PrivateNetworkCleanupAdvice> AssertAdvice(PrivateNetworkCleanupClient client, PrivateNetworkManifest manifest,
+            LogLevel level, bool stops, string headline)
+        {
+            var advice = await client.CheckManualCleanup(CancellationToken.None);
+            Assert.IsTrue(advice.Checked, advice.CheckError);
+            Assert.AreEqual(stops, advice.Items.Any(i => i.StopsInstaller), string.Join("\n", advice.Lines()));
+            if (advice.Items.Count > 0)
+                StringAssert.StartsWith(advice.Steps.Last().Instructions, stops ? "Run the installer again" : "Run Test Configuration again");
+            Func<Task> teardown = () => new PrivateNetworkTeardown(new PrivateNetworkProvenance(manifest, ResourceGroupId, () => { }),
+                client, NullLogger.Instance).Run(false, CancellationToken.None);
+            if (stops) await Assert.ThrowsExceptionAsync<InstallException>(teardown);
+            else await teardown();
+
+            var log = new CapturingLogger();
+            (stops ? advice : await client.CheckManualCleanup(CancellationToken.None)).LogHeadline(log, "below");
+            StringAssert.Contains(log.Single(level), headline);
+            Assert.IsTrue(log.Lines.Single().Message.Length <= 240, "The end-of-run summary cuts longer warnings short.");
+            return advice;
+        }
+
+        private static async Task ProvisionOwnedNetworking(HttpClient http, PrivateNetworkManifest manifest)
+        {
+            var provenance = new PrivateNetworkProvenance(manifest, ResourceGroupId, () => { });
+            provenance.BeginCreate(new PrivateNetworkArtifact
+            {
+                Id = EndpointId, Kind = PrivateNetworkProvenance.Endpoint,
+                TargetId = SqlId, GroupId = "sqlServer", SubnetId = SubnetId
+            });
+            provenance.ConfirmCreate(EndpointId);
+            await new PrivateDnsZoneInstallTask(TaskConfig.GetConfigForName("privatelink.database.windows.net")
+                .AddSetting(PrivateDnsZoneInstallTask.CONFIG_KEY_VNET_ID, new ResourceIdentifier(SubnetId).Parent.ToString())
+                .AddSetting(PrivateDnsZoneInstallTask.CONFIG_KEY_PE_NAME, "pe-contoso-sql-sql"),
+                NullLogger.Instance, new AzureLocation("westeurope"), new Dictionary<string, string>())
+            { Container = Group(http), Networking = provenance }.ExecuteTaskReturnResult(null);
+        }
         [TestMethod]
         public async Task SdkRetiredRedisIsNotASupportedPublicToggleEvenWithRecordedEndpoint()
         {

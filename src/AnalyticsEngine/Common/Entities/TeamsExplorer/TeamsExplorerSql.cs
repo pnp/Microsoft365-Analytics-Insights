@@ -366,19 +366,58 @@ SELECT
     @teamsLicensedUsers           AS TeamsLicensedUsers;";
 
         /// <summary>
-        /// Call volume and out-of-hours share in the live window. Separate from the usage figures
-        /// because calls have no report lag, and deliberately much lighter than
-        /// <see cref="CallKpis"/> - it never touches <c>call_sessions</c>, so it is a single seek of
-        /// <c>IX_call_records_start</c> and is cheap enough to run on the landing tab.
+        /// Call volume and out-of-hours share in the live window, with the same attendee population as
+        /// <see cref="CallKpis"/> when needed for the floor. The privileged view only reads call records.
         /// </summary>
-        public static string OverviewCalls()
+        /// <remarks>
+        /// The attendees are counted in one read of the sessions, reduced to a row per person: all of them, those of a call
+        /// outside working hours, those of one within them, and those of one outside them before the night, which the finding
+        /// worded from the share is floored for (#844).
+        /// </remarks>
+        public static string OverviewCalls(bool includeAttendees = false)
         {
-            return $@"
+            if (!includeAttendees)
+            {
+                return $@"
 SELECT
     COUNT_BIG(*)                                  AS Calls,
-    ISNULL(SUM({OutOfHours("c.[start]")}), 0)     AS OutOfHoursCalls
+    ISNULL(SUM({OutOfHours("c.[start]")}), 0)     AS OutOfHoursCalls,
+    CAST(NULL AS int) AS DistinctAttendees,
+    CAST(NULL AS int) AS OutOfHoursAttendees,
+    CAST(NULL AS int) AS InHoursAttendees,
+    CAST(NULL AS int) AS OutOfHoursBeforeNightAttendees
 FROM dbo.call_records AS c
 WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+OPTION (RECOMPILE);";
+            }
+
+            var beforeNight = string.Format(
+                CultureInfo.InvariantCulture, "CASE WHEN DATEPART(HOUR, c.[start]) <= {0} THEN {1} ELSE 0 END",
+                TeamsCallBuckets.LastHourBeforeNight, OutOfHours("c.[start]"));
+
+            return $@"
+SELECT k.Calls, k.OutOfHoursCalls, p.DistinctAttendees, p.OutOfHoursAttendees, p.InHoursAttendees, p.OutOfHoursBeforeNightAttendees
+FROM (
+    SELECT COUNT_BIG(*) AS Calls, ISNULL(SUM({OutOfHours("c.[start]")}), 0) AS OutOfHoursCalls
+    FROM dbo.call_records AS c
+    WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+) AS k
+CROSS JOIN (
+    SELECT COUNT(*)                          AS DistinctAttendees,
+           ISNULL(SUM(a.OutOfHours), 0)      AS OutOfHoursAttendees,
+           ISNULL(SUM(a.InHours), 0)         AS InHoursAttendees,
+           ISNULL(SUM(a.BeforeNight), 0)     AS OutOfHoursBeforeNightAttendees
+    FROM (
+        SELECT s.attendee_user_id,
+               MAX({OutOfHours("c.[start]")})     AS OutOfHours,
+               MAX(1 - {OutOfHours("c.[start]")}) AS InHours,
+               MAX({beforeNight})                 AS BeforeNight
+        FROM dbo.call_sessions AS s
+        INNER JOIN dbo.call_records AS c ON c.id = s.call_record_id
+        WHERE c.[start] >= @from AND c.[start] < @to{CallScope}{AttendeeScope}
+        GROUP BY s.attendee_user_id
+    ) AS a
+) AS p
 OPTION (RECOMPILE);";
         }
 
@@ -630,6 +669,13 @@ OPTION (RECOMPILE);";
 
         #region Meetings and calls
 
+        private static string CallAttendeeCount() => $@"(
+        SELECT COUNT(DISTINCT s.attendee_user_id)
+        FROM dbo.call_sessions AS s
+        INNER JOIN dbo.call_records AS c2 ON c2.id = s.call_record_id
+        WHERE c2.[start] >= @from AND c2.[start] < @to{CallScopeAs("c2")}{AttendeeScope}
+    )";
+
         /// <summary>Headline call figures, including the out-of-hours and attendee-engagement measures.</summary>
         public static string CallKpis()
         {
@@ -666,12 +712,7 @@ SELECT
     ISNULL(AVG(CAST(p.Attendees AS float)), 0)                         AS MeanAttendees,
     ISNULL(SUM(p.OutOfHours), 0)                                       AS OutOfHoursCalls,
     ISNULL(SUM(p.Weekend), 0)                                          AS WeekendCalls,
-    (
-        SELECT COUNT(DISTINCT s.attendee_user_id)
-        FROM dbo.call_sessions AS s
-        INNER JOIN dbo.call_records AS c2 ON c2.id = s.call_record_id
-        WHERE c2.[start] >= @from AND c2.[start] < @to{CallScopeAs("c2")}{AttendeeScope}
-    ) AS DistinctAttendees,
+    {CallAttendeeCount()} AS DistinctAttendees,
     (
         SELECT AVG(Engagement) FROM (
             SELECT CASE
@@ -797,6 +838,105 @@ GROUP BY m.[name]
 ORDER BY [Count] DESC
 OPTION (RECOMPILE);";
 
+        /// <summary>A call's whole minutes, as <see cref="CallDurations"/> groups them.</summary>
+        private const string CallMinutes =
+            "CASE WHEN DATEDIFF(SECOND, c.[start], c.[end]) < 0 THEN 0 ELSE DATEDIFF(SECOND, c.[start], c.[end]) / 60 END";
+
+        private static string CountCallPeople(string kind, string key, string where = "1 = 1") => $@"
+SELECT N'{kind}' AS Kind, k.[Key], COUNT(*) AS People
+FROM (SELECT DISTINCT p.UserId, {key} AS [Key] FROM #people AS p WHERE {where}) AS k
+GROUP BY k.[Key]";
+
+        /// <summary>
+        /// The different people behind each of the Meetings tab's figures that name no group - the hours, sizes, lengths, times
+        /// of day and types of call - for the reader without See PII they are floored for (#844). Run for no other reader.
+        /// </summary>
+        /// <remarks>
+        /// The window's calls are read once, each with its number of sessions, then their sessions once, a narrow row for each,
+        /// and every kind counts the people of that set. Counting the sessions with the calls keeps a windowed count, which
+        /// spools every session, out of the second statement. Hours are numbered from 1900-01-01, a Monday, so an hour's number
+        /// is the day of the week x 24 + the hour, in step with <see cref="CallHeatmap"/>. A call's size counts every session on
+        /// it, as <see cref="CallSizes"/> does, while its people are those in scope, as <see cref="CallKpis"/> counts attendees.
+        /// </remarks>
+        public static string CallPeople()
+        {
+            var hour = "p.Cell % 24";
+            var outOfHours = $"({hour} < @workStart OR {hour} >= @workEnd OR p.Cell / 24 >= 5)";
+            var type = $"CASE WHEN ct.[name] LIKE N'group%' THEN N'{TeamsCallPeople.Group}' WHEN ct.[name] LIKE N'peer%' THEN N'{TeamsCallPeople.Peer}'"
+                + $" ELSE N'{TeamsCallPeople.OtherType}' END";
+            var beforeNight = hour + " <= " + TeamsCallBuckets.LastHourBeforeNight.ToString(CultureInfo.InvariantCulture);
+
+            return $@"
+SET NOCOUNT ON;
+SELECT c.id AS CallId, DATEDIFF(HOUR, 0, c.[start]) % 168 AS Cell, {CallMinutes} AS Minutes, {type} AS CallType,
+       (SELECT COUNT_BIG(*) FROM dbo.call_sessions AS s WHERE s.call_record_id = c.id) AS Sessions
+INTO #people_calls
+FROM dbo.call_records AS c
+LEFT JOIN dbo.call_types AS ct ON ct.id = c.call_type_id
+WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+OPTION (RECOMPILE);
+
+SELECT
+    s.attendee_user_id AS UserId, s.Cell, s.CallType,
+    {TeamsCallBuckets.KeySql(TeamsCallBuckets.Size, "s.Sessions")} AS SizeKey,
+    {TeamsCallBuckets.KeySql(TeamsCallBuckets.Duration, "s.Minutes")} AS DurationKey
+INTO #people
+FROM (
+    SELECT a.attendee_user_id, k.Cell, k.CallType, k.Minutes, k.Sessions
+    FROM #people_calls AS k
+    INNER JOIN dbo.call_sessions AS a ON a.call_record_id = k.CallId
+) AS s
+WHERE 1 = 1{AttendeeScope}
+OPTION (RECOMPILE);
+"
+                + string.Join("\r\nUNION ALL", new[]
+                {
+                    CountCallPeople(TeamsCallPeople.Cell, "CAST(p.Cell AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.Size, "CAST(p.SizeKey AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.Duration, "CAST(p.DurationKey AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.Period, TeamsCallBuckets.KeySql(TeamsCallBuckets.Period, hour)),
+                    CountCallPeople(TeamsCallPeople.Type, "CAST(p.CallType AS nvarchar(20))"),
+                    CountCallPeople(TeamsCallPeople.When, $"CASE WHEN {outOfHours} THEN N'{TeamsCallPeople.OutOfHours}' ELSE N'{TeamsCallPeople.InHours}' END"),
+                    CountCallPeople(TeamsCallPeople.When, $"CASE WHEN p.Cell / 24 >= 5 THEN N'{TeamsCallPeople.Weekend}' ELSE N'{TeamsCallPeople.Weekday}' END"),
+                    CountCallPeople(TeamsCallPeople.When, $"N'{TeamsCallPeople.WeekdayOutOfHours}'", $"p.Cell / 24 < 5 AND {outOfHours}"),
+                    CountCallPeople(TeamsCallPeople.When, $"N'{TeamsCallPeople.OutOfHoursBeforeNight}'", $"{beforeNight} AND {outOfHours}"),
+                })
+                + "\r\nOPTION (RECOMPILE);";
+        }
+
+        /// <summary>
+        /// The different people behind the call feedback - whoever left it - and the failures - everyone on a call that failed -
+        /// in all and for each rating, reason and stage, as <see cref="CallFeedbackRatings"/> and <see cref="CallFailures"/> group
+        /// them. For the reader without See PII they are floored for (#844), and no other.
+        /// </summary>
+        public static string CallQualityPeople() => $@"
+SELECT CASE WHEN GROUPING(s.Rating) = 1 THEN N'{TeamsCallPeople.Feedback}' ELSE N'{TeamsCallPeople.Rating}' END AS Kind,
+       ISNULL(s.Rating, N'') AS [Key], COUNT(DISTINCT s.attendee_user_id) AS People
+FROM (
+    SELECT f.user_id AS attendee_user_id, ISNULL(NULLIF(LTRIM(RTRIM(f.rating)), N''), N'(none)') AS Rating
+    FROM dbo.call_feedback AS f
+    INNER JOIN dbo.call_records AS c ON c.id = f.call_id
+    WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+) AS s
+WHERE 1 = 1{AttendeeScope}
+GROUP BY GROUPING SETS ((s.Rating), ())
+UNION ALL
+SELECT CASE WHEN GROUPING(s.Reason) = 0 THEN N'{TeamsCallPeople.FailureReason}' WHEN GROUPING(s.Stage) = 0 THEN N'{TeamsCallPeople.FailureStage}'
+            ELSE N'{TeamsCallPeople.Failure}' END,
+       COALESCE(s.Reason, s.Stage, N''), COUNT(DISTINCT s.attendee_user_id)
+FROM (
+    SELECT a.attendee_user_id,
+           ISNULL(NULLIF(LTRIM(RTRIM(fa.reason)), N''), N'(not stated)') AS Reason,
+           ISNULL(NULLIF(LTRIM(RTRIM(fa.stage)),  N''), N'(not stated)') AS Stage
+    FROM dbo.call_failures AS fa
+    INNER JOIN dbo.call_records AS c ON c.id = fa.call_id
+    INNER JOIN dbo.call_sessions AS a ON a.call_record_id = c.id
+    WHERE c.[start] >= @from AND c.[start] < @to{CallScope}
+) AS s
+WHERE 1 = 1{AttendeeScope}
+GROUP BY GROUPING SETS ((s.Reason), (s.Stage), ())
+OPTION (RECOMPILE);";
+
         /// <summary>People who organise the most meetings.</summary>
         public const string TopOrganisers = @"
 SELECT TOP (@top) u.user_name AS Name, COUNT_BIG(*) AS [Count]
@@ -876,10 +1016,13 @@ SELECT
         FROM dbo.teams_channel_stats_log AS s
         WHERE s.[date] >= @from AND s.[date] < @to
     ) AS ChannelMessages,
-    (
-        SELECT COUNT_BIG(*) FROM dbo.teams_user_channel_reactions AS r
-        WHERE r.[date] >= @from AND r.[date] < @to
-    ) AS Reactions
+    re.Reactions                                                      AS Reactions,
+    re.ReactingPeople                                                 AS ReactingPeople
+FROM (
+    SELECT COUNT_BIG(*) AS Reactions, COUNT(DISTINCT r.user_id) AS ReactingPeople
+    FROM dbo.teams_user_channel_reactions AS r
+    WHERE r.[date] >= @from AND r.[date] < @to
+) AS re
 OPTION (RECOMPILE);" + TenantWide;
 
         /// <summary>
@@ -942,6 +1085,15 @@ Members AS (
     GROUP BY m.team_id
 )";
 
+        // Legacy channel-days have no known denominator; they still contribute to message totals.
+        private const string HasUsableSentiment = "s.sentiment_score IS NOT NULL AND s.scored_messages_count > 0";
+        private const string SentimentMessageCount =
+            "CASE WHEN " + HasUsableSentiment + " " +
+            "THEN CAST(s.scored_messages_count AS bigint) ELSE 0 END";
+        private const string SumScoredMessages = "SUM(" + SentimentMessageCount + ")";
+        private const string SumSentimentWeight = "SUM(ISNULL(s.sentiment_score, 0) * (" + SentimentMessageCount + "))";
+        private const string WeightedSentiment = SumSentimentWeight + " / NULLIF(" + SumScoredMessages + ", 0)";
+
         /// <summary>
         /// The team leaderboard. Membership is taken from the most recent membership log date per team
         /// rather than from every row, because <c>team_membership_log</c> is an append-only history and
@@ -966,10 +1118,7 @@ Stats AS (
            -- flag while grouping by team counts channel-days. A team with ten busy channels would
            -- report 300 active days in a 30-day window - a figure that cannot exist.
            COUNT(DISTINCT CASE WHEN ISNULL(s.chats_count, 0) > 0 THEN s.[date] END) AS MessageDays,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE s.sentiment_score * ISNULL(s.chats_count, 0) END) AS SentimentWeight,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END)     AS ScoredMessages
+           " + WeightedSentiment + @" AS Sentiment
     FROM dbo.teams_channel_stats_log AS s
     INNER JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
     WHERE s.[date] >= @from AND s.[date] < @to
@@ -999,8 +1148,7 @@ SELECT TOP (@top)
     ISNULL(st.Messages, 0)                          AS Messages,
     ISNULL(re.Reactions, 0)                         AS Reactions,
     ISNULL(re.ReactingUsers, 0)                     AS ReactingUsers,
-    CASE WHEN ISNULL(st.ScoredMessages, 0) > 0
-         THEN st.SentimentWeight / st.ScoredMessages END AS Sentiment,
+    st.Sentiment                                   AS Sentiment,
     ISNULL(st.MessageDays, 0)                       AS ActiveDays,
     CAST(t.has_refresh_token AS int)                AS Authorised
 FROM dbo.teams AS t
@@ -1025,10 +1173,7 @@ Stats AS (
     SELECT s.channel_id,
            SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)) AS Messages,
            SUM(CASE WHEN ISNULL(s.chats_count, 0) > 0 THEN 1 ELSE 0 END) AS MessageDays,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE s.sentiment_score * ISNULL(s.chats_count, 0) END) AS SentimentWeight,
-           SUM(CASE WHEN s.sentiment_score IS NULL THEN 0
-                    ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END)     AS ScoredMessages
+           " + WeightedSentiment + @" AS Sentiment
     FROM dbo.teams_channel_stats_log AS s
     WHERE s.[date] >= @from AND s.[date] < @to
     GROUP BY s.channel_id
@@ -1055,8 +1200,7 @@ SELECT TOP (@top)
     ISNULL(st.Messages, 0)      AS Messages,
     ISNULL(re.Reactions, 0)     AS Reactions,
     ISNULL(re.ReactingUsers, 0) AS ReactingUsers,
-    CASE WHEN ISNULL(st.ScoredMessages, 0) > 0
-         THEN st.SentimentWeight / st.ScoredMessages END AS Sentiment,
+    st.Sentiment                AS Sentiment,
     ISNULL(st.MessageDays, 0)   AS ActiveDays,
     ISNULL(mem.Members, 0)      AS TeamMembers
 FROM dbo.teams_channels AS ch
@@ -1159,22 +1303,24 @@ ORDER BY [Count] DESC
 OPTION (RECOMPILE);" + TenantWide;
 
         /// <summary>
-        /// Weekly sentiment, weighted by message count exactly as the importer weights it when it
-        /// merges a day's scores, so the chart agrees with the stored per-day figure.
+        /// Weekly sentiment, weighted by scored message count as the importer weights it when it
+        /// merges a day's scores, so the chart agrees with the stored per-day figure. With the members of the largest team
+        /// scored that week, for the floor a reader without See PII is held to (see <see cref="SentimentByTeam"/>).
         /// </summary>
         public static string SentimentTrend()
         {
             var week = WeekBucket("s.[date]");
 
             return $@"
+WITH {LatestTeamMembers}
 SELECT
     {week} AS WeekStart,
-    CASE WHEN SUM(CASE WHEN s.sentiment_score IS NULL THEN 0 ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END) > 0
-         THEN SUM(CASE WHEN s.sentiment_score IS NULL THEN 0 ELSE s.sentiment_score * ISNULL(s.chats_count, 0) END)
-              / SUM(CASE WHEN s.sentiment_score IS NULL THEN 0 ELSE CAST(ISNULL(s.chats_count, 0) AS bigint) END)
-         END AS Sentiment,
-    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages
+    {WeightedSentiment} AS Sentiment,
+    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages,
+    ISNULL(MAX(CASE WHEN {HasUsableSentiment} THEN mem.Members ELSE 0 END), 0) AS Members
 FROM dbo.teams_channel_stats_log AS s
+LEFT JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
+LEFT JOIN Members AS mem ON mem.team_id = ch.team_id
 WHERE s.[date] >= @from AND s.[date] < @to
 GROUP BY {week}
 ORDER BY WeekStart
@@ -1182,7 +1328,7 @@ OPTION (RECOMPILE);{TenantWide}";
         }
 
         /// <summary>
-        /// Sentiment per team, weighted by message count, with the team's members: the people the row describes, for the
+        /// Sentiment per team, weighted by scored message count, with the team's members: the people the row describes, for the
         /// floor a reader without See PII is held to (#844). Teams that share a name are one row, so their largest
         /// membership is the people it describes at least.
         /// </summary>
@@ -1190,49 +1336,44 @@ OPTION (RECOMPILE);{TenantWide}";
 WITH " + LatestTeamMembers + @"
 SELECT TOP (@top)
     t.[name] AS Name,
-    SUM(s.sentiment_score * ISNULL(s.chats_count, 0))
-        / NULLIF(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Sentiment,
-    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0)       AS Messages,
-    ISNULL(MAX(mem.Members), 0)                                    AS Members
+    " + WeightedSentiment + @" AS Sentiment,
+    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages,
+    ISNULL(MAX(CASE WHEN " + HasUsableSentiment + @" THEN mem.Members ELSE 0 END), 0) AS Members
 FROM dbo.teams_channel_stats_log AS s
 INNER JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
 INNER JOIN dbo.teams AS t ON t.id = ch.team_id
 LEFT JOIN Members AS mem ON mem.team_id = t.id
 WHERE s.[date] >= @from AND s.[date] < @to
-  AND s.sentiment_score IS NOT NULL
-  AND ISNULL(s.chats_count, 0) > 0
 GROUP BY t.[name]
+HAVING " + SumScoredMessages + @" > 0
 ORDER BY Messages DESC
 OPTION (RECOMPILE);" + TenantWide;
 
-        /// <summary>Sentiment per channel, weighted by message count, with its team's members (see <see cref="SentimentByTeam"/>).</summary>
+        /// <summary>Sentiment per channel, weighted by scored message count, with its team's members (see <see cref="SentimentByTeam"/>).</summary>
         public const string SentimentByChannel = @"
 WITH " + LatestTeamMembers + @"
 SELECT TOP (@top)
     t.[name] + N' / ' + ch.[name] AS Name,
-    SUM(s.sentiment_score * ISNULL(s.chats_count, 0))
-        / NULLIF(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Sentiment,
-    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0)       AS Messages,
-    ISNULL(MAX(mem.Members), 0)                                    AS Members
+    " + WeightedSentiment + @" AS Sentiment,
+    ISNULL(SUM(CAST(ISNULL(s.chats_count, 0) AS bigint)), 0) AS Messages,
+    ISNULL(MAX(CASE WHEN " + HasUsableSentiment + @" THEN mem.Members ELSE 0 END), 0) AS Members
 FROM dbo.teams_channel_stats_log AS s
 INNER JOIN dbo.teams_channels AS ch ON ch.id = s.channel_id
 INNER JOIN dbo.teams AS t ON t.id = ch.team_id
 LEFT JOIN Members AS mem ON mem.team_id = t.id
 WHERE s.[date] >= @from AND s.[date] < @to
-  AND s.sentiment_score IS NOT NULL
-  AND ISNULL(s.chats_count, 0) > 0
 GROUP BY t.[name] + N' / ' + ch.[name]
+HAVING " + SumScoredMessages + @" > 0
 ORDER BY Messages DESC
 OPTION (RECOMPILE);" + TenantWide;
 
         /// <summary>
-        /// Channel-days that actually carry a score. Distinguishes "cognitive services are off" from
-        /// "they are on but nothing has been scored yet", which look identical on an empty chart.
+        /// Channel-days with a usable score and denominator.
         /// </summary>
         public const string ScoredChannelDays = @"
 SELECT COUNT_BIG(*) AS ScoredChannelDays
 FROM dbo.teams_channel_stats_log AS s
-WHERE s.[date] >= @from AND s.[date] < @to AND s.sentiment_score IS NOT NULL
+WHERE s.[date] >= @from AND s.[date] < @to AND " + HasUsableSentiment + @"
 OPTION (RECOMPILE);" + TenantWide;
 
         #endregion
@@ -1240,7 +1381,7 @@ OPTION (RECOMPILE);" + TenantWide;
         #region People
 
         /// <summary>
-        /// The champions leaderboard: the people getting most out of Teams, with the call figures that
+        /// The champions leaderboard: people to recruit now, with the call figures that
         /// only the call-records import can supply.
         /// </summary>
         public const string Champions = @"
@@ -1279,7 +1420,7 @@ SELECT TOP (@top)
 FROM PerUser AS p
 INNER JOIN dbo.users AS u ON u.id = p.user_id
 LEFT JOIN dbo.user_departments AS dep ON dep.id = u.department_id
-WHERE p.ActiveDays > 0
+WHERE p.ActiveDays > 0 AND " + EnabledUsersPredicate + @"
 ORDER BY p.ActiveDays DESC,
          (p.ChannelMessages + p.PrivateMessages + p.MeetingsAttended) DESC,
          u.user_name

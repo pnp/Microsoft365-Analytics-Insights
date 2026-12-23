@@ -40,13 +40,14 @@ test('release staging attaches changed SQL, preserves git-blob bytes and verifie
   const sql = "SELECT N'\u039a\u03b1\u03bb\u03b7\u03bc\u03ad\u03c1\u03b1';\n";
   f.put(`${migration}.cs`, 'class ContosoExample {}\n');
   f.put(`${migration}.manual.sql`, sql);
+  f.put(`${migration}.sizing.sql`, 'SELECT 2;\n');
   f.put('src/AnalyticsEngine/SQL/repair_contoso_example.sql', 'SELECT 1;\n');
   const commit = f.commit();
   // The working tree deliberately differs from the committed LF/Unicode bytes.
   f.put(`${migration}.manual.sql`, sql.replaceAll('\n', '\r\n'));
   const manifest = prepareRelease({ ...f, commit });
   assert.equal(manifest.commit, commit);
-  assert.equal(manifest.assets.length, packages.length + 2);
+  assert.equal(manifest.assets.length, packages.length + 3);
   assert.deepEqual(readFileSync(join(f.output, '202610010000001_ContosoExample.manual.sql')), Buffer.from(sql));
   const downloaded = join(f.root, 'downloaded');
   mkdirSync(downloaded);

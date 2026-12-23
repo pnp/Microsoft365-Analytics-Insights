@@ -88,6 +88,12 @@ namespace WebJob.Office365ActivityImporter.Engine.ActivityAPI
                         nextPageUri = response.Headers.GetValues(NEXT_PAGE_PARAM).First();
                     }
                 }
+                catch (Exception ex) when (AutoThrottleHttpClient.GetTimeoutReason(ex) != null)
+                {
+                    Interlocked.Increment(ref _metadataDownloadErrors);
+                    _logger.LogError($"Timed out downloading activity metadata: endpoint={GraphEndpointTemplate.Redact(currentUri)}; reason={AutoThrottleHttpClient.GetTimeoutReason(ex)}. Will try again on next cycle.");
+                    break;
+                }
                 catch (HttpRequestException ex)
                 {
                     Interlocked.Increment(ref _metadataDownloadErrors);
@@ -96,15 +102,6 @@ namespace WebJob.Office365ActivityImporter.Engine.ActivityAPI
 #if DEBUG
                     _logger.LogInformation("DEBUG: Response body was:\n" + responseFromServer);
 #endif
-                    break; // Exit the loop on error
-                }
-                catch (TaskCanceledException ex)
-                {
-                    // HTTP timeout (HttpClient.Timeout elapsed) surfaces as a cancelled task. Treat it as a
-                    // transient download failure so a single hung request doesn't crash the whole import; the
-                    // metadata is retried on the next cycle.
-                    Interlocked.Increment(ref _metadataDownloadErrors);
-                    _logger.LogError(ex, $"Timed out downloading metadata {currentUri}: '{ex.Message}'. Will try again on next cycle.");
                     break; // Exit the loop on error
                 }
                 finally

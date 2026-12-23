@@ -1,3 +1,8 @@
+extern alias AnalyticsWeb;
+
+using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
+using AnalyticsWeb::Web.AnalyticsWeb.Models.ConversationContent;
+using AnalyticsWeb::Web.AnalyticsWeb.Security;
 using Common.Entities.ConversationContent;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -5,8 +10,13 @@ using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading.Tasks;
 
 namespace Tests.UnitTests
 {
@@ -26,6 +36,8 @@ namespace Tests.UnitTests
         private const string ThreadsMigrationId = "202612141500001_AddConversationThreads";
         private const string SearchMigrationId = "202612161230001_SimplifyConversationReads";
         private const string AppContextMigrationId = "202612161500001_ExplainConversationAppMatches";
+        private const string ThreadPagePredecessorId = "202612181000001_BoundConversationCaptureGapStatus";
+        private const string ThreadPageMigrationId = "202612181430001_PinConversationThreadPages";
         private const string ThreadsPortalUpn = "reader@contoso.com";
         private const string BigBodySql = "CONCAT(N'<p>', REPLICATE(CAST(N'lorem ' AS nvarchar(max)), 750000), N'bigword</p>')";
         private const string SmallBodySql = "N'<p>lorem bigword</p>'";
@@ -242,6 +254,221 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
             }
         }
 
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void CurrentSchema_ListOnlyOmitsOversizedDisplayPreviews_NotTheThreadOrKeywordCandidates(bool upgraded)
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                if (upgraded) UpgradeThreadPaging(db);
+                // Make one HTML opening and one app-filtered envelope too large, with a keyword near the end.
+                db.Execute(@"
+                    DECLARE @html nvarchar(max) = N'<p>' + REPLICATE(CAST(N'α' AS nvarchar(max)), 12000) + N'</p>';
+                    DECLARE @envelope nvarchar(max) = N'{""v"":1,""body"":{""contentType"":""text"",""content"":""'
+                        + REPLICATE(CAST(N'β' AS nvarchar(max)), 12000) + N' zebraend""},""attachments"":[]}';
+                    UPDATE b SET body = COMPRESS(CASE i.graph_interaction_id WHEN N'a1' THEN @html ELSE @envelope END),
+                        char_count = CASE i.graph_interaction_id WHEN N'a1' THEN LEN(@html) ELSE 20 END,
+                        content_format = CASE i.graph_interaction_id WHEN N'a1' THEN 2 ELSE 3 END
+                    FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
+                    WHERE i.graph_interaction_id IN (N'a1', N'a4');");
+
+                var audits = Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit");
+                var browse = ListThreads(db, r => { r.App = "Word"; r.MaxThreads = 1; });
+                var opening = browse.Threads.Single();
+                Assert.AreEqual(1, opening.SessionId);
+                Assert.IsTrue(opening.PreviewOmitted);
+                Assert.IsNull(opening.PreviewText);
+                CollectionAssert.AreEqual(new[] { "Word" }, opening.AppClasses);
+                Assert.IsTrue(browse.Matches.Single().PreviewOmitted);
+                Assert.IsNull(browse.Matches.Single().BodyText);
+                if (upgraded)
+                {
+                    var raw = ListThreadsRaw(db, Args("app", "Word"), "u_reader");
+                    Assert.AreEqual(0, raw.Number, raw.Message);
+                    Assert.AreEqual(DBNull.Value, raw.Tables[0].Rows[0]["preview_text"], "SQL must not transfer the long opening.");
+                    Assert.AreEqual(DBNull.Value, raw.Tables[1].Rows[0]["body_text"],
+                        "SQL must not transfer the long app preview even if a legacy row understates char_count.");
+                    Assert.AreEqual(51111, ListThreadsRaw(db, Args("app", "Word"), "u_writer").Number);
+                }
+                var keyword = ListThreads(db, r => { r.App = "Word"; r.Search = "zebraend"; });
+                Assert.AreEqual("A", Letters(keyword.Threads));
+                Assert.IsFalse(keyword.Matches.Single().PreviewOmitted);
+                StringAssert.Contains(keyword.Matches.Single().BodyText, "zebraend");
+                var thread = ReadThread(db, 1);
+                StringAssert.Contains(thread.Rows.Last().BodyText, "zebraend");
+                Assert.AreEqual(audits, Count(db, "SELECT COUNT(*) FROM conversation_content.read_audit"));
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void CurrentSchema_ThreadContinuationDoesNotSkipAnOlderThreadWhenNewContentArrives(bool personAndApp)
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                UpgradeThreadPaging(db);
+                var now = DateTime.UtcNow;
+                Action<ConversationThreadListRequest> scope = r =>
+                {
+                    r.FromUtc = now.AddDays(-7);
+                    r.ToUtc = now;
+                    if (personAndApp)
+                    {
+                        r.UserId = 2;
+                        r.App = "BizChat";
+                    }
+                };
+                var first = ListThreads(db, r => { scope(r); r.MaxThreads = 1; });
+                Assert.AreEqual("F", Letters(first.Threads));
+                Assert.IsTrue(first.MoreAvailable);
+                Assert.AreEqual(0L, first.CaptureVersion);
+
+                db.Execute(@"
+DECLARE @created datetime = DATEADD(HOUR, -2, GETUTCDATE());
+UPDATE conversation_content.capture_state SET full_capture_since_utc = DATEADD(DAY, -7, GETUTCDATE());
+INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, interaction_type_id, app_class_id, created_utc)
+VALUES (N'c-late', 3, 2, 1, 3, @created);
+DECLARE @bodies conversation_content.interaction_body_list;
+INSERT @bodies (interaction_id, graph_created_utc, content_format, char_count, body)
+VALUES (SCOPE_IDENTITY(), @created, 1, LEN(N'A late Copilot turn'), COMPRESS(N'A late Copilot turn'));
+DECLARE @captured int;
+EXEC conversation_content.capture_interaction_bodies @bodies, @captured OUTPUT;
+IF @captured <> 1 THROW 50000, N'The late synthetic body was not captured.', 1;");
+
+                var fresh = ListThreads(db, scope);
+                Assert.AreEqual(personAndApp ? "C,F,G" : "C,F,G,B,E,A", Letters(fresh.Threads),
+                    "A fresh listing starts with the newly captured turn.");
+                var next = ListThreads(db, r =>
+                {
+                    scope(r);
+                    r.AfterCreatedUtc = first.ResumeAfterCreatedUtc;
+                    r.AfterInteractionId = first.ResumeAfterInteractionId;
+                    r.CaptureVersion = first.CaptureVersion;
+                });
+                Assert.AreEqual(personAndApp ? "G,C" : "G,C,B,E,A", Letters(next.Threads),
+                    "The existing listing still includes C at its pre-capture position.");
+                Assert.AreEqual(30, next.Threads.Single(t => t.SessionId == 3).MessageCount);
+                Assert.AreEqual(31, fresh.Threads.Single(t => t.SessionId == 3).MessageCount);
+                Assert.AreEqual(first.CaptureVersion, next.CaptureVersion);
+                Assert.AreEqual(1L, fresh.CaptureVersion);
+            }
+        }
+
+        [TestMethod]
+        public void CurrentSchema_ThreadContinuationSeesOnlyCommittedSummariesAtItsVersion_AndStillHonorsExpiry()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                UpgradeThreadPaging(db, checkMissingPredecessor: true);
+                db.Execute("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE;", commandTimeoutSeconds: 60);
+                db.Execute(@"
+UPDATE conversation_content.capture_state SET summaries_since_utc = DATEADD(DAY, -7, GETUTCDATE());
+INSERT dbo.copilot_interactions (graph_interaction_id, session_id, user_id, interaction_type_id, app_class_id, created_utc)
+VALUES (N'c-summary-late', 3, 2, 2, 3, DATEADD(HOUR, -2, GETUTCDATE()));");
+                ConversationThreadListResult first;
+                using (var writer = new SqlConnection(LikeSqlcmd(db)))
+                {
+                    writer.Open();
+                    using (var command = writer.CreateCommand())
+                    {
+                        command.CommandText = @"
+BEGIN TRANSACTION;
+DECLARE @summaries conversation_content.response_summary_list;
+INSERT @summaries (interaction_id, graph_created_utc, outcome, summary, model_deployment)
+SELECT id, created_utc, 1,
+ CASE graph_interaction_id WHEN N'c30' THEN N'Blueberry schedule' ELSE N'Contoso meeting' END, N'contoso-summary'
+FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'c30', N'c-summary-late');
+DECLARE @captured int;
+EXEC conversation_content.capture_response_summaries @summaries, @captured OUTPUT;
+IF @captured <> 2 THROW 50000, N'The pending synthetic summaries were not captured.', 1;";
+                        command.ExecuteNonQuery();
+                        first = ListThreads(db, r => r.MaxThreads = 1);
+                        command.CommandText = "COMMIT;";
+                        command.ExecuteNonQuery();
+                    }
+                }
+                Assert.AreEqual(0L, first.CaptureVersion, "The version update was not committed when the first page was read.");
+                Assert.AreEqual("F", Letters(first.Threads));
+                Assert.AreEqual(1L, ListThreads(db).CaptureVersion);
+
+                Action<ConversationThreadListRequest> resume = r =>
+                {
+                    r.CaptureVersion = first.CaptureVersion;
+                    r.AfterCreatedUtc = first.ResumeAfterCreatedUtc;
+                    r.AfterInteractionId = first.ResumeAfterInteractionId;
+                };
+                Assert.AreEqual("G,C,B,E,A", Letters(ListThreads(db, resume).Threads));
+                Assert.AreEqual("C", Letters(ListThreads(db, r => r.Search = "blueberry").Threads));
+                Assert.AreEqual("", Letters(ListThreads(db, r => { resume(r); r.Search = "blueberry"; }).Threads),
+                    "An interaction already kept as a body must not gain a new searchable summary on an old listing.");
+                Assert.AreEqual(ConversationContentStore.ThreadCursorRefused,
+                    ListThreadsRaw(db, Args("capture_version", 2L), "u_reader").Number);
+
+                db.Execute("EXEC conversation_content.expire_content @retention_days = 0;");
+                Assert.AreEqual(0, ListThreads(db, resume).Threads.Count, "A cursor must not keep live-expired content readable.");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ThreadContinuation_RejectsAnUnavailableCaptureVersionWithoutRestarting(bool upgraded)
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                if (upgraded) UpgradeThreadPaging(db);
+                var now = DateTime.UtcNow;
+                var source = new SqlConversationContentSource(db.ConnectionString);
+                using (var host = new PortalTestHost(new[] { typeof(ConversationContentAPIController) },
+                    ConversationContentApiTests.Viewer(PortalRoles.ConversationContent), PortalAccessPolicy.Enforcing,
+                    _ => new ConversationContentAPIController(() => source, () => now)))
+                {
+                    var body = new JObject
+                    {
+                        ["from"] = now.AddDays(-7).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        ["to"] = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        ["cursor"] = ConversationCursor.FormatList(now.AddHours(-3), 1, 1)
+                    };
+                    using (var response = await host.Client.PostAsync("api/ConversationContent/threads",
+                        new StringContent(body.ToString(), Encoding.UTF8, "application/json")))
+                    {
+                        var text = await response.Content.ReadAsStringAsync();
+                        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, text);
+                        Assert.AreEqual(ConversationContentErrors.CursorInvalidCode, (string)JObject.Parse(text)["code"]);
+                    }
+                }
+            }
+        }
+
+        private static void UpgradeThreadPaging(ScratchDatabase db, bool checkMissingPredecessor = false)
+        {
+            var script = File.ReadAllText(Path.Combine(Path.GetDirectoryName(FindThreadsScriptPath()), ThreadPageMigrationId + ".manual.sql"));
+            if (checkMissingPredecessor)
+            {
+                var error = Assert.ThrowsException<SqlException>(() => db.ExecuteScript(script, quotedIdentifierOn: false));
+                StringAssert.Contains(error.Message, ThreadPagePredecessorId);
+                Assert.IsNull(db.Scalar("SELECT COL_LENGTH(N'conversation_content.capture_state', N'capture_version');"));
+            }
+            db.Execute($@"INSERT dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion)
+SELECT N'{ThreadPagePredecessorId}', ContextKey, Model, ProductVersion FROM dbo.__MigrationHistory
+WHERE MigrationId = N'{AppContextMigrationId}';");
+            db.ExecuteScript(script, quotedIdentifierOn: false);
+            db.ExecuteScript(script, quotedIdentifierOn: true);
+            Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
+JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{ThreadPagePredecessorId}' AND p.ContextKey = n.ContextKey
+WHERE n.MigrationId = N'{ThreadPageMigrationId}' AND n.Model = p.Model;"));
+        }
+
         private static string FindThreadsScriptPath()
         {
             var directory = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
@@ -404,9 +631,9 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
         }
 
         /// <summary>Each interaction's id, keyed to its seeded name (a1, b3 and so on).</summary>
-        private static Dictionary<int, string> ThreadGraphIds(ScratchDatabase db) =>
+        private static Dictionary<long, string> ThreadGraphIds(ScratchDatabase db) =>
             ThreadsQuery(db, "SELECT id, graph_interaction_id FROM dbo.copilot_interactions").Rows.Cast<DataRow>()
-                .ToDictionary(row => Convert.ToInt32(row["id"]), row => (string)row["graph_interaction_id"]);
+                .ToDictionary(row => Convert.ToInt64(row["id"]), row => (string)row["graph_interaction_id"]);
 
         private static DateTime ThreadCreatedUtc(ScratchDatabase db, string graphId) =>
             (DateTime)db.Scalar($"SELECT created_utc FROM dbo.copilot_interactions WHERE graph_interaction_id = N'{graphId}'");
@@ -415,7 +642,7 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
 
         private static string Letters(IEnumerable<ConversationThreadRow> threads) => string.Join(",", threads.Select(t => Letter(t.SessionId)));
 
-        private static string MatchIds(Dictionary<int, string> ids, IEnumerable<ConversationThreadMatchRow> matches) =>
+        private static string MatchIds(Dictionary<long, string> ids, IEnumerable<ConversationThreadMatchRow> matches) =>
             string.Join(",", matches.Select(m => ids[m.InteractionId]));
 
         private static string RequestIds(IEnumerable<ConversationThreadMessageRow> rows) => string.Join(",", rows.Select(r => r.RequestId));
@@ -461,7 +688,7 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
             var now = DateTime.UtcNow;
             var pages = new List<ConversationThreadListResult>();
             DateTime? after = null;
-            int? afterId = null;
+            long? afterId = null;
             while (true)
             {
                 var page = ListThreads(db, request =>
@@ -485,7 +712,7 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
         {
             var pages = new List<ConversationThreadReadResult>();
             DateTime? after = null;
-            int? afterId = null;
+            long? afterId = null;
             while (true)
             {
                 var page = ReadThread(db, sessionId, request =>
@@ -515,6 +742,7 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
             switch (name)
             {
                 case "audit_id":
+                case "resume_after_interaction_id":
                     parameter = command.Parameters.Add("@" + name, SqlDbType.BigInt);
                     break;
                 case "more_available":
@@ -1041,5 +1269,100 @@ ALTER ROLE conversation_content_auditor ADD MEMBER u_auditor;";
                 Assert.AreEqual(4, ReadThread(db, 1).Rows.Count);
             }
         }
+
+        [TestMethod]
+        public void CurrentSchema_SearchDoesNotShowBodyOrSummaryMatchesThatDropAUnicodeLetter()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                db.Execute(@"
+                        DECLARE @false nvarchar(max) = N'q' + NCHAR(2160) + N'z';
+                        DECLARE @true nvarchar(max) = @false + N' Qź';
+                        UPDATE b SET body = COMPRESS(CASE i.graph_interaction_id WHEN N'a3' THEN @false ELSE @true END),
+                            char_count = CASE i.graph_interaction_id WHEN N'a3' THEN LEN(@false) ELSE LEN(@true) END
+                        FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
+                        WHERE i.graph_interaction_id IN (N'a3', N'b3');
+                        UPDATE conversation_content.response_summaries SET summary = @false
+                        WHERE interaction_id = (SELECT id FROM dbo.copilot_interactions WHERE graph_interaction_id = N'e2');");
+                var result = ListThreads(db, r => r.Search = "qz");
+                CollectionAssert.AreEquivalent(new[] { 1, 2, 5 }, result.Matches.Where(m => m.Certain).Select(m => m.SessionId).ToArray(),
+                    "The released SQL collation can return these as certain candidates.");
+                var verified = ConversationThreadText.Threads(result, "qz", null).Single();
+                Assert.AreEqual(2, verified.ConversationId);
+                Assert.AreEqual("Qź", verified.Match.Text, "The later visible match, not the intervening letter, is highlighted.");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(1, "It's", "It's", false)]
+        [DataRow(1, "quarterly forecast", "quarterly forecast", false)]
+        [DataRow(1, "Δ/road", "Δ/road", false)]
+        [DataRow(1, "café/trail", "café/trail", false)]
+        [DataRow(2, "ab", "ÁB", false)]
+        [DataRow(2, "a\u0870b", "a\u0870b", true)]
+        public async Task CurrentSchema_KeywordSearchDoesNotCertifyAbsenceWhenVisibleTextWasNotACandidate(
+            int threadId, string search, string visibleMatch, bool expectHit)
+        {
+            using (var db = ThreadsDatabase())
+            {
+                db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+                UpgradeThreadPaging(db);
+                SeedVisibleSearchCounterexamples(db);
+                db.Execute(@"
+                    UPDATE conversation_content.capture_state
+                    SET full_capture_since_utc = DATEADD(DAY, -10, SYSUTCDATETIME()),
+                        summaries_since_utc = DATEADD(DAY, -10, SYSUTCDATETIME()),
+                        covered_from_utc = DATEADD(DAY, -10, SYSUTCDATETIME()), last_cycle_utc = SYSUTCDATETIME();");
+                var now = DateTime.UtcNow;
+                var source = new SqlConversationContentSource(db.ConnectionString);
+                var visible = ReadThread(db, threadId).Rows.Select(ConversationThreadText.Message);
+                Assert.IsTrue(visible.Any(m => m.Text?.Contains(visibleMatch) == true));
+                using (var host = new PortalTestHost(new[] { typeof(ConversationContentAPIController) },
+                    ConversationContentApiTests.Viewer(PortalRoles.ConversationContent), PortalAccessPolicy.Enforcing,
+                    _ => new ConversationContentAPIController(() => source, () => now)))
+                {
+                    var request = new
+                    {
+                        from = now.AddDays(-7).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        to = now.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        search,
+                        app = threadId == 2 ? "Teams" : null,
+                    };
+                    using (var response = await host.Client.PostAsync("api/ConversationContent/threads",
+                        new StringContent(JObject.FromObject(request).ToString(), Encoding.UTF8, "application/json")))
+                    {
+                        var text = await response.Content.ReadAsStringAsync();
+                        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, text);
+                        var result = JObject.Parse(text);
+                        Assert.AreEqual(ConversationCoverageStates.Covered, (string)result["coverage"]["text"]);
+                        Assert.AreEqual(ConversationCoverageStates.Covered, (string)result["coverage"]["summaries"]);
+                        Assert.IsFalse((bool)result["moreAvailable"]);
+                        var hits = (JArray)result["threads"];
+                        if (!expectHit && hits.Count == 0)
+                            Assert.AreEqual(ConversationResultStates.Unavailable, (string)result["resultState"]);
+                        else
+                        {
+                            var hit = hits.Single();
+                            Assert.AreEqual(threadId, (int)hit["conversationId"]);
+                            Assert.AreEqual(visibleMatch, (string)hit["match"]["text"]);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void SeedVisibleSearchCounterexamples(ScratchDatabase db) => db.Execute(@"
+DECLARE @html nvarchar(max) = N'<p>' + REPLICATE(CAST(N'α ' AS nvarchar(max)), 5000)
+    + N'It&#39;s the quarterly&nbsp;<b>forecast</b></p>';
+DECLARE @envelope nvarchar(max) = N'{""v"":1,""body"":{""contentType"":""text"",""content"":""Contoso \u0394\/road""},'
+    + N'""attachments"":[{""attachmentId"":""a"",""contentType"":""application/vnd.microsoft.card.adaptive"",'
+    + N'""name"":""quarterly forecast"",""content"":""{\""type\"":\""TextBlock\"",\""text\"":\""caf\\u00e9\\/trail\""}""}]}';
+UPDATE b SET body = COMPRESS(x.body), char_count = DATALENGTH(x.body) / 2
+FROM conversation_content.interaction_bodies b JOIN dbo.copilot_interactions i ON i.id = b.interaction_id
+JOIN (VALUES (N'a2', @html), (N'a4', @envelope), (N'b3', N'An ÁB example'), (N'b4', N'An a' + NCHAR(2160) + N'b example'))
+    x(graph_id, body) ON i.graph_interaction_id = x.graph_id;");
     }
 }

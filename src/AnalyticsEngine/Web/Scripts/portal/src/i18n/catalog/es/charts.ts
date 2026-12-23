@@ -64,6 +64,7 @@ const charts: Record<keyof typeof en, string> = {
   // Time series chart
   'charts.timeSeries.ariaLabel': '{valueLabel} por semana',
   'charts.timeSeries.noData': 'Sin datos',
+  'charts.timeSeries.withheld': 'Oculto',
   'charts.timeSeries.atLeast': 'al menos {value}',
   'charts.timeSeries.lowerBoundNote': 'Los rombos huecos indican semanas incompletas. El valor mostrado es un mínimo.',
   'charts.timeSeries.weeklyValues': 'Valores semanales',

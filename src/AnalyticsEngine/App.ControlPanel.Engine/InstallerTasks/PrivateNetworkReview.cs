@@ -22,8 +22,10 @@ namespace App.ControlPanel.Engine.InstallerTasks
             "resource ownership and dependencies against original deployment/change records. Names, current relationships " +
             "and ordinary tags do not prove who created a resource. Do not copy report entries into the saved manifest. " +
             "Legacy artifacts require separately approved manual cleanup outside the installer; this report authorizes " +
-            "no deletion, public-access change, firewall change or legacy adoption. Preserve shared DNS, VNets, subnets " +
+            "no deletion, public-access change, firewall change or legacy adoption. ManualCleanup lists what the installer won't " +
+            "remove, why, and the steps for the network owner; it isn't approval either. Preserve shared DNS, VNets, subnets " +
             "and resource groups. Verify DNS and data-plane access from inside the former VNet after an approved change.";
+        public PrivateNetworkCleanupAdvice ManualCleanup { get; set; }
         public List<PrivateNetworkReviewItem> Items { get; } = new List<PrivateNetworkReviewItem>();
     }
 

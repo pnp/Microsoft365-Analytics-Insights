@@ -1,7 +1,7 @@
 {
   "view": [
     {
-      "name": "SPO Insights Modern - Home",
+      "name": "Contoso Sample 08",
       "count": 1,
       "durationMetric": {
         "value": 24170000.0,
@@ -11,10 +11,10 @@
         "stdDev": 0.0,
         "sampledValue": 24170000.0
       },
-      "url": "https://m365x246423.sharepoint.com/sites/SPOInsightsModern",
+      "url": "https://contoso0005.sharepoint.com/sites/contoso-site-03",
       "urlData": {
-        "base": "/sites/SPOInsightsModern",
-        "host": "m365x246423.sharepoint.com",
+        "base": "/sites/contoso-site-03",
+        "host": "contoso0005.sharepoint.com",
         "hashTag": "",
         "protocol": "https"
       }
@@ -22,7 +22,7 @@
   ],
   "internal": {
     "data": {
-      "id": "71cf10a5-d7dd-11e8-bfdd-9703f928becf",
+      "id": "00000000-0000-0000-0000-000000000040",
       "documentVersion": "1.61"
     }
   },
@@ -43,18 +43,18 @@
       "screenResolution": {}
     },
     "user": {
-      "anonId": "2yv+z",
-      "authId": "admin@m365x246423.onmicrosoft.com",
+      "anonId": "000+8",
+      "authId": "user05@contoso0005.onmicrosoft.com",
       "isAuthenticated": true
     },
     "session": {
-      "id": "F3r/M",
+      "id": "000/9",
       "isFirst": true
     },
     "operation": {
-      "id": "RVH6t",
-      "parentId": "RVH6t",
-      "name": "/sites/SPOInsightsModern"
+      "id": "0000a",
+      "parentId": "0000a",
+      "name": "/sites/contoso-site-03"
     },
     "location": {
       "clientip": "0.0.0.0",
@@ -65,10 +65,10 @@
     },
     "custom": {
       "dimensions": [
-        { "pageRequestId": "c7e59c0c-35c9-44a7-9add-54134ba882fb" },
-        { "webUrl": "https://m365x246423.sharepoint.com/sites/SPOInsightsModern" },
-        { "siteUrl": "https://m365x246423.sharepoint.com/sites/SPOInsightsModern" },
-        { "webTitle": "SPO Insights Modern" },
+        { "pageRequestId": "00000000-0000-0000-0000-000000000041" },
+        { "webUrl": "https://contoso0005.sharepoint.com/sites/contoso-site-03" },
+        { "siteUrl": "https://contoso0005.sharepoint.com/sites/contoso-site-03" },
+        { "webTitle": "Contoso Sample 09" },
         { "aiTrackerVersion": "1.2.2" }
       ]
     }

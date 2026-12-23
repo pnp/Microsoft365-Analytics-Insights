@@ -16,7 +16,8 @@ import {
   AccordionItem,
   AccordionPanel,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular, ArrowClockwise16Regular } from '@fluentui/react-icons';
+import { ArrowClockwise16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton from '../shared/ReportCsvExportButton';
 import {
   AdoptionGenerationChangedError,
   adoptionFailure,
@@ -287,10 +288,8 @@ export default function LicensedUsersPanel({
     setFilters((f) => ({ ...f, sortBy, sortDesc }));
   };
 
-  const exportUrl = useMemo(
-    () => licensedUsersExportUrl(windowDays, filters, seatLicenceTypeIds, ...(dateRange ? [dateRange] as const : [])),
-    [windowDays, filters, seatLicenceTypeIds],
-  );
+  const exportUrl = (excelLocale?: string) =>
+    licensedUsersExportUrl(windowDays, filters, seatLicenceTypeIds, dateRange, excelLocale);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
@@ -413,9 +412,7 @@ export default function LicensedUsersPanel({
         >
           {t('copilotAdoptionUsers.common.refresh')}
         </Button>
-        <Button size="small" icon={<ArrowDownload16Regular />} as="a" href={exportUrl}>
-          {t('copilotAdoptionUsers.common.exportCsv')}
-        </Button>
+        <ReportCsvExportButton appearance="secondary" label={t('copilotAdoptionUsers.common.exportCsv')} exportUrl={exportUrl} />
       </div>
 
       <PrintedFilters

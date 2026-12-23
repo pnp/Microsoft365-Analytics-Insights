@@ -19,13 +19,14 @@ export interface DlpAvailability {
 export interface DlpImpactRow {
   id: string | null;
   name: string | null;
-  /** Matches that actually denied the content. */
-  blockedCount: number;
-  /** Matches that only audited or notified - nothing was withheld. */
-  auditedCount: number;
+  /** Matches that actually denied the content. Null, never zero, when withheld from a reader without See PII. */
+  blockedCount: number | null;
+  /** Matches that only audited or notified - nothing was withheld. Null as above. */
+  auditedCount: number | null;
   /** Distinct users affected; null where the row IS a user. */
   usersAffected: number | null;
-  totalCount: number;
+  /** Null when either count above is withheld. */
+  totalCount: number | null;
   /**
    * For an agent row, the individual policies that affected it. Absent on every other kind of row.
    * Nested so "which policies blocked this agent" needs no client-side join.
@@ -35,19 +36,25 @@ export interface DlpImpactRow {
 
 export interface DlpTrendPoint {
   date: string;
-  blockedCount: number;
-  auditedCount: number;
+  /** Null when withheld: fewer than five people are behind the day's count. */
+  blockedCount: number | null;
+  auditedCount: number | null;
 }
 
 export interface DlpSummary {
   fromUtc: string;
   toUtc: string;
 
-  copilotBlockedCount: number;
-  copilotAuditedCount: number;
-  usersImpacted: number;
-  agentsImpacted: number;
-  policiesInvolved: number;
+  /** Sent, as true, only when fewer than five people are behind everything a source recorded: none of it is given. */
+  copilotWithheld?: boolean;
+  tenantWithheld?: boolean;
+
+  /** A figure is null when it, or its whole source, is withheld; never zero as a substitute. */
+  copilotBlockedCount: number | null;
+  copilotAuditedCount: number | null;
+  usersImpacted: number | null;
+  agentsImpacted: number | null;
+  policiesInvolved: number | null;
 
   topAgents: DlpImpactRow[];
   topUsers: DlpImpactRow[];
@@ -57,8 +64,8 @@ export interface DlpSummary {
 
   /** Tenant-wide DLP.All activity. Never attributable to an agent - shown separately. */
   tenantTopPolicies: DlpImpactRow[];
-  tenantBlockedCount: number;
-  tenantAuditedCount: number;
+  tenantBlockedCount: number | null;
+  tenantAuditedCount: number | null;
 
   /**
    * For a reader without See PII, the fewest people a row of the agent, policy, sensitivity-label and tenant policy
@@ -88,21 +95,22 @@ export interface DlpWithheldRows {
  * count, so the rate is always over `reportedInteractions` and is shown with it.
  */
 export interface DlpGovernanceRate {
-  /** Numerator: interactions on which the flag was reported true at least once. */
-  flaggedInteractions: number;
-  /** Denominator: interactions on which the flag was reported at all, true or false. */
-  reportedInteractions: number;
-  /** Null when nothing reported the flag - unknown, never zero. */
+  /** Numerator: interactions on which the flag was reported true at least once. Null when withheld. */
+  flaggedInteractions: number | null;
+  /** Denominator: interactions on which the flag was reported at all, true or false. Null when withheld. */
+  reportedInteractions: number | null;
+  /** Null when nothing reported the flag - unknown, never zero - or when a count is withheld. */
   ratePer10000: number | null;
 }
 
 /** The share of the content Copilot used that carried a sensitivity label. */
 export interface DlpGovernanceLabelShare {
-  labelledResources: number;
+  /** Null when withheld, like the two below. */
+  labelledResources: number | null;
   /** Denominator: every resource Copilot used, counted once per interaction. */
-  resources: number;
-  interactionsWithResources: number;
-  /** 0-1; null when Copilot used no resource. */
+  resources: number | null;
+  interactionsWithResources: number | null;
+  /** 0-1; null when Copilot used no resource, or when a count is withheld. */
   share: number | null;
 }
 
@@ -114,17 +122,22 @@ export interface DlpGovernanceMixRow {
   share: number | null;
 }
 
-/** The DLP page's governance section (api/Dlp/governance; mirrors DlpGovernanceSummary). */
+/**
+ * The DLP page's governance section (api/Dlp/governance; mirrors DlpGovernanceSummary). For a reader without See PII
+ * a count about fewer than five people is null: withheld, never zero.
+ */
 export interface DlpGovernanceSummary {
   fromUtc: string;
   toUtc: string;
+  /** Sent, as true, only when the whole section is withheld. */
+  withheld?: boolean;
   /** Copilot interactions in the window: the population every figure is drawn from. */
-  interactions: number;
+  interactions: number | null;
   jailbreak: DlpGovernanceRate;
   xpia: DlpGovernanceRate;
   sensitivityLabels: DlpGovernanceLabelShare;
-  interactionsWithModel: number;
+  interactionsWithModel: number | null;
   models: DlpGovernanceMixRow[];
-  interactionsWithPlugin: number;
+  interactionsWithPlugin: number | null;
   plugins: DlpGovernanceMixRow[];
 }

@@ -119,7 +119,11 @@ namespace App.ControlPanel.Engine
                 () => sqlInstallerTasks.UpdateSqlDatabaseSchemaAndDataFromDownloadedInstaller(installerExeFile, _installLog),
                 () => InstallSolutionContent(solutionSources, workspace, subscription, automationAccount), _logger, CancellationToken,
                 () => sqlInstallerTasks.SchemaUpgradeDeferred,
-                () => sqlInstallerTasks.CheckDownloadedBuildBeforeUpgradeAsync());
+                async () =>
+                {
+                    await sqlInstallerTasks.CheckDownloadedBuildBeforeUpgradeAsync();
+                    await sqlInstallerTasks.CheckDatabaseSizeBeforeUpgradeAsync();
+                });
 
             CancellationToken.ThrowIfCancellationRequested();
             if (this.Config.SolutionConfig.ImportTaskSettings.WebTraffic)

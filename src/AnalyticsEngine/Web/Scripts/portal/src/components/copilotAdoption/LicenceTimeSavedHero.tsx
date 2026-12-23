@@ -12,6 +12,7 @@ import {
   type LicenceProjection,
   type TimeSavedAssumptionState,
 } from './coworkTimeSaved';
+import { PRIVACY_FLOOR } from './adoptionShared';
 import { resolveTimeSavedCohort, type TimeSavedCohort } from './timeSavedCohort';
 import {
   CohortPicker,
@@ -131,6 +132,7 @@ export default function LicenceTimeSavedHero({
   const { projection: headline, cohort: shown, fallback } = resolved;
   const everyone = shown === 'all';
   const chatUsers = projectLicenceTimeSaved(summary.licenceChatUsersEstimate, assumptions, options);
+  const withheld = summary.licenceEstimatesWithheld ?? [];
 
   const figures = {
     meeting: formatAssumption(assumptions.meetingMinutes),
@@ -161,7 +163,9 @@ export default function LicenceTimeSavedHero({
         : {
             key: 'chatUsers',
             value: '\u2014',
-            label: t('copilotAdoptionTimeSaved.licence.hero.chatUsers.none'),
+            label: withheld.includes('chatUsers')
+              ? t('copilotAdoptionTimeSaved.licence.hero.chatUsers.withheld', { min: formatCount(PRIVACY_FLOOR) })
+              : t('copilotAdoptionTimeSaved.licence.hero.chatUsers.none'),
           },
     );
   } else if (recommended) {
@@ -287,9 +291,11 @@ export default function LicenceTimeSavedHero({
             options={[
               {
                 value: 'recommended',
-                label: t('copilotAdoptionTimeSaved.cohort.licence.recommended', {
-                  users: formatCount(recommended?.cohortUsers ?? 0),
-                }),
+                label: withheld.includes('recommended')
+                  ? t('copilotAdoptionTimeSaved.cohort.licence.recommendedWithheld')
+                  : t('copilotAdoptionTimeSaved.cohort.licence.recommended', {
+                      users: formatCount(recommended?.cohortUsers ?? 0),
+                    }),
                 disabled: !recommended,
               },
               {
@@ -322,15 +328,23 @@ export default function LicenceTimeSavedHero({
       }
       caption={t('copilotAdoptionTimeSaved.licence.hero.caption')}
       notice={
-        everyone || headline.candidatesCapped ? (
+        everyone || headline.candidatesCapped || headline.partialData ? (
           <div className={styles.notices}>
+            {headline.partialData && (
+              <MessageBar intent="warning">
+                <MessageBarBody>{t('copilotAdoptionTimeSaved.licence.assumption.partialData')}</MessageBarBody>
+              </MessageBar>
+            )}
             {everyone && (
               <MessageBar intent="info">
                 <MessageBarBody>
                   {t(
                     fallback
-                      ? 'copilotAdoptionTimeSaved.licence.hero.noneRecommended'
+                      ? withheld.includes('recommended')
+                        ? 'copilotAdoptionTimeSaved.licence.hero.recommendedWithheld'
+                        : 'copilotAdoptionTimeSaved.licence.hero.noneRecommended'
                       : 'copilotAdoptionTimeSaved.licence.hero.allNotice',
+                    { min: formatCount(PRIVACY_FLOOR) },
                   )}
                 </MessageBarBody>
               </MessageBar>

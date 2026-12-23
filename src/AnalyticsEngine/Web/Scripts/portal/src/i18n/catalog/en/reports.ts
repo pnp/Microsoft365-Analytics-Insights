@@ -75,11 +75,25 @@ export const reports = {
   'reports.callsInfo.teamsExplorerLink': 'Teams Explorer',
   'reports.clampedWindow': 'Showing the last {current} months rather than {selected}. This report reads one record per person per day, so a longer window cannot be built in time on a large tenant.',
   'reports.promptInsights.notConfigured': 'Prompt insights (common prompt phrases, weekly prompt sentiment and prompt language) are not shown because Azure AI Language is not configured. Those three charts are built from cognitive enrichment of Copilot prompt history, so without it they would always be empty. Add a Cognitive Services endpoint and key in the installer, then re-run the Copilot interaction history import, to enable them.',
+  'reports.promptInsights.breakdownsRequireSeePii': 'Prompt phrase and language charts are not shown. They require the {permission} permission.',
   'reports.chart.sqlTitle': 'SQL behind this chart',
   'reports.chart.loadError': "Couldn't load this chart: {error}",
   'reports.chart.noData': 'No data for this period.',
   'reports.withheld.matrix':
     'Columns of fewer than {count} people are not shown, and a cell of fewer than {count} people is shown as a dash, so that nobody can be singled out.',
+  'reports.withheld.cells':
+    'A cell of fewer than {count} people is shown as a dash, so that nobody can be singled out.',
+  'reports.withheld.bars': 'Bars of fewer than {count} people are not shown, so that nobody can be singled out.',
+  'reports.withheld.barsNone': 'No bar in this chart covers at least {count} people.',
+  'reports.withheld.weeks':
+    'A week with fewer than {count} people behind it is left as a gap, so that nobody can be singled out. The next smallest week can be left out with it, because the total would give the first one away.',
+  'reports.withheld.weeksNone': 'No weekly figures can be shown for this period: too few people are behind them.',
+  'reports.withheld.period': 'Fewer than {count} people are behind the figures for this period, so they are not shown.',
+  'reports.withheld.unchecked':
+    'Some figures are not shown because the number of people behind them could not be counted just now. Refresh in a minute to try again.',
+  'reports.withheld.officeApps':
+    'Only totals for at least {count} people that match both published breakdowns are shown.',
+  'reports.withheld.officeAppsNone': 'No app totals can be shown for this period.',
   'reports.withheld.prompts':
     'Only phrases and languages used by at least {count} different people are shown, so that nobody can be singled out.',
   'reports.withheld.agents':

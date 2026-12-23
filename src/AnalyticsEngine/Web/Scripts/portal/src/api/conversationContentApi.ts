@@ -37,6 +37,8 @@ export const COVERAGE_REASON_KEYS: ReadonlyMap<string, TranslationKey> = new Map
   ['expired', 'conversationContent.coverage.expired'],
   ['captureFailures', 'conversationContent.coverage.captureFailures'],
   ['summaryGaps', 'conversationContent.coverage.summaryGaps'],
+  ['captureGapsNotRechecked', 'conversationContent.coverage.captureGapsNotRechecked'],
+  ['captureGapsLowerBound', 'conversationContent.coverage.captureGapsLowerBound'],
   ['pendingImport', 'conversationContent.coverage.pendingImport'],
   ['personNotRead', 'conversationContent.coverage.personNotRead'],
   ['beforeRead', 'conversationContent.coverage.beforeRead'],
@@ -116,15 +118,21 @@ export function normaliseSearch(value: string): string {
 export type ConversationMessageKind = 'prompt' | 'response';
 
 /**
- * `content`: threads came back. `noActivity`: nothing in the period at all. `noMatches`: activity, but nothing holds
- * the search text. `unavailable`: content is not kept for the period. Only a first page that is also the last says
- * `noActivity` or `noMatches`; an empty page with more to read proves nothing about the period.
+ * `content`: threads came back. `noActivity`: an unfiltered read found nothing in a covered period.
+ * `unavailable`: the read could not establish absence, including when a keyword search found no candidates.
+ * Older servers can return `noMatches`; treat it as a search that found nothing, not proof of absence.
  */
 export type ConversationResultState = 'content' | 'noActivity' | 'noMatches' | 'unavailable';
 
+/**
+ * A message's ID. It is a 64-bit number, which JavaScript would round above 2^53, so the server sends it as text:
+ * compare it, never parse it.
+ */
+export type ConversationInteractionId = string;
+
 /** The message a thread opens with, as one short line. */
 export interface ConversationOpening {
-  interactionId: number | null;
+  interactionId: ConversationInteractionId | null;
   kind: ConversationMessageKind | null;
   /** Its first kept prompt with text, else its first kept message: plain text, whitespace collapsed, at most 300 characters. */
   text: string | null;
@@ -136,7 +144,7 @@ export interface ConversationOpening {
 
 /** Where a thread holds the search text: the newest message that holds it, and the words around it. */
 export interface ConversationMatch {
-  interactionId: number;
+  interactionId: ConversationInteractionId;
   app?: string | null;
   createdUtc: string;
   kind: ConversationMessageKind;
@@ -211,7 +219,7 @@ export interface ConversationThreadsResult {
 }
 
 export interface ConversationThreadMessage {
-  interactionId: number;
+  interactionId: ConversationInteractionId;
   app?: string | null;
   createdUtc: string;
   kind: ConversationMessageKind;

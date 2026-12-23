@@ -461,8 +461,7 @@ namespace WebJob.AppInsightsImporter.Engine
                 return value;
             }
 
-            // Process MM props first as standard props also contain MM props.
-            // Standard prop save ignores any saved value that has a tag guid.
+            // Process taxonomy props first; the simple props can also carry their raw text.
             foreach (var taxonomyProp in taxonomyProps)
             {
                 var field = fields[taxonomyProp.PropName];
@@ -478,18 +477,14 @@ namespace WebJob.AppInsightsImporter.Engine
                 updatesMade = true;
             }
 
-            // Standard props
-            var taxonomyFieldNames = new HashSet<string>(taxonomyProps.Select(t => t.PropName));
             foreach (var prop in simpleProps)
             {
                 var field = fields[prop.Key];
                 storedValuesByFieldId.TryGetValue(field.ID, out var stored);
 
-                // Don't overwrite MM props processed above ^^, nor a stored term with its raw "id;#Label|termGuid" text
-                // from a tracker that sent no terms. A field cleared on the page arrives empty and with no term, though,
-                // and must not keep its last term (#849).
-                var clearsStoredTerm = stored?.TagGuid != null && string.IsNullOrWhiteSpace(prop.Value) && !taxonomyFieldNames.Contains(prop.Key);
-                if (stored?.TagGuid != null && !clearsStoredTerm)
+                // Raw text alone must not overwrite a parsed term, whether just processed or already stored.
+                // An explicit clear after the last parsed term must remove the old term id (#849).
+                if (stored?.TagGuid != null && !correspondingPageUpdate.WasExplicitlyCleared(prop.Key))
                 {
                     continue;
                 }

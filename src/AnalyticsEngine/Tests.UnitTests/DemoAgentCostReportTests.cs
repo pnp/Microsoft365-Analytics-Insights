@@ -5,7 +5,6 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using Microsoft.Data.SqlClient;
 using System.Linq;
-using System.Threading;
 using Tests.FakeDataGen.Demo;
 
 namespace Tests.UnitTests
@@ -37,7 +36,7 @@ namespace Tests.UnitTests
                 "--as-of", "2026-09-01", "--batch-size", "1000", "--no-profiles" }, DateTime.UtcNow);
             try
             {
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     var summary = DemoCommand.NewSummary(options);
@@ -47,7 +46,7 @@ namespace Tests.UnitTests
                 }
 
                 var store = new SqlAgentCostReportStore(
-                    new ConnectionStringAnalyticsDbContextFactory(SqlDemoDatabase.LocalConnection(name)));
+                    new ConnectionStringAnalyticsDbContextFactory(DemoSqlTestDatabase.ConnectionString(name)));
                 var query = new AgentCostQuery { FromUtc = options.Start, ToUtc = options.AsOf };
 
                 var availability = store.GetAvailabilityAsync(true, true).GetAwaiter().GetResult();
@@ -155,7 +154,7 @@ namespace Tests.UnitTests
 
         private static void Drop(string name)
         {
-            using (var master = new SqlConnection(SqlDemoDatabase.LocalConnection("master")))
+            using (var master = new SqlConnection(DemoSqlTestDatabase.ConnectionString("master")))
             {
                 master.Open();
                 using (var command = master.CreateCommand())

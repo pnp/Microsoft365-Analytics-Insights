@@ -157,6 +157,8 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         internal List<SeatHolderTimeSavedUserRow> SeatHolderTimeSavedRows { get; set; } = new List<SeatHolderTimeSavedUserRow>();
 
+        internal MeetingWorkloadSnapshot MeetingWorkload { get; set; }
+
         /// <summary>
         /// True only when the realised seat-holder time query completed. An empty row set is then a real
         /// zero-activity result; false means the estimate was not assessed and must be withheld.

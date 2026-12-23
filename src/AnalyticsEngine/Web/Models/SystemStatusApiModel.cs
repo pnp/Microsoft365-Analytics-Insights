@@ -170,7 +170,7 @@ namespace Web.AnalyticsWeb.Models
         [JsonProperty("callsImportEnabled")]
         public bool CallsImportEnabled { get; set; }
 
-        /// <summary>Webhook subscription state as a string: Disabled | Active | Missing | Error.</summary>
+        /// <summary>Webhook subscription state as a string: Disabled | Active | Missing | Error | MissingRuntimeSecret.</summary>
         [JsonProperty("callWebhookState")]
         public string CallWebhookState { get; set; }
 

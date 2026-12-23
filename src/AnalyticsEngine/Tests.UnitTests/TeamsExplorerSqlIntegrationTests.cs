@@ -37,18 +37,14 @@ namespace Tests.UnitTests
     /// <item>Per-day metrics sum across the window. The report is requested per date, so the values
     /// are daily figures rather than rolling totals - if that ever changed, every total on the page
     /// would be multiplied by the window length.</item>
-    /// <item>Channel sentiment is weighted by message count, and 0.5 is neutral.</item>
+    /// <item>Channel sentiment is weighted by scored message count, and 0.5 is neutral.</item>
     /// </list>
     /// </remarks>
     [TestClass]
     [TestCategory("SqlIntegration")]
     public class TeamsExplorerSqlIntegrationTests
     {
-        private static string _database;
-        private static string _connectionString;
-
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
+        private static ScratchDatabase _database;
 
         /// <summary>
         /// "Καλημέρα κόσμε" on a genuinely Unicode column.
@@ -89,18 +85,14 @@ namespace Tests.UnitTests
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
         {
-            _database = "TeamsExplorerIntegration_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _database = ScratchDatabase.Create("TeamsExplorerIntegration");
 
             // The full migration chain, so the queries run against the schema customers actually get
             // rather than a hand-built subset that could omit the very column a query needs.
             var migrationConfig = new Configuration
             {
                 TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(
-                    _connectionString, "Microsoft.Data.SqlClient"),
+                    _database.ConnectionString, "Microsoft.Data.SqlClient"),
             };
             new DbMigrator(migrationConfig).Update();
 
@@ -108,29 +100,10 @@ namespace Tests.UnitTests
         }
 
         [ClassCleanup]
-        public static void DropDatabase()
-        {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
-        }
-
-        private static void Execute(string connectionString, string sql)
-        {
-            using (var connection = new SqlConnection(connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = sql;
-                command.CommandTimeout = 0;
-                command.ExecuteNonQuery();
-            }
-        }
+        public static void DropDatabase() => _database?.Drop(timeoutSeconds: 30);
 
         private static SqlTeamsExplorerStore NewStore() =>
-            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_connectionString));
+            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString));
 
         private static TeamsExplorerQuery NewQuery(int days = 28) =>
             TeamsExplorerQuery.Create(days, DateTime.UtcNow);
@@ -144,7 +117,7 @@ namespace Tests.UnitTests
         /// </summary>
         private static void Seed()
         {
-            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var engineering = new UserDepartment { Name = "Engineering" };
                 var sales = new UserDepartment { Name = "Sales" };
@@ -367,24 +340,39 @@ namespace Tests.UnitTests
 
             db.ChannelTabLogs.Add(new ChannelTabLog { ChannelID = general.ID, TabID = tab.ID, Date = Today.AddDays(-4) });
 
-            // Two scored days with different message counts, so the weighted mean is not the simple
-            // average: (0.0 * 10 + 1.0 * 30) / 40 = 0.75.
+            var recentDay = Today.AddDays(-7);
+            var monday = recentDay.AddDays(-((int)recentDay.DayOfWeek + 6) % 7);
+            // Three negatives and one positive (0.25); weighting by all messages would yield 0.75.
             var negativeDay = new ChannelStatsLog
             {
                 ChannelID = general.ID,
-                Date = Today.AddDays(-5),
+                Date = monday,
                 ChatsCount = 10,
+                ScoredMessagesCount = 3,
                 SentimentScore = 0.0,
             };
             var positiveDay = new ChannelStatsLog
             {
                 ChannelID = general.ID,
-                Date = Today.AddDays(-4),
+                Date = monday.AddDays(1),
                 ChatsCount = 30,
+                ScoredMessagesCount = 1,
                 SentimentScore = 1.0,
             };
             db.TeamChannelStats.Add(negativeDay);
             db.TeamChannelStats.Add(positiveDay);
+            db.TeamChannelStats.Add(new ChannelStatsLog
+            {
+                ChannelID = general.ID, Date = monday.AddDays(2), ChatsCount = 50, ScoredMessagesCount = 0,
+            });
+            db.TeamChannelStats.Add(new ChannelStatsLog
+            {
+                ChannelID = general.ID, Date = monday.AddDays(3), ChatsCount = 100, SentimentScore = 1.0,
+            });
+            db.TeamChannelStats.Add(new ChannelStatsLog
+            {
+                ChannelID = general.ID, Date = monday.AddDays(-7), ChatsCount = 200, SentimentScore = 1.0,
+            });
             db.SaveChanges();
 
             db.TeamChannelStatKeywords.Add(new ChannelLogKeyword
@@ -530,11 +518,171 @@ namespace Tests.UnitTests
             Assert.AreEqual(1, meetings.Kpis.PeerToPeerCalls);
 
             // The 22:00 call is outside 08:00-18:00; the 10:00 one is not, and both are on a weekday.
-            Assert.AreEqual(50, meetings.Kpis.AfterHoursPct, 0.001);
-            Assert.AreEqual(0, meetings.Kpis.WeekendPct, 0.001);
+            Assert.AreEqual(50, meetings.Kpis.AfterHoursPct.Value, 0.001);
+            Assert.AreEqual(0, meetings.Kpis.WeekendPct.Value, 0.001);
 
             // Two distinct people joined a call.
             Assert.AreEqual(2, meetings.Kpis.Attendees);
+        }
+
+        [TestMethod]
+        public async Task CallHeadlinesAndJudgements_WithholdTheSameSmallWindowInOverviewAndMeetings()
+        {
+            var store = NewStore();
+            var query = NewQuery();
+            var sources = new TeamsExplorerSources { Calls = true };
+            var meetings = await store.GetMeetingsAsync(query);
+            var privileged = await store.GetOverviewAsync(query, sources);
+            var reader = (await store.GetOverviewAsync(query.WithDirectoryPopulation(), sources)).WithoutSmallGroups(5);
+            Assert.AreEqual(2L, meetings.Kpis.Calls);
+            Assert.AreEqual(2L, (long?)privileged.Kpis.Calls);
+            Assert.IsTrue(privileged.Judgements.Any(j => j.Key == "after-hours"));
+            Assert.IsNull(meetings.WithoutSmallGroups(5).Kpis);
+            Assert.IsNull(reader.Kpis.Calls);
+            Assert.IsFalse(reader.Judgements.Any(j => j.Key == "after-hours" || j.Key == "organiser-concentration"));
+
+            var oneAttendee = await store.GetOverviewAsync(
+                query.WithUserScope(ReportUserScope.ForUsers(new[] { await FindUserIdAsync("ada@contoso.com") }))
+                    .WithDirectoryPopulation(),
+                sources);
+            Assert.AreEqual(1L, (long?)oneAttendee.Kpis.Calls);
+            Assert.IsNull(oneAttendee.WithoutSmallGroups(2).Kpis.Calls,
+                "The in-scope organiser's out-of-scope attendee cannot qualify the window.");
+            var unscoped = await store.GetOverviewAsync(query.WithDirectoryPopulation(), sources);
+            Assert.AreEqual(2L, (long?)unscoped.WithoutSmallGroups(2).Kpis.Calls);
+            Assert.AreEqual(2L, meetings.WithoutSmallGroups(2).Kpis.Calls);
+
+            var empty = TeamsExplorerQuery.Create(7, CallDay.AddDays(-30));
+            Assert.AreEqual(0L, (long?)(await store.GetOverviewAsync(empty.WithDirectoryPopulation(), sources))
+                .WithoutSmallGroups(5).Kpis.Calls);
+            Assert.AreEqual(0L, (await store.GetMeetingsAsync(empty)).WithoutSmallGroups(5).Kpis.Calls);
+        }
+
+        [TestMethod]
+        public async Task CallSessionBucketsCountCallsWithoutSessionsAndRepeatAttendeeSessions()
+        {
+            // Use an earlier window so these calls don't affect the normal report fixture.
+            var start = CallDay.AddDays(-56).AddHours(10);
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
+            {
+                var existing = db.CallRecords.First();
+                var calls = Enumerable.Range(0, 3).Select(i => new CallRecord
+                {
+                    GraphID = Guid.NewGuid().ToString(),
+                    OrganizerID = existing.OrganizerID,
+                    CallTypeID = existing.CallTypeID,
+                    StartDateTime = start.AddHours(i),
+                    EndDateTime = start.AddHours(i + 1),
+                }).ToArray();
+                db.CallRecords.AddRange(calls);
+                db.SaveChanges();
+
+                var attendeeId = db.CallSessions.First().AttendeeUserID;
+                db.CallSessions.AddRange(new[] { calls[1], calls[2], calls[2], calls[2] }.Select((call, i) => new CallSession
+                {
+                    CallRecordID = call.ID,
+                    AttendeeUserID = attendeeId,
+                    Start = call.StartDateTime.AddMinutes(i * 5),
+                    End = call.EndDateTime,
+                }));
+                db.SaveChanges();
+            }
+
+            var meetings = await NewStore().GetMeetingsAsync(TeamsExplorerQuery.Create(28, start.AddDays(7)));
+
+            Assert.AreEqual(3, meetings.Kpis.Calls);
+            Assert.AreEqual(1, meetings.Kpis.Attendees);
+            Assert.AreEqual(4.0 / 3.0, meetings.Kpis.MeanAttendees, 0.001);
+            var smallest = meetings.SizeDistribution.Single(b => b.Key == "1");
+            Assert.AreEqual(2, smallest.Count);
+            Assert.AreEqual("0 or 1", smallest.Label);
+            Assert.AreEqual(1, meetings.SizeDistribution.Single(b => b.Key == "3-5").Count);
+        }
+
+        [TestMethod]
+        public async Task CallPeople_CountsTheDifferentPeopleBehindEachFigure_AsTheFiguresAreGrouped()
+        {
+            // A week of its own, long before the shared fixture's.
+            var monday = CallDay.AddDays(-112 - ((int)CallDay.DayOfWeek + 6) % 7);
+            var window = TeamsExplorerQuery.Create(7, monday.AddDays(6));
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
+            {
+                var people = new[] { "ada", "grace", "alan", "katherine" }
+                    .Select(name => name + "@contoso.com").Select(upn => db.users.Single(u => u.UserPrincipalName == upn)).ToArray();
+                User ada = people[0], grace = people[1], alan = people[2];
+                var group = db.CallTypes.Single(t => t.Name == "groupCall");
+                var peer = db.CallTypes.Single(t => t.Name == "peerToPeer");
+                var neither = db.CallTypes.Add(new CallType { Name = "unknown" });
+                db.SaveChanges();
+
+                CallRecord Call(CallType type, DateTime start, int minutes, params User[] sessions)
+                {
+                    var call = db.CallRecords.Add(new CallRecord
+                    {
+                        GraphID = Guid.NewGuid().ToString(), OrganizerID = ada.ID, CallTypeID = type.ID,
+                        StartDateTime = start, EndDateTime = start.AddMinutes(minutes),
+                    });
+                    db.SaveChanges();
+                    db.CallSessions.AddRange(sessions.Select((user, i) => new CallSession
+                    {
+                        CallRecordID = call.ID, AttendeeUserID = user.ID, Start = start.AddSeconds(i), End = call.EndDateTime,
+                    }));
+                    return call;
+                }
+
+                var everyone = Call(group, monday.AddHours(8), 5, people);
+                Call(peer, monday.AddDays(5).AddHours(11), 4, ada, grace);
+                Call(neither, monday.AddHours(18), 61, alan);
+                var rejoined = Call(group, monday.AddHours(23), 45, ada, ada);
+
+                db.CallFeedback.Add(new CallFeedback { CallID = everyone.ID, UserID = grace.ID, Rating = "good", Text = "synthetic" });
+                db.CallFeedback.Add(new CallFeedback { CallID = everyone.ID, UserID = alan.ID, Rating = "good", Text = "synthetic" });
+                db.CallFeedback.Add(new CallFeedback { CallID = everyone.ID, UserID = ada.ID, Rating = " ", Text = "synthetic" });
+                db.CallFailures.Add(new CallFailureReasonLookup { CallID = everyone.ID, Reason = "MediaTimeout", Stage = "midcall" });
+                db.CallFailures.Add(new CallFailureReasonLookup { CallID = rejoined.ID, Reason = null, Stage = "callSetup" });
+                db.SaveChanges();
+            }
+
+            var privileged = await NewStore().GetMeetingsAsync(window);
+            Assert.AreEqual(11, privileged.Queries.Count, "A See PII reader's section runs the queries it always ran.");
+            Assert.IsNull(privileged.People);
+
+            var meetings = await NewStore().GetMeetingsAsync(window.WithDirectoryPopulation());
+            CollectionAssert.AreEqual(new string[0], meetings.Queries.Where(q => q.Error != null).Select(q => q.Key + ": " + q.Error).ToArray());
+            Assert.AreEqual(4L, meetings.Kpis.Calls);
+
+            void Expect(TeamsMeetings of, string kind, string figures) =>
+                Assert.AreEqual(figures, string.Join(", ", figures.Split(new[] { ", " }, StringSplitOptions.None)
+                    .Select(f => f.Substring(0, f.LastIndexOf(' '))).Select(key => key + " " + of.People.Behind(kind, key, true))), kind);
+
+            Expect(meetings, TeamsCallPeople.Cell, "8 4, 131 2, 18 1, 23 1");
+            Expect(meetings, TeamsCallPeople.Size, "3-5 4, 2 2, 1 1");
+            Expect(meetings, TeamsCallPeople.Duration, "5-15 4, <5 2, 30-60 1, 60-120 1");
+            Expect(meetings, TeamsCallPeople.Period, "early 4, late-morning 2, evening 1, night 1");
+            Expect(meetings, TeamsCallPeople.Type, "group 4, peer 2, other 1");
+            Expect(meetings, TeamsCallPeople.When,
+                "outOfHours 3, inHours 4, weekend 2, weekday 4, weekdayOutOfHours 2, outOfHoursBeforeNight 3");
+            Expect(meetings, TeamsCallPeople.Feedback, " 3");
+            Expect(meetings, TeamsCallPeople.Rating, "good 2, (none) 1");
+            Expect(meetings, TeamsCallPeople.Failure, " 4");
+            Expect(meetings, TeamsCallPeople.FailureReason, "MediaTimeout 4, (not stated) 1");
+            Expect(meetings, TeamsCallPeople.FailureStage, "midcall 4, callSetup 1");
+
+            // Every figure the store groups has a counted key, so none is withheld only because the two were grouped apart.
+            CollectionAssert.AreEquivalent(new[] { 4, 2, 1, 1 }, meetings.Heatmap.Select(c => meetings.People.Behind(c)).ToArray());
+            foreach (var row in meetings.SizeDistribution.Where(b => b.Count > 0)) Assert.IsTrue("3-5 2 1".Split(' ').Contains(row.Key), row.Key);
+
+            // A reader scoped to one person: the size still counts every session, the people only that one.
+            var scoped = await NewStore().GetMeetingsAsync(window
+                .WithUserScope(ReportUserScope.ForUsers(new[] { await FindUserIdAsync("katherine@contoso.com") })).WithDirectoryPopulation());
+            Expect(scoped, TeamsCallPeople.Size, "3-5 1");
+            Expect(scoped, TeamsCallPeople.When, "inHours 1");
+
+            var overview = await NewStore().GetOverviewAsync(window.WithDirectoryPopulation(), new TeamsExplorerSources { Calls = true });
+            Assert.AreEqual(4, overview.CallAttendees);
+            Assert.AreEqual(4L, overview.Kpis.Calls);
+            Assert.AreEqual("3 4 3 1", string.Join(" ", overview.CallFinding.OutOfHoursAttendees, overview.CallFinding.InHoursAttendees,
+                overview.CallFinding.OutOfHoursBeforeNightAttendees, overview.CallFinding.Organisers));
         }
 
         [TestMethod]
@@ -566,6 +714,8 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, collaboration.Kpis.AuthorisedTeams);
             Assert.AreEqual(1, collaboration.Kpis.ActiveTeams);
             Assert.AreEqual(2, collaboration.Kpis.OwnerlessTeams);
+            Assert.AreEqual(1, collaboration.Kpis.Reactions);
+            Assert.AreEqual(1, collaboration.Kpis.ReactingPeople, "The privacy floor asks how many people reacted.");
 
             var dormant = collaboration.DormantTeams.Select(t => t.Name).ToList();
             CollectionAssert.Contains(dormant, "Contoso Dormant");
@@ -606,17 +756,35 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public async Task SentimentIsWeightedByMessageCountAndNeutralIsAHalf()
+        public async Task EverySentimentAggregateWeightsScoredMessagesWithoutDroppingActivity()
         {
-            var conversations = await NewStore().GetConversationsAsync(NewQuery(), true);
-
+            var store = NewStore();
+            var conversations = await store.GetConversationsAsync(NewQuery(), true);
             var team = conversations.SentimentByTeam.Single();
+            var channel = conversations.SentimentByChannel.Single();
 
-            // (0.0 * 10 + 1.0 * 30) / 40 = 0.75. A simple mean of the two days would be 0.5, which is
-            // neutral - the opposite conclusion.
-            Assert.AreEqual(0.75, team.Sentiment, 0.0001);
-            Assert.AreEqual(40, team.Messages);
+            Assert.AreEqual(0.25, team.Sentiment, 0.0001);
+            Assert.AreEqual(0.25, channel.Sentiment, 0.0001);
+            Assert.AreEqual(390, team.Messages);
+            Assert.AreEqual(390, channel.Messages);
             Assert.AreEqual(2, conversations.ScoredChannelDays);
+
+            var trend = conversations.SentimentTrend;
+            Assert.AreEqual(2, trend.Count);
+            Assert.IsNull(trend[0].Sentiment, "A week with only legacy scores has no usable sentiment.");
+            Assert.AreEqual(200, trend[0].Messages);
+            Assert.AreEqual(0.25, trend[1].Sentiment.Value, 0.0001);
+            Assert.AreEqual(190, trend[1].Messages);
+            Assert.AreEqual(0, trend[0].Members, "No team was scored that week.");
+            Assert.AreEqual(2, trend[1].Members, "The privacy floor asks how large the largest team scored that week is.");
+
+            var collaboration = await store.GetCollaborationAsync(NewQuery());
+            var teamLeaderboard = collaboration.Teams.Single(t => t.Name == GreekTeamName);
+            var channelLeaderboard = collaboration.Channels.Single(c => c.TeamName == GreekTeamName);
+            Assert.AreEqual(0.25, teamLeaderboard.Sentiment.Value, 0.0001);
+            Assert.AreEqual(0.25, channelLeaderboard.Sentiment.Value, 0.0001);
+            Assert.AreEqual(390, teamLeaderboard.Messages);
+            Assert.AreEqual(390, channelLeaderboard.Messages);
         }
 
         [TestMethod]
@@ -687,15 +855,7 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task UnderARestrictedScope_EverySectionRunsAndNarrowsThePeopleFigures()
         {
-            int ada;
-            using (var connection = new SqlConnection(_connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = "SELECT id FROM dbo.users WHERE user_name = 'ada@contoso.com'";
-                ada = Convert.ToInt32(command.ExecuteScalar());
-            }
-
+            var ada = await FindUserIdAsync("ada@contoso.com");
             var store = NewStore();
             var query = NewQuery().WithUserScope(ReportUserScope.ForUsers(new[] { ada }));
 
@@ -735,6 +895,18 @@ namespace Tests.UnitTests
             Assert.IsFalse(
                 collaboration.Queries.Any(q => q.Sql.Contains("DECLARE @scopeUsers")),
                 "Team-level figures are tenant-wide by design and must not claim to be narrowed.");
+        }
+
+        private static async Task<int> FindUserIdAsync(string upn)
+        {
+            using (var connection = new SqlConnection(_database.ConnectionString))
+            using (var command = connection.CreateCommand())
+            {
+                await connection.OpenAsync();
+                command.CommandText = "SELECT id FROM dbo.users WHERE user_name = @upn";
+                command.Parameters.Add(new SqlParameter("@upn", upn));
+                return Convert.ToInt32(await command.ExecuteScalarAsync());
+            }
         }
 
         #endregion

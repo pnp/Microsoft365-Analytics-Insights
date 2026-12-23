@@ -177,8 +177,9 @@ On top of that the import is **incremental**: each user has a watermark, so a st
 interactions created since the last successful run. The whole section is additionally cadence-gated by
 `CopilotInteractionHistoryIntervalHours` (default 24; 0 runs it every WebJob loop), counted from its last
 successful run, so by default it normally runs once a day. A run that ends with an error writes no stamp, so
-the next loop runs it again, and `ForceGraphMetadataImport=true` skips the gate. A single user is also capped
-at 50 pages per cycle, so one very heavy user cannot consume the whole run.
+the next loop runs it again, and `ForceGraphMetadataImport=true` skips the gate. The first window is capped at
+50 pages per user. A capped window allows at most four progressively smaller date ranges (50 more pages
+in total); an uncapped window makes no additional requests.
 
 ### How the watermark moves, and why it matters
 
@@ -194,18 +195,18 @@ The watermark is **not** advanced when a read was incomplete:
 |---|---|---|
 | Complete read | end of window | Everything up to that instant has been seen |
 | Page failure / HTTP error | unchanged | The window is retried in full; advancing would skip unread data |
-| Stopped at the page cap | newest interaction Graph returned | The rest resumes next cycle |
+| Page cap; an older range was read in full | advances only within confirmed coverage | The remainder stays eligible next cycle |
+| Page cap; no older range could be read in full | unchanged | The read failed, not empty; nothing is saved |
 | User not available (no licence) | unchanged | Nothing was read; back-off applies |
 
-At the page cap the watermark comes from what Graph **returned**, before already-stored rows are filtered out.
-A capped read whose rows were saved but whose watermark update then failed is re-read in full next cycle, and
-every row of it de-duplicates away; taking the watermark from the filtered rows left it with nowhere to go, so
-that user re-read the same capped pages every cycle, for ever. And if the whole capped read sat inside the
-overlap behind the watermark (more interactions in those 5 minutes than one cycle can read), the next window
-starts one second before the newest interaction read instead of re-applying the overlap - otherwise the same
-capped rows would come back every cycle. It never starts later than the read's own time less the overlap,
-though: an interaction created in the last 5 minutes before a read may not be visible to it yet, so moving past
-that point (a capped read soon after the previous cycle) would skip late arrivals for good.
+When Graph still has another page at the cap, even apparently sorted pages cannot prove what came before the
+newest timestamp. The importer discards those pages and asks for a smaller range with the same starting time,
+using the documented `createdDateTime` range filter. Only a range that finishes paging without an error
+contributes interactions and progress; even a completely read empty range moves the cursor without counting
+as an empty user's window. A range too dense for all the bounded attempts leaves the watermark unchanged.
+The cutoff is exclusive, so the following request still includes that second. If reapplying the whole overlap
+would repeat the same capped window, the importer starts later only within the confirmed range and never after
+the read time less the five-minute late-arrival allowance.
 
 ### Why the query window overlaps
 
@@ -454,7 +455,7 @@ ALTER ROLE conversation_content_reader ADD MEMBER [someone@contoso.com];
 They read through the governed procedure, from SSMS or sqlcmd:
 
 ```sql
-DECLARE @more bit, @retained_from datetime2(7), @resume_created datetime, @resume_id int;
+DECLARE @more bit, @retained_from datetime2(7), @resume_created datetime, @resume_id bigint;
 EXEC conversation_content.read_conversations
     @from_utc = '2024-01-01', @to_utc = '2027-01-01',
     @user_id = 42,                     -- optional: dbo.users.id
@@ -549,7 +550,7 @@ schema can prevent:
 | `dbo`, the Azure SQL server admin, the Microsoft Entra admin and, on SQL Server or Azure SQL Managed Instance, members of the `sysadmin` server role | Read the tables directly: a DENY doesn't apply to the database owner, and permissions can't be denied to `sysadmin` members. |
 | On SQL Server or Azure SQL Managed Instance, `securityadmin` server-role members and logins granted `CONTROL SERVER` | Raise their own rights to the equivalent of `sysadmin`, and then read the tables. Microsoft says to treat both as equivalent to `sysadmin` ([server-level roles](https://learn.microsoft.com/sql/relational-databases/security/authentication-access/server-level-roles)). |
 | `db_owner` and `db_securityadmin` members | Lift the table DENY or change reader-role membership. |
-| `db_ddladmin` members, **including the App Service managed identity this installer creates** | Create or alter a procedure inside the schema, or truncate historical audit records. Issue #962 proposes narrowing that identity's rights. |
+| `db_ddladmin` members | Change objects in the protected schema and invalidate historic access records. Do not grant this role to the App Service's managed identity. |
 
 Where this matters, enable [Azure SQL auditing](https://learn.microsoft.com/azure/azure-sql/database/auditing-overview).
 It records administrators' activity, including schema and permission changes, outside the database.
@@ -557,6 +558,10 @@ It records administrators' activity, including schema and permission changes, ou
   still reads only through the governed procedures, but the database can't enforce anything against that login. A less
   privileged login that replaces it needs `conversation_content_service` unless it's a `db_owner` member, and the
   table above says what its other roles would let it do.
+* With Microsoft Entra authentication, the App Service identity's staging grants are `CREATE TABLE` and
+  `ALTER ON SCHEMA::dbo`. The installer removes the verified identity's direct `db_ddladmin` membership. For a
+  schema-only upgrade, rerun deployment or ask the database administrator to make the equivalent coordinated grant
+  change. Review any separately assigned administrative roles as well: the installer does not remove inherited grants.
 * The installer's "additional database users" are made `db_owner`. For people who report from the database but
   must not see content, grant `db_datareader` instead.
 
@@ -713,6 +718,27 @@ Older versions recorded the following, without message text:
   schema-only upgrade of a deployment that uses Microsoft Entra authentication, also add the App Service's identity
   to `conversation_content_service` (see [Who can read it](#who-can-read-it)).
 
+* **The upgrade to 64-bit IDs** (`202612221200001_WidenCopilotInteractionIds`) changes `dbo.copilot_interactions.id`
+  and every column, table type and procedure that holds the same ID from `int` to `bigint`. It adds, removes and
+  renumbers no row. It rebuilds indexes, so its time grows with the number of interactions: 1 million took
+  15 minutes on an S2 Azure SQL database and 2.5 minutes on P2, both limited by how fast the tier may write its log. For
+  most of that time the interaction tables can't be written to, and for part of it they can't be read.
+  * The installer stops the web-jobs and the portal first. For a manual run, stop them yourself, and start the
+    matching new version afterwards: older importers and portals can't read 64-bit IDs.
+  * It works outside a transaction and can be interrupted at any point. What it still has to create is kept in
+    `dbo.copilot_interaction_id_upgrade`, so a second run carries on from there. Don't drop that table or the
+    `TR_..._id_upgrade` triggers by hand: the upgrade removes them when it finishes.
+  * Until it finishes, writes to the interaction tables fail with 51232, which names the upgrade. This stops an older
+    importer from adding rows to a half-upgraded database.
+  * 51230 means that it found something it could not put back exactly as it was, such as a custom foreign key or a
+    schema-bound view, or that the database has no room for the upgrade. The message says which, and nothing has been
+    changed. 51100 means that the identity lacks CONTROL; nothing has been changed then either. The installer checks
+    for all of these before it pauses or stops anything.
+  * While it runs, it reports how far it is (`The upgrade is about N% done`). When one step takes longer than 2 minutes,
+    the installer also logs `MigrationHeartbeat`, with the session that the step is waiting for, if there is one.
+  * Any other error, most often a full log or a database at its size limit: fix that and run the upgrade again.
+  * `Down()` returns to `int`, and refuses with 51233 once an ID is too large for one.
+
 ### User purge
 
 Both content tables reference `dbo.copilot_interactions` with `ON DELETE CASCADE`. So everything that deletes a
@@ -732,8 +758,10 @@ may be running, the import only extends records that exist (see *How each person
 
 The role governs the **full text**. The derived analytics described above stay in the ordinary reporting tables,
 readable by anyone with `db_datareader`: sentiment, language, key phrases, prompt categories, and the character and
-word counts. A key phrase can be a whole short prompt, word for word. Issue #965 tracks suppressing or moving
-phrases like that.
+word counts. The importer drops a phrase when it matches a contiguous span covering at least 80% of the text sent
+to Azure AI Language, after normalising case, whitespace and Unicode. Shorter phrases can still contain sensitive
+text, and this does not rewrite phrases already stored. To stop extracting new phrases, set
+`CopilotInteractionKeyPhrasesEnabled=false`; sentiment and language detection are separate switches.
 
 ### Telling "not captured" from "no activity"
 
@@ -754,8 +782,8 @@ summary gap makes only the summaries partial.
 **How each person's record grows.** Once a chunk of people (25) has been read and their watermarks saved, the
 import records how far each of them has now been read:
 * From the start of the window it asked Graph for, to the end of that window less the 5-minute overlap the import
-  keeps for messages Graph shows late. A read cut short by the page cap counts only up to the second before the
-  newest message it got, because that person's next read picks up from there. Nothing is recorded when that point
+  keeps for messages Graph shows late. A page-capped read counts at most to the second before the end of the
+  completely read older range. Nothing is recorded when that point
   is before the window's start. Consecutive records chain: the next window starts the overlap and 4 ms before the
   watermark as the database stores it (above), which is never after the point just recorded.
 * If the window starts inside the person's recorded period, the period is extended. If it starts after it, something
@@ -934,7 +962,8 @@ other builds. Real prompts and responses compress differently, so treat them as 
 * **Memory is capped per chunk.** The importer holds the compressed text it captures for one chunk of people, and
   ends the chunk early once that reaches 64 MB. The cap is checked before each person starts loading, and a person
   who has started is captured in full, so a chunk can end above it, by a bounded amount. At most 4 people load at
-  once, and the import reads at most 5,000 messages (50 pages of 100) per person per cycle. So a chunk holds at most
+  once, and the import keeps at most 5,000 messages (50 pages of 100) per person per cycle. A capped attempt
+  discards its pages before trying a smaller range. So a chunk holds at most
   64 MB plus the compressed text of 4 × 5,000 messages. That is less than the uncompressed Graph pages the import
   already holds for the same people while it reads them.
 * **Capture gaps: what was measured, and what is estimated.** Once the cycle's summary cap
@@ -965,9 +994,10 @@ other builds. Real prompts and responses compress differently, so treat them as 
 * **Plan for it.** 10,000 people sending 20 prompts a day, kept 30 days, is 12 million stored messages and 6 million
   summaries: about 15 GB (12 million × 1,277 bytes). At the design's upper bound, 200,000 people at the same rate,
   it is about 307 GB. Size the database for your volume.
-* **Id range.** `copilot_interactions.id` is an `int`, and the content tables key on it. Starting from empty, it
-  runs out in about a year and a half at 4 million interactions a day, and in about nine months at 8 million
-  (issue #964).
+* **Id range.** `copilot_interactions.id` is a `bigint`, and the content tables key on it, so it does not run out in
+  practice. Before the `202612221200001_WidenCopilotInteractionIds` upgrade it was an `int`, which runs out in about a
+  year and a half at 4 million interactions a day (issue #964). The Health page shows how much of the range is used,
+  whichever type the column has.
 
 ## Retention
 

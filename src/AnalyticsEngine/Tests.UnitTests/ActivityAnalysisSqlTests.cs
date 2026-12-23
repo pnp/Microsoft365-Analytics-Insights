@@ -212,7 +212,7 @@ INSERT INTO profiling.ActivitiesWeeklyColumns ([user_id], [date], [Teams Calls])
             Assert.AreEqual(5, report.Departments[0].Values.Single(v => v.Metric == "teams.calls").Sum);
             Assert.AreEqual(2, report.Departments[0].People);
             CollectionAssert.AreEqual(new[] { GreekLicence, "Microsoft 365 E3", "Microsoft 365 E5" }, report.Licences.Select(l => l.Name).ToList());
-            CollectionAssert.AreEqual(new long[] { 4, 2, 0, 0 }, report.Series.Single(s => s.Metric == "teams.calls").Sum);
+            CollectionAssert.AreEqual(new long?[] { 4, 2, 0, 0 }, report.Series.Single(s => s.Metric == "teams.calls").Sum);
 
             var greek = await service.GetReportAsync(query,
                 new ActivityAnalysisAudience
@@ -225,9 +225,9 @@ INSERT INTO profiling.ActivitiesWeeklyColumns ([user_id], [date], [Teams Calls])
                 null, CancellationToken.None);
 
             Assert.AreEqual(1, greek.MatchingPeople);
-            CollectionAssert.AreEqual(new long[] { 1, 0, 0, 0 }, greek.Series.Single(s => s.Metric == "teams.calls").Sum,
+            CollectionAssert.AreEqual(new long?[] { 1, 0, 0, 0 }, greek.Series.Single(s => s.Metric == "teams.calls").Sum,
                 "The filtered series, read from SQL for the one matching person.");
-            CollectionAssert.AreEqual(new long[] { 4, 0, 0, 0 }, greek.Series.Single(s => s.Metric == "copilot.chats").Sum);
+            CollectionAssert.AreEqual(new long?[] { 4, 0, 0, 0 }, greek.Series.Single(s => s.Metric == "copilot.chats").Sum);
 
             var people = await service.GetPeopleAsync(query, audience, GreekDepartment, false, Metric("teams.calls"), 10, CancellationToken.None);
             Assert.AreEqual("user102@contoso.com", people.People.Single().UserPrincipalName);

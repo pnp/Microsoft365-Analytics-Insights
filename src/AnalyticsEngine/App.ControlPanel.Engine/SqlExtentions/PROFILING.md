@@ -21,10 +21,12 @@ apart are **not** sufficient evidence of duplicates; distinct rapid prompts stay
 counted. Previously compiled weeks do not change automatically: recompile affected
 weeks after repairing source data.
 
-The two legacy templates in `reports\Copilot` use the adjacent SQL sources, embedded
-by `Update-Templates.py`. Their inventory categories are **Customer-built /
-Microsoft / Unknown**, independently of billing kind. A legacy false flag does
-not establish Microsoft origin. No-agent use is separate from Unknown origin.
+The two legacy templates in `reports\Copilot` use the adjacent SQL sources.
+`Update-Templates.py` stamps both the model and any saved Power Query copies;
+otherwise **Apply Changes** can restore stale SQL. Their inventory categories
+are **Customer-built / Microsoft / Unknown**, independently of billing kind. A
+legacy false flag does not establish Microsoft origin. No-agent use is separate
+from Unknown origin.
 Resources unique to either record of a paired turn remain attributed to the counted
 turn; only the same full resource tuple is counted once. Maker testing is excluded.
 The credit field is an **audit-derived estimate, not billed consumption**. Missing
@@ -60,7 +62,8 @@ finish, make another pass with a **new** checkpoint, because inserts behind a
 watermark cannot be guaranteed by any one-pass repair.
 Retained payloads over 1 MiB (1,048,576 bytes) are skipped explicitly; a batch buffers
 at most 8 MiB (8,388,608 bytes) of UTF-16 retained payload text, not total process
-memory. `Unrecoverable` reports invalid/missing/oversized input;
+memory. `Unrecoverable` reports invalid/missing/oversized input, including a null
+item inside a retained messages, accessed resources, or model details list;
 `UnknownKind` reports replayed agent records whose retained evidence cannot price
 the agent. These are not successful credit recoveries.
 
@@ -85,10 +88,15 @@ preserved and labelled as legacy audit estimates, not billed consumption.
 Repeating the replay CLI does not globally drain the separate origin/reason-2
 self-heal: use normal importer cycles or explicitly rerun that bounded SQL repair.
 At large-tenant scale, replay is opt-in and bounded, not an automatic whole-history
-scan. The automatic repair bounds writes but still searches the agent/mapping
-tables; weekly resource attribution adds counted-event index lookups. Monitor
-those existing query paths and run historical replay/recompilation in a maintenance
-window. No new performance index or schema change is introduced here.
+scan. The automatic repair still searches the agent table, but checks at most one
+50,000-mapping primary-key page per invocation and records its progress in SQL.
+After a pass it waits one day before starting at the beginning again, so overlap
+with an older writer or an insertion behind the cursor does not leave a permanent
+gap. `ScannedTurnMappings` and `RestoredTurns` report page work, not whole-table
+counts. The repair needs the checkpoint table installed by the
+`CheckpointCopilotTurnRepair` migration, which does not rebuild a Copilot index.
+Weekly resource attribution adds counted-event index lookups; run historical
+replay/recompilation in a maintenance window.
 
 ---
 

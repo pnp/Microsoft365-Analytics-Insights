@@ -393,6 +393,53 @@ describe('Web activity for a reader without See PII', () => {
   });
 });
 
+describe('Web activity figures of too few people', () => {
+  // One-visit weeks and hours, a bounce rate and the visitors seen in both halves: each about one to four people.
+  const withheldOverview = () =>
+    overview({
+      kpis: { ...overview().kpis, bouncePct: null, newVisitors: null, returningVisitors: null },
+      trend: [
+        { weekStart: '2026-03-02T00:00:00Z', pageViews: 500, visits: 150, visitors: 40, bounces: 20, searches: 0 },
+        { weekStart: '2026-03-09T00:00:00Z', pageViews: null, visits: null, visitors: null, bounces: null, searches: null, withheld: true },
+      ],
+      visitDepth: [{ key: '2-3', label: '2-3 pages', count: 240, sharePct: 80 }],
+      heatmap: [{ day: 0, hour: 9, pageViews: 500 }],
+      withheldWeeks: 1,
+      withheldDepths: 2,
+      withheldCells: 3,
+    });
+
+  it('shows a dash with the reason, and says how many weeks and hours were left out', () => {
+    renderWithProvider(<OverviewPanel data={withheldOverview()} directoryImported />);
+
+    expect(
+      screen.getAllByText('Hidden to protect privacy: it is about fewer than 5 people, or would reveal a figure that is.'),
+    ).toHaveLength(2);
+    expect(screen.getByText(/One week is left out to protect privacy, so that no week of fewer than 5 people/)).toBeInTheDocument();
+    expect(screen.getByText(/^3 hours are left blank to protect privacy, so that no hour of fewer than 5 people/)).toBeInTheDocument();
+    // The engagement ring and the depth chart both keep what they leave out, so the shares shown are of the whole.
+    expect(screen.getAllByText('Left out to protect privacy')).toHaveLength(2);
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+  });
+
+  it('says so in Spanish', async () => {
+    await loadCatalog('es');
+    renderWithProvider(<OverviewPanel data={withheldOverview()} directoryImported />, { language: 'es' });
+
+    expect(
+      await screen.findAllByText(/^Oculto para proteger la privacidad: se refiere a menos de 5 personas/, undefined, { timeout: 5000 }),
+    ).toHaveLength(2);
+    expect(screen.getByText(/Se omite una semana para proteger la privacidad/)).toBeInTheDocument();
+    expect(screen.getByText(/^3 horas se dejan en blanco para proteger la privacidad/)).toBeInTheDocument();
+  });
+
+  it('gives the reason when every hour of the heatmap was left out, not that there were no page views', () => {
+    renderWithProvider(<OverviewPanel data={{ ...withheldOverview(), heatmap: [], withheldCells: 40 }} directoryImported />);
+
+    expect(screen.getByText(/^40 hours are left blank to protect privacy/)).toBeInTheDocument();
+  });
+});
+
 describe('Web activity for a reader with See PII', () => {
   it('shows no privacy note and keeps every export', () => {
     renderWithProvider(

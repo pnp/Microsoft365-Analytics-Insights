@@ -25,6 +25,7 @@ import GeographyPanel from '../components/webActivity/GeographyPanel';
 import SearchPanel from '../components/webActivity/SearchPanel';
 import TechnologyPanel from '../components/webActivity/TechnologyPanel';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
+import { WithheldSection } from '../components/webActivity/webActivityShared';
 import {
   downloadWebActivityExport,
   fetchWebActivityAvailability,
@@ -255,10 +256,10 @@ export default function WebActivityPage() {
   const onTabSelect: SelectTabEventHandler = (_: any, d: any) => setSelectedTab(d.value as TabKey);
 
   const runExport = useCallback(
-    async (section: WebActivityExportSection) => {
+    async (section: WebActivityExportSection, excelLocale?: string) => {
       setExporting(true);
       try {
-        await downloadWebActivityExport(section, days);
+        await downloadWebActivityExport(section, days, excelLocale ? { excelLocale } : undefined);
         toast.success(t('webActivity.page.exportDownloaded'));
       } catch (e: unknown) {
         toast.error(e instanceof Error ? e.message : t('webActivity.page.exportFailed'));
@@ -277,6 +278,9 @@ export default function WebActivityPage() {
     (selectedTab === 'geography' && geographyData) ||
     (selectedTab === 'search' && searchData) ||
     (selectedTab === 'technology' && technologyData);
+
+  // Withheld as a whole from a reader without See PII: its figures are not there for a panel to read.
+  const withheldSection = hasData && hasData.withheld ? hasData : null;
 
   return (
     <div>
@@ -356,52 +360,54 @@ export default function WebActivityPage() {
 
         {loading && !hasData && <Spinner label={t('webActivity.page.loading')} />}
 
-        {selectedTab === 'overview' && overviewData && (
+        {withheldSection && <WithheldSection section={withheldSection} />}
+
+        {selectedTab === 'overview' && overviewData && !withheldSection && (
           <OverviewPanel
             data={overviewData}
             directoryImported={availability?.userMetadataAvailable ?? true}
           />
         )}
 
-        {selectedTab === 'visits' && visitsData && <VisitsPanel data={visitsData} />}
+        {selectedTab === 'visits' && visitsData && !withheldSection && <VisitsPanel data={visitsData} />}
 
-        {selectedTab === 'pages' && pagesData && (
+        {selectedTab === 'pages' && pagesData && !withheldSection && (
           <PagesPanel
             data={pagesData}
-            onExportPages={() => runExport('pages')}
-            onExportQuiet={() => runExport('quiet-pages')}
-            onExportSlow={() => runExport('slow-pages')}
+            onExportPages={(locale) => runExport('pages', locale)}
+            onExportQuiet={(locale) => runExport('quiet-pages', locale)}
+            onExportSlow={(locale) => runExport('slow-pages', locale)}
             exporting={exporting}
           />
         )}
 
-        {selectedTab === 'journeys' && journeysData && (
+        {selectedTab === 'journeys' && journeysData && !withheldSection && (
           <JourneysPanel
             data={journeysData}
             clickTrackingAvailable={availability?.clickTrackingAvailable ?? true}
-            onExportEntry={() => runExport('entry-pages')}
-            onExportExit={() => runExport('exit-pages')}
-            onExportTransitions={() => runExport('transitions')}
-            onExportFlows={() => runExport('flows')}
+            onExportEntry={(locale) => runExport('entry-pages', locale)}
+            onExportExit={(locale) => runExport('exit-pages', locale)}
+            onExportTransitions={(locale) => runExport('transitions', locale)}
+            onExportFlows={(locale) => runExport('flows', locale)}
             exporting={exporting}
           />
         )}
 
-        {selectedTab === 'geography' && geographyData && <GeographyPanel data={geographyData} />}
+        {selectedTab === 'geography' && geographyData && !withheldSection && <GeographyPanel data={geographyData} />}
 
-        {selectedTab === 'search' && searchData && (
+        {selectedTab === 'search' && searchData && !withheldSection && (
           <SearchPanel
             data={searchData}
             searchAvailable={availability?.searchAvailable ?? true}
-            onExportTerms={() => runExport('search-terms')}
+            onExportTerms={(locale) => runExport('search-terms', locale)}
             exporting={exporting}
           />
         )}
 
-        {selectedTab === 'technology' && technologyData && (
+        {selectedTab === 'technology' && technologyData && !withheldSection && (
           <TechnologyPanel
             data={technologyData}
-            onExportDetail={() => runExport('technology')}
+            onExportDetail={(locale) => runExport('technology', locale)}
             exporting={exporting}
           />
         )}

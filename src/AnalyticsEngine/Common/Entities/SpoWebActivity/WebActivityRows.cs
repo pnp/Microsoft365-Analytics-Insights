@@ -59,6 +59,14 @@ namespace Common.Entities.SpoWebActivity
             public int LapsedVisitors { get; set; }
         }
 
+        /// <summary>The different people behind one figure of a tab (<see cref="WebActivitySql.PeopleCounts"/>, #844).</summary>
+        public class PeopleCountRow
+        {
+            public string Kind { get; set; }
+            public int Key { get; set; }
+            public int People { get; set; }
+        }
+
         public class TrendRow
         {
             public DateTime WeekStart { get; set; }

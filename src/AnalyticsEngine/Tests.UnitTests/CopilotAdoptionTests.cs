@@ -2732,7 +2732,8 @@ namespace Tests.UnitTests
             // Random tenants: departments of 0-15 seat holders and 0-11 unlicensed Chat users, in five countries, grouped
             // for accountability by department or by country. For a reader without See PII, in every breakdown and every
             // view of it, the total less the groups shown is nobody or at least five people; a group one view withholds no
-            // other view shows; and the cached summary is never edited.
+            // other view shows; an average is shown for no group with one to four active people, and never leaves that few
+            // behind it either; and the cached summary is never edited.
             var random = new Random(844);
             var countries = new[] { "United Kingdom", "Spain", "France", "Portugal", "Ireland" };
             for (var trial = 0; trial < 300; trial++)
@@ -2784,8 +2785,32 @@ namespace Tests.UnitTests
                     trimmed.CombinedByDepartment.Where(r => r.UnlicensedActiveUsers > 0).Select(r => (r.Segment, r.UnlicensedActiveUsers.Value)),
                     trimmed.Unlicensed.UsageByDepartment.Select(c => (c.Label, c.People)));
 
+                // The same for the people who make each average: the active seat holders, not every seat. An intensity
+                // point holds a score too, so it is read with the scores as well as with the interactions.
+                void AssertAverages(string breakdown, int total, params IEnumerable<(string Name, int People)>[] views)
+                {
+                    foreach (var (name, people) in views.SelectMany(v => v))
+                        Assert.IsFalse(people > 0 && people < 5, $"Trial {trial}, {breakdown}: {name} shows an average of {people} people.");
+                    AssertNoSmallComplement($"Trial {trial}, {breakdown}", total, views);
+                }
+
+                IEnumerable<(string, int)> Scored(IEnumerable<AdoptionSegmentRow> rows) =>
+                    rows.Where(r => r.AverageAdoptionScore.HasValue).Select(r => (r.Segment, r.ActiveUsers));
+                if (trimmed.LicensedActivityWithheld != true)
+                {
+                    AssertAverages("active seat holders by department", trimmed.ActiveUsers, Scored(trimmed.AdoptionByDepartment),
+                        Scored(trimmed.HabitByDepartment), trimmed.IntensityByDepartment.Select(r => (r.Segment, r.ActiveUsers)),
+                        byDepartment ? Scored(trimmed.AccountabilityRollup) : none);
+                    AssertAverages("active seat holders by country", trimmed.ActiveUsers, Scored(trimmed.AdoptionByCountry),
+                        byDepartment ? none : Scored(trimmed.AccountabilityRollup));
+                    AssertAverages("audited seat holders by department", summary.AuditActiveUsers,
+                        trimmed.IntensityByDepartment.Select(r => (r.Segment, r.ActiveUsers)),
+                        trimmed.CombinedByDepartment.Where(r => r.InteractionsPerLicensedUser.HasValue).Select(r => (r.Segment, r.LicensedAuditActivePeople)));
+                }
+
                 // Every view agrees: the departments this reader is not shown are one set, gone from every seat-holder view,
-                // the licensed side included, and nothing else in those views changes.
+                // the licensed side included, and nothing else in those views changes - but for a point whose averages are
+                // withheld, which leaves its chart while the department stays in the tables.
                 var departmentViews = new Func<CopilotAdoptionSummary, IEnumerable<string>>[]
                 {
                     s => s.AdoptionByDepartment.Select(r => r.Segment),
@@ -2796,8 +2821,15 @@ namespace Tests.UnitTests
                 var withheld = departmentViews.SelectMany(view => view(summary))
                     .Except(departmentViews.SelectMany(view => view(trimmed)))
                     .ToList();
+                var fewActive = trimmed.SmallestGroupsWithheld?.Contains(CopilotAdoptionWithheldBreakdowns.FewActiveDepartments) == true;
                 foreach (var view in departmentViews)
                 {
+                    if (fewActive && view == departmentViews[2])
+                    {
+                        CollectionAssert.IsSubsetOf(view(trimmed).ToList(), view(summary).Except(withheld).ToList());
+                        continue;
+                    }
+
                     CollectionAssert.AreEquivalent(view(summary).Except(withheld).ToList(), view(trimmed).ToList(), $"Trial {trial}: every view agrees.");
                 }
 
@@ -3367,7 +3399,7 @@ namespace Tests.UnitTests
                 { CopilotAdoptionWarningKeys.LicenceCandidatesAuditOnly, Case("The Microsoft 365 usage reports are not available, so licence candidates are ranked only on unlicensed Copilot Chat use. Heavy Microsoft 365 users who have never tried Copilot will not appear.") },
                 { CopilotAdoptionWarningKeys.CoworkReadinessNoSources, Case("Cowork readiness needs the Copilot audit import or the Microsoft 365 usage reports. Neither has data for this period, so no readiness assessment is possible.") },
                 { CopilotAdoptionWarningKeys.CoworkM365UsageMissing, Case("The Microsoft 365 workload reports are unverified. Coordination load and workload-fit classifications are unavailable, not zero. Check daily usage-report imports and durable runtime state.") },
-                { CopilotAdoptionWarningKeys.WorkloadCoverageUnverified, Case("Daily import outcomes do not verify every workload for the assessed period. Positive retained observations are partial; missing values are unknown, not zero. Workload-fit classifications and prospective hours are withheld. Legacy completion stamps cannot establish this coverage.") },
+                { CopilotAdoptionWarningKeys.WorkloadCoverageUnverified, Case("Daily import outcomes do not verify every workload for the assessed period. Missing values are unknown, not zero. Workload-fit classifications are withheld. Licence estimates can use available activity with a partial-data caveat; Cowork forecasts remain withheld. Legacy completion stamps cannot establish this coverage.") },
                 // #692 changed these two on purpose: neither may name Microsoft's Cowork usage report, which this
                 // product cannot read, and the coworkUsageReportMissing warning about that report is gone.
                 { CopilotAdoptionWarningKeys.CoworkAuditMissing, Case("The Copilot audit import has no data for this period. Cowork interactions come only from the Copilot audit log, so nobody can be shown as already using Cowork, and everyone is assessed on coordination load and Copilot fluency alone.") },
@@ -4061,7 +4093,7 @@ namespace Tests.UnitTests
 
             // The department table deliberately keeps the whole-population average - the two answer
             // different questions and both are labelled as such.
-            Assert.AreEqual(25, analysis.Summary.AdoptionByDepartment.Single().AverageAdoptionScore, 0.01);
+            Assert.AreEqual(25, analysis.Summary.AdoptionByDepartment.Single().AverageAdoptionScore.Value, 0.01);
         }
 
         [TestMethod]
@@ -4157,7 +4189,7 @@ namespace Tests.UnitTests
             Assert.AreEqual(AgentHealth.Keep, scored.Health);
             Assert.AreEqual("Keep", scored.HealthName);
             Assert.IsFalse(string.IsNullOrWhiteSpace(scored.HealthReason));
-            Assert.AreEqual(5, scored.InteractionsPerUser, 0.01);
+            Assert.AreEqual(5, scored.InteractionsPerUser.Value, 0.01);
             Assert.AreEqual(1, scored.DaysSinceLastUse);
         }
 

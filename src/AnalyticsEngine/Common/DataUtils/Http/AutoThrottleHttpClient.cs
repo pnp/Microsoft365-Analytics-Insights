@@ -13,6 +13,11 @@ namespace DataUtils.Http
         Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken);
     }
 
+    internal interface IAutoThrottleHttpClientDeadlineClock : IAutoThrottleHttpClientClock
+    {
+        Task WaitForDeadlineAsync(TimeSpan delay, CancellationToken cancellationToken);
+    }
+
     public sealed class SystemAutoThrottleHttpClientClock : IAutoThrottleHttpClientClock
     {
         public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
@@ -23,12 +28,13 @@ namespace DataUtils.Http
         }
     }
 
-    public class AutoThrottleHttpClient : HttpClient
+    public partial class AutoThrottleHttpClient : HttpClient
     {
         #region Constructor, Props, and Privates
 
         const string THROTTLE_ERROR = "Throttle error";
         private static readonly TimeSpan MinimumRetryDelay = TimeSpan.FromSeconds(1);
+        private static readonly TimeSpan MaximumTimerDelay = TimeSpan.FromMilliseconds(int.MaxValue);
 
         private readonly bool ignoreRetryHeader;
         private readonly IAutoThrottleHttpClientClock _clock;
@@ -41,23 +47,25 @@ namespace DataUtils.Http
 
 
         public AutoThrottleHttpClient(bool ignoreRetryHeader, ILogger logger, IAutoThrottleHttpClientClock clock = null)
+            : this(new ResponseTimeLimitHandler(new HttpClientHandler()), ignoreRetryHeader, logger, clock)
         {
-            Timeout = TimeSpan.FromHours(1);
-            this.ignoreRetryHeader = ignoreRetryHeader;
-            _logger = logger;
-            _clock = clock ?? new SystemAutoThrottleHttpClientClock();
         }
-        public AutoThrottleHttpClient(bool ignoreRetryHeader, ILogger logger, DelegatingHandler handler, IAutoThrottleHttpClientClock clock = null) : base(handler)
+        public AutoThrottleHttpClient(bool ignoreRetryHeader, ILogger logger, DelegatingHandler handler, IAutoThrottleHttpClientClock clock = null)
+            : this(new ResponseTimeLimitHandler(handler), ignoreRetryHeader, logger, clock)
         {
-            Timeout = TimeSpan.FromHours(1);
-            this.ignoreRetryHeader = ignoreRetryHeader;
-            _logger = logger;
-            _clock = clock ?? new SystemAutoThrottleHttpClientClock();
         }
 
-        public AutoThrottleHttpClient(HttpMessageHandler handler, ILogger logger, IAutoThrottleHttpClientClock clock = null) : base(handler)
+        public AutoThrottleHttpClient(HttpMessageHandler handler, ILogger logger, IAutoThrottleHttpClientClock clock = null)
+            : this(new ResponseTimeLimitHandler(handler), false, logger, clock)
         {
-            Timeout = TimeSpan.FromHours(1);
+        }
+
+        private AutoThrottleHttpClient(ResponseTimeLimitHandler limits, bool ignoreRetryHeader, ILogger logger, IAutoThrottleHttpClientClock clock) : base(limits)
+        {
+            // HttpClient.Timeout covers a whole buffered download, however well it is progressing. The handler has the limits instead.
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+            limits.Client = this;
+            this.ignoreRetryHeader = ignoreRetryHeader;
             _logger = logger;
             _clock = clock ?? new SystemAutoThrottleHttpClientClock();
         }
@@ -67,6 +75,7 @@ namespace DataUtils.Http
 
         /// <summary>
         /// Execute a method that returns a HttpResponseMessage, with throttling retry logic.
+        /// A tokenless attempt is not cancelled by this method, only by the limits on what this client sends: see <see cref="ResponseHeadersTimeoutSeconds"/>.
         /// </summary>
         public Task<HttpResponseMessage> ExecuteHttpCallWithThrottleRetries(Func<Task<HttpResponseMessage>> httpAction, string url, bool isReplayableIdempotentGet = false, CancellationToken cancellationToken = default(CancellationToken))
         {
@@ -75,13 +84,24 @@ namespace DataUtils.Http
                 throw new ArgumentNullException(nameof(httpAction));
             }
 
-            return ExecuteHttpCallWithThrottleRetries(ct => httpAction(), url, isReplayableIdempotentGet, cancellationToken);
+            return ExecuteHttpCallWithThrottleRetriesCore(_ => httpAction(), url, isReplayableIdempotentGet,
+                cancellationToken, boundAttempt: false);
         }
 
         /// <summary>
         /// Execute a method that returns a HttpResponseMessage, with throttling retry logic.
+        /// Pass the supplied token through to the HTTP send. The positive retry budget (3,600 seconds by default)
+        /// covers every wait and attempt, and later reads of the body if the response is streamed.
         /// </summary>
-        public async Task<HttpResponseMessage> ExecuteHttpCallWithThrottleRetries(Func<CancellationToken, Task<HttpResponseMessage>> httpAction, string url, bool isReplayableIdempotentGet = false, CancellationToken cancellationToken = default(CancellationToken))
+        public Task<HttpResponseMessage> ExecuteHttpCallWithThrottleRetries(Func<CancellationToken, Task<HttpResponseMessage>> httpAction, string url, bool isReplayableIdempotentGet = false, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            return ExecuteHttpCallWithThrottleRetriesCore(httpAction, url, isReplayableIdempotentGet,
+                cancellationToken, boundAttempt: true);
+        }
+
+        private async Task<HttpResponseMessage> ExecuteHttpCallWithThrottleRetriesCore(
+            Func<CancellationToken, Task<HttpResponseMessage>> httpAction, string url, bool isReplayableIdempotentGet,
+            CancellationToken cancellationToken, bool boundAttempt)
         {
             if (httpAction is null)
             {
@@ -89,7 +109,9 @@ namespace DataUtils.Http
             }
 
             var startedUtc = _clock.UtcNow;
+            _retriedRequestStartedUtc.Value = startedUtc;
             var attempt = 0;
+            var responseTimeouts = 0;
 
             // Everything below only logs the URL (or puts it in an exception message), and a Graph URL carries UPNs, object ids and
             // delta or skip tokens, so only its endpoint shape is ever used from here on.
@@ -98,45 +120,58 @@ namespace DataUtils.Http
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 await WaitForSharedRetryDeadline(startedUtc, url, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 lock (_concurrentCallsObj)
                 {
                     _concurrentCalls++;
                 }
 
-                HttpResponseMessage response = null;
+                HttpResponseMessage response;
                 try
                 {
-                    // Get response but don't buffer full content (which will buffer overflow for large files).
-                    attempt++;
-                    response = await httpAction(cancellationToken);
+                    try
+                    {
+                        attempt++;
+                        response = boundAttempt
+                            ? await SendWithinRetryBudget(httpAction, startedUtc, url, cancellationToken)
+                            : await httpAction(cancellationToken);
+                    }
+                    finally
+                    {
+                        lock (_concurrentCallsObj)
+                        {
+                            _concurrentCalls--;
+                        }
+                    }
                 }
                 catch (Exception ex) when (IsTransientException(ex) && !cancellationToken.IsCancellationRequested)
                 {
-                    lock (_concurrentCallsObj)
+                    // Exception messages from the transport may carry the raw request URI or tokens.
+                    var limit = ex as HttpResponseTimeoutException;
+                    if (limit != null) responseTimeouts++;
+                    var timedOut = limit != null || ex is TaskCanceledException;
+                    var failure = (timedOut ? "HTTP attempt timed out" : $"Transient HTTP transport error ({ex.GetType().Name})") + $" calling {url}"
+                        + (limit != null ? $" (limit={limit.LimitName}, {FormatDelay(limit.Limit)})" : string.Empty);
+                    if (attempt >= MaxRetries || responseTimeouts > MaxResponseTimeoutRetries)
                     {
-                        _concurrentCalls--;
-                    }
-
-                    if (attempt >= MaxRetries)
-                    {
-                        _logger.LogError(ex, $"Transient error calling {url}: '{ex.Message}'. Giving up after {MaxRetries} attempts.");
+                        _logger.LogError($"{failure}. Giving up after {attempt} attempts.");
+                        // A cancelled task, as when HttpClient.Timeout elapsed: paging treats an HttpRequestException as a page that
+                        // failed and can keep the pages before it, but a timeout must fail the whole load.
+                        if (timedOut)
+                            throw new TaskCanceledException($"{failure}.", limit);
                         throw;
                     }
 
-                    // A client-side HTTP timeout (HttpClient.Timeout elapsed) surfaces as TaskCanceledException,
-                    // and a transient socket/DNS blip as HttpRequestException thrown from the send itself before
-                    // any response is received. Neither is an HTTP 429, so response-status retry logic never sees
+                    // One of our time limits surfaces as HttpResponseTimeoutException, a timeout below this client (such as a token
+                    // request) as TaskCanceledException, and a transient socket/DNS blip as HttpRequestException thrown from the
+                    // send itself before any response is received. None is an HTTP 429, so response-status retry logic never sees
                     // them; without retrying here they would abort a whole import section (or crash in DEBUG).
                     var delay = GetFallbackDelay(attempt);
-                    _logger.LogWarning($"Transient error calling {url}: '{ex.Message}'. Waiting {FormatDelay(delay)} before retry (attempt #{attempt} of {MaxRetries})...");
+                    var retry = limit != null ? $"timeout retry #{responseTimeouts} of {MaxResponseTimeoutRetries}" : $"attempt #{attempt} of {MaxRetries}";
+                    _logger.LogWarning($"{failure}. Waiting {FormatDelay(delay)} before retry ({retry})...");
                     await DelayWithinRetryBudget(delay, startedUtc, url, publishSharedDeadline: false, cancellationToken: cancellationToken);
                     continue;
-                }
-
-                lock (_concurrentCallsObj)
-                {
-                    _concurrentCalls--;
                 }
 
                 if (!IsRetryableResponse(response, isReplayableIdempotentGet))
@@ -184,6 +219,103 @@ namespace DataUtils.Http
                     // leaks a connection.
                     response.Dispose();
                 }
+            }
+        }
+
+        private async Task<HttpResponseMessage> SendWithinRetryBudget(
+            Func<CancellationToken, Task<HttpResponseMessage>> httpAction, DateTimeOffset startedUtc, string url,
+            CancellationToken cancellationToken)
+        {
+            var now = _clock.UtcNow;
+            var budget = TimeSpan.FromSeconds(MaxTotalRetryBudgetSeconds);
+            var budgetRemaining = budget > TimeSpan.Zero ? budget - (now - startedUtc) : (TimeSpan?)null;
+            var limitRemaining = TimeLimit?.Invoke()?.AbandonAtUtc - now;
+            if (budgetRemaining == null && limitRemaining == null)
+                return await httpAction(cancellationToken).ConfigureAwait(false);
+
+            var endsAtTimeLimit = limitRemaining.HasValue && !(budgetRemaining <= limitRemaining);
+            var remaining = endsAtTimeLimit ? limitRemaining.Value : budgetRemaining.Value;
+            var expired = endsAtTimeLimit
+                ? (Exception)new HttpCallTimeLimitException(url, wasWaitingToRetry: false)
+                : new HttpRetryBudgetExpiredException(url);
+            if (remaining <= TimeSpan.Zero)
+                throw expired;
+
+            using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            using (var sendFinished = new CancellationTokenSource())
+            {
+                var expiration = CancelAtDeadlineAsync(remaining, attempt, sendFinished.Token);
+                HttpResponseMessage response = null;
+                try
+                {
+                    try
+                    {
+                        attempt.Token.ThrowIfCancellationRequested();
+                        response = await httpAction(attempt.Token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        sendFinished.Cancel();
+                        await expiration.ConfigureAwait(false);
+                    }
+                    attempt.Token.ThrowIfCancellationRequested();
+                    return response;
+                }
+                catch (Exception ex)
+                {
+                    response?.Dispose();
+                    if (attempt.IsCancellationRequested && (ex is OperationCanceledException || ex is HttpRequestException))
+                    {
+                        if (!cancellationToken.IsCancellationRequested)
+                            throw expired;
+                        if (!(ex is OperationCanceledException))
+                            cancellationToken.ThrowIfCancellationRequested();
+                    }
+                    throw;
+                }
+            }
+        }
+
+        private async Task CancelAtDeadlineAsync(TimeSpan remaining, CancellationTokenSource attempt, CancellationToken sendFinished)
+        {
+            try
+            {
+                await WaitForDeadlineAsync(remaining, sendFinished).ConfigureAwait(false);
+                if (!sendFinished.IsCancellationRequested)
+                    attempt.Cancel();
+            }
+            catch (OperationCanceledException) when (sendFinished.IsCancellationRequested)
+            {
+                // The HTTP action reached its completion boundary; the timer is no longer needed.
+            }
+        }
+
+        private async Task WaitForDeadlineAsync(TimeSpan remaining, CancellationToken cancellationToken)
+        {
+            if (_clock is IAutoThrottleHttpClientDeadlineClock deadlineClock)
+            {
+                await deadlineClock.WaitForDeadlineAsync(remaining, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            // The limits are in seconds; Task.Delay on .NET Framework accepts at most int.MaxValue milliseconds.
+            while (remaining > MaximumTimerDelay)
+            {
+                await Task.Delay(MaximumTimerDelay, cancellationToken).ConfigureAwait(false);
+                remaining -= MaximumTimerDelay;
+            }
+            await Task.Delay(remaining, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>A send or streamed body ran out of the total retry budget, rather than receiving a throttling response.</summary>
+        public sealed class HttpRetryBudgetExpiredException : HttpRequestException
+        {
+            internal HttpRetryBudgetExpiredException(string endpoint, bool readingResponseBody = false)
+                : base(readingResponseBody
+                    ? $"HTTP retry budget exhausted while reading the response body from {endpoint}."
+                    : $"HTTP retry budget exhausted calling {endpoint}.",
+                    new TimeoutException("The total HTTP retry deadline elapsed."))
+            {
             }
         }
 
@@ -262,6 +394,19 @@ namespace DataUtils.Http
             }
 
             var now = _clock.UtcNow;
+            var timeLimit = TimeLimit?.Invoke();
+            if (timeLimit != null && delay > timeLimit.NoWaitPastUtc - now)
+            {
+                if (publishSharedDeadline)
+                {
+                    TryAdd(now, delay, out var notBefore);
+                    PublishSharedDeadline(notBefore);
+                }
+
+                _logger.LogInformation($"The {FormatDelay(delay)} wait before {url} can be called again would end after the caller's time limit, so the call is given up instead of waiting.");
+                throw new HttpCallTimeLimitException(url, wasWaitingToRetry: true);
+            }
+
             var elapsed = now - startedUtc;
             var budget = TimeSpan.FromSeconds(Math.Max(0, MaxTotalRetryBudgetSeconds));
             var remaining = budget - elapsed;
@@ -281,13 +426,7 @@ namespace DataUtils.Http
 
             if (publishSharedDeadline)
             {
-                lock (this)
-                {
-                    if (!_nextCallEarliestTime.HasValue || _nextCallEarliestTime.Value < deadline)
-                    {
-                        _nextCallEarliestTime = deadline;
-                    }
-                }
+                PublishSharedDeadline(deadline);
             }
 
             try
@@ -305,6 +444,17 @@ namespace DataUtils.Http
                             _nextCallEarliestTime = null;
                         }
                     }
+                }
+            }
+        }
+
+        private void PublishSharedDeadline(DateTimeOffset deadline)
+        {
+            lock (this)
+            {
+                if (!_nextCallEarliestTime.HasValue || _nextCallEarliestTime.Value < deadline)
+                {
+                    _nextCallEarliestTime = deadline;
                 }
             }
         }
@@ -386,8 +536,9 @@ namespace DataUtils.Http
         }
 
         /// <summary>
-        /// Transient failures worth retrying at the HTTP layer: a client-side timeout (HttpClient.Timeout
-        /// elapsed) surfaces as a <see cref="TaskCanceledException"/>, and a transient socket/DNS failure as an
+        /// Transient failures worth retrying at the HTTP layer: an attempt that hit one of our time limits
+        /// (<see cref="HttpResponseTimeoutException"/>), a timeout below this client, which surfaces as a
+        /// <see cref="TaskCanceledException"/>, and a transient socket/DNS failure as an
         /// <see cref="HttpRequestException"/> thrown from the send itself. HTTP status codes are handled
         /// separately via the response status code. A caller-requested cancellation also surfaces as
         /// <see cref="TaskCanceledException"/>, so callers must check their own token before treating this as
@@ -395,10 +546,17 @@ namespace DataUtils.Http
         /// </summary>
         private static bool IsTransientException(Exception ex)
         {
-            return ex is TaskCanceledException || ex is HttpRequestException;
+            return ex is TaskCanceledException || (ex is HttpRequestException && !(ex is HttpRetryBudgetExpiredException));
         }
 
         #region Props
+        /// <summary>
+        /// When set, calls made by this client also end with the caller's own time limit: see <see cref="HttpCallTimeLimit"/>.
+        /// Asked before every request and wait, so the limit can start after the client is built. Null, the default, or an
+        /// answer of null leaves only the retry budget.
+        /// </summary>
+        public Func<HttpCallTimeLimit> TimeLimit { get; set; }
+
         public int MaxRetries
         {
             get
@@ -418,10 +576,9 @@ namespace DataUtils.Http
         }
 
         /// <summary>
-        /// Total retry/back-off execution budget, in seconds. Retry-After is never clipped to this value: when a
-        /// server not-before deadline would exceed the remaining budget, the call fails visibly instead of
-        /// retrying early. Defaults to 3600 seconds, so the worst-case retry back-off is bounded by this budget
-        /// per retryable response cycle and by MaxRetries for total attempts.
+        /// Total budget for one request, in seconds, defaulting to 3600. A positive budget bounds its attempts, its waits and
+        /// reading the body, streamed or not. Retry-After is never shortened to fit the budget. A non-positive value still
+        /// allows the first send if no wait is needed, held only to the headers and stall limits, but no retry delays.
         /// </summary>
         public int MaxTotalRetryBudgetSeconds
         {

@@ -1,22 +1,28 @@
 extern alias AnalyticsWeb;
 
+using Common.Entities;
 using Common.Entities.Migrations;
 using Common.Entities.UserFilters;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
+using System.Data.Entity;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.Caching;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Http;
-using System.Web.Http.Results;
 using GlobalFilterProviders = AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters.GlobalFilterProviders;
 using IUserDirectorySource = AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters.IUserDirectorySource;
 using PortalAccessPolicy = AnalyticsWeb::Web.AnalyticsWeb.Security.PortalAccessPolicy;
+using PortalRoles = AnalyticsWeb::Web.AnalyticsWeb.Security.PortalRoles;
 using ReportAreaData = AnalyticsWeb::Web.AnalyticsWeb.Models.ReportAreaData;
 using ReportScopeResolver = AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters.ReportScopeResolver;
 using ReportsAPIController = AnalyticsWeb::Web.AnalyticsWeb.Controllers.ReportsAPIController;
@@ -341,6 +347,158 @@ CREATE TABLE dbo.__MigrationHistory (
             Assert.AreEqual(0, broken.Count, string.Join(Environment.NewLine, broken));
         }
 
+        [DataTestMethod]
+        [DataRow(0)]
+        [DataRow(1)]
+        [DataRow(4)]
+        [DataRow(5)]
+        public async Task CopilotPromptBreakdowns_RequireSeePii_RegardlessOfPopulationWindowOrCacheOrder(int people)
+        {
+            using (var db = ScratchDatabase.Create("PromptReports"))
+            using (var cache = new MemoryCache(nameof(CopilotPromptBreakdowns_RequireSeePii_RegardlessOfPopulationWindowOrCacheOrder)))
+            {
+                db.Execute(@"
+CREATE TABLE dbo.audit_events (id uniqueidentifier NOT NULL, time_stamp datetime NOT NULL, user_id int NULL);
+CREATE TABLE dbo.copilot_chats (event_id uniqueidentifier NOT NULL, app_host nvarchar(max) NULL, time_stamp datetime NULL);
+CREATE TABLE dbo.copilot_chat_duplicates (event_id uniqueidentifier NOT NULL, time_stamp datetime NOT NULL);
+CREATE TABLE dbo.copilot_interaction_types (id int NOT NULL, [name] nvarchar(100) NULL);
+CREATE TABLE dbo.copilot_interactions
+    (id int NOT NULL, user_id int NOT NULL, created_utc datetime NOT NULL,
+     interaction_type_id int NULL, sentiment_score float NULL, language_id int NULL);
+CREATE TABLE dbo.keywords (id int NOT NULL, [name] nvarchar(100) NULL);
+CREATE TABLE dbo.languages (id int NOT NULL, [name] nvarchar(100) NULL);
+CREATE TABLE dbo.copilot_interaction_keywords (interaction_id int NOT NULL, keyword_id int NOT NULL);
+INSERT INTO dbo.copilot_interaction_types VALUES (1, N'userPrompt');
+INSERT INTO dbo.keywords VALUES (1, N'Σχέδιο Contoso');
+INSERT INTO dbo.languages VALUES (1, N'Greek');
+INSERT INTO dbo.copilot_interactions
+SELECT id, id, DATEADD(day, CASE WHEN id = 5 THEN -45 ELSE -2 END, GETUTCDATE()), 1, 0.5, 1
+FROM (VALUES (1), (2), (3), (4), (5)) AS people(id) WHERE id <= " + people + @";
+INSERT INTO dbo.copilot_interaction_keywords SELECT id, 1 FROM dbo.copilot_interactions;");
+
+                var scopes = new ReportScopeResolver(GlobalFilterProviders.None, new Directory());
+                var contexts = new PromptReportContextFactory(db.ConnectionString);
+
+                async Task<ReportAreaData> Read(int months, bool cognitive, params string[] roles)
+                {
+                    using (var configuration = new HttpConfiguration())
+                    using (var request = new HttpRequestMessage(HttpMethod.Get, "https://contoso.example/api/Reports/copilot?months=" + months))
+                    using (var controller = new ReportsAPIController(scopes, () => cognitive, contexts, cache))
+                    {
+                        configuration.Properties[typeof(PortalAccessPolicy)] = PortalAccessPolicy.Enforcing;
+                        request.SetConfiguration(configuration);
+                        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                        var identity = new ClaimsIdentity("Test");
+                        foreach (var role in roles) identity.AddClaim(new Claim("roles", role));
+                        controller.Request = request;
+                        controller.Configuration = configuration;
+                        controller.User = new ClaimsPrincipal(identity);
+                        using (var response = await (await controller.Copilot(months)).ExecuteAsync(CancellationToken.None))
+                        {
+                            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                            Assert.IsTrue(response.Headers.CacheControl?.NoStore == true, "HTTP caches must not reuse a privileged response.");
+                            Assert.IsTrue(response.Headers.CacheControl.Private);
+                            var json = await response.Content.ReadAsStringAsync();
+                            if (roles.Contains(PortalRoles.SeePii))
+                                Assert.IsFalse(json.Contains("\"promptBreakdownsWithheld\""), "Privileged clients keep the prior payload shape.");
+                            else if (cognitive)
+                                StringAssert.Contains(json, "\"promptBreakdownsWithheld\":true");
+                            return JsonConvert.DeserializeObject<ReportAreaData>(json);
+                        }
+                    }
+                }
+
+                async Task<(ReportAreaData Payload, int Queries)> ReadAndCountQueries(int months, params string[] roles)
+                {
+                    var before = contexts.Created;
+                    var payload = await Read(months, true, roles);
+                    return (payload, contexts.Created - before);
+                }
+
+                foreach (var months in new[] { 1, 3, 6 })
+                {
+                    (ReportAreaData Payload, int Queries) restrictedRead;
+                    (ReportAreaData Payload, int Queries) privilegedRead;
+                    if (months == 1)
+                    {
+                        restrictedRead = await ReadAndCountQueries(months);
+                        privilegedRead = await ReadAndCountQueries(months, PortalRoles.SeePii);
+                    }
+                    else
+                    {
+                        privilegedRead = await ReadAndCountQueries(months, PortalRoles.SeePii);
+                        restrictedRead = await ReadAndCountQueries(months);
+                    }
+                    Assert.AreEqual(4 + 2, privilegedRead.Queries, "Only See PII runs the two ranking queries.");
+                    Assert.AreEqual(4 + 2, restrictedRead.Queries,
+                        "Only a reader held to the small-group floor runs the two that count the people behind the weeks.");
+
+                    var privileged = privilegedRead.Payload;
+                    var standard = restrictedRead.Payload;
+                    var cached = await ReadAndCountQueries(months, PortalRoles.Administration, PortalRoles.ConversationContent);
+                    Assert.AreEqual(0, cached.Queries, "A repeat reader in the same permission class uses the cache.");
+                    Assert.IsFalse(privileged.PromptBreakdownsWithheld);
+                    var phrase = privileged.Charts.Single(c => c.Key == "copilot-key-phrases");
+                    var language = privileged.Charts.Single(c => c.Key == "copilot-languages");
+                    Assert.IsNull(phrase.Error);
+                    Assert.IsNull(language.Error);
+                    var expected = months == 1 ? Math.Min(people, 4) : people;
+                    CollectionAssert.AreEqual(expected == 0 ? Array.Empty<string>() : new[] { "Σχέδιο Contoso" },
+                        phrase.Categories.Select(c => c.Label).ToArray());
+                    CollectionAssert.AreEqual(expected == 0 ? Array.Empty<string>() : new[] { "Greek" },
+                        language.Categories.Select(c => c.Label).ToArray());
+                    Assert.AreEqual((double)expected, phrase.Categories.Sum(c => c.Value));
+                    Assert.AreEqual((double)expected, language.Categories.Sum(c => c.Value));
+
+                    CollectionAssert.AreEqual(new[] { "copilot-interactions", "copilot-users", "copilot-hosts", "copilot-sentiment" },
+                        standard.Charts.Select(c => c.Key).ToArray(), "Neither ranking nor any chart-level metadata may be present.");
+                    Assert.IsTrue(standard.Charts.All(c => c.Error == null), "The remaining charts must still load.");
+                    Assert.IsTrue(standard.PromptBreakdownsWithheld);
+                    var sentiment = standard.Charts.Last();
+                    Assert.AreEqual((long)expected, privileged.Charts.Single(c => c.Key == "copilot-sentiment").Coverage.Scored);
+                    if (expected > 0 && expected < 5)
+                    {
+                        Assert.IsNull(sentiment.Coverage, "A handful of people's prompts are not counted for this reader.");
+                        Assert.IsTrue(sentiment.PeriodWithheld);
+                    }
+                    else
+                    {
+                        Assert.AreEqual((long)expected, sentiment.Coverage.Scored);
+                    }
+                    Assert.IsFalse(sentiment.PeopleUnchecked, "The query that counts them must run.");
+                    Assert.IsTrue(sentiment.Series.Single().Points.All(p => p.Value == null),
+                        "No week here has five people, even when the period does.");
+                    Assert.AreEqual(expected > 0, sentiment.Series.Single().Points.Any(p => p.Withheld));
+                    Assert.AreEqual(JsonConvert.SerializeObject(standard),
+                        JsonConvert.SerializeObject(cached.Payload), "Other portal roles do not grant the rankings.");
+                }
+
+                var unconfigured = await Read(1, false);
+                Assert.IsFalse(unconfigured.CognitiveConfigured);
+                Assert.IsFalse(unconfigured.PromptBreakdownsWithheld, "Missing configuration is not a permission refusal.");
+                Assert.IsFalse(unconfigured.Charts.Any(c => c.Key == "copilot-sentiment"));
+            }
+        }
+
+        private sealed class PromptReportContextFactory : IAnalyticsDbContextFactory
+        {
+            private readonly string _connection;
+            private int _created;
+            public int Created => Volatile.Read(ref _created);
+            public PromptReportContextFactory(string connection) => _connection = connection;
+            public AnalyticsEntitiesContext Create()
+            {
+                Interlocked.Increment(ref _created);
+                return new PromptReportContext(_connection);
+            }
+        }
+
+        private sealed class PromptReportContext : AnalyticsEntitiesContext
+        {
+            static PromptReportContext() => Database.SetInitializer<PromptReportContext>(null);
+            public PromptReportContext(string connection) : base(new SqlConnection(connection)) { }
+        }
+
         private static async Task<ReportAreaData> Area(ReportScopeResolver scopes, Func<ReportsAPIController, Task<IHttpActionResult>> call)
         {
             var configuration = new HttpConfiguration();
@@ -358,9 +516,11 @@ CREATE TABLE dbo.__MigrationHistory (
                 User = new ClaimsPrincipal(identity),
             };
 
-            var result = await call(controller) as OkNegotiatedContentResult<ReportAreaData>;
-            Assert.IsNotNull(result, "The area did not answer 200.");
-            return result.Content;
+            using (var result = await (await call(controller)).ExecuteAsync(CancellationToken.None))
+            {
+                Assert.AreEqual(HttpStatusCode.OK, result.StatusCode, "The area did not answer 200.");
+                return await result.Content.ReadAsAsync<ReportAreaData>();
+            }
         }
 
         /// <summary>Five people in Sales - the fewest a reader without See PII may be shown - and one elsewhere.</summary>

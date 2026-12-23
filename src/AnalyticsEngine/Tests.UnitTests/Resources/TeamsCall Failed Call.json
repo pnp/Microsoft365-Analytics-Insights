@@ -1,6 +1,6 @@
 {
     "@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords(sessions(segments()))/$entity",
-    "id": "ccf29131-4011-4ef6-978c-402232c235c9",
+    "id": "00000000-0000-0000-0000-00000000003a",
     "version": 1,
     "type": "groupCall",
     "modalities": [
@@ -9,7 +9,7 @@
     "lastModifiedDateTime": "2020-10-06T11:42:47.7117121Z",
     "startDateTime": "2020-10-06T11:32:49.7639581Z",
     "endDateTime": "2020-10-06T11:32:51.904649Z",
-    "joinWebUrl": "https://teams.microsoft.com/l/meetup-join/19%3ac106df53f78b4fb0a3c59575009570a9%40thread.v2/0?context=%7b%22Tid%22%3a%229ad4d727-5838-4492-8ee4-d2845a26ccf3%22%2c%22Oid%22%3a%22940b0bbd-a382-4702-908f-a6c70a0445f7%22%7d",
+    "joinWebUrl": "https://teams.microsoft.com/l/meetup-join/19%3a00000000000000000000000000000002%40thread.v2/0?context=%7b%22Tid%22%3a%229ad4d727-5838-4492-8ee4-d2845a26ccf3%22%2c%22Oid%22%3a%22940b0bbd-a382-4702-908f-a6c70a0445f7%22%7d",
     "organizer": {
         "acsUser": null,
         "spoolUser": null,
@@ -23,9 +23,9 @@
         "application": null,
         "device": null,
         "user": {
-            "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-            "displayName": "MOD Administrator",
-            "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+            "id": "00000000-0000-0000-0000-000000000035",
+            "displayName": "Contoso Sample 04",
+            "tenantId": "00000000-0000-0000-0000-000000000034"
         }
     },
     "participants": [
@@ -42,16 +42,16 @@
             "application": null,
             "device": null,
             "user": {
-                "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                "displayName": "MOD Administrator",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000035",
+                "displayName": "Contoso Sample 04",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
             }
         }
     ],
-    "sessions@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('ccf29131-4011-4ef6-978c-402232c235c9')/sessions(segments())",
+    "sessions@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-00000000003a')/sessions(segments())",
     "sessions": [
         {
-            "id": "c5796350-596b-49ff-b104-f285e839dc5b",
+            "id": "00000000-0000-0000-0000-00000000003b",
             "modalities": [
                 "audio"
             ],
@@ -80,9 +80,9 @@
                     "application": null,
                     "device": null,
                     "user": {
-                        "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                        "displayName": "MOD Administrator",
-                        "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                        "id": "00000000-0000-0000-0000-000000000035",
+                        "displayName": "Contoso Sample 04",
+                        "tenantId": "00000000-0000-0000-0000-000000000034"
                     }
                 },
                 "feedback": {
@@ -101,10 +101,10 @@
                     "productFamily": "unknown"
                 }
             },
-            "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('ccf29131-4011-4ef6-978c-402232c235c9')/sessions('c5796350-596b-49ff-b104-f285e839dc5b')/segments",
+            "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-00000000003a')/sessions('00000000-0000-0000-0000-00000000003b')/segments",
             "segments": [
                 {
-                    "id": "c5796350-596b-49ff-b104-f285e839dc5b",
+                    "id": "00000000-0000-0000-0000-00000000003b",
                     "startDateTime": "2020-10-06T11:32:49.7639581Z",
                     "endDateTime": "2020-10-06T11:32:51.904649Z",
                     "failureInfo": null,
@@ -130,9 +130,9 @@
                             "application": null,
                             "device": null,
                             "user": {
-                                "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                                "displayName": "MOD Administrator",
-                                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                                "id": "00000000-0000-0000-0000-000000000035",
+                                "displayName": "Contoso Sample 04",
+                                "tenantId": "00000000-0000-0000-0000-000000000034"
                             }
                         },
                         "feedback": {
@@ -181,12 +181,12 @@
                                 "bandwidthLowEventRatio": null
                             },
                             "calleeNetwork": {
-                                "ipAddress": "10.0.143.5",
+                                "ipAddress": "192.0.2.8",
                                 "subnet": "10.0.136.0",
                                 "linkSpeed": 0,
                                 "connectionType": "wired",
                                 "port": 3480,
-                                "reflexiveIPAddress": "52.112.156.197",
+                                "reflexiveIPAddress": "192.0.2.9",
                                 "relayIPAddress": null,
                                 "relayPort": null,
                                 "macAddress": null,

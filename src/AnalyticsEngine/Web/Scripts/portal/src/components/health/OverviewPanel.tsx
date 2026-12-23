@@ -14,7 +14,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import Spinner from '../Spinner';
-import { useT, type TFunction, type TranslationKey } from '../../i18n';
+import { formatNumber, useT, type TFunction, type TranslationKey } from '../../i18n';
 import type { HealthSummary } from '../../types/health';
 import { type SectionState, SectionReasons, healthStatusText, statusColor, translateHealthReasonText, useHealthStyles } from './healthShared';
 
@@ -24,6 +24,17 @@ function sectionLabel(t: TFunction, key: string, fallback: string): string {
   const catalogKey = `health.section.${key}.label` as TranslationKey;
   const translated = t(catalogKey);
   return translated === catalogKey ? fallback : translated;
+}
+
+function sectionNote(t: TFunction, reason: string): string {
+  switch (reason) {
+    case 'health.reason.teamsChannelContentNeedsRuntimeSecret':
+      return t('health.overview.teamsChannelContentNeedsRuntimeSecret');
+    case 'health.reason.teamsCallRecordsNeedRuntimeSecret':
+      return t('health.overview.teamsCallRecordsNeedRuntimeSecret');
+    default:
+      return translateHealthReasonText(reason, t);
+  }
 }
 
 const useStyles = makeStyles({
@@ -90,6 +101,17 @@ export default function OverviewPanel({
         </ul>
       )}
 
+      <Text as="p" className={styles.intro}>
+        {data.copilotInteractionIdUsedPercent == null
+          ? t('health.overview.copilotInteractionIdUsageUnknown')
+          : t('health.overview.copilotInteractionIdUsage', {
+              percent: formatNumber(data.copilotInteractionIdUsedPercent / 100, {
+                style: 'percent',
+                maximumFractionDigits: 1,
+              }),
+            })}
+      </Text>
+
       {!data.appInsightsConfigured && (
         <div style={{ marginTop: 12 }}>
           <MessageBar intent="warning">
@@ -120,7 +142,7 @@ export default function OverviewPanel({
                 </Badge>
               </TableCell>
               <TableCell>
-                <SectionReasons reasons={s.reasons.map((reason) => translateHealthReasonText(reason, t))} />
+                <SectionReasons reasons={s.reasons.map((reason) => sectionNote(t, reason))} />
               </TableCell>
               <TableCell>
                 <Button size="small" appearance="subtle" onClick={() => onOpenSection(s.key)}>

@@ -312,7 +312,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <summary>Ties the content collected for <paramref name="stats"/> to the message the database already holds for
         /// it: the importer read it again and dropped it as saved. The flush offers it again only if the database lacks
         /// its content and has no gap for it. Call from one thread.</summary>
-        public void TrackExisting(int interactionId, InteractionStats stats)
+        public void TrackExisting(long interactionId, InteractionStats stats)
         {
             if (interactionId > 0 && stats != null && _pending.TryGetValue(stats, out var pending))
                 _existing.Add(new Item(interactionId, pending));
@@ -480,7 +480,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             var summaries = new List<Item>();
             var keepBodies = BodiesFromUtc != null && !_bodiesStopped;
             var keepSummaries = SummariesFromUtc != null && !_summariesStopped;
-            var candidates = new Dictionary<int, Pending>();
+            var candidates = new Dictionary<long, Pending>();
             foreach (var item in _existing)
             {
                 if ((keepBodies && item.Pending.KeepBody) || (keepSummaries && item.Pending.Summarise))
@@ -699,7 +699,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
         }
 
-        private async Task SummariseOneAsync(int interactionId, Pending pending, CancellationToken budget,
+        private async Task SummariseOneAsync(long interactionId, Pending pending, CancellationToken budget,
             ConcurrentBag<ResponseSummaryRow> results, ConcurrentBag<DateTime> failed, ConcurrentBag<DateTime> capped)
         {
             try
@@ -747,7 +747,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             }
         }
 
-        private ResponseSummaryRow Row(int interactionId, Pending pending, ResponseSummaryOutcome outcome, string summary) =>
+        private ResponseSummaryRow Row(long interactionId, Pending pending, ResponseSummaryOutcome outcome, string summary) =>
             new ResponseSummaryRow
             {
                 InteractionId = interactionId,
@@ -834,9 +834,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         /// <summary>Content held for a message, with the id the database holds the message under.</summary>
         private struct Item
         {
-            public readonly int InteractionId;
+            public readonly long InteractionId;
             public readonly Pending Pending;
-            public Item(int interactionId, Pending pending) { InteractionId = interactionId; Pending = pending; }
+            public Item(long interactionId, Pending pending) { InteractionId = interactionId; Pending = pending; }
         }
     }
 

@@ -23,7 +23,8 @@ export type LeadershipComparisonReason =
   | 'refreshFailed'
   | 'stateUnavailable'
   | 'membershipChanging'
-  | 'complementTooSmall';
+  | 'complementTooSmall'
+  | 'tooFewActive';
 
 /** Aggregates only: the report never receives the group's name, its id or any member. */
 export interface LeadershipAdoptionComparison {

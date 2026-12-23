@@ -129,6 +129,10 @@ ORDER BY c.time_stamp, c.user_id, c.event_id OPTION (RECOMPILE)", connection) { 
             var target = data["TargetAgentName"]?.Type == JTokenType.String ? (string)data["TargetAgentName"] : null;
             var classification = CopilotAgentClassifier.Classify(row.AgentId, row.AgentId, target, platform, null);
             var parsed = data.ToObject<CopilotAuditEvent>();
+            // A missing list is allowed; a null item can crash estimation or be mistaken for grounding evidence.
+            if (parsed.Messages?.Contains(null) == true || parsed.AccessedResources?.Contains(null) == true
+                || parsed.ModelTransparencyDetails?.Contains(null) == true)
+                return null;
             return new CopilotAuditLogContent {
                 AgentId = row.AgentId, IsCustomAgent = classification.IsCustomAgentFlag,
                 AgentKind = classification.Kind, AgentOrigin = classification.Origin,

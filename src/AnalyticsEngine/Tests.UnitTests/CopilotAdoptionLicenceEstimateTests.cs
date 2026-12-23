@@ -300,20 +300,52 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void Summary_ModelsNothing_WhenTheUsageReportsAreUnavailable()
+        public void Summary_ModelsAvailableActivity_WhenCoverageIsUnverified()
         {
-            // Without the Microsoft 365 usage reports every candidate has zero meetings, emails and
-            // documents, and "0 hours" would read as a finding about them rather than a missing import.
             var analysis = AnalysisWith(ProvenDemand(), WorkloadInferred());
             analysis.Summary.DataSources.M365UsageReportsAvailable = false;
 
             new CopilotAdoptionService().FinaliseSummary(analysis);
 
             Assert.AreEqual(2, analysis.Summary.RecommendedForLicence, "The candidates are still recommended.");
-            Assert.AreEqual(0, analysis.Summary.LicenceOpportunityEstimate.CohortUsers);
-            Assert.AreEqual(0, analysis.Summary.LicenceChatUsersEstimate.CohortUsers);
-            Assert.AreEqual(0, analysis.Summary.LicenceAllCandidatesEstimate.CohortUsers,
-                "Every candidate is just as unmodellable without the volumes as the recommended ones.");
+            Assert.AreEqual(2, analysis.Summary.LicenceOpportunityEstimate.CohortUsers);
+            Assert.AreEqual(1, analysis.Summary.LicenceChatUsersEstimate.CohortUsers);
+            Assert.AreEqual(2, analysis.Summary.LicenceAllCandidatesEstimate.CohortUsers);
+            Assert.IsTrue(analysis.Summary.LicenceOpportunityEstimate.HoursPerMonthHigh > 0);
+            Assert.AreEqual(true, (bool)JObject.FromObject(analysis.Summary.LicenceOpportunityEstimate)["partialData"]);
+            Assert.AreEqual(true, (bool)JObject.FromObject(analysis.Summary.LicenceChatUsersEstimate)["partialData"]);
+            Assert.AreEqual(true, (bool)JObject.FromObject(analysis.Summary.LicenceAllCandidatesEstimate)["partialData"]);
+        }
+
+        [TestMethod]
+        public void PartialEstimate_UsesOnlyKnownActivity_AndKeepsEveryoneInTheCohort()
+        {
+            var candidate = ProvenDemand();
+            candidate.EmailsSent = null;
+            candidate.FilesViewedOrEdited = null;
+            candidate.WorkloadUnavailableReason = "workloadCoverageUnverified";
+            var unknown = new LicenceOpportunityRow { Recommended = true, WorkloadUnavailableReason = "workloadCoverageUnverified" };
+            unknown.TeamsMeetings = unknown.EmailsSent = unknown.EmailsRead = unknown.FilesViewedOrEdited = null;
+
+            var estimate = CopilotAdoptionScoring.EstimateLicenceValue(new[] { candidate, unknown }, Options());
+
+            Assert.AreEqual(2, estimate.CohortUsers, "Missing activity must not silently narrow the recommended population.");
+            Assert.AreEqual(80d, estimate.AddressableMeetings);
+            Assert.AreEqual(800d, estimate.AddressableMailThreads);
+            Assert.AreEqual(0d, estimate.AddressableDocuments, "No document contribution is invented.");
+            Assert.AreEqual(13d, estimate.HoursPerMonthHigh);
+            Assert.AreEqual(true, (bool)JObject.FromObject(estimate)["partialData"]);
+        }
+
+        [TestMethod]
+        public void PartialEstimate_WithoutAnyObservedActivity_DoesNotPublishZeroHours()
+        {
+            var candidate = new LicenceOpportunityRow { WorkloadUnavailableReason = "workloadCoverageUnverified" };
+            candidate.TeamsMeetings = candidate.EmailsSent = candidate.EmailsRead = candidate.FilesViewedOrEdited = null;
+            var estimate = CopilotAdoptionScoring.EstimateLicenceValue(new[] { candidate }, Options(), candidatesCapped: true);
+
+            Assert.AreEqual(0, estimate.CohortUsers);
+            Assert.IsTrue(estimate.CandidatesCapped);
         }
 
         /// <summary>
@@ -371,6 +403,8 @@ namespace Tests.UnitTests
             // all ranked below the tenant-wide cut-off read as "nobody in this tenant qualifies".
             var analysis = AnalysisWith(ProvenDemand("proven@contoso.com"), WorkloadInferred("busy@fabrikam.com"));
             analysis.Summary.DataSources.M365UsageReportsAvailable = false;
+            foreach (var row in analysis.Opportunities)
+                row.TeamsMeetings = row.EmailsSent = row.EmailsRead = row.FilesViewedOrEdited = null;
             analysis.OpportunitiesCapped = true;
 
             var service = new CopilotAdoptionService();

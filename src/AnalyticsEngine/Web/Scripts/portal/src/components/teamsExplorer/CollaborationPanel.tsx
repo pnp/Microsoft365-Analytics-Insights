@@ -2,7 +2,6 @@ import {
   makeStyles,
   tokens,
   Text,
-  Button,
   Badge,
   Table,
   TableHeader,
@@ -13,7 +12,7 @@ import {
   MessageBar,
   MessageBarBody,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import { KpiGrid } from '../shared/KpiGrid';
 import type { KpiDefinition } from '../shared/KpiGrid';
 import CategoryBarChart from '../charts/CategoryBarChart';
@@ -26,6 +25,7 @@ import {
   WindowNote,
   WithheldDash,
   bucketsToCategories,
+  figureOrWithheld,
   formatCount,
   queryFor,
   sentimentScaleNote,
@@ -64,8 +64,8 @@ export default function CollaborationPanel({
   analyticsAvailable: boolean;
   /** Teams with a delegated token. Zero means channel content can never appear. */
   authorisedTeams: number;
-  onExportTeams: () => void;
-  onExportChannels: () => void;
+  onExportTeams: ExportReportCsv;
+  onExportChannels: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useStyles();
@@ -74,6 +74,9 @@ export default function CollaborationPanel({
   const tNode = useTNode();
   const sentimentScaleNoteText = sentimentScaleNote(t);
   const { kpis } = data;
+  const minimumGroupSize = data.minimumGroupSize ?? null;
+  const minimumText = formatCount(minimumGroupSize ?? 5);
+  const reactionsWithheldText = t('teamsExplorer.collaboration.reactionsWithheld', { count: minimumText });
 
   const kpiItems: KpiDefinition[] = [
     {
@@ -118,7 +121,10 @@ export default function CollaborationPanel({
       key: 'channels',
       label: t('teamsExplorer.collaboration.kpi.activeChannels.label'),
       value: `${formatCount(kpis.activeChannels)} / ${formatCount(kpis.totalChannels)}`,
-      hint: t('teamsExplorer.collaboration.kpi.activeChannels.hint', { count: formatCount(kpis.channelMessages) }),
+      hint:
+        kpis.channelMessages == null
+          ? t('teamsExplorer.collaboration.kpi.activeChannels.messagesWithheld')
+          : t('teamsExplorer.collaboration.kpi.activeChannels.hint', { count: formatCount(kpis.channelMessages) }),
       info: {
         what: t('teamsExplorer.collaboration.kpi.activeChannels.what'),
         source: t('teamsExplorer.collaboration.source.dailyChannelStatistics'),
@@ -127,7 +133,7 @@ export default function CollaborationPanel({
     {
       key: 'reactions',
       label: t('teamsExplorer.collaboration.kpi.reactions.label'),
-      value: formatCount(kpis.reactions),
+      value: figureOrWithheld(kpis.reactions, formatCount, reactionsWithheldText),
       hint: t('teamsExplorer.collaboration.kpi.reactions.hint'),
       info: {
         what: t('teamsExplorer.collaboration.kpi.reactions.what'),
@@ -147,9 +153,6 @@ export default function CollaborationPanel({
 
   // Without See PII, teams (and their channels) of too few members come back left out, reactions one to four people
   // made come back withheld, rarely-used reactions combined and the tab list withheld. Each says so rather than read as 0.
-  const minimumGroupSize = data.minimumGroupSize ?? null;
-  const minimumText = formatCount(minimumGroupSize ?? 5);
-  const reactionsWithheldText = t('teamsExplorer.collaboration.reactionsWithheld', { count: minimumText });
   const teamsNote =
     minimumGroupSize != null
       ? `${sentimentScaleNoteText} ${t('teamsExplorer.collaboration.teamLeaderboard.withheldNote', { count: minimumText })}`
@@ -214,15 +217,11 @@ export default function CollaborationPanel({
           note={teamsNote}
         >
           <div className={styles.exportRow}>
-            <Button
-              appearance="subtle"
-              size="small"
-              icon={<ArrowDownload16Regular />}
-              onClick={onExportTeams}
+            <ReportCsvExportButton
+              label={t('teamsExplorer.action.exportCsv')}
+              onExport={onExportTeams}
               disabled={exporting}
-            >
-              {t('teamsExplorer.action.exportCsv')}
-            </Button>
+            />
           </div>
           <div className={shared.tableWrap}>
             <Table size="small" aria-label={t('teamsExplorer.collaboration.teamLeaderboard.aria')}>
@@ -284,15 +283,11 @@ export default function CollaborationPanel({
           note={channelsNote}
         >
           <div className={styles.exportRow}>
-            <Button
-              appearance="subtle"
-              size="small"
-              icon={<ArrowDownload16Regular />}
-              onClick={onExportChannels}
+            <ReportCsvExportButton
+              label={t('teamsExplorer.action.exportCsv')}
+              onExport={onExportChannels}
               disabled={exporting}
-            >
-              {t('teamsExplorer.action.exportCsv')}
-            </Button>
+            />
           </div>
           <div className={shared.tableWrap}>
             <Table size="small" aria-label={t('teamsExplorer.collaboration.channelLeaderboard.aria')}>

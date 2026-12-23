@@ -1,9 +1,9 @@
 /* ====================================================================================================
    Conversation content benchmark (M27): helpers that need the migration's objects.
 
-   Run by Invoke-ConversationContentBenchmark.ps1 every time the migration has been (re)applied, because
-   bench.simulate_capture declares variables of the migration's table types, and a type cannot be dropped
-   while a procedure uses it (bench.drop_content drops this procedure first).
+   Run by Invoke-ConversationContentBenchmark.ps1 once the database has the current schema (64-bit
+   interaction ids), because bench.simulate_capture declares variables of the content table types, and a
+   type cannot be dropped while a procedure uses it (bench.drop_content drops this procedure first).
 
      bench.simulate_capture               one importer chunk: new interactions, then the capture of their
                                           bodies and summaries through the real procedures and TVPs.
@@ -40,7 +40,7 @@ BEGIN
  DECLARE @now datetime = DATEADD(MINUTE, -5, CAST(SYSUTCDATETIME() AS datetime));
  DECLARE @user int = 1 + ABS(CHECKSUM(NEWID()) % (SELECT MAX(id) FROM dbo.users));
  DECLARE @ref nvarchar(450) = LOWER(CONVERT(nvarchar(36), NEWID()));
- DECLARE @new TABLE (id int PRIMARY KEY, interaction_type_id int, created_utc datetime);
+ DECLARE @new TABLE (id bigint PRIMARY KEY, interaction_type_id int, created_utc datetime);
  DECLARE @session int;
 
  BEGIN TRANSACTION;
@@ -64,7 +64,7 @@ BEGIN
  SET @t0 = SYSUTCDATETIME();
  DECLARE @b conversation_content.interaction_body_list;
  DECLARE @s conversation_content.response_summary_list;
- DECLARE @from int = (SELECT MIN(id) FROM @new), @to int, @c int;
+ DECLARE @from bigint = (SELECT MIN(id) FROM @new), @to bigint, @c int;
  WHILE @from IS NOT NULL
  BEGIN
   DELETE @b;
@@ -155,11 +155,11 @@ BEGIN
  SET @captured = 0;
  IF ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1 AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1
   THROW 51101, N'capture_interaction_bodies_keys_first: only the analytics service identity can store conversation content.', 1;
- DECLARE @since datetime2(7), @retention_days int;
- DECLARE @keys TABLE (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL);
+ DECLARE @since datetime2(7), @retention_days int, @capture_version bigint;
+ DECLARE @keys TABLE (interaction_id bigint NOT NULL PRIMARY KEY, created_utc datetime NOT NULL, kind tinyint NOT NULL);
  BEGIN TRANSACTION;
- SELECT @since = full_capture_since_utc, @retention_days = retention_days
- FROM conversation_content.capture_state WITH (REPEATABLEREAD)
+ SELECT @since = full_capture_since_utc, @retention_days = retention_days, @capture_version = ISNULL(capture_version, 0) + 1
+ FROM conversation_content.capture_state WITH (UPDLOCK)
  WHERE singleton = 1 AND full_capture_enabled = 1;
  IF @since IS NULL
  BEGIN
@@ -176,11 +176,12 @@ BEGIN
  WHERE t.name IN (N'userPrompt', N'aiResponse')
   AND b.graph_created_utc >= @from
   AND NOT EXISTS (SELECT 1 FROM conversation_content.interaction_bodies x WITH (FORCESEEK) WHERE x.interaction_id = b.interaction_id);
- INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
- SELECT k.interaction_id, k.created_utc, k.kind, b.content_format, b.char_count, b.body
+ INSERT conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body, capture_version)
+ SELECT k.interaction_id, k.created_utc, k.kind, b.content_format, b.char_count, b.body, @capture_version
  FROM @keys k
  JOIN @bodies b ON b.interaction_id = k.interaction_id;
  SET @captured = @@ROWCOUNT;
+ IF @captured > 0 UPDATE conversation_content.capture_state SET capture_version = @capture_version WHERE singleton = 1;
  COMMIT;
 END;
 GO

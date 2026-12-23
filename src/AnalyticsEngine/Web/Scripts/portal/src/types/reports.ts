@@ -25,6 +25,11 @@ export interface ReportTimePoint {
   weekStart: string;
   value: number | null;
   incomplete?: boolean;
+  /**
+   * For a reader without See PII: one to four people are behind the week, or it would give such a week away, so `value`
+   * is null. Never a gap in the data, and never zero.
+   */
+  withheld?: boolean;
 }
 
 /** A named line in a time-series chart. */
@@ -125,6 +130,10 @@ export interface ReportChart {
   minimumGroupSize?: number | null;
   /** Bars or words (for a matrix, columns) left out for a reader without See PII. Absent when none were. */
   withheldItems?: number;
+  /** For a reader without See PII: too few people are behind the whole period, so its bars or `coverage` are not sent. */
+  periodWithheld?: boolean;
+  /** The people behind the withheld figures could not be counted this time, so whether they are few is not known. */
+  peopleUnchecked?: boolean;
   /**
    * For a chart of a score not every record carries (Copilot prompt sentiment): how many of the period's records have
    * one, out of all of them. Absent for every other chart, and from an API too old to send it.
@@ -150,6 +159,8 @@ export interface ReportAreaData {
    * rather than letting them disappear without a word.
    */
   cognitiveConfigured?: boolean;
+  /** The server withheld both phrase and language rankings for this reader, regardless of the data. */
+  promptBreakdownsWithheld?: boolean;
 }
 
 /** A report area key, as used in the api/Reports/{area} route. */

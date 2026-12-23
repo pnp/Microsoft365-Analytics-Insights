@@ -153,6 +153,14 @@ namespace Common.Entities.TeamsExplorer
         /// </summary>
         [JsonIgnore]
         public int? People { get; set; }
+
+        /// <summary>This bucket with the people behind it. A new row: the lists are cached and shared between readers.</summary>
+        internal TeamsBucketRow WithPeople(int people)
+        {
+            var copy = (TeamsBucketRow)MemberwiseClone();
+            copy.People = people;
+            return copy;
+        }
     }
 
     /// <summary>
@@ -209,6 +217,9 @@ namespace Common.Entities.TeamsExplorer
         /// group, so a zero is shown as it is; null is a figure already withheld.
         /// </summary>
         internal static bool IsFew(long? people, int minimumPeople) => people.HasValue && people.Value > 0 && people.Value < minimumPeople;
+
+        internal static bool CanShowCallFigures(long? calls, int? attendees, int minimumPeople) =>
+            calls.HasValue && (calls.Value == 0 || attendees >= minimumPeople);
 
         /// <summary>
         /// Which of <paramref name="people"/> - the people behind each part of a total the page publishes beside them - a reader
@@ -407,9 +418,9 @@ namespace Common.Entities.TeamsExplorer
 
     /// <summary>The Overview tab's headline figures.</summary>
     /// <remarks>
-    /// The usage-report figures - everything but the calls, teams and channels - are null for a reader without See PII when
+    /// The usage-report figures are null for a reader without See PII when
     /// they would describe fewer than <see cref="TeamsOverview.MinimumGroupSize"/> people (<see cref="TeamsOverview.WithoutSmallGroups"/>):
-    /// withheld, never 0. Every other reader is always sent a number, so they default to 0 rather than null.
+    /// withheld, never 0. Calls have a separate floor based on call-record attendees.
     /// </remarks>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public sealed class TeamsOverviewKpis
@@ -452,18 +463,20 @@ namespace Common.Entities.TeamsExplorer
         /// <summary>Screenshare hours as a share of audio hours, 0-100.</summary>
         public double? ScreenShareSharePct { get; set; } = 0;
 
-        /// <summary>Calls recorded by the call-records webhook in the live window.</summary>
-        public long Calls { get; set; }
+        /// <summary>Calls recorded in the live window; null when withheld or unavailable.</summary>
+        public long? Calls { get; set; } = 0;
 
         public int TotalTeams { get; set; }
         public int ActiveTeams { get; set; }
         public int TotalChannels { get; set; }
         public int ActiveChannels { get; set; }
 
+        internal TeamsOverviewKpis Copy() => (TeamsOverviewKpis)MemberwiseClone();
+
         /// <summary>These figures with every usage-report figure withheld. A copy: the section is cached and shared.</summary>
         internal TeamsOverviewKpis WithoutUsageFigures()
         {
-            var copy = (TeamsOverviewKpis)MemberwiseClone();
+            var copy = Copy();
             copy.KnownUsers = null;
             copy.ActiveUsers = null;
             copy.ReachPct = null;
@@ -606,6 +619,14 @@ namespace Common.Entities.TeamsExplorer
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool WeeklyCallsWithheld { get; set; }
 
+        /// <summary>Distinct attendees in the live call window, measured only for the reader projection.</summary>
+        [JsonIgnore]
+        internal int? CallAttendees { get; set; }
+
+        /// <summary>What the finding about calls came from, for the reader projection to word it again.</summary>
+        [JsonIgnore]
+        internal TeamsCallFindingFacts CallFinding { get; set; }
+
         /// <summary>
         /// This section for a reader who does not hold the portal's See PII permission (#844, S4-1). It must have been built
         /// over the directory population (<see cref="TeamsExplorerQuery.WithDirectoryPopulation"/>) - the enabled people the
@@ -620,8 +641,9 @@ namespace Common.Entities.TeamsExplorer
         /// from the active people, and the shares (<see cref="TeamsSmallGroups.WithoutSmallSegments"/>);</item>
         /// <item>a count of 1 to 4 licensed people left out of the mix is withheld (<see cref="TeamsSmallGroups.WithoutFewUnmeasured"/>).</item>
         /// </list>
-        /// The calls KPI, the call judgements and the team counts are the Meetings and Collaboration tabs' own figures, and
-        /// are left as those tabs show them. A shallow copy: the section is cached and shared between readers.
+        /// The calls KPI is withheld when the live window is not known to be empty or to meet the attendee floor used
+        /// by Meetings. Call-selected judgements require a qualifying nonempty window, and are worded without a share that is of
+        /// too few people (<see cref="TeamsCallWithholding.CallFinding"/>). Team counts are unchanged.
         /// </summary>
         public TeamsOverview WithoutSmallGroups(int minimumPeople)
         {
@@ -629,18 +651,24 @@ namespace Common.Entities.TeamsExplorer
 
             var kpis = Kpis ?? new TeamsOverviewKpis();
             var usageWithheld = TeamsSmallGroups.IsFew(kpis.KnownUsers, minimumPeople) || TeamsSmallGroups.IsFew(kpis.ActiveUsers, minimumPeople);
+            var callsWithheld = !TeamsSmallGroups.CanShowCallFigures(Kpis?.Calls, CallAttendees, minimumPeople);
+            var callFinding = callsWithheld || kpis.Calls == 0 || CallFinding == null
+                ? null
+                : TeamsCallWithholding.CallFinding(CallFinding, minimumPeople);
 
             var copy = (TeamsOverview)MemberwiseClone();
             copy.MinimumGroupSize = minimumPeople;
             copy.UsageWithheld = usageWithheld;
-            copy.Kpis = usageWithheld ? kpis.WithoutUsageFigures() : kpis;
+            copy.Kpis = usageWithheld ? kpis.WithoutUsageFigures() : callsWithheld ? kpis.Copy() : kpis;
+            if (callsWithheld) copy.Kpis.Calls = null;
             copy.Trend = TeamsSmallGroups.WithoutSmallWeeks(Trend, minimumPeople);
             copy.WeeklyCallsWithheld = true;
             copy.Dormancy = TeamsSmallGroups.WithoutFewUnmeasured(Dormancy, minimumPeople);
             var unmeasuredWithheld = !ReferenceEquals(copy.Dormancy, Dormancy);
             copy.SegmentMix = TeamsSmallGroups.WithoutSmallSegments(SegmentMix, minimumPeople, hideShares: usageWithheld || unmeasuredWithheld);
             copy.Judgements = (Judgements ?? new List<TeamsJudgement>())
-                .Where(j => !usageWithheld || !TeamsExplorerScoring.UsageJudgementKeys.Contains(j.Key))
+                .Select(j => TeamsExplorerScoring.CallSelectedJudgementKeys.Contains(j.Key) ? callFinding : j)
+                .Where(j => j != null && (!usageWithheld || !TeamsExplorerScoring.UsageJudgementKeys.Contains(j.Key)))
                 .ToList();
             return copy;
         }
@@ -1068,12 +1096,18 @@ namespace Common.Entities.TeamsExplorer
 
     #region Meetings and calls
 
+    /// <summary>The Meetings tab's headline figures.</summary>
+    /// <remarks>
+    /// The figures that split the calls - by type, out of hours, at the weekend, by the busiest organisers - are null for a
+    /// reader without See PII when a part of the split is of fewer than <see cref="TeamsMeetings.MinimumGroupSize"/> people
+    /// (<see cref="TeamsMeetings.WithoutSmallGroups"/>): withheld, never 0.
+    /// </remarks>
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public sealed class TeamsCallKpis
     {
         public long Calls { get; set; }
-        public long GroupCalls { get; set; }
-        public long PeerToPeerCalls { get; set; }
+        public long? GroupCalls { get; set; } = 0;
+        public long? PeerToPeerCalls { get; set; } = 0;
 
         /// <summary>Distinct people who joined at least one call.</summary>
         public int Attendees { get; set; }
@@ -1088,19 +1122,21 @@ namespace Common.Entities.TeamsExplorer
         public double MeanAttendees { get; set; }
 
         /// <summary>Calls starting outside working hours or at the weekend, 0-100.</summary>
-        public double AfterHoursPct { get; set; }
+        public double? AfterHoursPct { get; set; } = 0;
 
         /// <summary>Calls starting on a Saturday or Sunday, 0-100.</summary>
-        public double WeekendPct { get; set; }
+        public double? WeekendPct { get; set; } = 0;
 
         /// <summary>Share of meetings organised by the busiest tenth of organisers, 0-100.</summary>
-        public double OrganiserConcentrationPct { get; set; }
+        public double? OrganiserConcentrationPct { get; set; } = 0;
 
         /// <summary>
         /// Mean share of a call each attendee was actually present for, 0-100. Low values mean
         /// habitual late joining or early leaving.
         /// </summary>
         public double AttendeeEngagementPct { get; set; }
+
+        internal TeamsCallKpis Copy() => (TeamsCallKpis)MemberwiseClone();
     }
 
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
@@ -1150,11 +1186,17 @@ namespace Common.Entities.TeamsExplorer
     [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public sealed class TeamsCallQuality
     {
-        /// <summary>Feedback rows in the window. Zero is the normal case in most tenants.</summary>
-        public long FeedbackCount { get; set; }
+        /// <summary>
+        /// Feedback rows in the window. Zero is the normal case in most tenants. Null, with no ratings, when a reader without See
+        /// PII is not shown it because too few people left any.
+        /// </summary>
+        public long? FeedbackCount { get; set; } = 0;
 
-        /// <summary>Failure rows in the window.</summary>
-        public long FailureCount { get; set; }
+        /// <summary>
+        /// Failure rows in the window. Null, with no reasons or stages, when a reader without See PII is not shown it because too
+        /// few people were on the calls that failed.
+        /// </summary>
+        public long? FailureCount { get; set; } = 0;
 
         public List<TeamsBucketRow> Ratings { get; set; } = new List<TeamsBucketRow>();
         public List<TeamsBucketRow> FailureReasons { get; set; } = new List<TeamsBucketRow>();
@@ -1188,9 +1230,8 @@ namespace Common.Entities.TeamsExplorer
         public int? MinimumGroupSize { get; set; }
 
         /// <summary>
-        /// True when, for a reader without See PII, the distributions - meeting size and length, the heatmap, time of day,
-        /// the modalities and the call experience - are empty because fewer than <see cref="MinimumGroupSize"/> people
-        /// attended the calls in view. See <see cref="WithoutSmallGroups"/>.
+        /// True when, for a reader without See PII, the KPIs, trend and breakdowns are withheld because attendance
+        /// in a nonempty or unverified window cannot be confirmed to meet <see cref="MinimumGroupSize"/>.
         /// </summary>
         public bool DistributionsWithheld { get; set; }
 
@@ -1199,6 +1240,18 @@ namespace Common.Entities.TeamsExplorer
         /// when no modality had enough people, left out of it. 0 when none were.
         /// </summary>
         public int OtherModalities { get; set; }
+
+        /// <summary>How many hours of the heatmap with calls are left out for a reader without See PII. Sent only when there are any.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WithheldCells { get; set; }
+
+        /// <summary>The people behind the figures, counted only for the reader projection; null when they were not.</summary>
+        [JsonIgnore]
+        internal TeamsCallPeople People { get; set; }
+
+        /// <summary>The window's different organisers with a call, for the reader projection.</summary>
+        [JsonIgnore]
+        internal int Organisers { get; set; }
 
         /// <summary>
         /// This section without the two leaderboards that name people, for a reader who does not hold the
@@ -1220,14 +1273,16 @@ namespace Common.Entities.TeamsExplorer
         /// <item>a week of the trend with calls but fewer attendees than that is withheld, and with it the week with the
         /// fewest attendees still shown, so that the calls and call hours less the weeks shown are never one week's
         /// (<see cref="TeamsSmallGroups.WithoutSmallCallWeeks"/>);</item>
-        /// <item>when fewer than that attended every call in view, the distributions are withheld, since each of their
-        /// buckets describes some of those few people;</item>
+        /// <item>when the whole window does not meet the floor or its call KPIs could not be read, the headline, trend
+        /// and breakdowns are withheld;</item>
         /// <item>modalities are counted in distinct people each, and those used by fewer are folded
-        /// (<see cref="TeamsSmallGroups.FoldBuckets"/>).</item>
+        /// (<see cref="TeamsSmallGroups.FoldBuckets"/>);</item>
+        /// <item>so are the meeting sizes, lengths and times of day, while the heatmap leaves hours out, and the call types,
+        /// the shares outside working hours, at the weekend and of the busiest tenth of organisers, the feedback and the
+        /// failures are withheld when a part of them is of fewer people (<see cref="TeamsCallWithholding"/>).</item>
         /// </list>
-        /// The meeting size and length buckets, the heatmap's cells and time of day carry no people count, so they are
-        /// shown whenever the section as a whole describes enough people. A shallow copy: the section is cached and shared
-        /// between readers.
+        /// Those last people are counted only for a section read for this reader (<see cref="People"/>); without the counts, every
+        /// one of those figures is treated as a few people's. A shallow copy: the section is cached and shared between readers.
         /// </summary>
         public TeamsMeetings WithoutSmallGroups(int minimumPeople)
         {
@@ -1235,23 +1290,36 @@ namespace Common.Entities.TeamsExplorer
 
             var copy = (TeamsMeetings)MemberwiseClone();
             copy.MinimumGroupSize = minimumPeople;
-            copy.Trend = TeamsSmallGroups.WithoutSmallCallWeeks(Trend, minimumPeople);
 
-            if ((Kpis?.Calls ?? 0) > 0 && (Kpis?.Attendees ?? 0) < minimumPeople)
+            var showHeadline = TeamsSmallGroups.CanShowCallFigures(Kpis?.Calls, Kpis?.Attendees, minimumPeople);
+            // A zero headline does not certify breakdowns and organiser figures read by independent queries.
+            if (!showHeadline || Kpis.Calls == 0)
             {
-                copy.DistributionsWithheld = true;
+                copy.DistributionsWithheld = !showHeadline;
+                copy.Kpis = showHeadline ? new TeamsCallKpis() : null;
+                copy.Trend = new List<TeamsCallTrendPoint>();
                 copy.SizeDistribution = new List<TeamsBucketRow>();
                 copy.DurationDistribution = new List<TeamsBucketRow>();
                 copy.Heatmap = new List<TeamsHeatCell>();
                 copy.PeriodOfDay = new List<TeamsBucketRow>();
                 copy.ModalityMix = new List<TeamsBucketRow>();
-                copy.OtherModalities = (ModalityMix ?? new List<TeamsBucketRow>()).Count;
-                copy.Quality = new TeamsCallQuality();
+                copy.OtherModalities = 0;
+                copy.Quality = showHeadline ? new TeamsCallQuality() : null;
                 return copy;
             }
 
+            copy.Trend = TeamsSmallGroups.WithoutSmallCallWeeks(Trend, minimumPeople);
             copy.ModalityMix = TeamsSmallGroups.FoldBuckets(ModalityMix, minimumPeople, out var folded);
             copy.OtherModalities = folded;
+
+            var people = People ?? new TeamsCallPeople();
+            copy.Kpis = TeamsCallWithholding.Kpis(Kpis, Heatmap ?? new List<TeamsHeatCell>(), people, Organisers, minimumPeople);
+            copy.SizeDistribution = TeamsCallWithholding.Buckets(SizeDistribution, people, TeamsCallPeople.Size, minimumPeople);
+            copy.DurationDistribution = TeamsCallWithholding.Buckets(DurationDistribution, people, TeamsCallPeople.Duration, minimumPeople);
+            copy.PeriodOfDay = TeamsCallWithholding.Buckets(PeriodOfDay, people, TeamsCallPeople.Period, minimumPeople);
+            copy.Heatmap = TeamsCallWithholding.Heatmap(Heatmap, people, copy.PeriodOfDay, copy.Kpis, minimumPeople, out var withheldCells);
+            copy.WithheldCells = withheldCells;
+            copy.Quality = TeamsCallWithholding.Quality(Quality, people, minimumPeople);
             return copy;
         }
     }
@@ -1275,8 +1343,18 @@ namespace Common.Entities.TeamsExplorer
 
         public int TotalChannels { get; set; }
         public int ActiveChannels { get; set; }
-        public long ChannelMessages { get; set; }
-        public long Reactions { get; set; }
+
+        /// <summary>Null for a reader without See PII when no team with messages has enough members (<see cref="TeamsCollaboration.WithoutSmallGroups"/>).</summary>
+        public long? ChannelMessages { get; set; } = 0;
+
+        /// <summary>Null for a reader without See PII when too few people reacted (<see cref="TeamsCollaboration.WithoutSmallGroups"/>).</summary>
+        public long? Reactions { get; set; } = 0;
+
+        /// <summary>The different people who reacted. Only decides what is withheld, so it is never sent.</summary>
+        [JsonIgnore]
+        public int ReactingPeople { get; set; }
+
+        internal TeamsCollaborationKpis Copy() => (TeamsCollaborationKpis)MemberwiseClone();
     }
 
     /// <summary>A team on the leaderboard.</summary>
@@ -1307,8 +1385,8 @@ namespace Common.Entities.TeamsExplorer
         public int ReactingUsers { get; set; }
 
         /// <summary>
-        /// Chat-count weighted mean sentiment: 0 negative, 0.5 NEUTRAL, 1 positive. Null when
-        /// cognitive services never scored this team. Not a percentage.
+        /// Scored-message weighted mean sentiment: 0 negative, 0.5 NEUTRAL, 1 positive.
+        /// Null when this team has no usable sentiment in the window. Not a percentage.
         /// </summary>
         public double? Sentiment { get; set; }
 
@@ -1432,6 +1510,8 @@ namespace Common.Entities.TeamsExplorer
         /// <item>a team's or channel's reactions are withheld when one to four people reacted, with whatever would give them
         /// back from the reactions published beside the list (<see cref="TeamsSmallGroups.ReactionsWithheld{T}"/>);</item>
         /// <item>reactions used by fewer people are folded (<see cref="TeamsSmallGroups.FoldBuckets"/>);</item>
+        /// <item>the reactions in all are withheld when one to four people reacted, and the channel messages in all when no
+        /// team with messages has enough members, since who posts is not stored: they are then those small teams' own;</item>
         /// <item>the tab list is withheld, since nothing stored counts the people behind a tab.</item>
         /// </list>
         /// The two leaderboards are decided over the export-sized list, the rows beyond it counted as left out; the controller
@@ -1466,6 +1546,9 @@ namespace Common.Entities.TeamsExplorer
             copy.WithheldChannels = withheldChannels;
             copy.ReactionMix = TeamsSmallGroups.FoldBuckets(ReactionMix, minimumPeople, out var folded);
             copy.OtherReactions = folded;
+            copy.Kpis = (Kpis ?? new TeamsCollaborationKpis()).Copy();
+            if (copy.Kpis.ChannelMessages > 0 && !teams.Any(t => t.Messages > 0 && t.Members >= minimumPeople)) copy.Kpis.ChannelMessages = null;
+            if (copy.Kpis.Reactions > 0 && copy.Kpis.ReactingPeople < minimumPeople) copy.Kpis.Reactions = null;
             copy.TabUsage = new List<TeamsNamedCountRow>();
             copy.TabUsageWithheld = true;
             return copy;
@@ -1514,10 +1597,29 @@ namespace Common.Entities.TeamsExplorer
     {
         public DateTime WeekStart { get; set; }
 
-        /// <summary>Chat-count weighted mean, 0-1, where 0.5 is neutral. Null for an unscored week.</summary>
+        /// <summary>Mean of scored messages on days with known counts, 0-1, where 0.5 is neutral.</summary>
         public double? Sentiment { get; set; }
 
-        public long Messages { get; set; }
+        /// <summary>Null for a reader without See PII, for whom no page shows it.</summary>
+        public long? Messages { get; set; }
+
+        /// <summary>
+        /// The members of the largest team whose messages were scored that week, as <see cref="TeamsSentimentRow.Members"/>: at
+        /// least that many people are behind the week. Only decides what is withheld, so it is never sent.
+        /// </summary>
+        [JsonIgnore]
+        public int Members { get; set; }
+
+        /// <summary>True when, for a reader without See PII, <see cref="Sentiment"/> is null because every team scored that week is too small. Sent only when true.</summary>
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Withheld { get; set; }
+
+        /// <summary>This week as a reader without See PII is sent it.</summary>
+        internal TeamsSentimentPoint WithoutSmallTeams(int minimumPeople)
+        {
+            var withheld = Sentiment != null && Members < minimumPeople;
+            return new TeamsSentimentPoint { WeekStart = WeekStart, Sentiment = withheld ? null : Sentiment, Withheld = withheld };
+        }
     }
 
     /// <summary>Sentiment for one team or channel.</summary>
@@ -1543,8 +1645,11 @@ namespace Common.Entities.TeamsExplorer
         /// <summary>False when cognitive services are not configured, so nothing here can exist.</summary>
         public bool CognitiveAvailable { get; set; }
 
-        /// <summary>Channel-day rows that carry a sentiment score. Zero means "enabled but nothing scored yet".</summary>
-        public long ScoredChannelDays { get; set; }
+        /// <summary>
+        /// Channel-day rows that carry a sentiment score with a known, nonzero denominator. Null for a reader without See PII
+        /// when every week scored is withheld, the days being those small teams'.
+        /// </summary>
+        public long? ScoredChannelDays { get; set; } = 0;
 
         public List<TeamsNamedCountRow> Keywords { get; set; } = new List<TeamsNamedCountRow>();
         public List<TeamsNamedCountRow> Languages { get; set; } = new List<TeamsNamedCountRow>();
@@ -1584,7 +1689,8 @@ namespace Common.Entities.TeamsExplorer
         /// shown, so that the weekly messages less the rows shown are never one small team's
         /// (<see cref="TeamsSmallGroups.WithoutSmallRowsOfList{T}"/>). Both lists are decided over the export-sized list, the
         /// rows beyond it counted as left out, and only then cut to the rows asked for (<see cref="WithFirstRows"/>; #844, P4-1).
-        /// The weekly sentiment is the whole tenant's and stays. A shallow copy: the section is cached and shared between readers.
+        /// A week of the tenant's sentiment is withheld when every team scored that week has fewer members. A shallow copy: the
+        /// section is cached and shared between readers.
         /// </summary>
         public TeamsConversations WithoutSmallGroups(int minimumPeople)
         {
@@ -1599,6 +1705,8 @@ namespace Common.Entities.TeamsExplorer
             copy.KeywordsWithheld = true;
             copy.Languages = new List<TeamsNamedCountRow>();
             copy.LanguagesWithheld = true;
+            copy.SentimentTrend = (SentimentTrend ?? new List<TeamsSentimentPoint>()).Select(p => p.WithoutSmallTeams(minimumPeople)).ToList();
+            if (copy.SentimentTrend.Any(p => p.Withheld) && copy.SentimentTrend.All(p => p.Sentiment == null)) copy.ScoredChannelDays = null;
             copy.SentimentByTeam = TeamsSmallGroups.WithoutSmallRowsOfList(
                 byTeam, r => r.Members, r => r.Messages > 0, r => r.Name, minimumPeople, MayBeCutShort(byTeam.Count), out var withheldTeams);
             copy.WithheldSentimentTeams = withheldTeams;

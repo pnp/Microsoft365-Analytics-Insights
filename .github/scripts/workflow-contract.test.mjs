@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { broadlyScopedSecrets, contractProblems, jobs, triggers } from './workflow-contract.mjs';
+import { broadlyScopedSecrets, changesRelease, contractProblems, jobs, triggers } from './workflow-contract.mjs';
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
 // GitHub runs every .yml and .yaml file in .github/workflows.
@@ -32,6 +32,24 @@ const onlyProblem = (input, expected) => problemsMatching(input, expected, 1);
 
 test('the real workflows keep PRs lightweight and gate stable publication', () => {
   assert.deepEqual(contractProblems(real()), []);
+});
+
+test('optional public signing is confined to the installer and verified before packaging, without PFX fallback', () => {
+  const { workflows } = real();
+  const { steps } = jobs(workflows['build-packages.yml']).build_dotnet;
+  const select = steps.find(step => step.id === 'signing');
+  const artifact = steps.find(step => step.uses?.startsWith('Azure/artifact-signing-action@'));
+  const pfx = steps.find(step => step.env.PFX_BASE64);
+  const verify = steps.find(step => step.env.SIGNING_PUBLISHER_SUBJECT);
+  const archive = steps.find(step => step.run.includes('Build-ReleasePackage.ps1'));
+  assert.equal(jobs(workflows['pr.yml']).packages.inputs.sign_installer, undefined);
+  assert.equal(select.condition, "inputs.sign_installer && matrix.project.package == 'ControlPanelApp'");
+  assert.equal(pfx.condition, "steps.signing.outputs.provider == 'pfx'");
+  assert.equal(artifact.condition, "steps.signing.outputs.provider == 'artifact-signing'");
+  assert.equal(verify.condition, artifact.condition);
+  assert.equal(artifact.with.files, '${{ runner.temp }}\\ControlPanelApp\\AnalyticsInstaller.exe');
+  assert.ok(!artifact.with['files-folder'] && !artifact.with['files-catalog']);
+  assert.ok(steps.indexOf(artifact) < steps.indexOf(verify) && steps.indexOf(verify) < steps.indexOf(archive));
 });
 
 test('workflows are found by either extension GitHub reads', t => {
@@ -135,6 +153,9 @@ test('a list is read only as a block list or a plain flow list on one line, and 
   // A comment after the list, an empty list and a comma after the last item read as they do in YAML.
   assert.deepEqual(contractProblems(drifted('ci.yml', 'branches: [main]', 'branches: [ main, ] # stable only')), []);
   assert.deepEqual(triggers('on:\n  push:\n    branches: []\n').push.branches, []);
+  // An inline collection or empty event cannot also have a block body.
+  assert.throws(() => triggers('on:\n  push:\n    branches: [main]\n      dev\n'), /doesn't read branches:/);
+  assert.throws(() => triggers('on:\n  push: {}\n    branches: [main]\n'), /doesn't read the event push:/);
 });
 
 test('a workflow may open with ---, and anything else that isn\'t a key fails the checks', () => {
@@ -287,8 +308,9 @@ test('the candidate, its verification and publication all name one release, set 
     drifted('ci.yml', /( {10}IS_STABLE: [^\r\n]+\r?\n)/, '$1          RELEASE_TAG: 1\n'),
     drifted('ci.yml', 'tag: ${{ env.RELEASE_TAG }}', 'tag: v${{ env.RELEASE_TAG }}'),
     drifted('ci.yml', 'commit: ${{ github.sha }}', 'commit: ${{ github.event.before }}'),
-    // An input repeated under another capitalisation leaves GitHub to choose between the two values.
+    // Both orders matter: a matching final value must not hide a differently-cased duplicate.
     drifted('ci.yml', tag, '$1          Tag: v1\n'),
+    drifted('ci.yml', tag, '          Tag: v1\n$1'),
     drifted('ci.yml', /( {8}uses: ncipollo\/release-action@[^\r\n]+\r?\n)/, '$1        env:\n          GITHUB_REPOSITORY: contoso/releases\n'),
     // A later step would read the value written to GITHUB_ENV, or run a gh found first on GITHUB_PATH.
     drifted('ci.yml', /^( {6}- uses: actions\/download-artifact@)/m, '      - run: echo "RELEASE_TAG=1" >> "$GITHUB_ENV"\n$1'),
@@ -375,6 +397,7 @@ test('only the release job\'s candidate and publication steps can create or chan
     // A line continued in PowerShell, in bash (even inside a word) or in cmd is one command.
     ['pr.yml', '      - shell: pwsh\n        run: |\n          gh api `\n            --method PATCH `\n            "repos/$env:GITHUB_REPOSITORY/releases/1"\n'],
     ['build-packages.yml', '      - run: |\n          gh api --method PATCH repos/$GITHUB_REPOSITORY/rel\\\n          eases/1\n'],
+    ['build-packages.yml', '      - run: |\n          g\\\n          h release create v1\n'],
     ['pr.yml', '      - shell: cmd\n        run: |\n          gh api --method PATCH ^\n            repos/%GITHUB_REPOSITORY%/releases/1\n'],
     // A step whose dash stands alone, at the indentation of steps:, with the step below it.
     ['pr.yml', '    -\n      run: gh release edit "$TAG" --draft=false\n'],
@@ -442,6 +465,56 @@ test('only the release job\'s candidate and publication steps can create or chan
   }
 });
 
+test('release scanning decodes Bash ANSI-C quotes without consuming the closing quote or the next word', () => {
+  const writes = run => changesRelease({ parts: [run] });
+  for (const run of [
+    "curl -H $'X-Note: \\c' -X PATCH example.invalid/releases",
+    "gh $'rel\\x{00165}ase' create v1",
+    "gh $'rele\\541se\\400discarded' create v1",
+    "gh $'release\\u0000discarded' create v1",
+    "gh $'rele\\u0061s\\U00000065' create v1",
+  ]) {
+    assert.equal(writes(run), true, run);
+  }
+  for (const run of [
+    "curl -X $'GET\\c@discarded' example.invalid/releases",
+    "curl -X $'GET\\x{100}discarded' example.invalid/releases",
+    "curl -X $'GET\\U00000000discarded' example.invalid/releases",
+  ]) {
+    assert.equal(writes(run), false, run);
+  }
+});
+
+test('shell expansions and comments do not run past their actual boundaries', () => {
+  for (const run of [
+    String.raw`curl $(printf '%s' $'\')still quoted') -X PATCH example.invalid/releases`,
+    'curl $(printf %s value # )\n) -X PATCH example.invalid/releases',
+    String.raw`curl $(printf %s value\ #) -X PATCH example.invalid/releases`,
+    "curl $(cat <<< ')') -X PATCH example.invalid/releases",
+    'curl ${x:-{} -X PATCH example.invalid/releases',
+    'curl $[1 + (2 * 3)] -X PATCH example.invalid/releases',
+  ]) {
+    assert.equal(changesRelease({ parts: [run] }), true, run);
+  }
+  assert.equal(changesRelease({ parts: ['curl $(printf %s value # )\n) -d data -X GET example.invalid/releases'] }), false);
+});
+
+test('the contract names the step for review when it cannot read shell grammar confidently', () => {
+  for (const [run, reason] of [
+    ['curl {-X,PATCH} example.invalid', 'brace expansion'],
+    ['curl @(one|two) example.invalid', 'extglob'],
+    ['curl $(case x in x) printf x;; esac) example.invalid', 'case'],
+    ["curl $(cat <<'EOF'\n)\nEOF\n) example.invalid", 'here-document'],
+    ["curl -H $'X-Note: \\U00110000' example.invalid", 'non-scalar ANSI-C Unicode escape'],
+  ]) {
+    const body = run.split('\n').map(line => `          ${line}`).join('\n');
+    const input = drifted('build-packages.yml', /^( {4}steps:\r?\n)/m,
+      steps => `${steps}      - name: Contoso shell example\n        run: |\n${body}\n`);
+    onlyProblem(input, new RegExp(`^Review shell syntax in build-packages\\.yml job ".*" step "Contoso shell example": .*${reason}`));
+  }
+  assert.equal(changesRelease({ parts: ["curl -H 'X-Note: {one,two} @(one|two)' -X GET example.invalid/releases"] }), false);
+});
+
 test('secret scans cover every push, and never discard a queued commit range', () => {
   const every = /must run on every push, unfiltered/;
   for (const filter of ['branches: [main, dev, net10]', 'branches-ignore: [dependabot/**]', 'tags: [v*]', 'paths-ignore: [docs/**]']) {
@@ -503,6 +576,7 @@ test('a renamed required check is reported, because branch protection waits for 
   // A matrix job's checks are named with its matrix values, and a job that calls a reusable workflow reports none of
   // its own.
   const aitracker = /^( {2}test_aitracker:\r?\n)/m;
+  assert.deepEqual(contractProblems(drifted('tests.yml', aitracker, '$1    strategy:\n      fail-fast: false\n')), []);
   onlyProblem(drifted('tests.yml', aitracker, '$1    strategy:\n      matrix:\n        node: [20, 22]\n'), /no longer reports the required status check "test_aitracker"/);
   onlyProblem(drifted('tests.yml', aitracker, '$1    uses: ./.github/workflows/build-packages.yml\n'), /no longer reports the required status check "test_aitracker"/);
 });
@@ -520,6 +594,7 @@ test('each required check can come from one job only, and the gitleaks check fro
   onlyProblem(stray("  scan:\n    name: git${{ 'leaks'\n"), twice('gitleaks'));
   problemsMatching(stray("  scan:\n    name: ${{ fromJSON('{\"outer\":{\"name\":\"gitleaks\"}}').outer.name }}\n"), /^More than one job may report the required status check/, 3);
   onlyProblem(stray('  test_dotnet:\n    strategy:\n      matrix:\n        configuration: [Release]\n'), twice('test_dotnet (Release)'));
+  assert.deepEqual(contractProblems(stray('  test_dotnet:\n    strategy:\n      fail-fast: false\n')), []);
   // A job that calls a reusable workflow reports "caller / called job", never a name of its own.
   assert.deepEqual(contractProblems(drifted('pr.yml', /^ {2}packages:/m, '  test_aitracker:')), []);
   // A job beside the scan, with the required name, would pass the check without one.

@@ -266,7 +266,7 @@ namespace Tests.UnitTests
             // would be the two people's.
             var collaboration = new TeamsCollaboration
             {
-                Kpis = new TeamsCollaborationKpis { Reactions = 159 },
+                Kpis = new TeamsCollaborationKpis { Reactions = 159, ReactingPeople = 30 },
                 Teams =
                 {
                     new TeamsTeamRow { Id = 1, Name = "Contoso Big", Members = 40, Messages = 900, Reactions = 120, ReactingUsers = 25 },
@@ -297,6 +297,38 @@ namespace Tests.UnitTests
             var leftOut = collaboration.WithoutSmallGroups(Floor);
             CollectionAssert.AreEqual(new[] { "Contoso Big" }, leftOut.Teams.Select(t => t.Name).ToArray(), "The team of three, and the team of twelve with it.");
             Assert.IsFalse(leftOut.Teams[0].ReactionsWithheld, "The left-out teams' reactions are six people's or more.");
+        }
+
+        [DataTestMethod]
+        [DataRow(0, false)]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        [DataRow(20, false)]
+        public void TheTenantsMessagesReactionsAndSentiment_OfFewerThanFivePeople_AreWithheld(int people, bool withheld)
+        {
+            // One team authorised for deep analytics, as in a pilot: the tenant's totals are that team's.
+            var some = people > 0 ? 1 : 0;
+            var collaboration = new TeamsCollaboration
+            {
+                Kpis = new TeamsCollaborationKpis { TotalTeams = 1, ActiveTeams = some, ChannelMessages = 90 * some, Reactions = 12 * some, ReactingPeople = people },
+                Teams = { new TeamsTeamRow { Id = 1, Name = "Contoso Pilot", Members = people, Messages = 90 * some, Reactions = 12 * some, ReactingUsers = people } },
+            };
+            var trimmed = collaboration.WithoutSmallGroups(Floor).Kpis;
+            Assert.AreEqual(withheld ? (long?)null : 90 * some, trimmed.ChannelMessages);
+            Assert.AreEqual(withheld ? (long?)null : 12 * some, trimmed.Reactions);
+            Assert.AreEqual(some, trimmed.ActiveTeams, "Teams are not people.");
+            Assert.AreEqual((long?)(90 * some), collaboration.Kpis.ChannelMessages, "The cached section is never edited.");
+
+            var conversations = new TeamsConversations { CognitiveAvailable = true, ScoredChannelDays = 8 * some };
+            if (some > 0) conversations.SentimentTrend.Add(new TeamsSentimentPoint { WeekStart = new DateTime(2026, 10, 5), Sentiment = 0.2, Messages = 40, Members = people });
+            conversations.SentimentTrend.Add(new TeamsSentimentPoint { WeekStart = new DateTime(2026, 10, 12), Messages = 50 * some });
+            var spoken = conversations.WithoutSmallGroups(Floor);
+            Assert.AreEqual(withheld ? 1 : 0, spoken.SentimentTrend.Count(p => p.Withheld), "A week with nothing scored is not withheld.");
+            Assert.AreEqual(some > 0 && !withheld ? 0.2 : (double?)null, spoken.SentimentTrend[0].Sentiment);
+            Assert.AreEqual(withheld ? (long?)null : 8 * some, spoken.ScoredChannelDays);
+            Assert.IsTrue(spoken.SentimentTrend.All(p => p.Messages == null));
+            Assert.AreEqual(some > 0 ? 0.2 : (double?)null, conversations.SentimentTrend[0].Sentiment);
         }
 
         [TestMethod]
@@ -332,7 +364,9 @@ namespace Tests.UnitTests
                 }
 
                 var longest = answers[TeamsExplorerQuery.MaximumTop];
-                var left = longest["sentimentTrend"].Sum(p => (long)p["messages"]) - longest["sentimentByTeam"].Sum(r => (long)r["messages"]);
+                Assert.IsTrue(longest["sentimentTrend"].All(p => p["messages"].Type == JTokenType.Null), "No page shows a week's messages to this reader.");
+                Assert.AreEqual(0.6, (double)longest["sentimentTrend"][0]["sentiment"], 0.0001);
+                var left = store.Teams.Sum(t => t.Messages) - longest["sentimentByTeam"].Sum(r => (long)r["messages"]);
                 Assert.AreEqual(Messages(store, Small) + Messages(store, Six), left, "The weeks' messages less the teams shown: two teams, never one.");
             }
         }
@@ -523,6 +557,7 @@ namespace Tests.UnitTests
                     TotalChannels = Teams.Count,
                     ChannelMessages = Teams.Sum(t => t.Messages),
                     Reactions = Teams.Sum(t => t.Reactions ?? 0),
+                    ReactingPeople = 30,
                 },
                 Teams = Teams.Take(top).ToList(),
                 Channels = Teams.Take(top)
@@ -542,7 +577,7 @@ namespace Tests.UnitTests
                 ReadTop = top,
                 CognitiveAvailable = true,
                 ScoredChannelDays = 100,
-                SentimentTrend = { new TeamsSentimentPoint { WeekStart = new DateTime(2026, 10, 5), Sentiment = 0.6, Messages = Teams.Sum(t => t.Messages) } },
+                SentimentTrend = { new TeamsSentimentPoint { WeekStart = new DateTime(2026, 10, 5), Sentiment = 0.6, Messages = Teams.Sum(t => t.Messages), Members = Teams.Max(t => t.Members) } },
                 SentimentByTeam = Teams.Take(top).Select(t => Row(t.Name, t.Members, t.Messages)).ToList(),
                 SentimentByChannel = Teams.Take(top).Select(t => Row(t.Name + " / General", t.Members, t.Messages)).ToList(),
             };

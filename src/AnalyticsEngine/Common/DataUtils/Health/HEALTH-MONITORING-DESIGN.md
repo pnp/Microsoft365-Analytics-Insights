@@ -159,8 +159,15 @@ Beyond the telemetry primitive, this work now also ships the **Phase-2 surfacing
   per section): the SPA only fetches the sub-section the user opens, and a slow/failing source degrades that
   one section instead of the whole page. The **Overview** tab leads with the single **overall traffic-light**
   (rolled up by the pure, unit-tested `DataUtils.Health.HealthRollup`) via the cheap `summary` endpoint, which
-  deliberately **skips the heavy SQL row-count/freshness scans** (it only probes DB reachability with
-  `SELECT 1`). The heavy Data section runs on its own tab with a short per-query `CommandTimeout`, its two big
+  deliberately **skips the heavy SQL row-count/freshness scans**. It checks database reachability with
+  `SELECT 1` and uses `IDENT_CURRENT` on `dbo.copilot_interactions` to show how much of the ID's positive
+  range is used. The range is that of the column's own type, which the probe reads: `int` before the
+  `WidenCopilotInteractionIds` upgrade, `bigint` after it. At 75% the Overview warns and marks the overall status at least Degraded. At the
+  last allocatable ID it reports Unhealthy: SQL rejects new interaction inserts. Deleting retained
+  rows does not reclaim IDs. This metadata-only probe uses existing table access, needs no
+  additional SQL grant, and shows an unknown measurement if the metadata is unavailable or the
+  column is not the expected identity (counting up from 1, `int` or `bigint`). It is a Health page warning, not an Azure Monitor alert rule.
+  The heavy Data section runs on its own tab with a short per-query `CommandTimeout`, its two big
   tables scanned in parallel and each folded into a single 24h/7d+freshness pass, so on a very large tenant
   (whose `audit_events`/`hits` timestamp columns are un-indexed) it degrades to a "scan didn't complete" note
   rather than hanging the request. Sub-sections:

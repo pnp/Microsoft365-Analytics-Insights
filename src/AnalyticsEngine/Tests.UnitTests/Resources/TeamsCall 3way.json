@@ -1,6 +1,6 @@
 {
   "@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords(sessions(segments()))/$entity",
-  "id": "e7783616-3f5f-48c8-bd64-f6038442cd47",
+  "id": "00000000-0000-0000-0000-000000000032",
   "version": 2,
   "type": "groupCall",
   "modalities": [
@@ -25,9 +25,9 @@
     "application": null,
     "device": null,
     "user": {
-      "id": "b29534fa-4f6d-41e0-b466-32c88d4e8baa",
-      "displayName": "Adele Vance",
-      "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+      "id": "00000000-0000-0000-0000-000000000033",
+      "displayName": "Contoso Sample 06",
+      "tenantId": "00000000-0000-0000-0000-000000000034"
     }
   },
   "participants": [
@@ -44,9 +44,9 @@
       "application": null,
       "device": null,
       "user": {
-        "id": "b29534fa-4f6d-41e0-b466-32c88d4e8baa",
-        "displayName": "Adele Vance",
-        "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+        "id": "00000000-0000-0000-0000-000000000033",
+        "displayName": "Contoso Sample 06",
+        "tenantId": "00000000-0000-0000-0000-000000000034"
       }
     },
     {
@@ -62,9 +62,9 @@
       "application": null,
       "device": null,
       "user": {
-        "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-        "displayName": "System Administrator",
-        "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+        "id": "00000000-0000-0000-0000-000000000035",
+        "displayName": "Contoso Sample 07",
+        "tenantId": "00000000-0000-0000-0000-000000000034"
       }
     },
     {
@@ -80,16 +80,16 @@
       "application": null,
       "device": null,
       "user": {
-        "id": "07e7847c-42eb-4738-8ca3-3a8ad3ac6d63",
-        "displayName": "Megan Bowen",
-        "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+        "id": "00000000-0000-0000-0000-000000000036",
+        "displayName": "Contoso Sample 05",
+        "tenantId": "00000000-0000-0000-0000-000000000034"
       }
     }
   ],
-  "sessions@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('e7783616-3f5f-48c8-bd64-f6038442cd47')/sessions(segments())",
+  "sessions@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-000000000032')/sessions(segments())",
   "sessions": [
     {
-      "id": "6470172d-bc0b-44dc-8522-1cf70f185621",
+      "id": "00000000-0000-0000-0000-000000000037",
       "modalities": [
         "audio",
         "videoBasedScreenSharing",
@@ -121,9 +121,9 @@
           "application": null,
           "device": null,
           "user": {
-            "id": "b29534fa-4f6d-41e0-b466-32c88d4e8baa",
-            "displayName": "Adele Vance",
-            "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+            "id": "00000000-0000-0000-0000-000000000033",
+            "displayName": "Contoso Sample 06",
+            "tenantId": "00000000-0000-0000-0000-000000000034"
           }
         }
       },
@@ -137,10 +137,10 @@
           "productFamily": "unknown"
         }
       },
-      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('e7783616-3f5f-48c8-bd64-f6038442cd47')/sessions('6470172d-bc0b-44dc-8522-1cf70f185621')/segments",
+      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-000000000032')/sessions('00000000-0000-0000-0000-000000000037')/segments",
       "segments": [
         {
-          "id": "6470172d-bc0b-44dc-8522-1cf70f185621",
+          "id": "00000000-0000-0000-0000-000000000037",
           "startDateTime": "2020-10-06T12:30:39.1943225Z",
           "endDateTime": "2020-10-06T12:35:45.6614314Z",
           "failureInfo": null,
@@ -167,9 +167,9 @@
               "application": null,
               "device": null,
               "user": {
-                "id": "b29534fa-4f6d-41e0-b466-32c88d4e8baa",
-                "displayName": "Adele Vance",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000033",
+                "displayName": "Contoso Sample 06",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
               }
             }
           },
@@ -213,12 +213,12 @@
                 "bandwidthLowEventRatio": null
               },
               "calleeNetwork": {
-                "ipAddress": "10.0.34.118",
+                "ipAddress": "192.0.2.6",
                 "subnet": "10.0.32.0",
                 "linkSpeed": 0,
                 "connectionType": "wired",
                 "port": 3480,
-                "reflexiveIPAddress": "52.112.110.53",
+                "reflexiveIPAddress": "192.0.2.7",
                 "relayIPAddress": null,
                 "relayPort": null,
                 "macAddress": null,
@@ -370,12 +370,12 @@
                 "bandwidthLowEventRatio": null
               },
               "calleeNetwork": {
-                "ipAddress": "10.0.34.118",
+                "ipAddress": "192.0.2.6",
                 "subnet": "10.0.32.0",
                 "linkSpeed": 0,
                 "connectionType": "wired",
                 "port": 3480,
-                "reflexiveIPAddress": "52.112.110.53",
+                "reflexiveIPAddress": "192.0.2.7",
                 "relayIPAddress": null,
                 "relayPort": null,
                 "macAddress": null,
@@ -503,7 +503,7 @@
       ]
     },
     {
-      "id": "73817e08-9321-436d-85c4-126101af929c",
+      "id": "00000000-0000-0000-0000-000000000038",
       "modalities": [
         "audio",
         "videoBasedScreenSharing",
@@ -535,9 +535,9 @@
           "application": null,
           "device": null,
           "user": {
-            "id": "07e7847c-42eb-4738-8ca3-3a8ad3ac6d63",
-            "displayName": "Megan Bowen",
-            "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+            "id": "00000000-0000-0000-0000-000000000036",
+            "displayName": "Contoso Sample 05",
+            "tenantId": "00000000-0000-0000-0000-000000000034"
           }
         }
       },
@@ -551,10 +551,10 @@
           "productFamily": "unknown"
         }
       },
-      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('e7783616-3f5f-48c8-bd64-f6038442cd47')/sessions('73817e08-9321-436d-85c4-126101af929c')/segments",
+      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-000000000032')/sessions('00000000-0000-0000-0000-000000000038')/segments",
       "segments": [
         {
-          "id": "73817e08-9321-436d-85c4-126101af929c",
+          "id": "00000000-0000-0000-0000-000000000038",
           "startDateTime": "2020-10-06T12:30:58.649214Z",
           "endDateTime": "2020-10-06T12:35:43.786296Z",
           "failureInfo": null,
@@ -581,9 +581,9 @@
               "application": null,
               "device": null,
               "user": {
-                "id": "07e7847c-42eb-4738-8ca3-3a8ad3ac6d63",
-                "displayName": "Megan Bowen",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000036",
+                "displayName": "Contoso Sample 05",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
               }
             }
           },
@@ -627,12 +627,12 @@
                 "bandwidthLowEventRatio": null
               },
               "calleeNetwork": {
-                "ipAddress": "10.0.34.118",
+                "ipAddress": "192.0.2.6",
                 "subnet": "10.0.32.0",
                 "linkSpeed": 0,
                 "connectionType": "wired",
                 "port": 3480,
-                "reflexiveIPAddress": "52.112.110.53",
+                "reflexiveIPAddress": "192.0.2.7",
                 "relayIPAddress": null,
                 "relayPort": null,
                 "macAddress": null,
@@ -784,12 +784,12 @@
                 "bandwidthLowEventRatio": null
               },
               "calleeNetwork": {
-                "ipAddress": "10.0.34.118",
+                "ipAddress": "192.0.2.6",
                 "subnet": "10.0.32.0",
                 "linkSpeed": 0,
                 "connectionType": "wired",
                 "port": 3480,
-                "reflexiveIPAddress": "52.112.110.53",
+                "reflexiveIPAddress": "192.0.2.7",
                 "relayIPAddress": null,
                 "relayPort": null,
                 "macAddress": null,
@@ -917,7 +917,7 @@
       ]
     },
     {
-      "id": "986ca2fc-ad70-4371-a9a6-6b0ad48909f8",
+      "id": "00000000-0000-0000-0000-000000000039",
       "modalities": [
         "audio",
         "screenSharing"
@@ -948,9 +948,9 @@
           "application": null,
           "device": null,
           "user": {
-            "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-            "displayName": "MOD Administrator",
-            "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+            "id": "00000000-0000-0000-0000-000000000035",
+            "displayName": "Contoso Sample 04",
+            "tenantId": "00000000-0000-0000-0000-000000000034"
           }
         }
       },
@@ -964,10 +964,10 @@
           "productFamily": "unknown"
         }
       },
-      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('e7783616-3f5f-48c8-bd64-f6038442cd47')/sessions('986ca2fc-ad70-4371-a9a6-6b0ad48909f8')/segments",
+      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-000000000032')/sessions('00000000-0000-0000-0000-000000000039')/segments",
       "segments": [
         {
-          "id": "986ca2fc-ad70-4371-a9a6-6b0ad48909f8",
+          "id": "00000000-0000-0000-0000-000000000039",
           "startDateTime": "2020-10-06T12:30:39.1943225Z",
           "endDateTime": "2020-10-06T12:35:45.7708215Z",
           "failureInfo": null,
@@ -994,9 +994,9 @@
               "application": null,
               "device": null,
               "user": {
-                "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                "displayName": "MOD Administrator",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000035",
+                "displayName": "Contoso Sample 04",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
               }
             }
           },
@@ -1040,12 +1040,12 @@
                 "bandwidthLowEventRatio": null
               },
               "calleeNetwork": {
-                "ipAddress": "10.0.34.118",
+                "ipAddress": "192.0.2.6",
                 "subnet": "10.0.32.0",
                 "linkSpeed": 0,
                 "connectionType": "wired",
                 "port": 3480,
-                "reflexiveIPAddress": "52.112.110.53",
+                "reflexiveIPAddress": "192.0.2.7",
                 "relayIPAddress": null,
                 "relayPort": null,
                 "macAddress": null,
@@ -1173,7 +1173,7 @@
       ]
     },
     {
-      "id": "e7783616-3f5f-48c8-bd64-f6038442cd47",
+      "id": "00000000-0000-0000-0000-000000000032",
       "modalities": [
         "audio",
         "screenSharing"
@@ -1204,9 +1204,9 @@
           "application": null,
           "device": null,
           "user": {
-            "id": "b29534fa-4f6d-41e0-b466-32c88d4e8baa",
-            "displayName": "Adele Vance",
-            "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+            "id": "00000000-0000-0000-0000-000000000033",
+            "displayName": "Contoso Sample 06",
+            "tenantId": "00000000-0000-0000-0000-000000000034"
           }
         }
       },
@@ -1233,16 +1233,16 @@
           "application": null,
           "device": null,
           "user": {
-            "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-            "displayName": "MOD Administrator",
-            "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+            "id": "00000000-0000-0000-0000-000000000035",
+            "displayName": "Contoso Sample 04",
+            "tenantId": "00000000-0000-0000-0000-000000000034"
           }
         }
       },
-      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('e7783616-3f5f-48c8-bd64-f6038442cd47')/sessions('e7783616-3f5f-48c8-bd64-f6038442cd47')/segments",
+      "segments@odata.context": "https://graph.microsoft.com/beta/$metadata#communications/callRecords('00000000-0000-0000-0000-000000000032')/sessions('00000000-0000-0000-0000-000000000032')/segments",
       "segments": [
         {
-          "id": "e7783616-3f5f-48c8-bd64-f6038442cd47",
+          "id": "00000000-0000-0000-0000-000000000032",
           "startDateTime": "2020-10-06T12:30:39.1943225Z",
           "endDateTime": "2020-10-06T12:30:39.1943225Z",
           "failureInfo": null,
@@ -1269,9 +1269,9 @@
               "application": null,
               "device": null,
               "user": {
-                "id": "b29534fa-4f6d-41e0-b466-32c88d4e8baa",
-                "displayName": "Adele Vance",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000033",
+                "displayName": "Contoso Sample 06",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
               }
             }
           },
@@ -1298,9 +1298,9 @@
               "application": null,
               "device": null,
               "user": {
-                "id": "3c7d559f-1b7c-4c69-8fc3-82ea6b37cdd2",
-                "displayName": "MOD Administrator",
-                "tenantId": "47814e7e-54bb-4192-98af-7949e514b0a8"
+                "id": "00000000-0000-0000-0000-000000000035",
+                "displayName": "Contoso Sample 04",
+                "tenantId": "00000000-0000-0000-0000-000000000034"
               }
             }
           },

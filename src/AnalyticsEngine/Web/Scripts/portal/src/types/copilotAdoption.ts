@@ -37,7 +37,9 @@ export type WithheldBreakdown =
   | 'accountability'
   | 'unlicensedDepartments'
   | 'agentDepartments'
-  | 'builderDepartments';
+  | 'builderDepartments'
+  | 'agentUseDepartments'
+  | 'fewActiveDepartments';
 
 /** A licence type and whether the tool counted it as a Microsoft 365 Copilot seat. */
 export interface LicenceTypeClassification {
@@ -137,7 +139,8 @@ export interface AdoptionSegmentRow {
   habitualUsers: number;
   neverUsedUsers: number;
   adoptionRatePct: number;
-  averageAdoptionScore: number;
+  /** Null, never 0, when withheld from a reader without See PII: one to four active people make it, or it would give such a segment's back. */
+  averageAdoptionScore: number | null;
   /**
    * The department's unlicensed people recommended for a licence, over every candidate. Department rows only;
    * null when withheld (fewer than minSeatsPerSegment) or unknown - never a substitute zero. Optional only so
@@ -375,18 +378,28 @@ export interface AgentUsageRow {
   origin: AgentOrigin;
   /** True for a customer-built agent (`origin` is `customerBuilt`). Kept for older clients; prefer `origin`. */
   isCustomAgent: boolean;
-  interactions: number;
-  users: number;
-  licensedUsers: number;
-  activeDays: number;
-  appsUsed: number;
-  interactionsPerUser: number;
+  /** The figures are null only when they are withheld: see `figuresWithheld`. */
+  interactions: number | null;
+  users: number | null;
+  licensedUsers: number | null;
+  activeDays: number | null;
+  appsUsed: number | null;
+  interactionsPerUser: number | null;
   firstUsedUtc: string | null;
   lastUsedUtc: string | null;
   daysSinceLastUse: number | null;
   health: AgentHealth;
   healthName: string;
-  healthReason: string;
+  healthReason: string | null;
+  /**
+   * True when every figure on the row is withheld from a reader without See PII (#844): one to four people used the
+   * agent, or its figures would give back such an agent's. The name and the verdict stay.
+   */
+  figuresWithheld?: boolean;
+  /** The same for the reporting-period figures alone. */
+  periodFiguresWithheld?: boolean;
+  /** Only the seat-holder split is withheld. */
+  licensedUsersWithheld?: boolean;
   /** People who used it in the reporting period - the denominator of the home share (#647). */
   windowUsers?: number | null;
   /** Departments with at least one of its users in the period. Null when not measured. */
@@ -428,6 +441,11 @@ export interface AgentEstateSummary {
   growthAuditHistoryStartUtc?: string | null;
   /** Agent use over consecutive closed 28-day windows, most recent first (#645). Empty when not computed. */
   growth?: AgentGrowthWindow[];
+  /** Set for a reader without See PII when a null figure is withheld - one to four people - and not unmeasured (#844). */
+  totalsWithheld?: boolean;
+  licensedSplitWithheld?: boolean;
+  /** Agents are missing from `usageByAgent` and the two headline picks because their figures are withheld. */
+  agentsWithheld?: boolean;
 }
 
 /**
@@ -450,6 +468,8 @@ export interface AgentGrowthWindow {
   interactionsPerAgentUser: number | null;
   /** Separate evidence of autonomous runs: Copilot Studio agents with billed consumption. Never added to activeAgents. */
   copilotStudioBilledAgents: number | null;
+  /** True when the window's figures are null because one to four people are behind them (#844), not because it was not measured. */
+  withheld?: boolean;
 }
 
 /**
@@ -476,9 +496,12 @@ export interface AgentUserRow {
 /** Unlicensed Copilot Chat as a population in its own right. */
 export interface UnlicensedPopulationSummary {
   activeUsers: number;
-  interactions: number;
-  interactionsPerUserPerMonth: number;
-  agentUsers: number;
+  interactions: number | null;
+  interactionsPerUserPerMonth: number | null;
+  agentUsers: number | null;
+  /** True when everything but `activeUsers` is withheld, because it is about one to four people (#844). */
+  activityWithheld?: boolean;
+  agentUsersWithheld?: boolean;
   habitBuckets: AdoptionHabitBucket[];
   usageByApp: ReportCategory[];
   usageByDepartment: ReportCategory[];
@@ -542,6 +565,8 @@ export interface AdoptionCombinedSegmentRow {
   agentFiguresWithheldReason?: SmallGroupWithheldReason | null;
   /** Set when `agentBuilders` is null for a reader without See PII: too few builders, or it would give back such a count (#844). */
   agentBuildersWithheld?: SmallGroupWithheldReason | null;
+  /** Why the two agent-user shares are withheld when the rest of the row is not (#844). */
+  agentUserPctWithheld?: SmallGroupWithheldReason | null;
   /** The floor a reader without See PII is held to, sent with any of the reasons above. */
   minimumPeople?: number | null;
 }
@@ -634,6 +659,25 @@ export interface AdoptionProgress {
   steps: AdoptionProgressStep[];
 }
 
+export type MeetingProfileMetric = 'adHocAttended' | 'adHocOrganised' | 'oneTimeAttended' | 'oneTimeOrganised'
+  | 'recurringAttended' | 'recurringOrganised' | 'audioSeconds' | 'videoSeconds' | 'screenShareSeconds';
+
+export interface MeetingWorkloadEvidence {
+  status: 'available' | 'noSettledDays' | 'teamsUnverified' | 'populationCapped' | 'populationUnknown'
+    | 'queryFailed' | 'withheld' | 'noQualifiers';
+  fromUtc: string;
+  throughUtc: string;
+  attendedMinimum: number;
+  organisedMinimum: number;
+  cohorts?: {
+    kind: 'organisers' | 'attendees';
+    people: number;
+    observedPeople?: number | null;
+    observationWithheld: boolean;
+    profile: Partial<Record<MeetingProfileMetric, number | null>>;
+  }[] | null;
+}
+
 /**
  * The executive view.
  *
@@ -641,6 +685,7 @@ export interface AdoptionProgress {
  * fixture or a server that predates them still type-checks.
  */
 export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures> {
+  meetingWorkload?: MeetingWorkloadEvidence | null;
   diagnostics?: {
     generationId?: string;
     runId?: string | null;
@@ -662,8 +707,15 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
   neverUsedUsers: number;
   dormantUsers: number;
   adoptionRatePct: number;
-  habitualUsers: number;
-  habitRatePct: number;
+  habitualUsers: number | null;
+  habitRatePct: number | null;
+  /**
+   * True when one to four seat holders used Copilot, so a reader without See PII is given how many did and nothing about
+   * what they did (#844): the figures are null and the breakdowns empty because they are withheld.
+   */
+  licensedActivityWithheld?: boolean;
+  /** The same for the interaction totals alone. */
+  interactionTotalsWithheld?: boolean;
   reclaimableSeats: number;
   disabledLicensedUsers: number;
   purchasedCopilotSeats: number | null;
@@ -684,9 +736,9 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
   usageReportSourcedUsers: number;
   usageReportSourcedUserPct: number;
   usageReportWindowMismatch: boolean;
-  averageAdoptionScore: number;
-  medianAdoptionScore: number;
-  totalInteractions: number;
+  averageAdoptionScore: number | null;
+  medianAdoptionScore: number | null;
+  totalInteractions: number | null;
 
   /**
    * Microsoft's own tenant figures from its Microsoft 365 Copilot usage report (#642), exactly as the
@@ -768,7 +820,10 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
    * option, and the only figure there is when nobody is recommended. Null when the candidates could not be read.
    */
   licenceAllCandidatesEstimate?: LicenceValueEstimate | null;
-  seatHolderTimeSavedEstimate?: SeatHolderTimeSavedEstimate;
+  /** The licence estimates withheld because they, or one less another, model one to four people (#844). */
+  licenceEstimatesWithheld?: ('recommended' | 'chatUsers' | 'allCandidates')[] | null;
+  seatHolderTimeSavedEstimate?: SeatHolderTimeSavedEstimate | null;
+  seatHolderTimeSavedWithheld?: boolean;
 
   funnel: ReportCategory[];
   bandBreakdown: ReportCategory[];
@@ -843,8 +898,12 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
   weeklyVolumeTrend: ReportSeries[];
   scoreProfiles: AdoptionScoreProfile[];
   concentration: AdoptionConcentrationBand[];
+  /** The breakdown exists but is withheld because a ranked band is too small to show. */
+  concentrationWithheld?: boolean;
   combinedByDepartment: AdoptionCombinedSegmentRow[];
   topResourceTypes: AdoptionResourceTypeRow[];
+  resourceTypesWithheld?: boolean;
+  championProfileWithheld?: boolean;
   agents: AgentEstateSummary;
   /**
    * The heaviest agent users, heaviest first. Empty for a reader without the See PII permission, and
@@ -875,6 +934,10 @@ export interface CopilotAdoptionSummary extends Partial<ManagerModellingFigures>
   agentsInThreeOrMoreDepartments?: number | null;
   /** Inventory agents of unknown origin used in three or more departments - not counted in the figure above. */
   agentsInThreeOrMoreDepartmentsUnknownOrigin?: number | null;
+  /** True when the breadth and depth figures are null because one to four people are behind them (#844). */
+  agentBreadthWithheld?: boolean;
+  /** True when the department counts leave out departments with one to four active people (#844). */
+  agentBreadthDepartmentsFloored?: boolean;
   unlicensed: UnlicensedPopulationSummary;
 
   options: CopilotAdoptionOptions;
@@ -1129,7 +1192,8 @@ export interface CoworkSegmentRow {
   regularCoworkUsers: number;
   coworkAdoptionPct: number;
   averageCoordinationLoad: number | null;
-  averageFluency: number;
+  /** Null, never 0, when withheld from a reader without See PII, as `AdoptionSegmentRow.averageAdoptionScore`. */
+  averageFluency: number | null;
 }
 
 /**
@@ -1188,27 +1252,32 @@ export interface SeatHolderTimeSavedCredits {
 export interface SeatHolderTimeSavedSegment {
   segment: string;
   cohortUsers: number;
-  observedOutlookActions: number;
-  observedOfficeActions: number;
-  observedTeamsMeetingActions: number;
-  observedUncreditedActions: number;
-  hoursPerMonthLow: number;
-  hoursPerMonthHigh: number;
+  observedOutlookActions: number | null;
+  observedOfficeActions: number | null;
+  observedTeamsMeetingActions: number | null;
+  observedUncreditedActions: number | null;
+  hoursPerMonthLow: number | null;
+  hoursPerMonthHigh: number | null;
+  /** True when the row's hours are withheld, because one to four of its people did some kind of action (#844). */
+  withheld?: boolean;
 }
 
 export interface SeatHolderTimeSavedEstimate {
   isModelled: boolean;
   cohortUsers: number;
   excludedUsageReportSourcedUsers: number;
-  observedOutlookActions: number;
-  observedOfficeActions: number;
-  observedTeamsMeetingActions: number;
-  observedUncreditedActions: number;
+  /** An action count is null when one to four people did that kind of action; no hours here include it (#844). */
+  observedOutlookActions: number | null;
+  observedOfficeActions: number | null;
+  observedTeamsMeetingActions: number | null;
+  observedUncreditedActions: number | null;
+  actionsWithheld?: boolean;
   credits: SeatHolderTimeSavedCredits;
   hoursPerMonthLow: number;
   hoursPerMonthHigh: number;
   assumptions: string[];
   byBand: SeatHolderTimeSavedSegment[];
+  bandBreakdownWithheld?: boolean;
   byDepartment: SeatHolderTimeSavedSegment[];
 }
 
@@ -1251,6 +1320,8 @@ export interface CoworkObservedUsage {
 export interface LicenceValueEstimate {
   isModelled: boolean;
   cohortUsers: number;
+  /** Available activity only; missing workloads, days and people's activity are not filled in. */
+  partialData?: boolean;
   /** Meetings a month across the cohort. Observed. */
   addressableMeetings: number;
   /** Emails sent and read a month across the cohort. Observed. */

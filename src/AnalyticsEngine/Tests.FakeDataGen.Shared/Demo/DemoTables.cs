@@ -186,22 +186,22 @@ namespace Tests.FakeDataGen.Demo
             N("graph_interaction_id", 200), I("session_id"), I("user_id"), N("request_id", 200),
             I("interaction_type_id"), I("app_class_id"), I("conversation_type_id"), D("created_utc"),
             I("body_char_count"), I("body_word_count"), I("attachment_count"), I("link_count"),
-            I("mention_count"), I("context_count"), I("response_latency_ms"), I("language_id"), F("sentiment_score"), I("id"));
+            I("mention_count"), I("context_count"), I("response_latency_ms"), I("language_id"), F("sentiment_score"), L("id"));
         public static readonly DemoTable PromptTaxonomies = T("copilot_prompt_taxonomies", false,
             N("version", 64), N("categories_json", -1));
         public static readonly DemoTable PromptClassifications = T("copilot_prompt_classifications", false,
-            I("interaction_id"), N("category_id", 40), N("taxonomy_version", 64), N("human_mode", 20));
+            L("interaction_id"), N("category_id", 40), N("taxonomy_version", 64), N("human_mode", 20));
         // Key phrases Azure AI Language extracted from a user prompt. The table's own identity id is left to SQL.
         public static readonly DemoTable InteractionKeywords = T("copilot_interaction_keywords", false,
-            I("interaction_id"), I("keyword_id"));
+            L("interaction_id"), I("keyword_id"));
         public static readonly DemoTable InteractionWatermarks = T("copilot_interaction_user_watermarks", false,
             I("user_id"), D("last_interaction_utc"), D("last_run_utc"), I("consecutive_empty_or_failed"),
             D("skip_until_utc"), N("last_error", 500));
         public static readonly DemoTable InteractionBodies = Content("interaction_bodies",
-            I("interaction_id"), D("created_utc"), Y("kind"), Y("content_format"), I("char_count"),
+            L("interaction_id"), D("created_utc"), Y("kind"), Y("content_format"), I("char_count"),
             new DemoColumn("body", SqlDbType.VarBinary, -1), new DemoColumn("captured_utc", SqlDbType.DateTime2));
         public static readonly DemoTable ResponseSummaries = Content("response_summaries",
-            I("interaction_id"), D("created_utc"), Y("outcome"), N("summary", 1000), N("model_deployment", 128),
+            L("interaction_id"), D("created_utc"), Y("outcome"), N("summary", 1000), N("model_deployment", 128),
             new DemoColumn("summarised_utc", SqlDbType.DateTime2));
         public static readonly DemoTable ConversationUserReads = Content("user_reads", I("user_id"),
             new DemoColumn("read_from_utc", SqlDbType.DateTime2), new DemoColumn("read_to_utc", SqlDbType.DateTime2));

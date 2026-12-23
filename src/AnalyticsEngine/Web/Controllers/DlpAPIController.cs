@@ -1,6 +1,7 @@
 using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.CopilotAdoption;
+using Common.Entities.CopilotInvestment;
 using Common.Entities.SpoWebActivity;
 using Common.Entities.UserFilters;
 using DataUtils.Sql;
@@ -158,10 +159,9 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>
-        /// The whole page in one call: KPIs, the ranked tables and the trend. The "top users" table names
-        /// people, so a reader without the portal's See PII permission gets it empty (#661) - and the query
-        /// behind it is not run for them at all. Such a reader's summary is built under its own cache key and
-        /// also leaves out every agent, policy and label row of fewer than five people, together with the
+        /// The whole page in one call: KPIs, the ranked tables and the trend. The top-users table and each
+        /// agent's policy breakdown are loaded only for readers with See PII. Other readers use a separate cache key
+        /// and their summary leaves out every agent, policy and label row of fewer than five people, together with the
         /// smallest row listed beside one, so the totals cannot give it back (#844, <see cref="WithoutSmallGroups"/>).
         /// </summary>
         // GET: api/Dlp/summary?days=28
@@ -192,7 +192,8 @@ namespace Web.AnalyticsWeb.Controllers
         /// </summary>
         /// <remarks>
         /// Aggregates only - no person, no prompt text - so it is open to every signed-in reader, narrowed by the
-        /// administrator's global filter exactly as the rest of the page is.
+        /// administrator's global filter exactly as the rest of the page is. A reader without See PII is not given a
+        /// figure about fewer than five people (<see cref="DlpGovernanceSummary.WithoutFewPeople"/>, #844).
         /// </remarks>
         // GET: api/Dlp/governance?days=28
         [HttpGet]
@@ -204,10 +205,16 @@ namespace Web.AnalyticsWeb.Controllers
             // Keyed by window and by who the figures describe, so readers under different filters never share an
             // answer and readers under the same one do.
             var key = SnapWindow(days).ToString(CultureInfo.InvariantCulture) + "::" + scope.Key;
-            return Ok(await _governance.GetAsync(
+            var governance = await _governance.GetAsync(
                 key,
                 ct => BuildGovernanceAsync(days, scope.IsRestricted ? scope.Sql : null, ct),
-                cancellationToken));
+                cancellationToken);
+
+            // The answer is shared by every reader of the same window and people, so the figures about fewer than five
+            // people are taken out of a copy, for the readers who may not see them.
+            return Ok(PortalAccess.Evaluate(Request, User).SeePii
+                ? governance
+                : governance.WithoutFewPeople(ReportScopeResolver.MinimumPeopleWithoutSeePii));
         }
 
         /// <summary>
@@ -249,12 +256,23 @@ namespace Web.AnalyticsWeb.Controllers
                 var events = db.copilot_dlp_events
                     .Where(e => e.RelatedChat.TimeStampUtc >= fromUtc && e.RelatedChat.TimeStampUtc <= toUtc);
 
-                summary.CopilotBlockedCount = await events.CountAsync(e => e.IsBlocked, cancellationToken);
-                summary.CopilotAuditedCount = await events.CountAsync(e => !e.IsBlocked, cancellationToken);
-
-                summary.UsersImpacted = await events
-                    .Where(e => e.IsBlocked && e.RelatedChat.UserId != null)
-                    .Select(e => e.RelatedChat.UserId).Distinct().CountAsync(cancellationToken);
+                var copilot = await TotalsAsync(events
+                    .GroupBy(e => e.RelatedChat.UserId)
+                    .Select(g => new PersonTotals
+                    {
+                        UserId = g.Key,
+                        Blocked = g.Sum(e => e.IsBlocked ? 1 : 0),
+                        Audited = g.Sum(e => e.IsBlocked ? 0 : 1),
+                        NoAgentBlocked = g.Sum(e => e.RelatedChat.AgentId == null && e.IsBlocked ? 1 : 0),
+                        NoAgentAudited = g.Sum(e => e.RelatedChat.AgentId == null && !e.IsBlocked ? 1 : 0),
+                        NoPolicyBlocked = g.Sum(e => e.DlpPolicyId == null && e.IsBlocked ? 1 : 0),
+                        NoPolicyAudited = g.Sum(e => e.DlpPolicyId == null && !e.IsBlocked ? 1 : 0),
+                        NoLabelBlocked = g.Sum(e => e.SensitivityLabelId == null && e.IsBlocked ? 1 : 0),
+                        NoLabelAudited = g.Sum(e => e.SensitivityLabelId == null && !e.IsBlocked ? 1 : 0),
+                    }), cancellationToken);
+                summary.CopilotBlockedCount = copilot.Blocked;
+                summary.CopilotAuditedCount = copilot.Audited;
+                summary.UsersImpacted = copilot.BlockedPeople;
 
                 summary.AgentsImpacted = await events
                     .Where(e => e.IsBlocked && e.RelatedChat.AgentId != null)
@@ -264,51 +282,46 @@ namespace Web.AnalyticsWeb.Controllers
                     .Where(e => e.DlpPolicyId != null)
                     .Select(e => e.DlpPolicyId).Distinct().CountAsync(cancellationToken);
 
-                summary.TopAgents = ToRows(await events
+                summary.TopAgents = ToRows(await RankedAsync(events
                     .Where(e => e.RelatedChat.AgentId != null)
-                    .GroupBy(e => new { Id = e.RelatedChat.Agent.AgentID, e.RelatedChat.Agent.Name })
-                    .Select(g => new RankProjection
+                    .GroupBy(e => new { Id = e.RelatedChat.Agent.AgentID, e.RelatedChat.Agent.Name, e.RelatedChat.UserId })
+                    .Select(g => new PersonMatches
                     {
                         Id = g.Key.Id,
                         Name = g.Key.Name,
-                        Blocked = g.Count(e => e.IsBlocked),
-                        Audited = g.Count(e => !e.IsBlocked),
-                        Users = g.Where(e => e.RelatedChat.UserId != null).Select(e => e.RelatedChat.UserId).Distinct().Count(),
-                    })
-                    .OrderByDescending(r => r.Blocked).ThenByDescending(r => r.Audited).ThenBy(r => r.Id)
-                    .Take(TopN + 1).ToListAsync(cancellationToken), countUsers: true);
+                        UserId = g.Key.UserId,
+                        Blocked = g.Sum(e => e.IsBlocked ? 1 : 0),
+                        Audited = g.Sum(e => e.IsBlocked ? 0 : 1),
+                    }), cancellationToken), countUsers: true);
 
-                // "Which policies blocked THIS agent" - the cross-tab the four independent tables
-                // cannot answer on their own.
-                await AttachAgentPolicyBreakdownAsync(events, Listed(summary.TopAgents), cancellationToken);
+                if (includeIndividuals)
+                {
+                    await AttachAgentPolicyBreakdownAsync(events, Listed(summary.TopAgents), cancellationToken);
+                }
 
-                summary.TopPolicies = ToRows(await events
+                summary.TopPolicies = ToRows(await RankedAsync(events
                     .Where(e => e.DlpPolicyId != null)
-                    .GroupBy(e => new { Id = e.Policy.PolicyId, e.Policy.Name })
-                    .Select(g => new RankProjection
+                    .GroupBy(e => new { Id = e.Policy.PolicyId, e.Policy.Name, e.RelatedChat.UserId })
+                    .Select(g => new PersonMatches
                     {
                         Id = g.Key.Id,
                         Name = g.Key.Name,
-                        Blocked = g.Count(e => e.IsBlocked),
-                        Audited = g.Count(e => !e.IsBlocked),
-                        Users = g.Where(e => e.RelatedChat.UserId != null).Select(e => e.RelatedChat.UserId).Distinct().Count(),
-                    })
-                    .OrderByDescending(r => r.Blocked).ThenByDescending(r => r.Audited).ThenBy(r => r.Id)
-                    .Take(TopN + 1).ToListAsync(cancellationToken), countUsers: true);
+                        UserId = g.Key.UserId,
+                        Blocked = g.Sum(e => e.IsBlocked ? 1 : 0),
+                        Audited = g.Sum(e => e.IsBlocked ? 0 : 1),
+                    }), cancellationToken), countUsers: true);
 
-                summary.TopSensitivityLabels = ToRows(await events
+                summary.TopSensitivityLabels = ToRows(await RankedAsync(events
                     .Where(e => e.SensitivityLabelId != null)
-                    .GroupBy(e => e.SensitivityLabel.LabelId)
-                    .Select(g => new RankProjection
+                    .GroupBy(e => new { Id = e.SensitivityLabel.LabelId, e.RelatedChat.UserId })
+                    .Select(g => new PersonMatches
                     {
-                        Id = g.Key,
-                        Name = g.Key,
-                        Blocked = g.Count(e => e.IsBlocked),
-                        Audited = g.Count(e => !e.IsBlocked),
-                        Users = g.Where(e => e.RelatedChat.UserId != null).Select(e => e.RelatedChat.UserId).Distinct().Count(),
-                    })
-                    .OrderByDescending(r => r.Blocked).ThenByDescending(r => r.Audited).ThenBy(r => r.Id)
-                    .Take(TopN + 1).ToListAsync(cancellationToken), countUsers: true);
+                        Id = g.Key.Id,
+                        Name = g.Key.Id,
+                        UserId = g.Key.UserId,
+                        Blocked = g.Sum(e => e.IsBlocked ? 1 : 0),
+                        Audited = g.Sum(e => e.IsBlocked ? 0 : 1),
+                    }), cancellationToken), countUsers: true);
 
                 // copilot_chats carries only the user's integer id (there is no User navigation on it),
                 // so the UPN is joined in here. The grouping is still done in SQL.
@@ -335,12 +348,22 @@ namespace Web.AnalyticsWeb.Controllers
                 // Grouped by date part in SQL so the trend is one aggregate query rather than pulling
                 // every matching row back to group in memory.
                 var trend = await events
-                    .GroupBy(e => DbFunctions.TruncateTime(e.RelatedChat.TimeStampUtc))
+                    .GroupBy(e => new { Date = DbFunctions.TruncateTime(e.RelatedChat.TimeStampUtc), e.RelatedChat.UserId })
+                    .Select(g => new
+                    {
+                        g.Key.Date,
+                        g.Key.UserId,
+                        Blocked = g.Sum(e => e.IsBlocked ? 1 : 0),
+                        Audited = g.Sum(e => e.IsBlocked ? 0 : 1),
+                    })
+                    .GroupBy(p => p.Date)
                     .Select(g => new
                     {
                         Date = g.Key,
-                        Blocked = g.Count(e => e.IsBlocked),
-                        Audited = g.Count(e => !e.IsBlocked),
+                        Blocked = g.Sum(p => p.Blocked),
+                        Audited = g.Sum(p => p.Audited),
+                        BlockedPeople = g.Sum(p => p.UserId != null && p.Blocked > 0 ? 1 : 0),
+                        AuditedPeople = g.Sum(p => p.UserId != null && p.Audited > 0 ? 1 : 0),
                     })
                     .ToListAsync(cancellationToken);
 
@@ -352,6 +375,8 @@ namespace Web.AnalyticsWeb.Controllers
                         Date = p.Date.Value,
                         BlockedCount = p.Blocked,
                         AuditedCount = p.Audited,
+                        BlockedPeople = p.BlockedPeople,
+                        AuditedPeople = p.AuditedPeople,
                     })
                     .ToList();
 
@@ -360,44 +385,180 @@ namespace Web.AnalyticsWeb.Controllers
                 var tenantMatches = db.dlp_rule_matches
                     .Where(m => m.AuditEvent.TimeStamp >= fromUtc && m.AuditEvent.TimeStamp <= toUtc);
 
-                summary.TenantBlockedCount = await tenantMatches.CountAsync(m => m.IsBlocked, cancellationToken);
-                summary.TenantAuditedCount = await tenantMatches.CountAsync(m => !m.IsBlocked, cancellationToken);
+                var tenant = await TotalsAsync(tenantMatches
+                    .GroupBy(m => m.AuditEvent.UserId)
+                    .Select(g => new PersonTotals
+                    {
+                        UserId = g.Key,
+                        Blocked = g.Sum(m => m.IsBlocked ? 1 : 0),
+                        Audited = g.Sum(m => m.IsBlocked ? 0 : 1),
+                        NoAgentBlocked = 0,
+                        NoAgentAudited = 0,
+                        NoPolicyBlocked = g.Sum(m => m.DlpPolicyId == null && m.IsBlocked ? 1 : 0),
+                        NoPolicyAudited = g.Sum(m => m.DlpPolicyId == null && !m.IsBlocked ? 1 : 0),
+                        NoLabelBlocked = 0,
+                        NoLabelAudited = 0,
+                    }), cancellationToken);
+                summary.TenantBlockedCount = tenant.Blocked;
+                summary.TenantAuditedCount = tenant.Audited;
 
-                summary.TenantTopPolicies = ToRows(await tenantMatches
+                summary.TenantTopPolicies = ToRows(await RankedAsync(tenantMatches
                     .Where(m => m.DlpPolicyId != null)
-                    .GroupBy(m => new { Id = m.Policy.PolicyId, m.Policy.Name })
-                    .Select(g => new RankProjection
+                    .GroupBy(m => new { Id = m.Policy.PolicyId, m.Policy.Name, m.AuditEvent.UserId })
+                    .Select(g => new PersonMatches
                     {
                         Id = g.Key.Id,
                         Name = g.Key.Name,
-                        Blocked = g.Count(m => m.IsBlocked),
-                        Audited = g.Count(m => !m.IsBlocked),
-                        Users = g.Where(m => m.AuditEvent.UserId != null).Select(m => m.AuditEvent.UserId).Distinct().Count(),
-                    })
-                    .OrderByDescending(r => r.Blocked).ThenByDescending(r => r.Audited).ThenBy(r => r.Id)
-                    .Take(TopN + 1).ToListAsync(cancellationToken), countUsers: false);
+                        UserId = g.Key.UserId,
+                        Blocked = g.Sum(m => m.IsBlocked ? 1 : 0),
+                        Audited = g.Sum(m => m.IsBlocked ? 0 : 1),
+                    }), cancellationToken), countUsers: false);
 
-                ForReader(summary, includeIndividuals);
+                ForReader(summary, includeIndividuals, copilot, tenant);
                 return summary;
             }
         }
 
-        /// <summary>Flat shape every ranked query projects into, so one mapper serves them all.</summary>
-        private class RankProjection
+        /// <summary>
+        /// One person's matches under one agent, policy or label. Every query groups by person first and then adds the people
+        /// up, so a figure and the people behind it come out of one pass over the matches: EF turns a distinct count inside a
+        /// group into a correlated query of its own, one for each count.
+        /// </summary>
+        private sealed class PersonMatches
         {
             public string Id { get; set; }
             public string Name { get; set; }
+            public int? UserId { get; set; }
             public int Blocked { get; set; }
             public int Audited { get; set; }
-            public int Users { get; set; }
         }
 
-        /// <summary>The narrowed summary's whole-window Copilot figures.</summary>
-        private sealed class ScopedTotalsRow
+        /// <summary>One person's matches in the whole window, and those no row of a table can name.</summary>
+        private sealed class PersonTotals
+        {
+            public int? UserId { get; set; }
+            public int Blocked { get; set; }
+            public int Audited { get; set; }
+            public int NoAgentBlocked { get; set; }
+            public int NoAgentAudited { get; set; }
+            public int NoPolicyBlocked { get; set; }
+            public int NoPolicyAudited { get; set; }
+            public int NoLabelBlocked { get; set; }
+            public int NoLabelAudited { get; set; }
+        }
+
+        /// <summary>Matches by verdict, and the distinct people behind them. Matches with no user are counted; nobody is behind them.</summary>
+        private class MatchCounts
         {
             public int Blocked { get; set; }
             public int Audited { get; set; }
-            public int UsersImpacted { get; set; }
+            public int People { get; set; }
+            public int BlockedPeople { get; set; }
+            public int AuditedPeople { get; set; }
+        }
+
+        /// <summary>Flat shape every ranked query projects into, so one mapper serves them all.</summary>
+        private sealed class RankProjection : MatchCounts
+        {
+            public string Id { get; set; }
+            public string Name { get; set; }
+        }
+
+        /// <summary>
+        /// A source's whole window, with the matches that belong to no row of a table - no agent, policy or label was named -
+        /// and the people behind those. They are in the totals beside a table and never in the table itself.
+        /// </summary>
+        private sealed class WindowMatchCounts : MatchCounts
+        {
+            public int NoAgentBlocked { get; set; }
+            public int NoAgentAudited { get; set; }
+            public int NoAgentBlockedPeople { get; set; }
+            public int NoAgentAuditedPeople { get; set; }
+            public int NoPolicyBlocked { get; set; }
+            public int NoPolicyAudited { get; set; }
+            public int NoPolicyBlockedPeople { get; set; }
+            public int NoPolicyAuditedPeople { get; set; }
+            public int NoLabelBlocked { get; set; }
+            public int NoLabelAudited { get; set; }
+            public int NoLabelBlockedPeople { get; set; }
+            public int NoLabelAuditedPeople { get; set; }
+
+            public bool IsBelowFloor(int minimumPeople) => People < minimumPeople && (Blocked > 0 || Audited > 0);
+
+            public UnlistedPeople Unlisted() => new UnlistedPeople
+            {
+                NoAgentBlocked = Behind(NoAgentBlocked, NoAgentBlockedPeople),
+                NoAgentAudited = Behind(NoAgentAudited, NoAgentAuditedPeople),
+                NoPolicyBlocked = Behind(NoPolicyBlocked, NoPolicyBlockedPeople),
+                NoPolicyAudited = Behind(NoPolicyAudited, NoPolicyAuditedPeople),
+                NoLabelBlocked = Behind(NoLabelBlocked, NoLabelBlockedPeople),
+                NoLabelAudited = Behind(NoLabelAudited, NoLabelAuditedPeople),
+            };
+        }
+
+        /// <summary>People behind the matches a table cannot name, by verdict: in effect a row of the table that is never listed.</summary>
+        internal struct UnlistedPeople
+        {
+            public int NoAgentBlocked;
+            public int NoAgentAudited;
+            public int NoPolicyBlocked;
+            public int NoPolicyAudited;
+            public int NoLabelBlocked;
+            public int NoLabelAudited;
+        }
+
+        /// <summary>
+        /// The people a count is taken to be about. A count with nobody identified behind it is treated as one person's:
+        /// nothing says it is about more.
+        /// </summary>
+        private static int Behind(int? count, int people) => count > 0 ? Math.Max(people, 1) : 0;
+
+        /// <summary>The top rows of one table, one more than it lists, from each person's matches under each row.</summary>
+        private static Task<List<RankProjection>> RankedAsync(IQueryable<PersonMatches> matches, CancellationToken cancellationToken) =>
+            matches
+                .GroupBy(m => new { m.Id, m.Name })
+                .Select(g => new RankProjection
+                {
+                    Id = g.Key.Id,
+                    Name = g.Key.Name,
+                    Blocked = g.Sum(m => m.Blocked),
+                    Audited = g.Sum(m => m.Audited),
+                    People = g.Sum(m => m.UserId != null ? 1 : 0),
+                    BlockedPeople = g.Sum(m => m.UserId != null && m.Blocked > 0 ? 1 : 0),
+                    AuditedPeople = g.Sum(m => m.UserId != null && m.Audited > 0 ? 1 : 0),
+                })
+                .OrderByDescending(r => r.Blocked).ThenByDescending(r => r.Audited).ThenBy(r => r.Id)
+                .Take(TopN + 1).ToListAsync(cancellationToken);
+
+        /// <summary>A source's whole window, from each person's matches in it.</summary>
+        private static async Task<WindowMatchCounts> TotalsAsync(IQueryable<PersonTotals> people, CancellationToken cancellationToken) =>
+            await people
+                .GroupBy(p => 1)
+                .Select(g => new WindowMatchCounts
+                {
+                    Blocked = g.Sum(p => p.Blocked),
+                    Audited = g.Sum(p => p.Audited),
+                    People = g.Sum(p => p.UserId != null ? 1 : 0),
+                    BlockedPeople = g.Sum(p => p.UserId != null && p.Blocked > 0 ? 1 : 0),
+                    AuditedPeople = g.Sum(p => p.UserId != null && p.Audited > 0 ? 1 : 0),
+                    NoAgentBlocked = g.Sum(p => p.NoAgentBlocked),
+                    NoAgentAudited = g.Sum(p => p.NoAgentAudited),
+                    NoAgentBlockedPeople = g.Sum(p => p.UserId != null && p.NoAgentBlocked > 0 ? 1 : 0),
+                    NoAgentAuditedPeople = g.Sum(p => p.UserId != null && p.NoAgentAudited > 0 ? 1 : 0),
+                    NoPolicyBlocked = g.Sum(p => p.NoPolicyBlocked),
+                    NoPolicyAudited = g.Sum(p => p.NoPolicyAudited),
+                    NoPolicyBlockedPeople = g.Sum(p => p.UserId != null && p.NoPolicyBlocked > 0 ? 1 : 0),
+                    NoPolicyAuditedPeople = g.Sum(p => p.UserId != null && p.NoPolicyAudited > 0 ? 1 : 0),
+                    NoLabelBlocked = g.Sum(p => p.NoLabelBlocked),
+                    NoLabelAudited = g.Sum(p => p.NoLabelAudited),
+                    NoLabelBlockedPeople = g.Sum(p => p.UserId != null && p.NoLabelBlocked > 0 ? 1 : 0),
+                    NoLabelAuditedPeople = g.Sum(p => p.UserId != null && p.NoLabelAudited > 0 ? 1 : 0),
+                })
+                .SingleOrDefaultAsync(cancellationToken) ?? new WindowMatchCounts();
+
+        /// <summary>The narrowed summary's distinct agents and policies in the window.</summary>
+        private sealed class ScopedBreadthRow
+        {
             public int AgentsImpacted { get; set; }
             public int PoliciesInvolved { get; set; }
         }
@@ -411,11 +572,9 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>One day of the narrowed trend.</summary>
-        private sealed class ScopedDayRow
+        private sealed class ScopedDayRow : MatchCounts
         {
             public DateTime Day { get; set; }
-            public int Blocked { get; set; }
-            public int Audited { get; set; }
         }
 
         /// <summary>One (agent, policy) pair of the narrowed agent breakdown.</summary>
@@ -429,38 +588,66 @@ namespace Web.AnalyticsWeb.Controllers
             public int Users { get; set; }
         }
 
-        /// <summary>The narrowed DLP.All totals.</summary>
-        private sealed class ScopedTenantTotalsRow
-        {
-            public int Blocked { get; set; }
-            public int Audited { get; set; }
-        }
-
         // The narrowed summary's statements. Each is the unfiltered summary's aggregate with the scope marker
         // on the person the match belongs to - the Copilot interaction's user, the DLP.All audit event's user -
         // so the narrowing happens in SQL, before anything is grouped or returned. A match with no user cannot
-        // be attributed to anyone, so it is left out, as under every other report's filter.
+        // be attributed to anyone, so it is left out, as under every other report's filter. As in the unfiltered
+        // summary, each groups by person first and then adds the people up.
+
+        /// <summary>The matches and the people behind them, from one row <c>x</c> per person.</summary>
+        private const string VerdictCountsSql = @"
+       ISNULL(SUM(x.Blocked), 0) AS Blocked, ISNULL(SUM(x.Audited), 0) AS Audited,
+       COUNT(*) AS People,
+       COUNT(CASE WHEN x.Blocked > 0 THEN 1 END) AS BlockedPeople,
+       COUNT(CASE WHEN x.Audited > 0 THEN 1 END) AS AuditedPeople";
 
         internal const string ScopedTotalsSql = @"
-SELECT ISNULL(SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END), 0) AS Blocked,
-       ISNULL(SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END), 0) AS Audited,
-       COUNT(DISTINCT CASE WHEN e.is_blocked = 1 THEN c.user_id END) AS UsersImpacted,
-       COUNT(DISTINCT CASE WHEN e.is_blocked = 1 THEN c.agent_id END) AS AgentsImpacted,
+SELECT" + VerdictCountsSql + @",
+       ISNULL(SUM(x.NoAgentBlocked), 0) AS NoAgentBlocked, ISNULL(SUM(x.NoAgentAudited), 0) AS NoAgentAudited,
+       COUNT(CASE WHEN x.NoAgentBlocked > 0 THEN 1 END) AS NoAgentBlockedPeople,
+       COUNT(CASE WHEN x.NoAgentAudited > 0 THEN 1 END) AS NoAgentAuditedPeople,
+       ISNULL(SUM(x.NoPolicyBlocked), 0) AS NoPolicyBlocked, ISNULL(SUM(x.NoPolicyAudited), 0) AS NoPolicyAudited,
+       COUNT(CASE WHEN x.NoPolicyBlocked > 0 THEN 1 END) AS NoPolicyBlockedPeople,
+       COUNT(CASE WHEN x.NoPolicyAudited > 0 THEN 1 END) AS NoPolicyAuditedPeople,
+       ISNULL(SUM(x.NoLabelBlocked), 0) AS NoLabelBlocked, ISNULL(SUM(x.NoLabelAudited), 0) AS NoLabelAudited,
+       COUNT(CASE WHEN x.NoLabelBlocked > 0 THEN 1 END) AS NoLabelBlockedPeople,
+       COUNT(CASE WHEN x.NoLabelAudited > 0 THEN 1 END) AS NoLabelAuditedPeople
+FROM (
+    SELECT c.user_id,
+           SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
+           SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited,
+           SUM(CASE WHEN c.agent_id IS NULL AND e.is_blocked = 1 THEN 1 ELSE 0 END) AS NoAgentBlocked,
+           SUM(CASE WHEN c.agent_id IS NULL AND e.is_blocked = 0 THEN 1 ELSE 0 END) AS NoAgentAudited,
+           SUM(CASE WHEN e.dlp_policy_id IS NULL AND e.is_blocked = 1 THEN 1 ELSE 0 END) AS NoPolicyBlocked,
+           SUM(CASE WHEN e.dlp_policy_id IS NULL AND e.is_blocked = 0 THEN 1 ELSE 0 END) AS NoPolicyAudited,
+           SUM(CASE WHEN e.sensitivity_label_id IS NULL AND e.is_blocked = 1 THEN 1 ELSE 0 END) AS NoLabelBlocked,
+           SUM(CASE WHEN e.sensitivity_label_id IS NULL AND e.is_blocked = 0 THEN 1 ELSE 0 END) AS NoLabelAudited
+    FROM dbo.copilot_dlp_events AS e
+    INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
+    WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
+    GROUP BY c.user_id
+) AS x;";
+
+        internal const string ScopedBreadthSql = @"
+SELECT COUNT(DISTINCT CASE WHEN e.is_blocked = 1 THEN c.agent_id END) AS AgentsImpacted,
        COUNT(DISTINCT e.dlp_policy_id) AS PoliciesInvolved
 FROM dbo.copilot_dlp_events AS e
 INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
 WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/;";
 
         internal const string ScopedAgentsSql = @"
-SELECT a.agent_id AS Id, a.name AS Name,
-       SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
-       SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited,
-       COUNT(DISTINCT c.user_id) AS Users
-FROM dbo.copilot_dlp_events AS e
-INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
-INNER JOIN dbo.copilot_agents AS a ON a.id = c.agent_id
-WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
-GROUP BY a.agent_id, a.name;";
+SELECT x.Id, x.Name," + VerdictCountsSql + @"
+FROM (
+    SELECT a.agent_id AS Id, a.name AS Name, c.user_id,
+           SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
+           SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited
+    FROM dbo.copilot_dlp_events AS e
+    INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
+    INNER JOIN dbo.copilot_agents AS a ON a.id = c.agent_id
+    WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
+    GROUP BY a.agent_id, a.name, c.user_id
+) AS x
+GROUP BY x.Id, x.Name;";
 
         /// <summary>The policies that affected each of the ranked agents; <c>{agentIds}</c> becomes their parameters.</summary>
         internal const string ScopedAgentPoliciesSql = @"
@@ -477,26 +664,32 @@ WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*s
 GROUP BY a.agent_id, p.policy_id, p.name;";
 
         internal const string ScopedPoliciesSql = @"
-SELECT p.policy_id AS Id, p.name AS Name,
-       SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
-       SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited,
-       COUNT(DISTINCT c.user_id) AS Users
-FROM dbo.copilot_dlp_events AS e
-INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
-INNER JOIN dbo.dlp_policies AS p ON p.id = e.dlp_policy_id
-WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
-GROUP BY p.policy_id, p.name;";
+SELECT x.Id, x.Name," + VerdictCountsSql + @"
+FROM (
+    SELECT p.policy_id AS Id, p.name AS Name, c.user_id,
+           SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
+           SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited
+    FROM dbo.copilot_dlp_events AS e
+    INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
+    INNER JOIN dbo.dlp_policies AS p ON p.id = e.dlp_policy_id
+    WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
+    GROUP BY p.policy_id, p.name, c.user_id
+) AS x
+GROUP BY x.Id, x.Name;";
 
         internal const string ScopedLabelsSql = @"
-SELECT l.label_id AS Id, l.label_id AS Name,
-       SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
-       SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited,
-       COUNT(DISTINCT c.user_id) AS Users
-FROM dbo.copilot_dlp_events AS e
-INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
-INNER JOIN dbo.sensitivity_labels AS l ON l.id = e.sensitivity_label_id
-WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
-GROUP BY l.label_id;";
+SELECT x.Id, x.Id AS Name," + VerdictCountsSql + @"
+FROM (
+    SELECT l.label_id AS Id, c.user_id,
+           SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
+           SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited
+    FROM dbo.copilot_dlp_events AS e
+    INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
+    INNER JOIN dbo.sensitivity_labels AS l ON l.id = e.sensitivity_label_id
+    WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
+    GROUP BY l.label_id, c.user_id
+) AS x
+GROUP BY x.Id;";
 
         internal const string ScopedTopUsersSql = @"
 SELECT TOP (@top) c.user_id AS UserId,
@@ -509,32 +702,51 @@ GROUP BY c.user_id
 ORDER BY Blocked DESC, Audited DESC, c.user_id;";
 
         internal const string ScopedTrendSql = @"
-SELECT CAST(CAST(c.time_stamp AS date) AS datetime2) AS [Day],
-       SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
-       SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited
-FROM dbo.copilot_dlp_events AS e
-INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
-WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
-GROUP BY CAST(c.time_stamp AS date)
-ORDER BY [Day];";
+SELECT CAST(x.[Day] AS datetime2) AS [Day]," + VerdictCountsSql + @"
+FROM (
+    SELECT CAST(c.time_stamp AS date) AS [Day], c.user_id,
+           SUM(CASE WHEN e.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
+           SUM(CASE WHEN e.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited
+    FROM dbo.copilot_dlp_events AS e
+    INNER JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id
+    WHERE c.time_stamp >= @from AND c.time_stamp <= @to AND c.user_id IS NOT NULL/*scope: AND c.user_id IN {scopeUsers}*/
+    GROUP BY CAST(c.time_stamp AS date), c.user_id
+) AS x
+GROUP BY x.[Day]
+ORDER BY x.[Day];";
 
         internal const string ScopedTenantTotalsSql = @"
-SELECT ISNULL(SUM(CASE WHEN m.is_blocked = 1 THEN 1 ELSE 0 END), 0) AS Blocked,
-       ISNULL(SUM(CASE WHEN m.is_blocked = 0 THEN 1 ELSE 0 END), 0) AS Audited
-FROM dbo.dlp_rule_matches AS m
-INNER JOIN dbo.audit_events AS ae ON ae.id = m.event_id
-WHERE ae.time_stamp >= @from AND ae.time_stamp <= @to AND ae.user_id IS NOT NULL/*scope: AND ae.user_id IN {scopeUsers}*/;";
+SELECT" + VerdictCountsSql + @",
+       0 AS NoAgentBlocked, 0 AS NoAgentAudited, 0 AS NoAgentBlockedPeople, 0 AS NoAgentAuditedPeople,
+       ISNULL(SUM(x.NoPolicyBlocked), 0) AS NoPolicyBlocked, ISNULL(SUM(x.NoPolicyAudited), 0) AS NoPolicyAudited,
+       COUNT(CASE WHEN x.NoPolicyBlocked > 0 THEN 1 END) AS NoPolicyBlockedPeople,
+       COUNT(CASE WHEN x.NoPolicyAudited > 0 THEN 1 END) AS NoPolicyAuditedPeople,
+       0 AS NoLabelBlocked, 0 AS NoLabelAudited, 0 AS NoLabelBlockedPeople, 0 AS NoLabelAuditedPeople
+FROM (
+    SELECT ae.user_id,
+           SUM(CASE WHEN m.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
+           SUM(CASE WHEN m.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited,
+           SUM(CASE WHEN m.dlp_policy_id IS NULL AND m.is_blocked = 1 THEN 1 ELSE 0 END) AS NoPolicyBlocked,
+           SUM(CASE WHEN m.dlp_policy_id IS NULL AND m.is_blocked = 0 THEN 1 ELSE 0 END) AS NoPolicyAudited
+    FROM dbo.dlp_rule_matches AS m
+    INNER JOIN dbo.audit_events AS ae ON ae.id = m.event_id
+    WHERE ae.time_stamp >= @from AND ae.time_stamp <= @to AND ae.user_id IS NOT NULL/*scope: AND ae.user_id IN {scopeUsers}*/
+    GROUP BY ae.user_id
+) AS x;";
 
         internal const string ScopedTenantPoliciesSql = @"
-SELECT p.policy_id AS Id, p.name AS Name,
-       SUM(CASE WHEN m.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
-       SUM(CASE WHEN m.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited,
-       COUNT(DISTINCT ae.user_id) AS Users
-FROM dbo.dlp_rule_matches AS m
-INNER JOIN dbo.audit_events AS ae ON ae.id = m.event_id
-INNER JOIN dbo.dlp_policies AS p ON p.id = m.dlp_policy_id
-WHERE ae.time_stamp >= @from AND ae.time_stamp <= @to AND ae.user_id IS NOT NULL/*scope: AND ae.user_id IN {scopeUsers}*/
-GROUP BY p.policy_id, p.name;";
+SELECT x.Id, x.Name," + VerdictCountsSql + @"
+FROM (
+    SELECT p.policy_id AS Id, p.name AS Name, ae.user_id,
+           SUM(CASE WHEN m.is_blocked = 1 THEN 1 ELSE 0 END) AS Blocked,
+           SUM(CASE WHEN m.is_blocked = 0 THEN 1 ELSE 0 END) AS Audited
+    FROM dbo.dlp_rule_matches AS m
+    INNER JOIN dbo.audit_events AS ae ON ae.id = m.event_id
+    INNER JOIN dbo.dlp_policies AS p ON p.id = m.dlp_policy_id
+    WHERE ae.time_stamp >= @from AND ae.time_stamp <= @to AND ae.user_id IS NOT NULL/*scope: AND ae.user_id IN {scopeUsers}*/
+    GROUP BY p.policy_id, p.name, ae.user_id
+) AS x
+GROUP BY x.Id, x.Name;";
 
         /// <summary>
         /// The summary narrowed to the people the administrator's global filter leaves this reader seeing.
@@ -580,37 +792,40 @@ GROUP BY p.policy_id, p.name;";
 
                 var summary = new DlpSummary { FromUtc = fromUtc, ToUtc = toUtc };
 
-                var totals = (await QueryAsync<ScopedTotalsRow>(ScopedTotalsSql)).Single();
+                var totals = (await QueryAsync<WindowMatchCounts>(ScopedTotalsSql)).Single();
                 summary.CopilotBlockedCount = totals.Blocked;
                 summary.CopilotAuditedCount = totals.Audited;
-                summary.UsersImpacted = totals.UsersImpacted;
-                summary.AgentsImpacted = totals.AgentsImpacted;
-                summary.PoliciesInvolved = totals.PoliciesInvolved;
+                summary.UsersImpacted = totals.BlockedPeople;
+
+                var breadth = (await QueryAsync<ScopedBreadthRow>(ScopedBreadthSql)).Single();
+                summary.AgentsImpacted = breadth.AgentsImpacted;
+                summary.PoliciesInvolved = breadth.PoliciesInvolved;
 
                 summary.TopAgents = Rank(await QueryAsync<RankProjection>(ScopedAgentsSql), countUsers: true);
 
-                // Which policies affected each ranked agent - the same cross-tab as the unfiltered summary's,
-                // counted over the matches of people in scope only.
-                var listedAgents = Listed(summary.TopAgents);
-                var agentIds = listedAgents.Select(a => a.Id).Where(id => !string.IsNullOrEmpty(id)).ToList();
-                if (agentIds.Count > 0)
+                if (includeIndividuals)
                 {
-                    var agentParameters = agentIds
-                        .Select((id, i) => new SqlParameter("@agent" + i.ToString(CultureInfo.InvariantCulture), id))
-                        .ToArray();
-                    var breakdown = await QueryAsync<ScopedAgentPolicyRow>(
-                        ScopedAgentPoliciesSql.Replace("{agentIds}", string.Join(", ", agentParameters.Select(p => p.ParameterName))),
-                        agentParameters);
-
-                    AttachPolicies(listedAgents, breakdown.Select(r => new PolicyBreakdownRow
+                    var listedAgents = Listed(summary.TopAgents);
+                    var agentIds = listedAgents.Select(a => a.Id).Where(id => !string.IsNullOrEmpty(id)).ToList();
+                    if (agentIds.Count > 0)
                     {
-                        Key = r.AgentId,
-                        PolicyId = r.PolicyId,
-                        Name = r.Name,
-                        Blocked = r.Blocked,
-                        Audited = r.Audited,
-                        Users = r.Users,
-                    }));
+                        var agentParameters = agentIds
+                            .Select((id, i) => new SqlParameter("@agent" + i.ToString(CultureInfo.InvariantCulture), id))
+                            .ToArray();
+                        var breakdown = await QueryAsync<ScopedAgentPolicyRow>(
+                            ScopedAgentPoliciesSql.Replace("{agentIds}", string.Join(", ", agentParameters.Select(p => p.ParameterName))),
+                            agentParameters);
+
+                        AttachPolicies(listedAgents, breakdown.Select(r => new PolicyBreakdownRow
+                        {
+                            Key = r.AgentId,
+                            PolicyId = r.PolicyId,
+                            Name = r.Name,
+                            Blocked = r.Blocked,
+                            Audited = r.Audited,
+                            Users = r.Users,
+                        }));
+                    }
                 }
 
                 summary.TopPolicies = Rank(await QueryAsync<RankProjection>(ScopedPoliciesSql), countUsers: true);
@@ -641,17 +856,24 @@ GROUP BY p.policy_id, p.name;";
 
                 summary.Trend = (await QueryAsync<ScopedDayRow>(ScopedTrendSql))
                     .OrderBy(d => d.Day)
-                    .Select(d => new DlpTrendPoint { Date = d.Day, BlockedCount = d.Blocked, AuditedCount = d.Audited })
+                    .Select(d => new DlpTrendPoint
+                    {
+                        Date = d.Day,
+                        BlockedCount = d.Blocked,
+                        AuditedCount = d.Audited,
+                        BlockedPeople = d.BlockedPeople,
+                        AuditedPeople = d.AuditedPeople,
+                    })
                     .ToList();
 
                 // Tenant-wide DLP.All activity, narrowed the same way through the audit event's user. Separate
                 // statements, separate fields, never joined to the Copilot figures above.
-                var tenant = (await QueryAsync<ScopedTenantTotalsRow>(ScopedTenantTotalsSql)).Single();
+                var tenant = (await QueryAsync<WindowMatchCounts>(ScopedTenantTotalsSql)).Single();
                 summary.TenantBlockedCount = tenant.Blocked;
                 summary.TenantAuditedCount = tenant.Audited;
                 summary.TenantTopPolicies = Rank(await QueryAsync<RankProjection>(ScopedTenantPoliciesSql), countUsers: false);
 
-                ForReader(summary, includeIndividuals);
+                ForReader(summary, includeIndividuals, totals, tenant);
                 return summary;
             }
         }
@@ -661,11 +883,14 @@ GROUP BY p.policy_id, p.name;";
         /// is shown the first <see cref="TopN"/> rows of each, as before, and a reader without it what
         /// <see cref="WithoutSmallGroups"/> leaves of them.
         /// </summary>
-        private static void ForReader(DlpSummary summary, bool includeIndividuals)
+        private static void ForReader(DlpSummary summary, bool includeIndividuals, WindowMatchCounts copilot, WindowMatchCounts tenant)
         {
             if (!includeIndividuals)
             {
-                WithoutSmallGroups(summary, ReportScopeResolver.MinimumPeopleWithoutSeePii);
+                var minimumPeople = ReportScopeResolver.MinimumPeopleWithoutSeePii;
+                WithholdSmallSources(summary, copilot.IsBelowFloor(minimumPeople), tenant.IsBelowFloor(minimumPeople));
+                WithholdSmallTotals(summary, copilot, tenant, minimumPeople);
+                WithoutSmallGroups(summary, minimumPeople, copilot.Unlisted(), tenant.Unlisted());
                 return;
             }
 
@@ -673,6 +898,47 @@ GROUP BY p.policy_id, p.name;";
             summary.TopPolicies = Listed(summary.TopPolicies);
             summary.TopSensitivityLabels = Listed(summary.TopSensitivityLabels);
             summary.TenantTopPolicies = Listed(summary.TenantTopPolicies);
+        }
+
+        internal static void WithholdSmallSources(DlpSummary summary, bool copilot, bool tenant)
+        {
+            if (copilot)
+            {
+                summary.CopilotWithheld = true;
+                summary.CopilotBlockedCount = summary.CopilotAuditedCount = summary.UsersImpacted
+                    = summary.AgentsImpacted = summary.PoliciesInvolved = null;
+                summary.TopAgents.Clear();
+                summary.TopPolicies.Clear();
+                summary.TopSensitivityLabels.Clear();
+                summary.Trend.Clear();
+            }
+
+            if (tenant)
+            {
+                summary.TenantWithheld = true;
+                summary.TenantBlockedCount = summary.TenantAuditedCount = null;
+                summary.TenantTopPolicies.Clear();
+            }
+        }
+
+        /// <summary>
+        /// Withholds a verdict's total when fewer than <paramref name="minimumPeople"/> people are behind it (#844): a source
+        /// can hold hundreds of people who were only audited and one who was blocked, and "blocked: 9" would be theirs. The
+        /// people and agents blocked go with the blocked total. No total of the two verdicts together is served, so one of
+        /// them withheld cannot be worked out from the other.
+        /// </summary>
+        private static void WithholdSmallTotals(DlpSummary summary, MatchCounts copilot, MatchCounts tenant, int minimumPeople)
+        {
+            bool Few(int count, int people) => SmallPopulations.IsSmall(Behind(count, people), minimumPeople);
+
+            if (Few(copilot.Blocked, copilot.BlockedPeople))
+            {
+                summary.CopilotBlockedCount = summary.UsersImpacted = summary.AgentsImpacted = null;
+            }
+
+            if (Few(copilot.Audited, copilot.AuditedPeople)) summary.CopilotAuditedCount = null;
+            if (Few(tenant.Blocked, tenant.BlockedPeople)) summary.TenantBlockedCount = null;
+            if (Few(tenant.Audited, tenant.AuditedPeople)) summary.TenantAuditedCount = null;
         }
 
         /// <summary>The rows a ranked table lists: its first <see cref="TopN"/>. A new list of the same rows.</summary>
@@ -687,36 +953,42 @@ GROUP BY p.policy_id, p.name;";
         /// <see cref="TopN"/> it lists (those can be a small one's too), its smallest row still listed - by people, then id -
         /// is left out as well. The totals less the rows listed then always include a row of at least
         /// <paramref name="minimumPeople"/> people, never one small row's figures: the rule of
-        /// <see cref="WebActivitySmallGroups.WithoutSmallRows{T}"/>. The policies under each listed agent are held the same way
-        /// against that agent's own figures. The top-users table is never built for such a reader. Edits
+        /// <see cref="WebActivitySmallGroups.WithoutSmallRows{T}"/>. The top-users table is never built for such a reader.
+        /// Per-agent policy breakdowns are also withheld: the policy table and the breakdowns group the same matches
+        /// in different ways, so filtering each breakdown independently is not enough to protect small groups. Edits
         /// <paramref name="summary"/>: it was built for readers without the permission alone, under its own cache key, so no
         /// reader with it is ever served this object.
         /// </summary>
         /// <remarks>
         /// Each table arrives as ranked, up to <see cref="TopN"/> + 1 rows long: a row past <see cref="TopN"/> only says that
-        /// the table goes on, and is never shown. Every policy under an agent is read, so an agent's policies never go on past
-        /// what they list. One person can be behind several rows, so their people are never added up: the row left out with a
-        /// small one holds the minimum on its own.
+        /// the table goes on, and is never shown. One person can be behind several rows, so their people are never added up:
+        /// the row left out with a small one holds the minimum on its own.
+        /// <para>A row listed can still hold one or two blocked people among many audited ones, so each verdict of the rows
+        /// listed, and of the trend's days, is then held to the same rule on its own people:
+        /// <see cref="WithoutSmallVerdicts"/>.</para>
         /// </remarks>
-        internal static void WithoutSmallGroups(DlpSummary summary, int minimumPeople)
+        internal static void WithoutSmallGroups(DlpSummary summary, int minimumPeople,
+            UnlistedPeople copilot = default(UnlistedPeople), UnlistedPeople tenant = default(UnlistedPeople))
         {
-            List<DlpImpactRow> Floor(List<DlpImpactRow> ranked, out int leftOut)
+            List<DlpImpactRow> Floor(List<DlpImpactRow> ranked, int unlistedBlocked, int unlistedAudited, out int leftOut)
             {
                 var listed = Listed(ranked);
-                var shown = WithoutSmallRows(listed, goesOnPastTheList: ranked != null && ranked.Count > TopN, minimumPeople);
+                var goesOn = ranked != null && ranked.Count > TopN;
+                var shown = WithoutSmallRows(listed, goesOn, minimumPeople);
                 leftOut = listed.Count - shown.Count;
-                return shown;
+                return WithoutSmallVerdicts(ranked, shown, goesOn, unlistedBlocked, unlistedAudited, minimumPeople);
             }
 
-            summary.TopAgents = Floor(summary.TopAgents, out var agents);
+            summary.TopAgents = Floor(summary.TopAgents, copilot.NoAgentBlocked, copilot.NoAgentAudited, out var agents);
             foreach (var agent in summary.TopAgents)
             {
-                if (agent.Policies != null) agent.Policies = WithoutSmallRows(agent.Policies, goesOnPastTheList: false, minimumPeople);
+                agent.Policies = null;
             }
 
-            summary.TopPolicies = Floor(summary.TopPolicies, out var policies);
-            summary.TopSensitivityLabels = Floor(summary.TopSensitivityLabels, out var labels);
-            summary.TenantTopPolicies = Floor(summary.TenantTopPolicies, out var tenantPolicies);
+            summary.TopPolicies = Floor(summary.TopPolicies, copilot.NoPolicyBlocked, copilot.NoPolicyAudited, out var policies);
+            summary.TopSensitivityLabels = Floor(summary.TopSensitivityLabels, copilot.NoLabelBlocked, copilot.NoLabelAudited, out var labels);
+            summary.TenantTopPolicies = Floor(summary.TenantTopPolicies, tenant.NoPolicyBlocked, tenant.NoPolicyAudited, out var tenantPolicies);
+            WithoutSmallVerdictDays(summary.Trend, minimumPeople);
             summary.MinimumGroupSize = minimumPeople;
             summary.WithheldRowsByTable = new DlpWithheldRows
             {
@@ -729,7 +1001,7 @@ GROUP BY p.policy_id, p.name;";
         }
 
         /// <summary>
-        /// The rows of one table, or of one agent's policies, that <see cref="WithoutSmallGroups"/> shows: none of fewer than
+        /// The rows of one table that <see cref="WithoutSmallGroups"/> shows: none of fewer than
         /// <paramref name="minimumPeople"/> people and, whenever one is left out or the table
         /// <paramref name="goesOnPastTheList"/>, not the smallest row shown either. A new list, in the table's order.
         /// </summary>
@@ -742,6 +1014,84 @@ GROUP BY p.policy_id, p.name;";
             }
 
             return shown;
+        }
+
+        /// <summary>
+        /// Withholds, in the rows a table shows, every blocked or audited count of fewer than <paramref name="minimumPeople"/>
+        /// people. Within each verdict, the total beside the table less the counts listed is then the counts that are not:
+        /// those withheld, those of the rows left out, of the rows past the list, and of the matches with nothing to list them
+        /// under. When any of those is a few people's and none is <paramref name="minimumPeople"/> people's or more, the
+        /// listed count with the fewest people goes too (<see cref="SmallPopulations.WithholdOverlappingComplement"/>).
+        /// </summary>
+        /// <returns>
+        /// The rows, those with a withheld count after the rest and by the figures they still show: in its place in the
+        /// ranking, a withheld count would lie between its neighbours'.
+        /// </returns>
+        private static List<DlpImpactRow> WithoutSmallVerdicts(List<DlpImpactRow> ranked, List<DlpImpactRow> shown, bool goesOnPastTheList,
+            int unlistedBlocked, int unlistedAudited, int minimumPeople)
+        {
+            if (shown.Count == 0) return shown;
+
+            var isShown = new HashSet<DlpImpactRow>(shown);
+            bool[] Withheld(Func<DlpImpactRow, int> behind, int unlisted)
+            {
+                var people = ranked.Select(behind).ToList();
+                var withheld = ranked.Select((r, i) => !isShown.Contains(r) || SmallPopulations.IsSmall(people[i], minimumPeople)).ToList();
+                people.Add(unlisted);
+                withheld.Add(true);
+                if (goesOnPastTheList)
+                {
+                    // Nothing says how few people are behind the rows that were never read.
+                    people.Add(1);
+                    withheld.Add(true);
+                }
+
+                var result = withheld.ToArray();
+                SmallPopulations.WithholdOverlappingComplement(people, result, minimumPeople);
+                return result;
+            }
+
+            var blocked = Withheld(r => Behind(r.BlockedCount, r.BlockedPeople), unlistedBlocked);
+            var audited = Withheld(r => Behind(r.AuditedCount, r.AuditedPeople), unlistedAudited);
+            var any = false;
+            for (var i = 0; i < ranked.Count; i++)
+            {
+                if (!isShown.Contains(ranked[i])) continue;
+                if (blocked[i]) ranked[i].BlockedCount = null;
+                if (audited[i]) ranked[i].AuditedCount = null;
+                any = any || blocked[i] || audited[i];
+            }
+
+            return !any
+                ? shown
+                : shown
+                    .OrderBy(r => r.BlockedCount == null).ThenByDescending(r => r.BlockedCount)
+                    .ThenBy(r => r.AuditedCount == null).ThenByDescending(r => r.AuditedCount)
+                    .ThenBy(SmallestRowName, StringComparer.Ordinal)
+                    .ToList();
+        }
+
+        /// <summary>
+        /// The same for the trend, whose days hold every match between them: a day's count of a few people's matches is
+        /// withheld and, unless a withheld day holds enough people, so is the day with the fewest of those that do.
+        /// </summary>
+        private static void WithoutSmallVerdictDays(List<DlpTrendPoint> days, int minimumPeople)
+        {
+            bool[] Withheld(Func<DlpTrendPoint, int> behind)
+            {
+                var people = days.Select(behind).ToList();
+                var withheld = people.Select(p => SmallPopulations.IsSmall(p, minimumPeople)).ToArray();
+                SmallPopulations.WithholdOverlappingComplement(people, withheld, minimumPeople);
+                return withheld;
+            }
+
+            var blocked = Withheld(d => Behind(d.BlockedCount, d.BlockedPeople));
+            var audited = Withheld(d => Behind(d.AuditedCount, d.AuditedPeople));
+            for (var i = 0; i < days.Count; i++)
+            {
+                if (blocked[i]) days[i].BlockedCount = null;
+                if (audited[i]) days[i].AuditedCount = null;
+            }
         }
 
         /// <summary>What tells two rows of as many people apart when the smallest is chosen: the id, then the name.</summary>
@@ -930,8 +1280,10 @@ GROUP BY p.policy_id, p.name;";
                 Name = string.IsNullOrEmpty(p.Name) ? p.Id : p.Name,
                 BlockedCount = p.Blocked,
                 AuditedCount = p.Audited,
-                UsersAffected = countUsers ? (int?)p.Users : null,
-                People = p.Users,
+                UsersAffected = countUsers ? (int?)p.People : null,
+                People = p.People,
+                BlockedPeople = p.BlockedPeople,
+                AuditedPeople = p.AuditedPeople,
             }).ToList();
         }
 
@@ -970,10 +1322,12 @@ GROUP BY p.policy_id, p.name;";
         /// constituent belongs to the turn; the left join preserves turns with no reported message.
         /// Reusing the expanded turn set in three distinct-count semi-joins caused millions of message
         /// lookups at synthetic scale, so the final counts share this one aggregate.</para>
+        /// <para>The turns are added up per person before they are added up at all, so the distinct people behind each
+        /// count come out of the same pass: a reader without See PII is not given a count about fewer than five.</para>
         /// </remarks>
         internal const string GovernanceMessagesSql = @"
 WITH turn_records AS (
-    SELECT c.event_id AS counted_event_id, turn_record.event_id
+    SELECT c.event_id AS counted_event_id, c.user_id, turn_record.event_id
     FROM dbo.copilot_chats AS c
     CROSS APPLY (
         SELECT c.event_id
@@ -984,17 +1338,27 @@ WITH turn_records AS (
     WHERE c.time_stamp >= @from AND c.time_stamp <= @to/*scope: AND c.user_id IN {scopeUsers}*/
       AND NOT EXISTS (SELECT 1 FROM dbo.copilot_chat_duplicates AS turn_dup WHERE turn_dup.time_stamp = c.time_stamp AND turn_dup.event_id = c.event_id)
 ), turn_flags AS (
-    SELECT c.counted_event_id,
+    SELECT c.counted_event_id, c.user_id,
            MAX(CAST(m.jailbreak_detected AS int)) AS JailbreakFlag
     FROM turn_records AS c
     LEFT JOIN dbo.copilot_event_messages AS m
         ON m.copilot_chat_id = c.event_id AND m.jailbreak_detected IS NOT NULL
-    GROUP BY c.counted_event_id
+    GROUP BY c.counted_event_id, c.user_id
+), person_flags AS (
+    SELECT user_id,
+           COUNT_BIG(*) AS Interactions,
+           COUNT_BIG(JailbreakFlag) AS JailbreakReported,
+           ISNULL(SUM(CAST(JailbreakFlag AS bigint)), 0) AS JailbreakFlagged
+    FROM turn_flags
+    GROUP BY user_id
 )
-SELECT COUNT_BIG(*) AS Interactions,
-       COUNT_BIG(JailbreakFlag) AS JailbreakReported,
-       ISNULL(SUM(CAST(JailbreakFlag AS bigint)), 0) AS JailbreakFlagged
-FROM turn_flags
+SELECT ISNULL(SUM(Interactions), 0) AS Interactions,
+       ISNULL(SUM(JailbreakReported), 0) AS JailbreakReported,
+       ISNULL(SUM(JailbreakFlagged), 0) AS JailbreakFlagged,
+       COUNT_BIG(user_id) AS People,
+       COUNT_BIG(CASE WHEN JailbreakReported > 0 THEN user_id END) AS JailbreakReportedPeople,
+       COUNT_BIG(CASE WHEN JailbreakFlagged > 0 THEN user_id END) AS JailbreakFlaggedPeople
+FROM person_flags
 OPTION (RECOMPILE);";
 
         /// <summary>
@@ -1008,10 +1372,11 @@ OPTION (RECOMPILE);";
         /// evidence is lost. <c>MAX</c> ignores NULLs, so a turn whose resources all left the flag out
         /// gets a NULL maximum, which <c>COUNT_BIG</c> skips: not reported, so in neither side of the rate. The label
         /// share counts every resource, because an absent <c>SensitivityLabelId</c> means the content carried no label.
+        /// The people behind each count are found as in <see cref="GovernanceMessagesSql"/>.
         /// </remarks>
         internal const string GovernanceResourcesSql = @"
 WITH turn_records AS (
-    SELECT c.event_id AS counted_event_id, turn_record.event_id
+    SELECT c.event_id AS counted_event_id, c.user_id, turn_record.event_id
     FROM dbo.copilot_chats AS c
     CROSS APPLY (
         SELECT c.event_id
@@ -1022,29 +1387,42 @@ WITH turn_records AS (
     WHERE c.time_stamp >= @from AND c.time_stamp <= @to/*scope: AND c.user_id IN {scopeUsers}*/
       AND NOT EXISTS (SELECT 1 FROM dbo.copilot_chat_duplicates AS turn_dup WHERE turn_dup.time_stamp = c.time_stamp AND turn_dup.event_id = c.event_id)
 ), turn_resources AS (
-    SELECT c.counted_event_id,
+    SELECT c.counted_event_id, c.user_id,
            a.resource_id_id, a.resource_name_id, a.resource_site_url_id, a.resource_type_id,
            a.sensitivity_label_id, a.action_id, a.list_item_unique_id_id,
            MAX(CAST(a.xpia_detected AS int)) AS XpiaFlagged
     FROM turn_records AS c
     INNER JOIN dbo.copilot_event_accessed_resources AS a ON a.copilot_chat_id = c.event_id
-    GROUP BY c.counted_event_id,
+    GROUP BY c.counted_event_id, c.user_id,
              a.resource_id_id, a.resource_name_id, a.resource_site_url_id, a.resource_type_id,
              a.sensitivity_label_id, a.action_id, a.list_item_unique_id_id
-)
-SELECT COUNT_BIG(*) AS InteractionsWithResources,
-       ISNULL(SUM(x.Resources), 0) AS Resources,
-       ISNULL(SUM(x.Labelled), 0) AS LabelledResources,
-       COUNT_BIG(x.XpiaFlagged) AS XpiaReported,
-       ISNULL(SUM(CAST(x.XpiaFlagged AS bigint)), 0) AS XpiaFlagged
-FROM (
-    SELECT a.counted_event_id,
+), turn_totals AS (
+    SELECT a.counted_event_id, a.user_id,
            COUNT_BIG(*) AS Resources,
            COUNT_BIG(a.sensitivity_label_id) AS Labelled,
            MAX(a.XpiaFlagged) AS XpiaFlagged
     FROM turn_resources AS a
-    GROUP BY a.counted_event_id
-) AS x
+    GROUP BY a.counted_event_id, a.user_id
+), person_totals AS (
+    SELECT x.user_id,
+           COUNT_BIG(*) AS InteractionsWithResources,
+           SUM(x.Resources) AS Resources,
+           SUM(x.Labelled) AS LabelledResources,
+           COUNT_BIG(x.XpiaFlagged) AS XpiaReported,
+           ISNULL(SUM(CAST(x.XpiaFlagged AS bigint)), 0) AS XpiaFlagged
+    FROM turn_totals AS x
+    GROUP BY x.user_id
+)
+SELECT ISNULL(SUM(InteractionsWithResources), 0) AS InteractionsWithResources,
+       ISNULL(SUM(Resources), 0) AS Resources,
+       ISNULL(SUM(LabelledResources), 0) AS LabelledResources,
+       ISNULL(SUM(XpiaReported), 0) AS XpiaReported,
+       ISNULL(SUM(XpiaFlagged), 0) AS XpiaFlagged,
+       COUNT_BIG(user_id) AS People,
+       COUNT_BIG(CASE WHEN LabelledResources > 0 THEN user_id END) AS LabelledPeople,
+       COUNT_BIG(CASE WHEN XpiaReported > 0 THEN user_id END) AS XpiaReportedPeople,
+       COUNT_BIG(CASE WHEN XpiaFlagged > 0 THEN user_id END) AS XpiaFlaggedPeople
+FROM person_totals
 OPTION (RECOMPILE);";
 
         /// <summary>
@@ -1056,10 +1434,12 @@ OPTION (RECOMPILE);";
         /// join with the window. <c>GROUPING SETS</c> computes both distinct counts from one pass over it, through
         /// an in-memory spool. A <c>DISTINCT</c>-first rewrite has no spool and read 15-23 times fewer pages, but it
         /// joins the window twice: in an interleaved A/B it was 13-41% slower here and 24-34% slower for plugins.
+        /// A turn is one person's, so the turns are counted per person and added up: that gives the people behind each
+        /// count without a second distinct count. No row at all means no interaction named a model.
         /// </remarks>
         internal const string GovernanceModelsSql = @"
 WITH turn_records AS (
-    SELECT c.event_id AS counted_event_id, turn_record.event_id
+    SELECT c.event_id AS counted_event_id, c.user_id, turn_record.event_id
     FROM dbo.copilot_chats AS c
     CROSS APPLY (
         SELECT c.event_id
@@ -1070,16 +1450,20 @@ WITH turn_records AS (
     WHERE c.time_stamp >= @from AND c.time_stamp <= @to/*scope: AND c.user_id IN {scopeUsers}*/
       AND NOT EXISTS (SELECT 1 FROM dbo.copilot_chat_duplicates AS turn_dup WHERE turn_dup.time_stamp = c.time_stamp AND turn_dup.event_id = c.event_id)
 )
-SELECT x.Name,
-       CAST(GROUPING(x.Name) AS bit) AS IsTotal,
-       COUNT_BIG(DISTINCT x.counted_event_id) AS Interactions
+SELECT y.Name, y.IsTotal, SUM(y.Interactions) AS Interactions, COUNT_BIG(y.user_id) AS People
 FROM (
-    SELECT c.counted_event_id, m.[name] AS Name
-    FROM turn_records AS c
-    INNER JOIN dbo.copilot_event_ai_models AS em ON em.copilot_chat_id = c.event_id
-    INNER JOIN dbo.copilot_ai_models AS m ON m.id = em.model_id
-) AS x
-GROUP BY GROUPING SETS ((x.Name), ())
+    SELECT x.Name, x.user_id,
+           CAST(GROUPING(x.Name) AS bit) AS IsTotal,
+           COUNT_BIG(DISTINCT x.counted_event_id) AS Interactions
+    FROM (
+        SELECT c.counted_event_id, c.user_id, m.[name] AS Name
+        FROM turn_records AS c
+        INNER JOIN dbo.copilot_event_ai_models AS em ON em.copilot_chat_id = c.event_id
+        INNER JOIN dbo.copilot_ai_models AS m ON m.id = em.model_id
+    ) AS x
+    GROUP BY GROUPING SETS ((x.Name, x.user_id), (x.user_id))
+) AS y
+GROUP BY y.Name, y.IsTotal
 OPTION (RECOMPILE);";
 
         /// <summary>
@@ -1088,7 +1472,7 @@ OPTION (RECOMPILE);";
         /// </summary>
         internal const string GovernancePluginsSql = @"
 WITH turn_records AS (
-    SELECT c.event_id AS counted_event_id, turn_record.event_id
+    SELECT c.event_id AS counted_event_id, c.user_id, turn_record.event_id
     FROM dbo.copilot_chats AS c
     CROSS APPLY (
         SELECT c.event_id
@@ -1099,16 +1483,20 @@ WITH turn_records AS (
     WHERE c.time_stamp >= @from AND c.time_stamp <= @to/*scope: AND c.user_id IN {scopeUsers}*/
       AND NOT EXISTS (SELECT 1 FROM dbo.copilot_chat_duplicates AS turn_dup WHERE turn_dup.time_stamp = c.time_stamp AND turn_dup.event_id = c.event_id)
 )
-SELECT x.Name,
-       CAST(GROUPING(x.Name) AS bit) AS IsTotal,
-       COUNT_BIG(DISTINCT x.counted_event_id) AS Interactions
+SELECT y.Name, y.IsTotal, SUM(y.Interactions) AS Interactions, COUNT_BIG(y.user_id) AS People
 FROM (
-    SELECT c.counted_event_id, COALESCE(p.plugin_id, p.[name]) AS Name
-    FROM turn_records AS c
-    INNER JOIN dbo.copilot_event_ai_system_plugins AS ep ON ep.copilot_chat_id = c.event_id
-    INNER JOIN dbo.copilot_ai_system_plugins AS p ON p.id = ep.ai_system_plugin_id
-) AS x
-GROUP BY GROUPING SETS ((x.Name), ())
+    SELECT x.Name, x.user_id,
+           CAST(GROUPING(x.Name) AS bit) AS IsTotal,
+           COUNT_BIG(DISTINCT x.counted_event_id) AS Interactions
+    FROM (
+        SELECT c.counted_event_id, c.user_id, COALESCE(p.plugin_id, p.[name]) AS Name
+        FROM turn_records AS c
+        INNER JOIN dbo.copilot_event_ai_system_plugins AS ep ON ep.copilot_chat_id = c.event_id
+        INNER JOIN dbo.copilot_ai_system_plugins AS p ON p.id = ep.ai_system_plugin_id
+    ) AS x
+    GROUP BY GROUPING SETS ((x.Name, x.user_id), (x.user_id))
+) AS y
+GROUP BY y.Name, y.IsTotal
 OPTION (RECOMPILE);";
 
         /// <summary>One row of <see cref="GovernanceMessagesSql"/>.</summary>
@@ -1117,6 +1505,9 @@ OPTION (RECOMPILE);";
             public long Interactions { get; set; }
             public long JailbreakReported { get; set; }
             public long JailbreakFlagged { get; set; }
+            public long People { get; set; }
+            public long JailbreakReportedPeople { get; set; }
+            public long JailbreakFlaggedPeople { get; set; }
         }
 
         /// <summary>One row of <see cref="GovernanceResourcesSql"/>.</summary>
@@ -1127,6 +1518,10 @@ OPTION (RECOMPILE);";
             public long LabelledResources { get; set; }
             public long XpiaReported { get; set; }
             public long XpiaFlagged { get; set; }
+            public long People { get; set; }
+            public long LabelledPeople { get; set; }
+            public long XpiaReportedPeople { get; set; }
+            public long XpiaFlaggedPeople { get; set; }
         }
 
         /// <summary>One row of <see cref="GovernanceModelsSql"/> or <see cref="GovernancePluginsSql"/>.</summary>
@@ -1135,6 +1530,7 @@ OPTION (RECOMPILE);";
             public string Name { get; set; }
             public bool IsTotal { get; set; }
             public long Interactions { get; set; }
+            public long People { get; set; }
         }
 
         /// <summary>
@@ -1176,31 +1572,42 @@ OPTION (RECOMPILE);";
                 var resources = (await QueryAsync<GovernanceResourcesRow>(GovernanceResourcesSql)).Single();
                 var models = await QueryAsync<GovernanceMixQueryRow>(GovernanceModelsSql);
                 var plugins = await QueryAsync<GovernanceMixQueryRow>(GovernancePluginsSql);
+                var anyModel = models.SingleOrDefault(r => r.IsTotal);
+                var anyPlugin = plugins.SingleOrDefault(r => r.IsTotal);
 
                 return new DlpGovernanceSummary
                 {
                     FromUtc = fromUtc,
                     ToUtc = toUtc,
                     Interactions = messages.Interactions,
+                    People = messages.People,
                     Jailbreak = new DlpGovernanceRate
                     {
                         FlaggedInteractions = messages.JailbreakFlagged,
                         ReportedInteractions = messages.JailbreakReported,
+                        FlaggedPeople = messages.JailbreakFlaggedPeople,
+                        ReportedPeople = messages.JailbreakReportedPeople,
                     },
                     Xpia = new DlpGovernanceRate
                     {
                         FlaggedInteractions = resources.XpiaFlagged,
                         ReportedInteractions = resources.XpiaReported,
+                        FlaggedPeople = resources.XpiaFlaggedPeople,
+                        ReportedPeople = resources.XpiaReportedPeople,
                     },
                     SensitivityLabels = new DlpGovernanceLabelShare
                     {
                         LabelledResources = resources.LabelledResources,
                         Resources = resources.Resources,
                         InteractionsWithResources = resources.InteractionsWithResources,
+                        LabelledPeople = resources.LabelledPeople,
+                        People = resources.People,
                     },
-                    InteractionsWithModel = models.Where(r => r.IsTotal).Select(r => r.Interactions).SingleOrDefault(),
+                    InteractionsWithModel = anyModel?.Interactions ?? 0,
+                    PeopleWithModel = anyModel?.People ?? 0,
                     Models = DlpGovernanceMaths.Mix(MixRows(models), messages.Interactions),
-                    InteractionsWithPlugin = plugins.Where(r => r.IsTotal).Select(r => r.Interactions).SingleOrDefault(),
+                    InteractionsWithPlugin = anyPlugin?.Interactions ?? 0,
+                    PeopleWithPlugin = anyPlugin?.People ?? 0,
                     Plugins = DlpGovernanceMaths.Mix(MixRows(plugins), messages.Interactions),
                 };
             }

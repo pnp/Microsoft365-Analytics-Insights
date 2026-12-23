@@ -7,8 +7,40 @@
  * build rather than reaching a customer as English text inside a Spanish page.
  */
 const copilotAdoption: Record<keyof typeof en, string> = {
+  'copilotAdoption.meetings.title': 'Flujo de trabajo de reuniones',
+  'copilotAdoption.meetings.window': 'Días con datos consolidados: del {from} al {through} (UTC).',
+  'copilotAdoption.meetings.thresholds': 'Entre las personas evaluadas con licencia de Copilot: al menos {organised} reuniones organizadas o al menos {attended} asistencias si la persona no se ha contado ya como organizadora. Se cuentan ocasiones, no reuniones únicas.',
+  'copilotAdoption.meetings.organisers': 'Organizadores frecuentes',
+  'copilotAdoption.meetings.attendees': 'Otros asistentes frecuentes',
+  'copilotAdoption.meetings.assessed': 'Personas evaluadas con licencia: {people}',
+  'copilotAdoption.meetings.observed': 'Al menos {people} con interacciones registradas en contextos de reunión ({share} del grupo)',
+  'copilotAdoption.meetings.noEvidence': 'No se conservan interacciones en contextos de reunión para este grupo; se desconoce el uso real.',
+  'copilotAdoption.meetings.contextLimit': 'Los informes diarios de Teams muestran la actividad registrada. La auditoría de Copilot muestra interacciones en contextos de reunión, no la creación confirmada de resúmenes ni de recapitulaciones. Usa estos datos para orientar una conversación de formación, no para determinar quién usó Copilot.',
+  'copilotAdoption.meetings.seatScope': 'La comparación usa las personas con licencia evaluadas en el informe de adopción; no verifica quién tenía licencia en la fecha de una interacción.',
+  'copilotAdoption.meetings.coach': 'Abrir la lista de formación existente (no se limita a estos grupos)',
+  'copilotAdoption.meetings.profile': 'Mostrar detalles de la actividad',
+  'copilotAdoption.meetings.modalities': 'La asistencia y la organización pueden corresponder a las mismas ocasiones. El audio, el vídeo y el uso compartido de pantalla miden actividades distintas de Teams que también pueden coincidir. No representan tiempo único de reunión ni horas ahorradas. El guion indica que no se conservó ningún valor positivo o que se ocultó el dato.',
+  'copilotAdoption.meetings.unreported': '—',
+  'copilotAdoption.meetings.adHocAttended': 'Asistencias a reuniones improvisadas',
+  'copilotAdoption.meetings.adHocOrganised': 'Reuniones improvisadas organizadas',
+  'copilotAdoption.meetings.oneTimeAttended': 'Asistencias a reuniones programadas no recurrentes',
+  'copilotAdoption.meetings.oneTimeOrganised': 'Reuniones programadas no recurrentes organizadas',
+  'copilotAdoption.meetings.recurringAttended': 'Asistencias a sesiones de reuniones recurrentes',
+  'copilotAdoption.meetings.recurringOrganised': 'Sesiones de reuniones recurrentes organizadas',
+  'copilotAdoption.meetings.audioSeconds': 'Actividad de audio (segundos)',
+  'copilotAdoption.meetings.videoSeconds': 'Actividad de vídeo (segundos)',
+  'copilotAdoption.meetings.screenShareSeconds': 'Actividad de uso compartido de pantalla (segundos)',
+  'copilotAdoption.meetings.noSettledDays': 'El período seleccionado no contiene días con datos consolidados que se puedan comparar.',
+  'copilotAdoption.meetings.teamsUnverified': 'Falta el informe diario de Teams o no se ha verificado para todos los días de este intervalo. Prueba otro período o espera a que termine la importación.',
+  'copilotAdoption.meetings.populationCapped': 'El análisis alcanzó el límite de personas con licencia. No se publica una comparación para este subconjunto.',
+  'copilotAdoption.meetings.populationUnknown': 'No se pudo verificar el conjunto de personas evaluadas con licencia.',
+  'copilotAdoption.meetings.queryFailed': 'No se pudieron cargar los datos del flujo de trabajo de reuniones.',
+  'copilotAdoption.meetings.withheld': 'Se han ocultado datos para proteger a los grupos pequeños.',
+  'copilotAdoption.meetings.noQualifiers': 'Ninguna de las personas evaluadas con licencia alcanzó uno de los umbrales de actividad registrada.',
+  'copilotAdoption.server.query.MeetingWorkload': 'datos de actividad de reuniones',
+  'copilotAdoption.server.dataset.meetingWorkload': 'datos de actividad de reuniones',
   'copilotAdoption.workload.title': 'Evidencia de importación por carga de trabajo',
-  'copilotAdoption.workload.warning': 'La cobertura está incompleta o sin verificar. Los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad y las horas previstas; las observaciones positivas siguen siendo evidencia parcial.',
+  'copilotAdoption.workload.warning': 'La cobertura está incompleta o sin verificar. Los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad. Las estimaciones de licencias pueden utilizar la actividad disponible con una advertencia de datos parciales; las previsiones de Cowork siguen omitiéndose.',
   'copilotAdoption.workload.window': 'Período evaluado de informes diarios: del {from} al {through}. Se excluyen los días recientes aún no consolidados.',
   'copilotAdoption.workload.coverage': '{source}: {status} — {verified} de {expected} días verificados',
   'copilotAdoption.workload.complete': 'Completa',
@@ -22,9 +54,9 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.workload.details': 'Por qué puede faltar la verificación de cobertura',
   'copilotAdoption.workload.migration': 'Para verificar la cobertura se necesitan importaciones diarias completas de todo el inquilino. Un día queda sin verificar si sus filas no concuerdan con el registro de importación o si una purga por ámbito de usuarios eliminó actividad. Microsoft Graph solo ofrece datos de los últimos 28 días aproximadamente. Los datos que falten de días anteriores ya no se pueden volver a descargar. Un período móvil de 90 o 180 días puede incluir días sin verificar anteriores a la actualización hasta unos 62 o 152 días después de la actualización. Las importaciones limitadas a un ámbito de usuarios (UserGroupsFilter) y los días con identidades ocultas o ausentes no se verifican. Compruebe el importador de informes de uso y el acceso al almacenamiento de estado; sin estado duradero no hay cobertura verificada.',
   'copilotAdoption.workload.assessmentUnavailable': 'Evaluación de carga de trabajo no disponible',
-  'copilotAdoption.workload.provenDemand': 'Se conserva la demanda demostrada de Copilot. La cobertura no está verificada; se omiten la puntuación de carga de trabajo y las horas previstas.',
+  'copilotAdoption.workload.provenDemand': 'Se conserva la demanda demostrada de Copilot. La cobertura no está verificada; se omite la puntuación de carga de trabajo. Las estimaciones de licencias pueden utilizar la actividad disponible con una advertencia de datos parciales.',
   'copilotAdoption.workload.observedCowork': 'Se conserva el uso observado de Cowork. La cobertura no está verificada; se omiten la carga de coordinación y las horas previstas.',
-  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Los resultados de las importaciones diarias no verifican todas las cargas de trabajo del período evaluado. Las observaciones positivas conservadas son parciales; los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad y las horas previstas. Las marcas antiguas de finalización no permiten establecer esta cobertura.',
+  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Los resultados de las importaciones diarias no verifican todas las cargas de trabajo del período evaluado. Los valores ausentes son desconocidos, no cero. Se omiten las clasificaciones de idoneidad. Las estimaciones de licencias pueden utilizar la actividad disponible con una advertencia de datos parciales; las previsiones de Cowork siguen omitiéndose. Las marcas antiguas de finalización no permiten establecer esta cobertura.',
   'copilotAdoption.loading.ready': 'Informe listo',
   'copilotAdoption.loading.hideStatus': 'Ocultar el estado del informe',
   'copilotAdoption.loading.attention': 'El informe requiere atención',
@@ -468,6 +500,10 @@ const copilotAdoption: Record<keyof typeof en, string> = {
 
   'copilotAdoption.page.bottomRightFrequentButShallowThoseUsersNeedRicher': 'Abajo a la derecha es frecuente pero superficial: esos usuarios necesitan escenarios más ricos. Arriba a la izquierda es profundo pero ocasional: esos usuarios necesitan un motivo para volver mañana.',
   'copilotAdoption.page.howConcentratedUsage': 'Concentración del uso',
+  'copilotAdoption.page.concentrationWithheld': 'Este desglose se oculta para proteger a los grupos pequeños.',
+  'copilotAdoption.page.licensedActivityWithheld': 'Menos de {min} personas con licencia usaron Copilot en este período, por lo que se oculta lo que hicieron. Se siguen mostrando los recuentos de licencias y la tasa de adopción.',
+  'copilotAdoption.page.championProfileWithheld': 'Aquí no se compara a los campeones: hay menos de {min}, o menos de {min} usuarios activos más.',
+  'copilotAdoption.page.compositionHiddenFewPeople': 'La composición está oculta porque hay menos de {min} personas detrás de al menos una semana. Use el gráfico de líneas a continuación, que omite esas semanas.',
   'copilotAdoption.page.shareAllCopilotActivityCohortActiveLicensedUsersHeaviest': 'Participación de toda la actividad Copilot por cohorte de usuarios con licencia activos, primero los de mayor actividad.',
   'copilotAdoption.page.howConcentratedUsage2': 'Concentración del uso',
   'copilotAdoption.page.activeLicensedUsersRankedInteractionCountCutCohortsShowing': 'Usuarios activos con licencia clasificados por número de interacciones y divididos en cohortes, mostrando qué proporción de toda la actividad representa cada uno.',
@@ -817,6 +853,12 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   // Un lado, las cifras de agentes o los creadores de un departamento ocultos a un lector sin See PII (#844)
   'copilotAdoption.combinedViews.segment.withheld.revealsSmallerGroup':
     'Oculto: con las cifras del inquilino, las de este departamento revelarían las de un departamento demasiado pequeño para mostrarse',
+  'copilotAdoption.combinedViews.segment.agentShares.withheld':
+    'Oculto: hay menos de {count} usuarios de agentes en este departamento, o sus cifras revelarían las de un departamento así',
+  'copilotAdoption.combinedViews.agents.withheld':
+    'Menos de {count} personas usaron un agente en este periodo, así que se oculta cuántas lo hicieron y qué hicieron. Un guion no es un cero.',
+  'copilotAdoption.combinedViews.agents.departmentsFloored':
+    'Las cifras por departamento cuentan solo los departamentos con al menos {count} personas activas.',
   'copilotAdoption.combinedViews.segment.builders.fewPeople': 'Oculto: menos de {count} creadores de agentes en este departamento',
   'copilotAdoption.combinedViews.segment.builders.revealsSmallerGroup':
     'Oculto: con los creadores de agentes del inquilino, este recuento revelaría un departamento con menos de {count}',
@@ -867,6 +909,13 @@ const copilotAdoption: Record<keyof typeof en, string> = {
     'También se ocultan los usuarios sin licencia de un departamento más, el más pequeño de la lista, para que los usuarios sin licencia del inquilino menos los departamentos mostrados no revelen un departamento demasiado pequeño para mostrarse.',
   'copilotAdoption.shared.smallestGroupWithheld.agentDepartments':
     'También se ocultan las cifras de agentes de un departamento más, el más pequeño de los mostrados, para que los usuarios activos del inquilino menos los departamentos mostrados no revelen uno demasiado pequeño para mostrarse.',
+  'copilotAdoption.shared.smallestGroupWithheld.agentUseDepartments':
+    'Se omite un departamento más, el más pequeño de la lista, además de los que tienen demasiado pocos usuarios de agentes para mostrarse, para que las interacciones con agentes del inquilino menos los departamentos mostrados no revelen uno de ellos.',
+  // Una cifra oculta a un lector sin See PII porque hay de una a cuatro personas detrás (#844)
+  'copilotAdoption.shared.fewPeople': 'Oculto: hay menos de {min} personas detrás de esta cifra.',
+  'copilotAdoption.shared.smallestGroupWithheld.fewActiveDepartments':
+    'Un departamento tampoco aparece en este gráfico cuando muy pocas personas usaron Copilot en él para representarlo, o cuando su posición revelaría las cifras de uno de esos departamentos.',
+  'copilotAdoption.shared.fewPeopleOrReveals': 'Oculto: hay menos de {min} personas detrás de esta cifra, o permitiría deducir otra que está en ese caso.',
   'copilotAdoption.shared.smallestGroupWithheld.builderDepartments':
     'Los creadores de agentes se ocultan en un departamento con demasiado pocos para mostrarse, y en uno más, el más pequeño de los mostrados, para que los creadores del inquilino menos los departamentos mostrados no revelen un recuento menor.',
   'copilotAdoption.shared.expandableUser.hideAssessment': 'Ocultar la evaluación completa de {user}',
@@ -978,6 +1027,7 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.page.kpi.seatHolderTimeSaved.label': 'Tiempo ya ahorrado por titulares de licencia',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.one': 'Modelado a partir de acciones observadas de Copilot de {users} titular de licencia.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.other': 'Modelado a partir de acciones observadas de Copilot de {users} titulares de licencia.',
+  'copilotAdoption.page.kpi.seatHolderTimeSaved.withheld': 'Esta estimación se oculta para proteger a un grupo reducido.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.open': 'Revisar en Usuarios con licencia',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.what': 'Cuánto tiempo pueden estar devolviendo las licencias de Copilot ya pagadas en el período seleccionado.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.how': 'Las acciones observadas de Copilot en Outlook, Office y reuniones de Teams se multiplican por créditos visibles. Copilot Chat y otras superficies que no son agentes tienen cero minutos de forma predeterminada porque Microsoft no publica un crédito por prompt, y el valor se puede editar en la pestaña Usuarios con licencia. Se excluye la actividad de agentes y Cowork; no se estima el beneficio de Cowork para usuarios existentes.',
@@ -1004,6 +1054,7 @@ const copilotAdoption: Record<keyof typeof en, string> = {
   'copilotAdoption.leadership.reason.stateUnavailable': 'no se pudo acceder a su almacenamiento de configuración.',
   'copilotAdoption.leadership.reason.membershipChanging': 'se está actualizando la pertenencia. Vuelva a cargar en un momento.',
   'copilotAdoption.leadership.reason.complementTooSmall': 'Oculto: menos de {min} personas con licencia quedan fuera del grupo directivo, por lo que compararlo con todo el inquilino permitiría identificarlas.',
+  'copilotAdoption.leadership.reason.tooFewActive': 'Oculto: menos de {min} personas con licencia usaron Copilot en este periodo, en el grupo directivo o fuera de él.',
   'copilotAdoption.leadership.points': '{value} p. p.',
   'copilotAdoption.leadership.cohort': '{licensed} directivos con licencia, {active} de ellos activos. Pertenencia leída el {date}.',
   'copilotAdoption.leadership.column.measure': 'Medida',

@@ -184,12 +184,16 @@ public class TelemetryUploadEndpointTests
     private static readonly DateTime Generated = new(2026, 8, 20, 9, 0, 0, DateTimeKind.Utc);
 
     [TestMethod]
-    public async Task ValidSignature_IsAcceptedWithoutAToken_AndIsPersisted()
+    [DataRow(32)]
+    [DataRow(64)]
+    public async Task ValidSignature_WithEitherShippedClientIdFormat_IsAcceptedWithoutAToken(int hexDigits)
     {
         using var factory = new TelemetryWebAppFactory();
         using var client = factory.CreateApiClient();
 
-        var stats = TestData.Client("integration-client", Generated, build: "1801");
+        var clientId = new string(hexDigits == 32 ? 'a' : 'A', hexDigits);
+        var stats = TestData.Client(clientId, Generated, build: "1801")
+            .WithTables((null, "legacy_table", 3, 0.06m), ("dbo", "current_table", 5, 0m));
         var payload = new TelemetryPayload(stats, TelemetryWebAppFactory.SharedSecret);
 
         var response = await client.PostAsJsonAsync("/api/Telemetry", payload);
@@ -197,8 +201,10 @@ public class TelemetryUploadEndpointTests
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode,
             "Importers have no Entra identity - they authenticate the payload, not themselves.");
         var saved = factory.Store.SavedModels.Single();
-        Assert.AreEqual("integration-client", saved.AnonClientId);
+        Assert.AreEqual(clientId, saved.AnonClientId);
         Assert.AreEqual("1801", saved.BuildVersionLabel);
+        Assert.IsNull(saved.TableStats[0].SchemaName);
+        Assert.AreEqual(0.06m, saved.TableStats[0].TotalSpaceMB, "Older clients still send unbucketed amounts.");
     }
 
     [TestMethod]
@@ -207,7 +213,7 @@ public class TelemetryUploadEndpointTests
         using var factory = new TelemetryWebAppFactory();
         using var client = factory.CreateApiClient();
 
-        var stats = TestData.Client("hostile-client", Generated, build: "1801");
+        var stats = TestData.Client(Guid.Empty.ToString("N"), Generated, build: "1801");
         var payload = new TelemetryPayload(stats, "not-the-shared-secret");
 
         var response = await client.PostAsJsonAsync("/api/Telemetry", payload);
@@ -225,7 +231,7 @@ public class TelemetryUploadEndpointTests
 
         // Built by hand rather than via TelemetryPayload: generating a signature requires Generated,
         // so this shape can only arrive from a malformed or hand-rolled caller.
-        var json = """{"statsModel":{"anonClientId":"no-timestamp"},"secret":"irrelevant"}""";
+        var json = """{"statsModel":{"anonClientId":"00000000000000000000000000000000"},"secret":"irrelevant"}""";
         var response = await client.PostAsync(
             "/api/Telemetry", new StringContent(json, Encoding.UTF8, "application/json"));
 

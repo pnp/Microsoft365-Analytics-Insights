@@ -1,5 +1,4 @@
 import {
-  Button,
   Table,
   TableBody,
   TableCell,
@@ -7,7 +6,7 @@ import {
   TableHeaderCell,
   TableRow,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import StackedAreaChart from '../charts/StackedAreaChart';
 import PageTable from './PageTable';
@@ -28,6 +27,7 @@ import {
   loadTone,
   queryFor,
   toStackedSeries,
+  weeksLeftOutNote,
   useWebActivityStyles,
 } from './webActivityShared';
 
@@ -46,9 +46,9 @@ export default function PagesPanel({
   exporting,
 }: {
   data: WebActivityPages;
-  onExportPages: () => void;
-  onExportQuiet: () => void;
-  onExportSlow: () => void;
+  onExportPages: ExportReportCsv;
+  onExportQuiet: ExportReportCsv;
+  onExportSlow: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useWebActivityStyles();
@@ -72,10 +72,8 @@ export default function PagesPanel({
     empty: t('webActivity.pages.quiet.empty'),
   });
   const sitesLeftOut = leftOutNote(t, data.minimumGroupSize, data.withheldSites);
-  const exportButton = (onClick: () => void) => (
-    <Button appearance="subtle" size="small" icon={<ArrowDownload16Regular />} onClick={onClick} disabled={exporting}>
-      {t('webActivity.common.export')}
-    </Button>
+  const exportButton = (onExport: ExportReportCsv) => (
+    <ReportCsvExportButton label={t('webActivity.common.export')} onExport={onExport} disabled={exporting} />
   );
 
   const items: KpiDefinition[] = [
@@ -254,10 +252,15 @@ export default function PagesPanel({
         <SectionCard
           title={t('webActivity.pages.readOverTime.title')}
           description={t('webActivity.pages.readOverTime.description')}
+          note={weeksLeftOutNote(t, data.minimumGroupSize, data.withheldWeeks)}
           query={queryFor(data.queries, 'pages-period-over-time')}
           isEmpty={data.periodOverTime.length === 0}
         >
-          <StackedAreaChart series={toStackedSeries(data.periodOverTime)} valueLabel={t('webActivity.common.pageViews')} />
+          <StackedAreaChart
+            series={toStackedSeries(data.periodOverTime)}
+            valueLabel={t('webActivity.common.pageViews')}
+            withheldLabel={t('charts.timeSeries.withheld')}
+          />
         </SectionCard>
       </div>
 

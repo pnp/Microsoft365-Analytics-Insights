@@ -2,6 +2,7 @@ extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
+using Common.Entities.CopilotInvestment;
 using Common.Entities.SpoWebActivity;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
@@ -29,7 +30,7 @@ namespace Tests.UnitTests
         private const int Minimum = 5;
 
         [TestMethod]
-        public async Task Search_WithoutSeePii_WithholdsEveryTermAndTheSitesSearched_AndTheCachedSectionKeepsThemForSeePii()
+        public async Task Search_WithoutSeePii_WithholdsEveryTermAndTheSitesSearched_AndSeePiiStillReadsThem()
         {
             var store = new FakeWebActivityStore();
             var query = WebActivityQuery.Create(28, DateTime.UtcNow, 41);
@@ -48,7 +49,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual(10, (int)trimmed["kpis"]["searchers"]);
                 Assert.AreEqual(2, ((JArray)trimmed["trend"]).Count);
 
-                // The next reader holds the permission and is served the complete section from the same cache entry.
+                // The next reader holds the permission and is served the complete section.
                 host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
                 var full = JObject.Parse(await host.Client.GetStringAsync("api/WebActivity/search?days=28&top=41"));
                 CollectionAssert.AreEqual(
@@ -58,7 +59,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual(1, ((JArray)full["bySite"]).Count);
                 Assert.IsFalse((bool)full["termsWithheld"]);
                 Assert.AreEqual(JTokenType.Null, full["minimumGroupSize"].Type);
-                Assert.AreEqual(1, store.SearchCalls, "The second reader must have been served from the cache.");
+                Assert.AreEqual(2, store.SearchCalls, "A See PII reader is served the section built for them, never the entry this reader is floored from.");
             });
         }
 
@@ -202,6 +203,8 @@ namespace Tests.UnitTests
                     new WebActivityStackPoint { WeekStart = week, Name = "(unknown site)", Count = 2 },
                 },
             };
+
+            visits.People = new WebActivityPeopleCounts().Set(WebActivityPeopleCounts.Week, WebActivityPeopleCounts.WeekKey(week), 60);
 
             var trimmed = visits.WithoutSmallGroups(Minimum);
 
@@ -462,6 +465,40 @@ namespace Tests.UnitTests
             });
         }
 
+        [TestMethod]
+        public async Task Export_CachesExcelAndStandardFilesSeparately_WithoutSharingProtectedRows()
+        {
+            var store = new FakeWebActivityStore();
+            store.Pages.TopPages[0].AverageSecondsOnPage = 1.25;
+            const string path = "api/WebActivity/export/pages?days=28&top=49";
+            const string spanishPath = path + "&excelLocale=es-ES";
+
+            await WithHost(store, Enumerable.Empty<string>(), async host =>
+            {
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var excel = await host.Client.GetStringAsync(spanishPath);
+                StringAssert.StartsWith(excel, "Page title;URL;Site;");
+                StringAssert.Contains(excel, ";1,25;");
+                StringAssert.Contains(excel, "Grievances");
+                StringAssert.Contains(excel, "Unique page views");
+
+                var standard = await host.Client.GetStringAsync(path);
+                StringAssert.StartsWith(standard, "Page title,URL,Site,");
+                StringAssert.Contains(standard, ",1.25,");
+                Assert.AreEqual(excel, await host.Client.GetStringAsync(spanishPath));
+                Assert.AreEqual(2, store.PagesCalls, "A repeat download must use the corresponding cache entry.");
+
+                host.Principal = PortalTestHost.SignedIn();
+                var floored = await host.Client.GetStringAsync(spanishPath);
+                StringAssert.StartsWith(floored, "Page title;URL;Site;");
+                Assert.IsFalse(floored.Contains("Grievances"));
+                Assert.IsFalse(floored.Contains("Unique page views"));
+
+                using (var refused = await host.Client.GetAsync("api/WebActivity/export/search-terms?excelLocale=es-ES"))
+                    Assert.AreEqual(HttpStatusCode.Forbidden, refused.StatusCode);
+            });
+        }
+
         private static string FirstField(string csvLine) => csvLine.Split(',')[0];
 
         /// <summary>
@@ -576,6 +613,7 @@ namespace Tests.UnitTests
                 Journeys = q => new WebActivityJourneys
                 {
                     Window = WebActivityWindow.From(q),
+                    People = new WebActivityPeopleCounts().Set(WebActivityPeopleCounts.All, 0, 40),
                     Kpis = new WebActivityJourneyKpis { Visits = 400 },
                     EntryPages = new List<WebActivityPageRow> { Endpoint("Home", 300, 30), Endpoint("News", 40, 8), Endpoint("Grievances", 3, 2) },
                     BouncePages = new List<WebActivityPageRow> { Endpoint("HR policies", 50, 12), Endpoint("News", 40, 8), Endpoint("Forms", 30, 6) },
@@ -711,6 +749,7 @@ namespace Tests.UnitTests
                 {
                     Window = WebActivityWindow.From(q),
                     Kpis = new WebActivityPageKpis { PageViews = 1024, UniquePageViews = 343 },
+                    People = new WebActivityPeopleCounts().Set(WebActivityPeopleCounts.All, 0, 40),
                     TopPages = new List<WebActivityPageRow> { Viewed("Home", 900, 300, 40), Viewed("News", 120, 40, 8) },
                     SlowestPages = new List<WebActivityPageRow> { Viewed("News", 120, 40, 8) },
                 },
@@ -1082,6 +1121,420 @@ namespace Tests.UnitTests
             CollectionAssert.Contains(wholeList, steps[1]);
         }
 
+        private static readonly DateTime Monday = new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc);
+
+        private static WebActivityBucket Bucket(string key, long count) => new WebActivityBucket { Key = key, Label = key, Count = count };
+
+        private static WebActivityStackPoint Point(int week, string name, long count) =>
+            new WebActivityStackPoint { WeekStart = Monday.AddDays(7 * week), Name = name, Count = count };
+
+        private static WebActivityPeopleCounts CountWeeks(WebActivityPeopleCounts people, string kind, params int[] perWeek)
+        {
+            for (var i = 0; i < perWeek.Length; i++) people.Set(kind, WebActivityPeopleCounts.WeekKey(Monday.AddDays(7 * i)), perWeek[i]);
+            return people;
+        }
+
+        /// <summary>
+        /// A reader whose whole scope is one to four people is shown no figure on any tab, on screen or in a file: its totals
+        /// are those people's. A scope nobody is in still shows its zeros, and five people are enough.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(0)]
+        [DataRow(1)]
+        [DataRow(4)]
+        [DataRow(5)]
+        [DataRow(20)]
+        public async Task TheWholeScopesFigures_WithoutSeePii_AreWithheldWhenOneToFourPeopleAreBehindThem(int people)
+        {
+            long views = people * 10;
+            var counts = CountWeeks(
+                CountWeeks(new WebActivityPeopleCounts(), WebActivityPeopleCounts.Week, people), WebActivityPeopleCounts.SearchWeek, people)
+                .Set(WebActivityPeopleCounts.All, 0, people)
+                .Set(WebActivityPeopleCounts.Searchers, 0, people)
+                .Set(WebActivityPeopleCounts.Depth, 0, people)
+                .Set(WebActivityPeopleCounts.VisitDay, 0, people)
+                .Set(WebActivityPeopleCounts.VisitOutOfHours, 0, people);
+            List<WebActivityTrendPoint> Weeks() =>
+                new List<WebActivityTrendPoint> { new WebActivityTrendPoint { WeekStart = Monday, PageViews = views, Visits = views, Visitors = people, Bounces = views, Searches = views } };
+            List<WebActivityNamedCount> Sites() => new List<WebActivityNamedCount> { new WebActivityNamedCount { Name = "Contoso Intranet", Count = views, People = people } };
+            var store = new SectionStore
+            {
+                Overview = q => new WebActivityOverview
+                {
+                    Window = WebActivityWindow.From(q),
+                    People = counts,
+                    Kpis = new WebActivityOverviewKpis { PageViews = views, Visits = views, Visitors = people, BouncePct = people > 0 ? 100 : 0, ReturningVisitors = people },
+                    Trend = Weeks(),
+                    VisitDepth = new List<WebActivityBucket> { Bucket("1 page", views) },
+                    TopSites = Sites(),
+                },
+                Visits = q => new WebActivityVisits
+                {
+                    Window = WebActivityWindow.From(q),
+                    People = counts,
+                    Kpis = new WebActivityVisitKpis { Visits = views, Visitors = people, OutOfHoursVisits = 0, OutOfHoursPct = 0 },
+                    Trend = Weeks(),
+                    ByDay = new List<WebActivityBucket> { Bucket("0", views) },
+                    BySite = Sites(),
+                },
+                Pages = q => new WebActivityPages
+                {
+                    Window = WebActivityWindow.From(q),
+                    People = counts,
+                    Kpis = new WebActivityPageKpis { PageViews = views },
+                    TopPages = new List<WebActivityPageRow> { Endpoint("Home", views, people) },
+                },
+                Journeys = q => new WebActivityJourneys
+                {
+                    Window = WebActivityWindow.From(q),
+                    People = counts,
+                    Kpis = new WebActivityJourneyKpis { Visits = views, Bounces = views, BouncePct = people > 0 ? 100 : 0 },
+                    Depth = new List<WebActivityBucket> { Bucket("1 page", views) },
+                    EntryPages = new List<WebActivityPageRow> { Endpoint("Home", views, people) },
+                },
+                Geography = q => new WebActivityGeography
+                {
+                    Window = WebActivityWindow.From(q),
+                    People = counts,
+                    Kpis = new WebActivityGeographyKpis { Visits = views, Visitors = people, CountryPageViews = views },
+                    Countries = new List<WebActivityPlaceRow> { new WebActivityPlaceRow { Name = "Spain", PageViews = views, Visitors = people } },
+                    Cities = new List<WebActivityPlaceRow> { new WebActivityPlaceRow { Name = "Madrid", PageViews = views, Visitors = people } },
+                },
+                Search = q => new WebActivitySearch
+                {
+                    Window = WebActivityWindow.From(q),
+                    People = counts,
+                    Kpis = new WebActivitySearchKpis { Searches = views, Searchers = people },
+                    Trend = Weeks(),
+                },
+                Technology = q => new WebActivityTechnology
+                {
+                    Window = WebActivityWindow.From(q),
+                    People = counts,
+                    Kpis = new WebActivityTechnologyKpis { PageViews = views },
+                    Detail = new List<WebActivityTechnologyDetailRow> { new WebActivityTechnologyDetailRow { Browser = "Edge", City = "Madrid", PageViews = views, Visitors = people } },
+                },
+            };
+            var small = people > 0 && people < Minimum;
+            await WithHost(store, Enumerable.Empty<string>(), async host =>
+            {
+                foreach (var (tab, figure) in new[]
+                {
+                    ("overview", "pageViews"), ("visits", "visits"), ("pages", "pageViews"), ("journeys", "visits"),
+                    ("geography", "visits"), ("search", "searches"), ("technology", "pageViews"),
+                })
+                {
+                    host.Principal = PortalTestHost.SignedIn();
+                    var section = JObject.Parse(await host.Client.GetStringAsync("api/WebActivity/" + tab + "?days=28"));
+                    Assert.AreEqual(small, (bool?)section["withheld"] == true, tab);
+                    Assert.AreEqual(Minimum, (int)section["minimumGroupSize"], tab);
+                    if (small)
+                    {
+                        Assert.AreEqual(JTokenType.Null, section["kpis"].Type, tab);
+                        var lists = section.Properties().Where(p => p.Name != "queries" && p.Value is JArray).ToList();
+                        Assert.IsTrue(lists.Count > 0 && lists.All(p => !p.Value.Any()), tab + " lists nothing.");
+                    }
+                    else
+                    {
+                        Assert.AreEqual(views, (long)section["kpis"][figure], tab + ": the scope's own total, zero when nobody is in it.");
+                        if (tab == "overview" || tab == "visits") Assert.AreEqual(views, (long)section["trend"][0]["pageViews"], tab);
+                        if (tab == "overview" || tab == "journeys") Assert.AreEqual(people > 0 ? 100 : 0, (double)section["kpis"]["bouncePct"], tab);
+                    }
+
+                    host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                    var full = JObject.Parse(await host.Client.GetStringAsync("api/WebActivity/" + tab + "?days=28"));
+                    Assert.AreEqual(views, (long)full["kpis"][figure], tab);
+                    Assert.IsNull(full["withheld"], tab + ": nothing is said to a reader nothing is withheld from.");
+                }
+
+                // A file of a withheld screen is refused with the permission it needs, not sent empty.
+                host.Principal = PortalTestHost.SignedIn();
+                foreach (var file in new[] { "pages", "entry-pages", "technology" })
+                {
+                    using (var response = await host.Client.GetAsync("api/WebActivity/export/" + file + "?days=28"))
+                        Assert.AreEqual(small ? HttpStatusCode.Forbidden : HttpStatusCode.OK, response.StatusCode, file);
+                }
+            });
+        }
+
+        /// <summary>
+        /// When the people behind the figures could not be counted, nothing says they are enough: the screen shows nothing, with
+        /// the failed query beside it, and a file is the failure it is rather than a refusal.
+        /// </summary>
+        [TestMethod]
+        public async Task PeopleWhoCouldNotBeCounted_WithoutSeePii_AreTreatedAsTooFew()
+        {
+            var store = new SectionStore
+            {
+                Pages = q => new WebActivityPages
+                {
+                    Window = WebActivityWindow.From(q),
+                    Kpis = new WebActivityPageKpis { PageViews = 500 },
+                    Queries = new List<WebActivityQueryInfo> { new WebActivityQueryInfo { Key = "pages-people", Error = "Timed out." } },
+                },
+            };
+            await WithHost(store, Enumerable.Empty<string>(), async host =>
+            {
+                var pages = JObject.Parse(await host.Client.GetStringAsync("api/WebActivity/pages?days=28"));
+                Assert.IsTrue((bool)pages["withheld"]);
+                Assert.AreEqual("Timed out.", (string)pages["queries"][0]["error"]);
+                using (var file = await host.Client.GetAsync("api/WebActivity/export/pages?days=28"))
+                    Assert.AreEqual(HttpStatusCode.ServiceUnavailable, file.StatusCode);
+            });
+        }
+
+        /// <summary>
+        /// A week of four people is withheld with the smallest week shown beside it, so the period less the weeks shown is
+        /// never those four people's - and it is the same two weeks on every tab, whose weekly figures all add up to the same
+        /// page views. A week whose visits all started the week before is judged on its page views' people.
+        /// </summary>
+        [TestMethod]
+        public void WeeksOfFewerThanFivePeople_AreWithheldWithTheSmallestShown_TheSameWeeksOnEveryTab()
+        {
+            var people = CountWeeks(new WebActivityPeopleCounts(), WebActivityPeopleCounts.Week, 30, 12, 9, 25, 0);
+            CountWeeks(people, WebActivityPeopleCounts.VisitWeek, 30, 12, 4, 25, 0);
+            CountWeeks(people, WebActivityPeopleCounts.BounceWeek, 20, 10, 3, 6, 0);
+            people.Set(WebActivityPeopleCounts.All, 0, 40).Set(WebActivityPeopleCounts.Depth, 0, 20);
+            var views = new long[] { 300, 120, 50, 250, 0 };
+            List<WebActivityTrendPoint> Trend() => views.Select((v, i) => new WebActivityTrendPoint
+            {
+                WeekStart = Monday.AddDays(7 * i), PageViews = v, Visits = v / 2, Visitors = (int)(v / 10), Bounces = v / 5,
+            }).ToList();
+            List<WebActivityStackPoint> Stack(string name) => views.Take(4).Select((v, i) => Point(i, name, v)).ToList();
+
+            var overview = new WebActivityOverview { People = people, Trend = Trend(), Kpis = new WebActivityOverviewKpis { PageViews = 720, Visitors = 40, BouncePct = 20 } };
+            var visits = new WebActivityVisits { People = people, Trend = Trend(), SiteOverTime = Stack("(unknown site)"), Kpis = new WebActivityVisitKpis { Visits = 360, Visitors = 40 } };
+            var pages = new WebActivityPages { People = people, PeriodOverTime = Stack("Afternoon"), Kpis = new WebActivityPageKpis { PageViews = 720 } };
+            for (var i = 0; i < 4; i++) people.Set(WebActivityPeopleCounts.WeekPeriod, WebActivityPeopleCounts.WeekKey(Monday.AddDays(7 * i)) * 10 + 3, 20);
+            var geography = new WebActivityGeography { People = people, CountryOverTime = Stack("(unknown country)"), Kpis = new WebActivityGeographyKpis { Visits = 360, Visitors = 40 } };
+            var technology = new WebActivityTechnology { People = people, DeviceOverTime = Stack("(unknown device)"), Kpis = new WebActivityTechnologyKpis { PageViews = 720 } };
+
+            var hidden = new[] { Monday.AddDays(7), Monday.AddDays(14) };
+            var shownOverview = overview.WithoutSmallGroups(Minimum);
+            var shownVisits = visits.WithoutSmallGroups(Minimum);
+            foreach (var trend in new[] { shownOverview.Trend, shownVisits.Trend })
+            {
+                CollectionAssert.AreEqual(hidden, trend.Where(p => p.Withheld).Select(p => p.WeekStart).ToArray());
+                Assert.IsTrue(trend.Where(p => p.Withheld).All(p => p.PageViews == null && p.Visits == null && p.Visitors == null && p.Bounces == null));
+                CollectionAssert.AreEqual(new long?[] { 300, 250, 0 }, trend.Where(p => !p.Withheld).Select(p => p.PageViews).ToArray(), "A week of nobody is zero, not withheld.");
+            }
+            Assert.IsTrue(shownVisits.Trend.All(p => p.Bounces == null), "The Visits tab does not chart one-page visits, so it is not sent them.");
+            CollectionAssert.AreEqual(new long?[] { 60, null, null, 50, 0 }, shownOverview.Trend.Select(p => p.Bounces).ToArray());
+
+            foreach (var (stack, weeks) in new[]
+            {
+                (shownVisits.SiteOverTime, shownVisits.WithheldWeeks),
+                (pages.WithoutSmallGroups(Minimum).PeriodOverTime, pages.WithoutSmallGroups(Minimum).WithheldWeeks),
+                (geography.WithoutSmallGroups(Minimum).CountryOverTime, geography.WithoutSmallGroups(Minimum).WithheldWeeks),
+                (technology.WithoutSmallGroups(Minimum, new HashSet<string>()).DeviceOverTime, technology.WithoutSmallGroups(Minimum, new HashSet<string>()).WithheldWeeks),
+            })
+            {
+                CollectionAssert.AreEqual(hidden, stack.Where(p => p.Withheld).Select(p => p.WeekStart).ToArray());
+                Assert.IsTrue(stack.Where(p => p.Withheld).All(p => p.Count == null));
+                Assert.AreEqual(2, weeks);
+            }
+
+            CollectionAssert.AreEqual(views.Cast<long?>().ToArray(), overview.Trend.Select(p => p.PageViews).ToArray(), "The cached weeks are never edited.");
+            Assert.IsTrue(visits.SiteOverTime.All(p => p.Count != null));
+        }
+
+        /// <summary>
+        /// The visits by period of the day are their hours' added up, so the two are floored together: an hour of two people
+        /// goes with the smallest hour of its own period, and a period of one hour needs none beside it when the period is
+        /// withheld too. The earliest and latest hours repeat an hour, and the visits out of hours a few hours of it.
+        /// </summary>
+        [TestMethod]
+        public void VisitsByDayPeriodAndHour_WithoutSeePii_LeaveOutTooFewPeople_AndTheHeadlineFiguresThatRepeatThem()
+        {
+            var people = new WebActivityPeopleCounts().Set(WebActivityPeopleCounts.All, 0, 40)
+                .Set(WebActivityPeopleCounts.VisitDay, 0, 30).Set(WebActivityPeopleCounts.VisitDay, 1, 9).Set(WebActivityPeopleCounts.VisitDay, 5, 2)
+                .Set(WebActivityPeopleCounts.VisitHour, 9, 30).Set(WebActivityPeopleCounts.VisitHour, 10, 8).Set(WebActivityPeopleCounts.VisitHour, 11, 2)
+                .Set(WebActivityPeopleCounts.VisitHour, 12, 20).Set(WebActivityPeopleCounts.VisitHour, 13, 6).Set(WebActivityPeopleCounts.VisitHour, 14, 12)
+                .Set(WebActivityPeopleCounts.VisitPeriod, 2, 33).Set(WebActivityPeopleCounts.VisitPeriod, 3, 25)
+                .Set(WebActivityPeopleCounts.VisitOutOfHours, 0, 39).Set(WebActivityPeopleCounts.VisitOutOfHours, 1, 2);
+            var visits = new WebActivityVisits
+            {
+                People = people,
+                Kpis = new WebActivityVisitKpis { Visits = 200, Visitors = 40, EarliestVisitHour = 9, LatestVisitHour = 14, OutOfHoursVisits = 3, OutOfHoursPct = 1.5 },
+                ByDay = new List<WebActivityBucket> { Bucket("0", 150), Bucket("1", 47), Bucket("2", 0), Bucket("5", 3) },
+                ByPeriodOfDay = new List<WebActivityBucket> { Bucket("earlyMorning", 0), Bucket("lateMorning", 120), Bucket("afternoon", 80) },
+                ByHour = new List<WebActivityBucket> { Bucket("08", 0), Bucket("09", 100), Bucket("10", 16), Bucket("11", 4), Bucket("12", 50), Bucket("13", 10), Bucket("14", 20) },
+            };
+
+            var shown = visits.WithoutSmallGroups(Minimum);
+
+            CollectionAssert.AreEqual(new[] { "0", "2" }, shown.ByDay.Select(b => b.Key).ToArray(), "Saturday's two people, and Tuesday beside them. Wednesday is nobody's.");
+            Assert.AreEqual(2, shown.WithheldDays);
+            CollectionAssert.AreEqual(new[] { "08", "09", "12", "13", "14" }, shown.ByHour.Select(b => b.Key).ToArray(),
+                "11:00's two people go with 10:00, the smallest hour of the same period - not 13:00, the smallest of the day.");
+            Assert.AreEqual(2, shown.WithheldHours);
+            Assert.AreEqual(0, shown.WithheldPeriods);
+            Assert.AreEqual(20, shown.ByPeriodOfDay.Single(p => p.Key == "lateMorning").Count - 100, "What is left of the period is both hours together.");
+            Assert.AreEqual(9, shown.Kpis.EarliestVisitHour);
+            Assert.AreEqual(14, shown.Kpis.LatestVisitHour);
+            Assert.IsNull(shown.Kpis.OutOfHoursVisits);
+            Assert.IsNull(shown.Kpis.OutOfHoursPct);
+            Assert.AreEqual(3, visits.Kpis.OutOfHoursVisits, "The cached figures are never edited.");
+
+            // Four people at the earliest hour: neither the hour nor the headline that names it is shown.
+            people.Set(WebActivityPeopleCounts.VisitHour, 9, 4).Set(WebActivityPeopleCounts.VisitOutOfHours, 1, 6);
+            var early = visits.WithoutSmallGroups(Minimum);
+            Assert.IsNull(early.Kpis.EarliestVisitHour);
+            Assert.AreEqual(14, early.Kpis.LatestVisitHour);
+            Assert.AreEqual(3, early.Kpis.OutOfHoursVisits, "Six people visited out of hours.");
+        }
+
+        /// <summary>
+        /// The bounce rate is the one-page visits' share of the visits: when their band is left out - of too few people, or as
+        /// the smallest beside one - the rate, the weekly one-page visits and the verdict that quotes it go too.
+        /// </summary>
+        [TestMethod]
+        public void VisitDepth_WithoutSeePii_LeavesOutTooFewPeople_AndTheBounceRateWithTheOnePageBand()
+        {
+            WebActivityPeopleCounts People(int onePage, int twoPages, int more) => CountWeeks(
+                CountWeeks(new WebActivityPeopleCounts(), WebActivityPeopleCounts.Week, 40), WebActivityPeopleCounts.BounceWeek, onePage)
+                .Set(WebActivityPeopleCounts.All, 0, 40)
+                .Set(WebActivityPeopleCounts.Depth, 0, onePage).Set(WebActivityPeopleCounts.Depth, 1, twoPages).Set(WebActivityPeopleCounts.Depth, 2, more);
+            List<WebActivityBucket> Depth() => new List<WebActivityBucket> { Bucket("1 page", 50), Bucket("2 pages", 30), Bucket("3-5 pages", 20), Bucket("6-10 pages", 0) };
+            WebActivityOverview Overview(WebActivityPeopleCounts people) => new WebActivityOverview
+            {
+                People = people,
+                Kpis = new WebActivityOverviewKpis { PageViews = 200, Visits = 100, Visitors = 40, BouncePct = 50 },
+                Trend = new List<WebActivityTrendPoint> { new WebActivityTrendPoint { WeekStart = Monday, PageViews = 200, Visits = 100, Visitors = 40, Bounces = 50 } },
+                VisitDepth = Depth(),
+                Judgements = new List<WebActivityJudgement> { new WebActivityJudgement { Key = "bounce" }, new WebActivityJudgement { Key = "reach" } },
+            };
+            WebActivityJourneys Journeys(WebActivityPeopleCounts people) => new WebActivityJourneys
+            {
+                People = people, Depth = Depth(), Kpis = new WebActivityJourneyKpis { Visits = 100, Bounces = 50, BouncePct = 50 },
+            };
+
+            // Three people read three pages or more. One page has fewer people than two, so it goes with them.
+            var overview = Overview(People(8, 25, 3)).WithoutSmallGroups(Minimum);
+            var journeys = Journeys(People(8, 25, 3)).WithoutSmallGroups(Minimum);
+            foreach (var depth in new[] { overview.VisitDepth, journeys.Depth })
+                CollectionAssert.AreEqual(new[] { "2 pages", "6-10 pages" }, depth.Select(b => b.Key).ToArray());
+            Assert.AreEqual(2, overview.WithheldDepths);
+            Assert.AreEqual(2, journeys.WithheldDepths);
+            Assert.IsNull(overview.Kpis.BouncePct);
+            Assert.IsNull(overview.Trend[0].Bounces);
+            Assert.AreEqual(200, overview.Trend[0].PageViews);
+            CollectionAssert.AreEqual(new[] { "reach" }, overview.Judgements.Select(j => j.Key).ToArray());
+            Assert.IsNull(journeys.Kpis.Bounces);
+            Assert.IsNull(journeys.Kpis.BouncePct);
+
+            // Two pages has the fewest people now, so the one-page visits stay, and the bounce rate with them.
+            overview = Overview(People(25, 8, 3)).WithoutSmallGroups(Minimum);
+            CollectionAssert.AreEqual(new[] { "1 page", "6-10 pages" }, overview.VisitDepth.Select(b => b.Key).ToArray());
+            Assert.AreEqual(50, overview.Kpis.BouncePct);
+            Assert.AreEqual(50, overview.Trend[0].Bounces);
+            Assert.AreEqual(2, overview.Judgements.Count);
+            Assert.AreEqual(50, Journeys(People(25, 8, 3)).WithoutSmallGroups(Minimum).Kpis.Bounces);
+        }
+
+        [TestMethod]
+        public void OverviewCellsAndNewAndReturningVisitors_WithoutSeePii_LeaveOutTooFewPeople()
+        {
+            WebActivityHeatCell Cell(int day, int hour, long views) => new WebActivityHeatCell { Day = day, Hour = hour, PageViews = views, Visits = views / 2 };
+            var people = new WebActivityPeopleCounts().Set(WebActivityPeopleCounts.All, 0, 40)
+                .Set(WebActivityPeopleCounts.Cell, 9, 30).Set(WebActivityPeopleCounts.Cell, 10, 7).Set(WebActivityPeopleCounts.Cell, 11, 1)
+                .Set(WebActivityPeopleCounts.Cell, 14, 6).Set(WebActivityPeopleCounts.Cell, 15, 12);
+            WebActivityOverview Overview(int newVisitors, int returning, int lapsed) => new WebActivityOverview
+            {
+                People = people,
+                Kpis = new WebActivityOverviewKpis { PageViews = 200, Visitors = 40, NewVisitors = newVisitors, ReturningVisitors = returning },
+                LapsedVisitors = lapsed,
+                Heatmap = new List<WebActivityHeatCell> { Cell(0, 9, 100), Cell(0, 10, 20), Cell(0, 11, 2), Cell(0, 14, 18), Cell(0, 15, 60) },
+            };
+
+            var shown = Overview(10, 25, 5).WithoutSmallGroups(Minimum);
+            CollectionAssert.AreEqual(new[] { 9, 14, 15 }, shown.Heatmap.Select(c => c.Hour).ToArray(),
+                "One person at eleven, and ten o'clock, the smallest cell of the same period of the day, whose page views the Page views tab gives.");
+            Assert.AreEqual(2, shown.WithheldCells);
+            Assert.IsTrue(shown.Heatmap.All(c => c.Visits == null), "No tab shows a cell's visits.");
+            Assert.AreEqual(10, shown.Kpis.NewVisitors);
+            Assert.AreEqual(25, shown.Kpis.ReturningVisitors);
+
+            // Three new visitors, whose complement in the visitors would be the returning ones and the few lapsed.
+            shown = Overview(3, 36, 1).WithoutSmallGroups(Minimum);
+            Assert.IsNull(shown.Kpis.NewVisitors);
+            Assert.IsNull(shown.Kpis.ReturningVisitors);
+            Assert.AreEqual(40, shown.Kpis.Visitors);
+        }
+
+        /// <summary>
+        /// A stacked chart cannot leave out one band of one week, so a period of the day that has too few people in some week
+        /// is folded, in every week, with the others - and with the smallest shown when that band would still be a few
+        /// people's. Each week's total is unchanged.
+        /// </summary>
+        [TestMethod]
+        public void PeriodsOverTime_WithoutSeePii_FoldsPeriodsOfTooFewPeople_UntilTheBandIsNeverAFewPeoples()
+        {
+            var people = CountWeeks(new WebActivityPeopleCounts(), WebActivityPeopleCounts.Week, 30, 30).Set(WebActivityPeopleCounts.All, 0, 40);
+            void Period(int week, int period, int count) =>
+                people.Set(WebActivityPeopleCounts.WeekPeriod, WebActivityPeopleCounts.WeekKey(Monday.AddDays(7 * week)) * 10 + period, count);
+            foreach (var week in new[] { 0, 1 })
+            {
+                Period(week, 1, 7);
+                Period(week, 2, 25);
+                Period(week, 3, 20);
+            }
+            Period(1, 4, 2);
+            var pages = new WebActivityPages
+            {
+                People = people,
+                Kpis = new WebActivityPageKpis { PageViews = 390 },
+                PeriodOverTime = new List<WebActivityStackPoint>
+                {
+                    Point(0, "Early morning", 20), Point(0, "Late morning", 100), Point(0, "Afternoon", 80),
+                    Point(1, "Early morning", 10), Point(1, "Late morning", 90), Point(1, "Afternoon", 85), Point(1, "Evening", 5),
+                },
+            };
+
+            var shown = pages.WithoutSmallGroups(Minimum).PeriodOverTime;
+
+            CollectionAssert.AreEquivalent(new[] { "Late morning", "Afternoon", "(other times of day)" }, shown.Select(p => p.Name).Distinct().ToArray());
+            Assert.AreEqual(5 + 10, shown.Single(p => p.WeekStart == Monday.AddDays(7) && p.Name == "(other times of day)").Count,
+                "The evening's two people, never on their own: the early morning, the smallest shown that week, is folded with them.");
+            Assert.AreEqual(20, shown.Single(p => p.WeekStart == Monday && p.Name == "(other times of day)").Count);
+            Assert.AreEqual(pages.PeriodOverTime.Sum(p => p.Count), shown.Sum(p => p.Count));
+
+            Period(1, 4, 5);
+            Assert.AreEqual(4, pages.WithoutSmallGroups(Minimum).PeriodOverTime.Select(p => p.Name).Distinct().Count(), "Five people are enough.");
+        }
+
+        [TestMethod]
+        public void SearchWeeksDaysAndPeriods_AndClicks_WithoutSeePii_LeaveOutTooFewPeople()
+        {
+            var people = CountWeeks(new WebActivityPeopleCounts(), WebActivityPeopleCounts.SearchWeek, 12, 4, 9)
+                .Set(WebActivityPeopleCounts.Searchers, 0, 20)
+                .Set(WebActivityPeopleCounts.SearchDay, 0, 15).Set(WebActivityPeopleCounts.SearchDay, 1, 5)
+                .Set(WebActivityPeopleCounts.SearchPeriod, 2, 18).Set(WebActivityPeopleCounts.SearchPeriod, 3, 1);
+            var search = new WebActivitySearch
+            {
+                People = people,
+                Kpis = new WebActivitySearchKpis { Searches = 60, Searchers = 20 },
+                Trend = new[] { 30L, 6, 24 }.Select((s, i) => new WebActivityTrendPoint { WeekStart = Monday.AddDays(7 * i), Searches = s }).ToList(),
+                ByDay = new List<WebActivityBucket> { Bucket("0", 45), Bucket("1", 15) },
+                ByPeriodOfDay = new List<WebActivityBucket> { Bucket("lateMorning", 58), Bucket("afternoon", 2), Bucket("evening", 0) },
+            }.WithoutSmallGroups(Minimum);
+
+            CollectionAssert.AreEqual(new long?[] { 30, null, null }, search.Trend.Select(p => p.Searches).ToArray());
+            Assert.AreEqual(2, search.WithheldWeeks);
+            Assert.AreEqual(2, search.ByDay.Count, "Five searchers are enough.");
+            CollectionAssert.AreEqual(new[] { "evening" }, search.ByPeriodOfDay.Select(p => p.Key).ToArray());
+            Assert.AreEqual(2, search.WithheldPeriods);
+
+            WebActivityJourneys Clicked(int most) => new WebActivityJourneys
+            {
+                People = new WebActivityPeopleCounts().Set(WebActivityPeopleCounts.All, 0, 40),
+                Kpis = new WebActivityJourneyKpis { Visits = 100, Clicks = 9 },
+                ClickedElements = new List<WebActivityNamedCount> { new WebActivityNamedCount { Name = "Book a desk", Count = 9, People = most } },
+            }.WithoutSmallGroups(Minimum);
+            Assert.IsNull(Clicked(4).Kpis.Clicks, "Perhaps only four people clicked at all.");
+            Assert.AreEqual(9, Clicked(5).Kpis.Clicks);
+        }
+
         [TestMethod]
         public void WithoutSmallGroups_ReturnsACopy_AndLeavesTheCachedSectionAsItWasBuilt()
         {
@@ -1172,8 +1625,19 @@ namespace Tests.UnitTests
             private static readonly DateTime Week1 = new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc);
             private static readonly DateTime Week2 = Week1.AddDays(7);
 
+            /// <summary>Sixty people behind every week, both visit depths and all the searches.</summary>
+            private static WebActivityPeopleCounts People() => new WebActivityPeopleCounts()
+                .Set(WebActivityPeopleCounts.All, 0, 60)
+                .Set(WebActivityPeopleCounts.Week, WebActivityPeopleCounts.WeekKey(Week1), 60)
+                .Set(WebActivityPeopleCounts.Week, WebActivityPeopleCounts.WeekKey(Week2), 60)
+                .Set(WebActivityPeopleCounts.Depth, 0, 60)
+                .Set(WebActivityPeopleCounts.Depth, 1, 60)
+                .Set(WebActivityPeopleCounts.SearchWeek, WebActivityPeopleCounts.WeekKey(Week1), 10)
+                .Set(WebActivityPeopleCounts.SearchWeek, WebActivityPeopleCounts.WeekKey(Week2), 10);
+
             internal WebActivityOverview Overview { get; } = new WebActivityOverview
             {
+                People = People(),
                 Kpis = new WebActivityOverviewKpis { PageViews = 1000, Visits = 300, Visitors = 53 },
                 TopSites = Sites().Select(s => new WebActivityNamedCount { Name = s.Name, Count = s.PageViews, People = s.Visitors }).ToList(),
                 VisitorSegments = new List<WebActivityBucket>
@@ -1188,6 +1652,7 @@ namespace Tests.UnitTests
 
             internal WebActivityVisits Visits { get; } = new WebActivityVisits
             {
+                People = People(),
                 Kpis = new WebActivityVisitKpis { Visits = 300, Visitors = 60 },
                 BySite = Sites().Select((s, i) => new WebActivityNamedCount { Name = s.Name, Count = s.Visits, People = s.Visitors, Key = i + 1 }).ToList(),
                 ByPage = new List<WebActivityNamedCount>
@@ -1212,6 +1677,7 @@ namespace Tests.UnitTests
 
             internal WebActivityPages Pages { get; } = new WebActivityPages
             {
+                People = People(),
                 Kpis = new WebActivityPageKpis { PageViews = 1000, UniquePageViews = 600 },
                 TopPages = new List<WebActivityPageRow>
                 {
@@ -1232,6 +1698,7 @@ namespace Tests.UnitTests
 
             internal WebActivityJourneys Journeys { get; } = new WebActivityJourneys
             {
+                People = People(),
                 Kpis = new WebActivityJourneyKpis { Visits = 300, Clicks = 20 },
                 EntryPages = new List<WebActivityPageRow>
                 {
@@ -1264,8 +1731,8 @@ namespace Tests.UnitTests
                 FlowsCoveragePct = 71.33,
                 Depth = new List<WebActivityBucket>
                 {
-                    new WebActivityBucket { Key = "1", Label = "1", Count = 200 },
-                    new WebActivityBucket { Key = "2-3", Label = "2-3", Count = 100 },
+                    new WebActivityBucket { Key = "1 page", Label = "1 page", Count = 200 },
+                    new WebActivityBucket { Key = "2 pages", Label = "2 pages", Count = 100 },
                 },
                 ClickedElements = new List<WebActivityNamedCount>
                 {
@@ -1277,6 +1744,7 @@ namespace Tests.UnitTests
 
             internal WebActivityGeography Geography { get; } = new WebActivityGeography
             {
+                People = People(),
                 Kpis = new WebActivityGeographyKpis { Visits = 300, Visitors = 60, Countries = 3, Cities = 4, Provinces = 3, CountryPageViews = 529 },
                 Countries = new List<WebActivityPlaceRow>
                 {
@@ -1309,6 +1777,7 @@ namespace Tests.UnitTests
 
             internal WebActivitySearch Search { get; } = new WebActivitySearch
             {
+                People = People(),
                 Kpis = new WebActivitySearchKpis { Searches = 17, Terms = 3, Searchers = 10 },
                 TopTerms = new List<WebActivitySearchTermRow>
                 {
@@ -1329,6 +1798,7 @@ namespace Tests.UnitTests
 
             internal WebActivityTechnology Technology { get; } = new WebActivityTechnology
             {
+                People = People(),
                 Kpis = new WebActivityTechnologyKpis { Browsers = 3, PageViews = 1000 },
                 Browsers = new List<WebActivityPlatformRow>
                 {

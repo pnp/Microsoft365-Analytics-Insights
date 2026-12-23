@@ -84,6 +84,28 @@ describe('CollaborationPanel', () => {
     expect(screen.queryByText('Contoso Engineering')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['en', 'Messages hidden to protect privacy', /fewer than 5 people/],
+    ['es', 'Mensajes ocultos para proteger la privacidad', /menos de 5 personas/],
+  ] as const)('says in %s that the message and reaction totals of too few people are withheld, not zero', async (language, messages, reactions) => {
+    await loadCatalog(language);
+    renderWithProvider(
+      <CollaborationPanel
+        data={data({ minimumGroupSize: 5, kpis: { ...data().kpis, channelMessages: null, reactions: null } })}
+        analyticsAvailable
+        authorisedTeams={2}
+        onExportTeams={noop}
+        onExportChannels={noop}
+        exporting={false}
+      />,
+      { language },
+    );
+
+    expect(await screen.findByText(messages)).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: reactions })).toBeInTheDocument();
+    expect(screen.queryByText(/^0 (messages|mensajes)$/)).not.toBeInTheDocument();
+  });
+
   it('warns when no team has been authorised, because nothing can ever appear', () => {
     renderWithProvider(
       <CollaborationPanel

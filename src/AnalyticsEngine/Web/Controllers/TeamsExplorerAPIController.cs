@@ -53,7 +53,8 @@ namespace Web.AnalyticsWeb.Controllers
     /// <para>
     /// The same reader is held to that floor in the other sections too (#844): meetings withholds a week of fewer than
     /// five attendees - with the week of fewest attendees still shown, so that the calls and call hours less the weeks shown
-    /// are never one week's - the distributions when fewer than five people attended at all, and folds modalities used by fewer;
+    /// are never one week's - the distributions when fewer than five people attended at all, folds the sizes, lengths, times of
+    /// day and modalities of fewer, and withholds the shares, call types, hours, feedback and failures of fewer;
     /// collaboration leaves out teams - and the channels of teams - with fewer than five members, withholds reactions one
     /// to four people made, folds rarely-used reactions and withholds the tab list; conversations withholds the key phrases
     /// and languages and leaves out the sentiment of teams with fewer than five members. Each such list leaves out the smallest
@@ -149,7 +150,8 @@ namespace Web.AnalyticsWeb.Controllers
                 query = query.WithDirectoryPopulation();
                 forReader = o => o.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
             }
-            return await CachedAsync("overview", query, () => _store.GetOverviewAsync(query, ReadSources()), forReader).ConfigureAwait(false);
+            return await CachedAsync("overview", query, () => _store.GetOverviewAsync(query, ReadSources()), forReader,
+                privateResponse: true).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/adoption?days=28&groupBy=department
@@ -185,8 +187,13 @@ namespace Web.AnalyticsWeb.Controllers
             var query = await BuildQueryAsync(days, TeamsExplorerQuery.DefaultGrouping, top).ConfigureAwait(false);
             Func<TeamsMeetings, TeamsMeetings> forReader = null;
             if (!PortalAccess.Evaluate(Request, User).SeePii)
+            {
+                // Read with the people behind each figure, and cached apart from a See PII reader's section.
+                query = query.WithDirectoryPopulation();
                 forReader = m => m.WithoutIndividualData().WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
-            return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader).ConfigureAwait(false);
+            }
+            return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader,
+                privateResponse: true).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/collaboration?days=28
@@ -279,7 +286,8 @@ namespace Web.AnalyticsWeb.Controllers
             string section,
             int days = TeamsExplorerQuery.DefaultWindowDays,
             string groupBy = TeamsExplorerQuery.DefaultGrouping,
-            int top = TeamsExplorerQuery.MaximumTop)
+            int top = TeamsExplorerQuery.MaximumTop,
+            string excelLocale = null)
         {
             if (!TeamsExplorerExports.IsKnownSection(section))
             {
@@ -305,6 +313,7 @@ namespace Web.AnalyticsWeb.Controllers
             var query = await BuildQueryAsync(days, groupBy, top).ConfigureAwait(false);
             if (foldsGroups) query = query.WithEveryRow();
             if (floorsList) query = query.WithListProbe();
+            var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
             byte[] csv;
             string failedQuery;
             TeamsExplorerQueryInfo failedInfo;
@@ -314,7 +323,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var people = await _store.GetPeopleAsync(query).ConfigureAwait(false);
                     failedQuery = FailedQuery(people, "people-dormant", out failedInfo);
-                    csv = CsvSerialiser.ToBytes(people.Dormant, TeamsExplorerExports.PersonColumns());
+                    csv = CsvSerialiser.ToBytes(people.Dormant, TeamsExplorerExports.PersonColumns(), excelCulture);
                     break;
                 }
 
@@ -326,7 +335,7 @@ namespace Web.AnalyticsWeb.Controllers
                     if (floorsList)
                         collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
                             .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
-                    csv = CsvSerialiser.ToBytes(collaboration.Teams, TeamsExplorerExports.TeamColumns());
+                    csv = CsvSerialiser.ToBytes(collaboration.Teams, TeamsExplorerExports.TeamColumns(), excelCulture);
                     break;
                 }
 
@@ -337,7 +346,7 @@ namespace Web.AnalyticsWeb.Controllers
                     if (floorsList)
                         collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
                             .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
-                    csv = CsvSerialiser.ToBytes(collaboration.Channels, TeamsExplorerExports.ChannelColumns());
+                    csv = CsvSerialiser.ToBytes(collaboration.Channels, TeamsExplorerExports.ChannelColumns(), excelCulture);
                     break;
                 }
 
@@ -351,7 +360,8 @@ namespace Web.AnalyticsWeb.Controllers
                             .WithFirstGroups(TeamsExplorerQuery.NormaliseTop(top));
                     csv = CsvSerialiser.ToBytes(
                         adoption.Breakdown,
-                        TeamsExplorerExports.DemographicColumns(query.GroupBy));
+                        TeamsExplorerExports.DemographicColumns(query.GroupBy),
+                        excelCulture);
                     break;
                 }
 
@@ -359,7 +369,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var people = await _store.GetPeopleAsync(query).ConfigureAwait(false);
                     failedQuery = FailedQuery(people, "people-champions", out failedInfo);
-                    csv = CsvSerialiser.ToBytes(people.Champions, TeamsExplorerExports.PersonColumns());
+                    csv = CsvSerialiser.ToBytes(people.Champions, TeamsExplorerExports.PersonColumns(), excelCulture);
                     break;
                 }
             }
@@ -376,7 +386,8 @@ namespace Web.AnalyticsWeb.Controllers
 
             // A file narrowed by the administrator's global filter says so in its name: it outlives the page.
             return CsvResponse(csv, CsvSerialiser.FileName(
-                TeamsExplorerExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty),
+                TeamsExplorerExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty)
+                    + (excelCulture == null ? string.Empty : "-excel"),
                 DateTime.UtcNow));
         }
 
@@ -459,11 +470,17 @@ namespace Web.AnalyticsWeb.Controllers
             string section,
             TeamsExplorerQuery query,
             Func<Task<T>> build,
-            Func<T, T> forReader = null)
+            Func<T, T> forReader = null,
+            bool privateResponse = false)
             where T : class
         {
             var model = await SharedBuild(_cache, query.CacheKey(section), build, TimeSpan.FromSeconds(CacheSeconds)).ConfigureAwait(false);
-            return Ok(forReader == null ? model : forReader(model));
+            var visible = forReader == null ? model : forReader(model);
+            if (!privateResponse) return Ok(visible);
+
+            var response = Request.CreateResponse(HttpStatusCode.OK, visible);
+            response.Headers.CacheControl = new CacheControlHeaderValue { Private = true, NoStore = true };
+            return ResponseMessage(response);
         }
 
         /// <summary>

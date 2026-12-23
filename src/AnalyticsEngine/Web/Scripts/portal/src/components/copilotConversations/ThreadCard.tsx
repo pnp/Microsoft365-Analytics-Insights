@@ -72,7 +72,7 @@ const useStyles = makeStyles({
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground1,
   },
-  openingMissing: { fontStyle: 'italic', fontWeight: tokens.fontWeightRegular, color: tokens.colorNeutralForeground2 },
+  openingMissing: { display: 'block', fontStyle: 'italic', fontWeight: tokens.fontWeightRegular, color: tokens.colorNeutralForeground2 },
   meta: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -166,7 +166,12 @@ function MatchSnippet({ id, match, searched }: { id: string; match: Conversation
             {match.clippedEnd && '…'}
           </p>
         </>
-      ) : <p id={`${id}-text`} className={styles.snippet}>{after || t('conversationContent.message.textNotKept')}{match.clippedEnd && '…'}</p>}
+      ) : (
+        <p id={`${id}-text`} className={styles.snippet}>
+          {after || t(match.clippedEnd ? 'conversationContent.thread.previewTooLong' : 'conversationContent.message.textNotKept')}
+          {after && match.clippedEnd && '…'}
+        </p>
+      )}
     </div>
   );
 }
@@ -223,7 +228,9 @@ export default function ThreadCard({
               </span>
             </>
           ) : (
-            <span className={mergeClasses(styles.opening, styles.openingMissing)}>{t('conversationContent.thread.noOpening')}</span>
+            <span className={mergeClasses(styles.opening, styles.openingMissing)}>
+              {t(opening.clipped ? 'conversationContent.thread.previewTooLong' : 'conversationContent.thread.noOpening')}
+            </span>
           )}
         </button>
       </h3>

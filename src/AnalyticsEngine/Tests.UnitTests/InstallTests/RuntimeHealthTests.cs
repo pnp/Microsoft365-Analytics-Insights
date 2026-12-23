@@ -120,98 +120,88 @@ namespace Tests.UnitTests.InstallTests
         [TestMethod]
         public async Task SqlProbe_ReadsOnlyItsDatabase_RecognisesHistoryDriftAndReadOnly_WithoutApplyingMigrations()
         {
-            var catalog = "ContosoHealth144_" + Guid.NewGuid().ToString("N");
-            var masterString = @"Server=(localdb)\MSSQLLocalDB;Database=master;Integrated Security=true;TrustServerCertificate=true;Pooling=false";
-            var builder = new SqlConnectionStringBuilder(masterString) { InitialCatalog = catalog };
-            var created = false;
-            using (var master = new SqlConnection(masterString))
+            using (var scratch = ScratchDatabase.Create("RuntimeHealth"))
             {
-                await master.OpenAsync();
-                try
+                var builder = new SqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false };
+                var connectionString = builder.ConnectionString;
+                var migrations = new Common.Entities.Migrations.Configuration();
+                var expected = new DbMigrator(migrations).GetLocalMigrations().ToArray();
+                Assert.IsTrue(expected.Length > 0);
+                using (var connection = new SqlConnection(connectionString))
+                using (var command = connection.CreateCommand())
                 {
-                    using (var command = master.CreateCommand())
+                    await connection.OpenAsync();
+                    command.CommandText = "CREATE TABLE dbo.__MigrationHistory (MigrationId nvarchar(150) NOT NULL, " +
+                        "ContextKey nvarchar(300) NOT NULL, Model varbinary(max) NOT NULL, ProductVersion nvarchar(32) NOT NULL, " +
+                        "PRIMARY KEY(MigrationId, ContextKey));";
+                    await command.ExecuteNonQueryAsync();
+                    command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                    command.Parameters.AddWithValue("@id", "");
+                    command.Parameters.AddWithValue("@context", "Contoso.WrongContext");
+                    foreach (var id in expected)
                     {
-                        command.CommandText = ScratchDatabase.CreateDatabaseSql(catalog);
+                        command.Parameters["@id"].Value = id;
                         await command.ExecuteNonQueryAsync();
-                        created = true;
                     }
-                    var migrations = new Common.Entities.Migrations.Configuration();
-                    var expected = new DbMigrator(migrations).GetLocalMigrations().ToArray();
-                    Assert.IsTrue(expected.Length > 0);
-                    using (var connection = new SqlConnection(builder.ConnectionString))
+                    Assert.AreEqual(HealthStatus.Unhealthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    command.Parameters.Clear();
+                    command.CommandText = "UPDATE dbo.__MigrationHistory SET ContextKey = @context;";
+                    command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                    await command.ExecuteNonQueryAsync();
+                    Assert.AreEqual(HealthStatus.Healthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    command.Parameters.Clear();
+                    command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                    command.Parameters.AddWithValue("@id", "200001010000001_RetiredMigration");
+                    command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                    await command.ExecuteNonQueryAsync();
+                    Assert.AreEqual(HealthStatus.Healthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    command.Parameters.Clear();
+                    command.CommandText = "SELECT COUNT(*) FROM dbo.__MigrationHistory;";
+                    Assert.AreEqual(expected.Length + 1, (int)await command.ExecuteScalarAsync(),
+                        "The health check must preserve historical migration rows.");
+                    command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                    command.Parameters.AddWithValue("@id", "299901010000001_NewerBuild");
+                    command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                    await command.ExecuteNonQueryAsync();
+                    Assert.AreEqual(HealthStatus.Unhealthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id AND ContextKey = @context;";
+                    await command.ExecuteNonQueryAsync();
+                    command.Parameters.Clear();
+                    command.CommandText = "SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0;";
+                    Assert.AreEqual(1, (int)await command.ExecuteScalarAsync(), "The health check must never initialize the entity schema.");
+                    command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id;";
+                    command.Parameters.AddWithValue("@id", expected.Last());
+                    await command.ExecuteNonQueryAsync();
+                    Assert.AreEqual(HealthStatus.Unhealthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                }
+
+                var catalog = builder.InitialCatalog;
+                builder.InitialCatalog = "master";
+                using (var master = new SqlConnection(builder.ConnectionString))
+                using (var command = master.CreateCommand())
+                {
+                    await master.OpenAsync();
+                    command.CommandText = $"ALTER DATABASE [{catalog}] SET READ_ONLY WITH ROLLBACK IMMEDIATE;";
+                    await command.ExecuteNonQueryAsync();
+                    try
                     {
-                        await connection.OpenAsync();
-                        using (var command = connection.CreateCommand())
-                        {
-                            command.CommandText = "CREATE TABLE dbo.__MigrationHistory (MigrationId nvarchar(150) NOT NULL, " +
-                                "ContextKey nvarchar(300) NOT NULL, Model varbinary(max) NOT NULL, ProductVersion nvarchar(32) NOT NULL, " +
-                                "PRIMARY KEY(MigrationId, ContextKey));";
-                            await command.ExecuteNonQueryAsync();
-                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
-                            command.Parameters.AddWithValue("@id", "");
-                            command.Parameters.AddWithValue("@context", "Contoso.WrongContext");
-                            foreach (var id in expected)
-                            {
-                                command.Parameters["@id"].Value = id;
-                                await command.ExecuteNonQueryAsync();
-                            }
-                            Assert.AreEqual(HealthStatus.Unhealthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.Parameters.Clear();
-                            command.CommandText = "UPDATE dbo.__MigrationHistory SET ContextKey = @context;";
-                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Healthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.Parameters.Clear();
-                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
-                            command.Parameters.AddWithValue("@id", "200001010000001_RetiredMigration");
-                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Healthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.Parameters.Clear();
-                            command.CommandText = "SELECT COUNT(*) FROM dbo.__MigrationHistory;";
-                            Assert.AreEqual(expected.Length + 1, (int)await command.ExecuteScalarAsync(),
-                                "The health check must preserve historical migration rows.");
-                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
-                            command.Parameters.AddWithValue("@id", "299901010000001_NewerBuild");
-                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Unhealthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id AND ContextKey = @context;";
-                            await command.ExecuteNonQueryAsync();
-                            command.Parameters.Clear();
-                            command.CommandText = "SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0;";
-                            Assert.AreEqual(1, (int)await command.ExecuteScalarAsync(), "The health check must never initialize the entity schema.");
-                            command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id;";
-                            command.Parameters.AddWithValue("@id", expected.Last());
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Unhealthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                        }
-                    }
-                    using (var command = master.CreateCommand())
-                    {
-                        command.CommandText = "ALTER DATABASE [" + catalog + "] SET READ_ONLY;";
-                        await command.ExecuteNonQueryAsync();
                         command.CommandText = "SELECT is_read_only FROM sys.databases WHERE name = @catalog;";
                         command.Parameters.AddWithValue("@catalog", catalog);
                         Assert.IsTrue((bool)await command.ExecuteScalarAsync(), "The isolated fixture must really be read-only.");
+                        var readOnly = await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None);
+                        Assert.AreEqual("defaultHealth.sqlReadOnly", readOnly.ReasonKey);
                     }
-                    var readOnly = await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None);
-                    Assert.AreEqual("defaultHealth.sqlReadOnly", readOnly.ReasonKey);
-                }
-                finally
-                {
-                    if (created)
+                    finally
                     {
-                        using (var command = master.CreateCommand())
-                        {
-                            command.CommandText = "ALTER DATABASE [" + catalog + "] SET READ_WRITE; DROP DATABASE [" + catalog + "];";
-                            await command.ExecuteNonQueryAsync();
-                        }
+                        // ScratchDatabase's drop does not restore write access.
+                        command.Parameters.Clear();
+                        command.CommandText = $"ALTER DATABASE [{catalog}] SET READ_WRITE WITH ROLLBACK IMMEDIATE;";
+                        await command.ExecuteNonQueryAsync();
                     }
                 }
             }

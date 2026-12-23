@@ -554,8 +554,9 @@ function TrajectoryCard({ summary }: { summary: CopilotInvestmentSummary }) {
           <div className={styles.weeks} role="list" aria-label={t('copilotInvestment.exec.trajectory.title')}>
             {trajectory.weeks.map((week) => {
               const date = formatShortDate(week.weekStart);
-              const label =
-                week.activeHolders === null
+              const label = week.withheld
+                ? t('copilotInvestment.exec.trajectory.withheld', { date, count: formatNumber(withheldMinimum(summary)) })
+                : week.activeHolders === null
                   ? t('copilotInvestment.exec.trajectory.notCovered', { date })
                   : t('copilotInvestment.exec.trajectory.week', { date, count: formatNumber(week.activeHolders), share: formatShare(week.share) });
               return week.activeHolders === null ? (
@@ -581,6 +582,11 @@ function TrajectoryCard({ summary }: { summary: CopilotInvestmentSummary }) {
             </Text>
           </div>
           {sentence && <Text size={300}>{sentence}</Text>}
+          {trajectory.weeks.some((week) => week.withheld) && (
+            <Text size={200} className={styles.muted}>
+              {t('copilotInvestment.exec.trajectory.withheldNote', { count: formatNumber(withheldMinimum(summary)) })}
+            </Text>
+          )}
         </>
       )}
     </Card>

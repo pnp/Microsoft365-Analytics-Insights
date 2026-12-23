@@ -1,4 +1,5 @@
 using Common.Entities;
+using Common.Entities.Config;
 using Common.Entities.Installer;
 using System.Collections.Generic;
 using System.Data.Entity;
@@ -29,21 +30,26 @@ namespace Web.AnalyticsWeb.Controllers
         {
             using (var db = new AnalyticsEntitiesContext())
             {
-                var rows = await db.ConfigStates
-                    .OrderByDescending(c => c.DateApplied)
-                    .Take(MaxEntries)
-                    .Select(c => new InstallLogEntryModel
-                    {
-                        Id = c.ID,
-                        DateApplied = c.DateApplied,
-                        InstalledByUser = c.InstalledByUser,
-                        Messages = c.Messages,
-                        ConfigJson = c.ConfigJson,
-                    })
-                    .ToListAsync();
-
-                return Ok(PrepareForDisplay(rows));
+                return Ok(await LoadEntriesAsync(db));
             }
+        }
+
+        internal static async Task<List<InstallLogEntryModel>> LoadEntriesAsync(AnalyticsEntitiesContext db)
+        {
+            var rows = await db.ConfigStates.LatestSavedFirst()
+                .Take(MaxEntries)
+                .Select(c => new InstallLogEntryModel
+                {
+                    Id = c.ID,
+                    DateApplied = c.DateApplied,
+                    DateAppliedWithOffset = c.DateAppliedWithOffset,
+                    InstalledByUser = c.InstalledByUser,
+                    Messages = c.Messages,
+                    ConfigJson = c.ConfigJson,
+                })
+                .ToListAsync();
+
+            return PrepareForDisplay(rows);
         }
 
         /// <summary>

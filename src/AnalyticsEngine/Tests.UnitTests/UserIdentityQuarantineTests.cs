@@ -2,17 +2,21 @@
 using Common.Entities.Config;
 using Common.Entities.State;
 using Common.Entities.UserOrgs;
+using Common.Entities.UserScope;
 using DataUtils;
 using Microsoft.ApplicationInsights;
 using Microsoft.ApplicationInsights.Channel;
 using Microsoft.ApplicationInsights.DataContracts;
 using Microsoft.ApplicationInsights.Extensibility;
+using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
+using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +35,15 @@ namespace Tests.UnitTests
         private const string A = "00000000-0000-0000-0000-00000000000a";
         private const string B = "00000000-0000-0000-0000-00000000000b";
         private const string C = "00000000-0000-0000-0000-00000000000c";
+
+        private static readonly Lazy<ScratchDatabase> SqlFixture = new Lazy<ScratchDatabase>(CreateSqlFixture);
+
+        [ClassCleanup(ClassCleanupBehavior.EndOfClass)]
+        public static void DropFixture()
+        {
+            if (SqlFixture.IsValueCreated)
+                SqlFixture.Value.Dispose();
+        }
 
         #region Plan
 
@@ -300,7 +313,7 @@ namespace Tests.UnitTests
             var desired = "reused-" + suffix + "@contoso.com";
             var prior = "reused-" + suffix + "@contoso.onmicrosoft.com";
             int oldRow, newRow, historyRow;
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var old = new User { UserPrincipalName = desired, AzureAdId = oldId, AccountEnabled = true, Mail = desired };
                 var current = new User { UserPrincipalName = prior, AzureAdId = newId, AccountEnabled = true, Mail = desired };
@@ -316,7 +329,7 @@ namespace Tests.UnitTests
             await loader.DeltaValueProvider.SetDeltaToken("synthetic-existing-delta");
             loader.DeltaUsersOverride = new List<GraphUser> { owner };
             var store = new UserIdentityQuarantineStore(new InMemoryKeyValueStore(), Guid.Empty);
-            UserMetadataUpdater Updater() => new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), new AppConfig(), loader) { IdentityQuarantineStore = store };
+            UserMetadataUpdater Updater() => CreateUpdater(loader, store);
 
             Assert.IsTrue(await Updater().InsertAndUpdateDatabaseFromExternalUsers());
             Assert.AreEqual(1, (await store.LoadAsync()).Count);
@@ -332,7 +345,7 @@ namespace Tests.UnitTests
             Assert.IsTrue(await Updater().InsertAndUpdateDatabaseFromExternalUsers());
             Assert.AreEqual(1, calls, "Only the conflicting pair is verified.");
             Assert.AreEqual(0, (await store.LoadAsync()).Count);
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var current = await db.users.Include(u => u.Department).SingleAsync(u => u.AzureAdId == newId);
                 var old = await db.users.SingleAsync(u => u.ID == oldRow);
@@ -357,17 +370,19 @@ namespace Tests.UnitTests
         }
 
         [DataTestMethod]
-        [DataRow(false, false, false)]
-        [DataRow(true, false, false)]
-        [DataRow(false, true, false)]
-        [DataRow(false, false, true)]
-        public async Task ReusedName_WithoutSource_WithoutFreshEvidence_NeverOverwritesOldObject(bool disabledOld, bool incompleteRead, bool filtered)
+        [DataRow(false, false, null)]
+        [DataRow(true, false, null)]
+        [DataRow(false, true, null)]
+        [DataRow(false, false, "resolved")]
+        [DataRow(false, false, "unavailable")]
+        public async Task ReusedName_WithoutSource_WithoutFreshEvidence_NeverOverwritesOldObject(bool disabledOld, bool incompleteRead, string filterState)
         {
+            var hasConfiguredFilter = filterState != null;
             var name = "blocked-" + Guid.NewGuid().ToString("N") + "@contoso.com";
             var oldId = Guid.NewGuid().ToString();
             var newId = Guid.NewGuid().ToString();
             int oldRow;
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var old = new User { UserPrincipalName = name, AzureAdId = oldId, AccountEnabled = !disabledOld, PostalCode = "12345" };
                 db.users.Add(old);
@@ -379,13 +394,21 @@ namespace Tests.UnitTests
             await loader.DeltaValueProvider.SetDeltaToken("synthetic-delta");
             loader.DeltaUsersOverride = new List<GraphUser> { Graph(newId, name) };
             var calls = 0;
-            loader.ReusedUpnVerification = (current, previous) => { calls++; return Task.FromResult(filtered); };
-            var updater = new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), new AppConfig(), loader);
-            if (filtered)
+            loader.ReusedUpnVerification = (current, previous) => { calls++; return Task.FromResult(hasConfiguredFilter); };
+            var updater = CreateUpdater(loader);
+            if (filterState == "unavailable")
+            {
+                var directory = new FakeGroupDirectoryReader { FailWith = new InvalidOperationException("Synthetic group lookup failure.") };
+                var scope = new UserImportScopeProvider(new UserGroupsFilterModel("Contoso pilot"),
+                    new GroupMembershipResolver(directory, null), null);
+                Assert.IsFalse((await scope.GetScopeAsync()).IsFiltered, "The existing membership fallback is unfiltered.");
+                updater.WithUserScope(scope, lastRunStore: null);
+            }
+            else if (hasConfiguredFilter)
                 updater.WithUserScope(TestUserScopes.Provider(TestUserScopes.OfMembers((newId, name, name))), lastRunStore: null);
             Assert.AreEqual(!incompleteRead, await updater.InsertAndUpdateDatabaseFromExternalUsers());
-            Assert.AreEqual(incompleteRead || filtered ? 0 : 1, calls);
-            using (var db = new AnalyticsEntitiesContext())
+            Assert.AreEqual(incompleteRead || hasConfiguredFilter ? 0 : 1, calls, "A configured filter must not authorize directory-wide verification.");
+            using (var db = CreateContext())
             {
                 var old = await db.users.SingleAsync(u => u.ID == oldRow);
                 Assert.AreEqual(oldId, old.AzureAdId);
@@ -405,7 +428,7 @@ namespace Tests.UnitTests
             var freeName = "chain-free-" + suffix + "@contoso.com";
             var old = new User { UserPrincipalName = heldName, AzureAdId = Guid.NewGuid().ToString() };
             var newcomer = Graph(Guid.NewGuid().ToString(), heldName);
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 db.users.Add(old);
                 await db.SaveChangesAsync();
@@ -433,7 +456,7 @@ namespace Tests.UnitTests
             var source = new User { UserPrincipalName = "atomic-old-" + suffix + "@contoso.com", AzureAdId = owner.Id, AccountEnabled = true };
             var destination = new User { UserPrincipalName = desired, AzureAdId = Guid.NewGuid().ToString(), AccountEnabled = true };
             string connectionString;
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 db.users.AddRange(new[] { source, destination });
                 await db.SaveChangesAsync();
@@ -458,7 +481,7 @@ namespace Tests.UnitTests
                     Assert.IsNull(await release, "The changed snapshot must be rejected after the writer commits.");
                 }
             }
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 Assert.AreEqual(desired, (await db.users.SingleAsync(u => u.ID == destination.ID)).UserPrincipalName);
                 Assert.AreEqual(source.UserPrincipalName, (await db.users.SingleAsync(u => u.ID == source.ID)).UserPrincipalName);
@@ -472,7 +495,7 @@ namespace Tests.UnitTests
             var suffix = Guid.NewGuid().ToString("N");
             var owner = Graph(Guid.NewGuid().ToString(), "rollback-" + suffix + "@contoso.com");
             var old = new User { UserPrincipalName = owner.UserPrincipalName, AzureAdId = Guid.NewGuid().ToString(), AccountEnabled = true };
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 db.users.Add(old);
                 await db.SaveChangesAsync();
@@ -503,7 +526,7 @@ END");
             var suffix = Guid.NewGuid().ToString("N");
             var owner = Graph(Guid.NewGuid().ToString(), "placeholder-race-" + suffix + "@contoso.com");
             var old = new User { UserPrincipalName = owner.UserPrincipalName, AzureAdId = Guid.NewGuid().ToString(), AccountEnabled = true };
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 db.users.Add(old);
                 await db.SaveChangesAsync();
@@ -560,7 +583,7 @@ END");
             var owner = Graph(Guid.NewGuid().ToString(), "collision-" + suffix + "@contoso.com");
             var source = new User { UserPrincipalName = "prior-" + suffix + "@contoso.com", AzureAdId = owner.Id };
             var old = new User { UserPrincipalName = owner.UserPrincipalName, AzureAdId = Guid.NewGuid().ToString(), AccountEnabled = true };
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 db.users.AddRange(new[] { old, source });
                 await db.SaveChangesAsync();
@@ -581,7 +604,7 @@ END");
             var name = "bulk-guard-" + Guid.NewGuid().ToString("N") + "@contoso.com";
             var owner = Graph(Guid.NewGuid().ToString(), name);
             owner.PostalCode = "54321";
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var row = new User { UserPrincipalName = name, PostalCode = "12345" };
                 db.users.Add(row);
@@ -614,7 +637,7 @@ END");
             var skuId = Guid.NewGuid();
             int rowId, controlId, existingLicenceId;
             string connectionString;
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var row = new User { UserPrincipalName = name, PostalCode = "12345", AccountEnabled = true };
                 var normal = new User { UserPrincipalName = controlName, AzureAdId = control.Id, PostalCode = "12345", AccountEnabled = true };
@@ -651,20 +674,20 @@ END");
                 var licenceReads = 0;
                 loader.OnLoadUsersBySku = _ => { licenceReads++; return Task.CompletedTask; };
                 var mutations = 0;
-                var factory = new BeforeSaveContextFactory(async () =>
+                var factory = new BeforeSaveContextFactory(connectionString, async () =>
                 {
                     mutations++;
-                    using (var competing = new AnalyticsEntitiesContext())
+                    using (var competing = CreateContext())
                         await competing.Database.ExecuteSqlCommandAsync("UPDATE dbo.users SET azure_ad_id = @p0 WHERE id = @p1", otherId, rowId);
                 });
-                var updater = new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), new AppConfig(), loader,
+                var updater = new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), FixtureConfig(), loader,
                     factory, orgTypeStore: types, orgAssignmentStore: assignments);
                 await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => updater.InsertAndUpdateDatabaseFromExternalUsers());
                 Assert.AreEqual(1, mutations, "The competing identity is stamped after the snapshot, during lookup-cache save.");
                 Assert.AreEqual("synthetic-original-checkpoint", await loader.DeltaValueProvider.GetDeltaToken());
                 Assert.AreEqual(0, licenceReads, "The stale mapping must never reach the licence refresh.");
                 Assert.AreEqual("Contoso Prior", (await assignments.GetForUserAsync(rowId)).Single(v => v.OrgTypeId == typeId).Value);
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = CreateContext())
                 {
                     var actual = await db.users.SingleAsync(u => u.ID == rowId);
                     Assert.AreEqual(otherId, actual.AzureAdId);
@@ -693,7 +716,7 @@ END");
             var taken = "q-taken-" + suffix + "@contoso.com";
             var bNew = "q-b-new-" + suffix + "@contoso.com";
             int aRow, bRow;
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var a = new User { UserPrincipalName = aOld, AzureAdId = aId, AccountEnabled = true };
                 var b = new User { UserPrincipalName = taken, AzureAdId = bId, AccountEnabled = true };
@@ -709,7 +732,7 @@ END");
             var clock = new FixedClock(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc));
             var loader = new FakeUserMetadataLoader(new List<GraphUser>());
             await loader.DeltaValueProvider.SetDeltaToken("an-earlier-checkpoint");
-            UserMetadataUpdater NewUpdater() => new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), new AppConfig(), loader, clock) { IdentityQuarantineStore = store };
+            UserMetadataUpdater NewUpdater() => CreateUpdater(loader, store, clock);
 
             // Cycle 1: A is renamed to a name B's row still holds.
             loader.DeltaUsersOverride = new List<GraphUser> { new GraphUser { Id = aId, UserPrincipalName = taken, AccountEnabled = true, Mail = taken, Department = "Πωλήσεις" } };
@@ -730,7 +753,7 @@ END");
             Assert.IsTrue(await NewUpdater().InsertAndUpdateDatabaseFromExternalUsers(), "Cycle 2");
             Assert.AreEqual(new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), (await store.LoadAsync()).Single().SinceUtc, "Still quarantined since cycle 1.");
             Assert.AreEqual(writes, keyValues.SetCalls, "An unchanged set is not rewritten.");
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 Assert.AreEqual(aOld, (await db.users.SingleAsync(u => u.ID == aRow)).UserPrincipalName);
             }
@@ -740,7 +763,7 @@ END");
             loader.SimulatedNewDeltaToken = "checkpoint-3";
             Assert.IsTrue(await NewUpdater().InsertAndUpdateDatabaseFromExternalUsers(), "Cycle 3");
             Assert.AreEqual(0, (await store.LoadAsync()).Count, "Resolved, so no longer stored.");
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var a = await db.users.Include(u => u.Department).SingleAsync(u => u.ID == aRow);
                 Assert.AreEqual(taken, a.UserPrincipalName, "Renamed in place on the row they always had.");
@@ -764,7 +787,7 @@ END");
             var aOld = "qs-a-old-" + suffix + "@contoso.com";
             var taken = "qs-taken-" + suffix + "@contoso.com";
             var newcomer = "qs-newcomer-" + suffix + "@contoso.com";
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 db.users.Add(new User { UserPrincipalName = aOld, AzureAdId = aId, AccountEnabled = true });
                 db.users.Add(new User { UserPrincipalName = taken, AzureAdId = Guid.NewGuid().ToString(), AccountEnabled = true });
@@ -777,14 +800,15 @@ END");
                 new GraphUser { Id = aId, UserPrincipalName = taken, AccountEnabled = true },
                 new GraphUser { Id = Guid.NewGuid().ToString(), UserPrincipalName = newcomer, AccountEnabled = true },
             };
-            var updater = new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), new AppConfig(), loader)
+            var updater = CreateUpdater(loader, new FailingQuarantineStore
             {
-                IdentityQuarantineStore = new FailingQuarantineStore { FailLoad = failLoad, FailSave = !failLoad },
-            };
+                FailLoad = failLoad,
+                FailSave = !failLoad,
+            });
 
             Assert.IsFalse(await updater.InsertAndUpdateDatabaseFromExternalUsers());
             Assert.AreEqual("an-earlier-checkpoint", await loader.DeltaValueProvider.GetDeltaToken());
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 Assert.IsTrue(await db.users.AnyAsync(u => u.UserPrincipalName == newcomer));
             }
@@ -802,7 +826,7 @@ END");
             var aOld = "log-a-old-" + suffix + "@contoso.com";
             var taken = "log-taken-" + suffix + "@contoso.com";
             int aRow, takenRow;
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = CreateContext())
             {
                 var a = new User { UserPrincipalName = aOld, AzureAdId = aId, AccountEnabled = true };
                 var holder = new User { UserPrincipalName = taken, AzureAdId = Guid.NewGuid().ToString(), AccountEnabled = true };
@@ -818,7 +842,7 @@ END");
             {
                 var logger = new AnalyticsLogger(new TelemetryClient(configuration), "UserImportTest");
                 var loader = new FakeUserMetadataLoader(new List<GraphUser> { new GraphUser { Id = aId, UserPrincipalName = taken, AccountEnabled = true } });
-                Assert.IsTrue(await new UserMetadataUpdater(logger, new AppConfig(), loader).InsertAndUpdateDatabaseFromExternalUsers());
+                Assert.IsTrue(await CreateUpdater(loader, logger: logger).InsertAndUpdateDatabaseFromExternalUsers());
             }
 
             var traces = channel.Sent.OfType<TraceTelemetry>().ToList();
@@ -844,17 +868,61 @@ END");
 
         #region Helpers
 
+        private static ScratchDatabase CreateSqlFixture()
+        {
+            LocalDbTestSql.LocalDbConnectionStringOrInconclusive();
+            var database = ScratchDatabase.Create("IdentityQuarantine").DisposeWithin(20);
+            try
+            {
+                new DbMigrator(new Common.Entities.Migrations.Configuration
+                {
+                    TargetDatabase = new DbConnectionInfo(database.ConnectionString, "Microsoft.Data.SqlClient"),
+                }).Update();
+                return database;
+            }
+            catch
+            {
+                database.Dispose();
+                throw;
+            }
+        }
+
+        private static AnalyticsEntitiesContext CreateContext() =>
+            new AnalyticsEntitiesContext(new SqlConnection(SqlFixture.Value.ConnectionString));
+
+        private static AppConfig FixtureConfig()
+        {
+            var config = new AppConfig();
+            config.ConnectionStrings.DatabaseConnectionString = SqlFixture.Value.ConnectionString;
+            return config;
+        }
+
+        private static UserMetadataUpdater CreateUpdater(IUserMetadataLoader loader, IUserIdentityQuarantineStore store = null,
+            IClock clock = null, AnalyticsLogger logger = null)
+        {
+            var updater = new UserMetadataUpdater(logger ?? AnalyticsLogger.ConsoleOnlyTracer(), FixtureConfig(), loader,
+                new ConnectionStringAnalyticsDbContextFactory(SqlFixture.Value.ConnectionString), clock);
+            if (store != null)
+                updater.IdentityQuarantineStore = store;
+            return updater;
+        }
+
         private sealed class BeforeSaveContextFactory : IAnalyticsDbContextFactory
         {
+            private readonly string _connectionString;
             private readonly Func<Task> _beforeSave;
-            public BeforeSaveContextFactory(Func<Task> beforeSave) { _beforeSave = beforeSave; }
-            public AnalyticsEntitiesContext Create() => new BeforeSaveContext(_beforeSave);
+            public BeforeSaveContextFactory(string connectionString, Func<Task> beforeSave)
+            {
+                _connectionString = connectionString;
+                _beforeSave = beforeSave;
+            }
+            public AnalyticsEntitiesContext Create() => new BeforeSaveContext(_connectionString, _beforeSave);
         }
 
         private sealed class BeforeSaveContext : AnalyticsEntitiesContext
         {
             private Func<Task> _beforeSave;
-            public BeforeSaveContext(Func<Task> beforeSave)
+            public BeforeSaveContext(string connectionString, Func<Task> beforeSave) : base(new SqlConnection(connectionString))
             {
                 Database.SetInitializer<BeforeSaveContext>(null);
                 _beforeSave = beforeSave;

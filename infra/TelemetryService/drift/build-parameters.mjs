@@ -41,11 +41,34 @@ export function buildParameters(rawInfraParameters, tenantId) {
     throw new Error('AZURE_TENANT_ID is not set.');
   }
 
+  if (Object.hasOwn(supplied, 'enablePlatformDiagnostics') && typeof supplied.enablePlatformDiagnostics !== 'boolean') {
+    throw new Error('enablePlatformDiagnostics must be a boolean.');
+  }
+
   const merged = {
+    enablePlatformDiagnostics: false,
+    historyAlertActionGroupId: '',
+    historyDataUsageThresholdGiB: 0,
+    historyPartitionStatisticsMode: 'Off',
     ...supplied,
     azureAdTenantId: tenantId,
     telemetrySecret: SECRET_PLACEHOLDER,
   };
+
+  const { historyAlertActionGroupId, historyDataUsageThresholdGiB, historyPartitionStatisticsMode } = merged;
+  if (!Number.isInteger(historyDataUsageThresholdGiB) || historyDataUsageThresholdGiB < 0 || historyDataUsageThresholdGiB > 2147483647) {
+    throw new Error('historyDataUsageThresholdGiB must be a non-negative 32-bit integer.');
+  }
+  if (!['Off', 'Collect', 'Alert'].includes(historyPartitionStatisticsMode)) {
+    throw new Error('historyPartitionStatisticsMode must be Off, Collect or Alert.');
+  }
+  if (typeof historyAlertActionGroupId !== 'string' || (historyAlertActionGroupId !== '' &&
+      !/^\/subscriptions\/[^/\s]+\/resourceGroups\/[^/\s]+\/providers\/Microsoft\.Insights\/actionGroups\/[^/\s]+$/i.test(historyAlertActionGroupId))) {
+    throw new Error('historyAlertActionGroupId must be empty or an Azure Monitor action group resource ID.');
+  }
+  if ((historyDataUsageThresholdGiB > 0 || historyPartitionStatisticsMode === 'Alert') && !historyAlertActionGroupId) {
+    throw new Error('Enabling a History storage alert requires historyAlertActionGroupId.');
+  }
 
   const parameters = {};
   for (const [name, value] of Object.entries(merged)) {

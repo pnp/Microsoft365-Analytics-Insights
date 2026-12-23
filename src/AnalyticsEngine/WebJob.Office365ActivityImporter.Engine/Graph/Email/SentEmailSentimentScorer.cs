@@ -20,11 +20,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
 
         private readonly CognitiveServicesClient _client;
         private readonly AnalyticsLogger _logger;
+        private readonly string _language;
 
-        public AzureLanguageSentEmailSentimentScorer(CognitiveServicesClient client, AnalyticsLogger logger)
+        public AzureLanguageSentEmailSentimentScorer(CognitiveServicesClient client, AnalyticsLogger logger, string language = null)
         {
             _client = client;
             _logger = logger;
+            _language = CognitiveLanguage.ForAnalysis(language);
         }
 
         public bool IsEnabled => _client != null;
@@ -41,6 +43,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
             // up to a few thousand messages on a 200k-user tenant, this matters.
             // Materialise into a List<T> so GetRange is available without copying.
             var listAsList = list as List<GraphSentMessage> ?? list.ToList();
+            var unsupportedLanguage = 0;
 
             for (int i = 0; i < listAsList.Count; i += SentimentBatchSize)
             {
@@ -55,7 +58,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                         continue;
                     if (plain.Length > MaxSentimentDocChars)
                         plain = plain.Substring(0, MaxSentimentDocChars);
-                    docs.Add(new TextDocumentInput(msg.Id, plain));
+                    docs.Add(new TextDocumentInput(msg.Id, plain) { Language = _language });
                 }
 
                 if (docs.Count == 0)
@@ -67,7 +70,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                     foreach (var doc in response.Value)
                     {
                         if (doc.HasError)
+                        {
+                            if (doc.Error.ErrorCode == TextAnalyticsErrorCode.UnsupportedLanguageCode)
+                                unsupportedLanguage++;
                             continue;
+                        }
                         result[doc.Id] = doc.DocumentSentiment.ConfidenceScores.Positive;
                     }
                 }
@@ -80,6 +87,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                     _logger.LogError($"Cognitive batch sentiment analysis failed for {docs.Count} message(s) ({CognitiveFailure.Describe(ex)}); continuing without scores for this batch.");
                 }
             }
+
+            if (unsupportedLanguage > 0)
+                _logger.LogInformation($"Sent-email sentiment analysis: {unsupportedLanguage} message(s) left unscored because the configured language is unsupported.");
 
             return result;
         }
@@ -108,7 +118,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
             if (client == null)
                 return NullSentEmailSentimentScorer.Instance;
 
-            return new AzureLanguageSentEmailSentimentScorer(client, logger);
+            return new AzureLanguageSentEmailSentimentScorer(client, logger, settings.SentEmailSentimentLanguage);
         }
     }
 }

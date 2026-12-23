@@ -61,6 +61,8 @@ namespace Common.Entities.TeamsExplorer
 
         /// <summary>False when Teams deep analytics is off, so governance cannot be judged.</summary>
         public bool TeamsAnalyticsAvailable { get; set; }
+
+        internal TeamsJudgementInputs Copy() => (TeamsJudgementInputs)MemberwiseClone();
     }
 
     /// <summary>A short plain-English statement about the tenant, with the tone it should be shown in.</summary>
@@ -141,6 +143,9 @@ namespace Common.Entities.TeamsExplorer
         /// figures are withheld (<see cref="TeamsOverview.WithoutSmallGroups"/>).
         /// </summary>
         public static readonly IReadOnlyCollection<string> UsageJudgementKeys = new[] { "reach", "open-collaboration", "meeting-load" };
+
+        // Even the usage-report fallback is selected using the two call-record figures.
+        internal static readonly IReadOnlyCollection<string> CallSelectedJudgementKeys = new[] { "after-hours", "organiser-concentration", "meeting-load" };
 
         /// <summary>
         /// Working days (Mon-Fri) in a half-open UTC window. This is the denominator for the segment
@@ -283,11 +288,12 @@ namespace Common.Entities.TeamsExplorer
             var total = ordered.Sum();
             if (total <= 0) return 0;
 
-            var take = (int)Math.Ceiling(ordered.Count * TopDecileFraction);
-            if (take < 1) take = 1;
-
-            return Percentage(ordered.Take(take).Sum(), total);
+            return Percentage(ordered.Take(TopDecilePeople(ordered.Count)).Sum(), total);
         }
+
+        /// <summary>How many of <paramref name="contributors"/> the busiest tenth is: at least one of any, and none of none.</summary>
+        internal static int TopDecilePeople(int contributors) =>
+            contributors <= 0 ? 0 : Math.Max(1, (int)Math.Ceiling(contributors * TopDecileFraction));
 
         /// <summary>
         /// The headline findings for the Overview tab.
@@ -346,7 +352,7 @@ namespace Common.Entities.TeamsExplorer
                     : "Channel posts stay searchable for the whole team, unlike private chats.");
         }
 
-        private static TeamsJudgement MeetingLoadFinding(TeamsJudgementInputs inputs)
+        internal static TeamsJudgement MeetingLoadFinding(TeamsJudgementInputs inputs)
         {
             var afterHours = inputs.AfterHoursPct;
             var concentration = inputs.OrganiserConcentrationPct;

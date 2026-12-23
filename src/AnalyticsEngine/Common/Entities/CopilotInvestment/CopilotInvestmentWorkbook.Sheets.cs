@@ -131,7 +131,7 @@ namespace Common.Entities.CopilotInvestment
             if (!trajectory.Available)
                 sheet.AddRow(trajectory.UnavailableReason == CopilotInvestmentTrajectoryUnavailable.Filtered ? words.W("path.trendFiltered") : words.W("path.trendNone"));
             foreach (var week in trajectory.Weeks)
-                sheet.AddRow(XlsxCell.Date(week.WeekStart), week.ActiveHolders, week.Share.HasValue ? (object)XlsxCell.Percent(week.Share.Value) : null);
+                sheet.AddRow(XlsxCell.Date(week.WeekStart), week.Withheld ? (object)meteredWithheld : week.ActiveHolders, week.Share.HasValue ? (object)XlsxCell.Percent(week.Share.Value) : null);
         }
 
         /// <summary>The statistic's own name, the same in every language the portal ships.</summary>
@@ -230,7 +230,8 @@ namespace Common.Entities.CopilotInvestment
             sheet.AddHeaderRow(words.W("credits.col.tenantBalance"), words.W("credits.col.purchased"), words.W("credits.col.consumed"), words.W("credits.col.remaining"),
                 words.W("col.unit"), words.W("credits.col.lastModified"));
             foreach (var t in summary.TenantBalances)
-                sheet.AddRow(words.Label(BillingMethod, t.BillingMethod), t.Purchased, t.Consumed, t.Remaining, t.Unit, t.LastModified);
+                sheet.AddRow(words.Label(BillingMethod, t.BillingMethod), t.Purchased, t.Withheld ? (object)serviceWithheld : t.Consumed,
+                    t.Withheld ? (object)serviceWithheld : t.Remaining, t.Unit, t.LastModified);
             sheet.AddBlankRow();
             var studio = summary.Investment.Studio;
             var studioWithheld = WithheldText(summary, words);

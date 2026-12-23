@@ -6,7 +6,7 @@ namespace Common.Entities.State
     /// importer writes; a renamed key would otherwise read as "never completed" without failing anywhere.
     /// </summary>
     /// <remarks>
-    /// Each value is a round-trip ("o") timestamp of the last <i>successful</i> run of that section, tenant-wide. It
+    /// Each completion value is a round-trip ("o") timestamp of the last <i>successful</i> run of that section, tenant-wide. It
     /// says the section finished, not that any particular person was processed by it.
     /// </remarks>
     public static class ImportScheduleKeys
@@ -31,5 +31,8 @@ namespace Common.Entities.State
 
         /// <summary>The completion key for one usage report loader.</summary>
         public static string UsageReport(string loaderTypeName) => UsageReportPrefix + loaderTypeName;
+
+        /// <summary>The corresponding row for attempts which require a delay before the next retry.</summary>
+        public static string FailedAttempts(string completionKey) => completionKey + ":FailedAttempts";
     }
 }

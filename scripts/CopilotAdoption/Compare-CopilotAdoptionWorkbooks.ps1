@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-    Compares two Copilot Adoption workbooks exported from the portal, and refuses to compare two
-    files that cannot be compared fairly.
+    Compares two Copilot Adoption workbooks exported from the portal, and refuses pairs whose
+    reported build, settings, period length or population scope differ.
 
 .DESCRIPTION
-    The Copilot Adoption tool keeps no history. A baseline is an exported workbook (the "Excel
+    The Copilot Adoption tool saves no prior analyses. A baseline is an exported workbook (the "Excel
     report" button on the Copilot Adoption page), and measuring change means comparing two exports
     taken on different dates.
 
-    The script first checks that the comparison is fair. Four things must match, as the workbook's
-    "How this is calculated" sheet explains:
+    The script first checks whether the export definitions match. Four things must match, as the
+    workbook's "How this is calculated" sheet explains:
 
       1. Product build            Report sheet, "Product build".
       2. Every option             Settings sheet. fromUtc, toUtc and toExclusiveUtc are not compared:
@@ -22,6 +22,11 @@
     If any of them differs, the script stops with exit code 1, names each check that failed and shows
     both values. Nothing is compared. -Force compares anyway, and reports every failed check at the
     top of the report and on the error stream.
+
+    Matching scope text does not prove fixed membership, disjoint groups or comparable source
+    coverage. This is an observational scope comparison, not a pilot/control evaluation.
+    -Force does not add evidence. Keep the inputs and reports private; the script does not apply
+    additional privacy suppression.
 
     It then lists the changes on the "Snapshot facts" sheet, key by key: the value before, the value
     after, the change (a numeric difference when both values are numbers, or a number of days when
@@ -45,9 +50,9 @@
     The later export.
 
 .PARAMETER Format
-    Text (the default) for a report to read, or Csv for a table to open in Excel or paste into a
-    board pack. The CSV columns are Section, Key, Before, After, Change and Note. Its first rows are
-    the comparability checks, so the file shows on its own that the comparison was fair.
+    Text (the default) for a report to read, or Csv for a table to open in Excel. The CSV columns
+    are Section, Key, Before, After, Change and Note. It includes the comparability checks and
+    interpretation cautions.
 
 .PARAMETER OutFile
     Writes the report to this file instead of to the output stream. The file is UTF-8 with a
@@ -69,7 +74,7 @@
 .EXAMPLE
     .\Compare-CopilotAdoptionWorkbooks.ps1 .\baseline.xlsx .\latest.xlsx -Format Csv -OutFile .\copilot-adoption-change.csv
 
-    Writes the comparison as a CSV file for a board pack.
+    Writes the comparison as a CSV file for private review.
 
 .EXAMPLE
     .\Compare-CopilotAdoptionWorkbooks.ps1 .\baseline.xlsx .\latest.xlsx -Force
@@ -92,7 +97,7 @@
     system code page.
 
 .LINK
-    https://github.com/pnp/Microsoft365-Analytics-Insights/wiki/Copilot-Adoption-Tool
+    https://github.com/pnp/Microsoft365-Analytics-Insights/wiki/Copilot-Adoption-Reviews-and-Exports#comparing-two-exports
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -737,6 +742,11 @@ function Test-Comparable($Earlier, $Later) {
 
 function Get-Cautions($Earlier, $Later) {
     $cautions = New-Object System.Collections.Generic.List[object]
+    $cautions.Add([pscustomobject]@{
+        Name = 'Interpretation'
+        Text = 'Observational scope comparison only: matching scope text does not prove fixed membership, disjoint groups or comparable source coverage. ' +
+            'No control-adjusted change or intervention effect is estimated. Modelled hours are not observed time saved.'
+    })
 
     $rowsBefore = Get-ReportText $Earlier 'Individual rows'
     $rowsAfter = Get-ReportText $Later 'Individual rows'
@@ -1030,7 +1040,7 @@ try {
 
     if ($failed.Count -gt 0) {
         $explanation = New-Object System.Collections.Generic.List[string]
-        $explanation.Add("$(if ($Force) { 'WARNING - COMPARED ANYWAY (-Force)' } else { 'NOT COMPARABLE' }): these files fail $($failed.Count) of the $($checks.Count) checks a fair comparison needs.")
+        $explanation.Add("$(if ($Force) { 'WARNING - COMPARED ANYWAY (-Force)' } else { 'NOT COMPARABLE' }): these files fail $($failed.Count) of the $($checks.Count) checks on the export definitions.")
         $explanation.Add("  Before: $($earlier.Path)")
         $explanation.Add("  After:  $($later.Path)")
         $explanation.Add('')

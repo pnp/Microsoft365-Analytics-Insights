@@ -181,9 +181,8 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// On an Entra-only server the web app signs in as its managed identity, which the installer makes only
-        /// db_datareader, db_datawriter and db_ddladmin. The row counts were read from a DMV that needs VIEW DATABASE
-        /// STATE, so they failed on every such deployment. Read here as a database user holding db_datareader alone.
+        /// The managed identity is not granted VIEW DATABASE STATE, which the old DMV needed.
+        /// Read here as a database user holding db_datareader alone.
         /// </summary>
         [TestMethod]
         public async Task RowCounts_NeedOnlyTheReadPermissionTheWebAppIsGiven()
@@ -655,15 +654,11 @@ namespace Tests.UnitTests
             Assert.IsTrue(users.Values.All(k => k == ImportScheduleKeys.GraphUsersMetadata));
 
             var others = SystemStatusAPIController.RefreshStampsFor(all, new ImportTaskSettings { GraphTeams = true, CopilotInteractionHistory = true });
-            CollectionAssert.AreEquivalent(new[] { "teams", "teamsTracked" }, others.Keys.ToArray());
+            CollectionAssert.AreEquivalent(new[] { "teams", "teamsTracked", "copilotAiInteractions" }, others.Keys.ToArray());
         }
 
-        /// <summary>
-        /// The interaction-history import's stamp also advances on a cycle in which every user failed (#956), so it is not
-        /// shown as the figure's last refresh, whatever the settings and whatever the stamp says.
-        /// </summary>
         [TestMethod]
-        public void CopilotAiInteractions_NeverCarriesALastRefresh()
+        public void CopilotAiInteractions_CarriesItsOwnLastRefresh()
         {
             var everything = new ImportTaskSettings
             {
@@ -673,11 +668,7 @@ namespace Tests.UnitTests
                 Copilot = true,
                 ActivityLog = true,
             };
-            var definition = SystemStatusAPIController.AllCountDefinitions.Single(d => d.Key == "copilotAiInteractions");
-            Assert.IsNull(definition.RefreshStampKey);
-
             var stampKeyByFigure = SystemStatusAPIController.RefreshStampsFor(SystemStatusAPIController.AllCountDefinitions, everything);
-            Assert.IsFalse(stampKeyByFigure.ContainsKey("copilotAiInteractions"));
 
             var figures = new[] { new NamedCountModel("copilotAiInteractions", "Copilot AI interactions", 3), new NamedCountModel("teams", "Teams", 3) };
             var stamps = new Dictionary<string, ImportStamp>
@@ -687,8 +678,8 @@ namespace Tests.UnitTests
             };
             SystemStatusAPIController.ApplyRefreshStamps(figures, stampKeyByFigure, stamps);
 
-            Assert.IsNull(figures[0].LastRefreshUtc, "A recorded interaction-history stamp is still not this figure's last refresh.");
-            Assert.IsNotNull(figures[1].LastRefreshUtc, "Other figures keep theirs.");
+            Assert.AreEqual(new DateTime(2026, 11, 30, 6, 0, 0, DateTimeKind.Utc), figures[0].LastRefreshUtc);
+            Assert.AreEqual(new DateTime(2026, 11, 30, 5, 0, 0, DateTimeKind.Utc), figures[1].LastRefreshUtc);
         }
 
         [TestMethod]

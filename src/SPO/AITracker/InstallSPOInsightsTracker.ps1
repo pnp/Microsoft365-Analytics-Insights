@@ -504,8 +504,8 @@ function AddAITrackerCustomActionToWeb($web, $config)
         Write-Host "Failed to configure custom actions - custom scripts enabled? Run 'Set-SPOsite https://[tenant].sharepoint.com/sites/site -DenyAddAndCustomizePages 0' to enable customisations" -ForegroundColor Red
 
 		# Sites must have customisations enabled.
-        # Connect-SPOService -Url https://m365x818801-admin.sharepoint.com/
-        # Set-SPOsite https://m365x818801.sharepoint.com/sites/SPOInsightsModern -DenyAddAndCustomizePages 0
+        # Connect-SPOService -Url https://contoso-admin.sharepoint.com
+        # Set-SPOsite https://contoso.sharepoint.com/sites/Example -DenyAddAndCustomizePages 0
 
     }
 
@@ -554,8 +554,8 @@ function AddModernUIAITrackerCustomActionToWeb($web, $config)
         Write-Host "WARNING: Failed to configure custom actions - custom scripts enabled?" -ForegroundColor Yellow
 
 		# Sites must have customisations enabled.
-        # Connect-SPOService -Url https://m365x818801-admin.sharepoint.com/
-        # Set-SPOsite https://m365x818801.sharepoint.com/sites/SPOInsightsModern -DenyAddAndCustomizePages 0
+        # Connect-SPOService -Url https://contoso-admin.sharepoint.com
+        # Set-SPOsite https://contoso.sharepoint.com/sites/Example -DenyAddAndCustomizePages 0
 
     }
 }

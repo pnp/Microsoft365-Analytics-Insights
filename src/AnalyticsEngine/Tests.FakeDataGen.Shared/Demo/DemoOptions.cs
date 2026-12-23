@@ -24,7 +24,8 @@ namespace Tests.FakeDataGen.Demo
         //                            files and sites as accessed resources, and credit estimates on recognised
         //                            Copilot Studio custom-engine agent ids (DemoCopilotPersonas).
         //          contoso-demo-v7 - optional governed full conversation bodies, summaries and read coverage.
-        public const string FormatVersion = "contoso-demo-v7";
+        //          contoso-demo-v8 - Sunday-dated D7 Copilot readings for Licence activity.
+        public const string FormatVersion = "contoso-demo-v8";
 
         // Accepted ranges, shared with the interactive menu (DemoInteractive) so the two entry points
         // cannot drift apart and offer a value the other refuses.
@@ -168,7 +169,8 @@ asks for the same values, prints the equivalent command line, and runs this same
                            Workload snapshots stop three days before this date.
                            D28 snapshots cover every reported date: 28 hidden days before
                            the window warm the rolling counters. They are rolling
-                           snapshots, NOT additive daily prompt counts.
+                           snapshots, NOT additive daily prompt counts. Sunday-dated D7
+                           readings count activity from Monday to Sunday.
   --seed N                 0..2147483647 (default 42). Specify as-of too for reproducibility.
   --mix H,M,L,Z,I           High/moderate/low/never-active/inactive percentages, sum 100.
                            Default 30,35,20,8,7. Small populations may not contain every band.
@@ -186,7 +188,7 @@ asks for the same values, prints the equivalent command line, and runs this same
 
 Includes demographics, overlapping/rare SKUs, explicit zero daily workload rows, weekday
 office-hour activity with time zones/leave, Copilot adoption personas/agents/Cowork,
-licensed-only D28 v2 snapshots, paired interactions (metadata only unless opted in), SharePoint/web facts,
+licensed-only daily D28 and Sunday D7 snapshots, paired interactions (metadata only unless opted in), SharePoint/web facts,
 Teams call/channel detail, sent email, Power Platform audit events, billed Copilot Studio
 credits per agent and per user with a capacity snapshot, daily Azure agent spend,
 complete-week Power BI activity/device profiles, and up to 92 days of preview Copilot credit

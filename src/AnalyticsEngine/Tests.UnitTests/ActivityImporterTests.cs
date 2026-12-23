@@ -150,7 +150,7 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// Save real SharePoint activity data
+        /// Round-trip SharePoint audit fixture records through SQL.
         /// </summary>
         [TestMethod]
         public async Task RealSPActivityImportTests()
@@ -217,7 +217,7 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
-        /// Saves real data that's not SharePoint
+        /// Round-trip Entra ID and Exchange audit fixture records through SQL.
         /// </summary>
         [TestMethod]
         public async Task RealOtherActivityImportTests()

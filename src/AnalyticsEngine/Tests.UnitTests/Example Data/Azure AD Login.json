@@ -1,18 +1,18 @@
 ﻿[
   {
     "CreationTime": "2018-07-02T14:52:57",
-    "Id": "1c0655f1-e870-401b-949c-398cb9a8f984",
+    "Id": "00000000-0000-0000-0000-000000000007",
     "Operation": "UserLoggedIn",
-    "OrganizationId": "d38e0d78-3edc-4124-8483-6f8aad3bc32a",
+    "OrganizationId": "00000000-0000-0000-0000-000000000002",
     "RecordType": 15,
     "ResultStatus": "Succeeded",
-    "UserKey": "1003BFFD9A7D358F@domainredacted.com",
+    "UserKey": "0000000000000006@contoso02.example",
     "UserType": 0,
     "Version": 1,
     "Workload": "AzureActiveDirectory",
-    "ClientIP": "31.168.15.90",
+    "ClientIP": "192.0.2.1",
     "ObjectId": "Unknown",
-    "UserId": "motim@domainredacted.com",
+    "UserId": "user01@contoso02.example",
     "AzureActiveDirectoryEventType": 1,
     "ExtendedProperties": [
       {
@@ -34,29 +34,29 @@
     ],
     "Actor": [
       {
-        "ID": "7e6d215e-b549-4b18-b6cf-57b20e898563",
+        "ID": "00000000-0000-0000-0000-000000000008",
         "Type": 0
       },
       {
-        "ID": "motim@domainredacted.com",
+        "ID": "user01@contoso02.example",
         "Type": 5
       },
       {
-        "ID": "1003BFFD9A7D358F",
+        "ID": "0000000000000006",
         "Type": 3
       }
     ],
-    "ActorContextId": "d38e0d78-3edc-4124-8483-6f8aad3bc32a",
+    "ActorContextId": "00000000-0000-0000-0000-000000000002",
     "ActorIpAddress": "XX.XX.15.90",
-    "InterSystemsId": "47363770-8187-4ffe-baa4-d3ba58929fdf",
-    "IntraSystemId": "67adf692-a420-4d02-a146-cda960731c00",
+    "InterSystemsId": "00000000-0000-0000-0000-000000000009",
+    "IntraSystemId": "00000000-0000-0000-0000-00000000000a",
     "Target": [
       {
         "ID": "Unknown",
         "Type": 0
       }
     ],
-    "TargetContextId": "d38e0d78-3edc-4124-8483-6f8aad3bc32a",
+    "TargetContextId": "00000000-0000-0000-0000-000000000002",
     "ApplicationId": "00000002-0000-0ff1-ce00-000000000000"
   }
 ]

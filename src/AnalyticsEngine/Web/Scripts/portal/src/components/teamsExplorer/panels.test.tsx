@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect } from 'vitest';
 import { screen } from '@testing-library/react';
 import { loadCatalog } from '../../i18n';
 import { renderWithProvider } from '../../test/renderWithProvider';
@@ -182,12 +182,12 @@ describe('ConversationsPanel', () => {
     expect(screen.queryByText('assembly line')).not.toBeInTheDocument();
   });
 
-  it('distinguishes "configured but nothing scored yet" from "not configured"', () => {
+  it('explains why a configured report can have no usable sentiment', () => {
     renderWithProvider(
       <ConversationsPanel data={conversations({ scoredChannelDays: 0, sentimentByTeam: [] })} />,
     );
 
-    expect(screen.getByText(/no channel day in this period carries a score yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Older data without a count of scored messages is excluded/)).toBeInTheDocument();
   });
 
   it('always states the sentiment scale next to a sentiment figure', () => {
@@ -250,10 +250,30 @@ describe('ConversationsPanel', () => {
     expect(screen.queryByText(/are not listed/)).not.toBeInTheDocument();
   });
 
+  it('says which weeks of sentiment are withheld, rather than that there is no sentiment', () => {
+    const withheld = { weekStart: '2026-02-23T00:00:00Z', sentiment: null, messages: null, withheld: true };
+    const note = /A week is hidden to protect privacy when every team with scored messages had fewer than 5 members/;
+    const { unmount } = renderWithProvider(
+      <ConversationsPanel data={conversations({ minimumGroupSize: 5, scoredChannelDays: null, sentimentTrend: [withheld] })} />,
+    );
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.queryByText('No sentiment data available for this period.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/scored channel/i)).not.toBeInTheDocument();
+    unmount();
+
+    renderWithProvider(
+      <ConversationsPanel
+        data={conversations({ minimumGroupSize: 5, sentimentTrend: [withheld, { weekStart: '2026-03-02T00:00:00Z', sentiment: 0.5, messages: null }] })}
+      />,
+    );
+    expect(screen.getByText(note)).toHaveTextContent(/0\.5 is neutral/);
+  });
+
   it('says nothing is held back from a reader with See PII', () => {
     renderWithProvider(<ConversationsPanel data={conversations()} />);
 
     expect(screen.queryByText(/Hidden to protect privacy/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/A week is hidden/)).not.toBeInTheDocument();
     expect(screen.queryByText(/are not listed/)).not.toBeInTheDocument();
   });
 });
@@ -290,27 +310,52 @@ const meetings = (over: Partial<TeamsMeetings> = {}): TeamsMeetings => ({
 });
 
 describe('MeetingsPanel', () => {
-  it('says the distributions are withheld when too few people attended, and that a small week is left blank', () => {
+  beforeAll(async () => { await loadCatalog('es'); });
+
+  it.each([
+    ['en', 'Average sessions per call', 'Calls by session count', '0 or 1'],
+    ['es', 'Sesiones medias por llamada', 'Llamadas por número de sesiones', '0 o 1'],
+  ] as const)('reports recorded sessions, not headcounts, in %s', (language, averageLabel, chartLabel, smallestBucket) => {
+    renderWithProvider(
+      <MeetingsPanel
+        data={meetings({ sizeDistribution: [{ key: '1', label: '1 (no one joined)', count: 6, sharePct: 100 }] })}
+        callsAvailable
+        showPii
+      />,
+      { language },
+    );
+
+    expect(screen.getByText(averageLabel)).toBeInTheDocument();
+    expect(screen.getByText(chartLabel)).toBeInTheDocument();
+    expect(screen.getByText(smallestBucket)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['en', 'Call figures are hidden unless at least 5 people can be confirmed as attendees.', 'Average sessions per call'],
+    ['es', 'Las cifras de llamadas se ocultan si no se puede confirmar la asistencia de al menos 5 personas.', 'Sesiones medias por llamada'],
+  ] as const)('shows a single privacy notice instead of meeting figures in %s', (language, notice, averageLabel) => {
     renderWithProvider(
       <MeetingsPanel
         data={meetings({
           minimumGroupSize: 5,
           distributionsWithheld: true,
+          kpis: null,
+          quality: null,
           sizeDistribution: [],
           durationDistribution: [],
           heatmap: [],
           periodOfDay: [],
           modalityMix: [],
-          trend: [{ weekStart: '2026-03-02T00:00:00Z', calls: null, minutes: null, attendees: null, withheld: true }],
+          trend: [],
         })}
         callsAvailable
         showPii={false}
       />,
+      { language },
     );
 
-    // Heatmap, size, length, time of day, modalities and call experience each say why they are empty.
-    expect(screen.getAllByText(/Fewer than 5 people attended the calls in this view/)).toHaveLength(6);
-    expect(screen.getAllByText(/Weeks in which fewer than 5 people attended calls are left blank/)).toHaveLength(2);
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.queryByText(averageLabel)).not.toBeInTheDocument();
     expect(screen.queryByText(/No call feedback or failures were recorded/)).not.toBeInTheDocument();
   });
 
@@ -319,7 +364,6 @@ describe('MeetingsPanel', () => {
       <MeetingsPanel
         data={meetings({
           minimumGroupSize: 5,
-          kpis: { ...meetings().kpis, attendees: 12 },
           modalityMix: [
             { key: 'audio', label: 'audio', count: 50, sharePct: 69 },
             { key: null, label: null, count: 22, sharePct: 31, other: true },

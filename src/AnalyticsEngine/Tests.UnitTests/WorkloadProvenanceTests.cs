@@ -44,7 +44,10 @@ namespace Tests.UnitTests
             Assert.AreEqual(100L, row.TeamsMessages);
             Assert.AreEqual("workloadUnavailable", row.QualificationTier);
             Assert.IsFalse(row.Recommended);
-            Assert.AreEqual(0, CopilotAdoptionScoring.EstimateLicenceValue(new[] { row }).CohortUsers);
+            var estimate = CopilotAdoptionScoring.EstimateLicenceValue(new[] { row });
+            Assert.AreEqual(1, estimate.CohortUsers);
+            Assert.IsTrue(estimate.HoursPerMonthHigh > 0);
+            Assert.AreEqual(true, (bool)JObject.FromObject(estimate)["partialData"]);
         }
 
         [TestMethod]
@@ -63,7 +66,10 @@ namespace Tests.UnitTests
             Assert.IsNull(row.OpportunityScore);
             Assert.IsTrue(row.Recommended, "Observed Copilot demand survives missing workload evidence.");
             Assert.AreEqual("provenDemand", row.QualificationTier);
-            Assert.AreEqual(0, CopilotAdoptionScoring.EstimateLicenceValue(new[] { row }).CohortUsers);
+            var estimate = CopilotAdoptionScoring.EstimateLicenceValue(new[] { row });
+            Assert.AreEqual(1, estimate.CohortUsers);
+            Assert.IsTrue(estimate.HoursPerMonthHigh > 0);
+            Assert.AreEqual(true, (bool)JObject.FromObject(estimate)["partialData"]);
         }
 
         [TestMethod]
