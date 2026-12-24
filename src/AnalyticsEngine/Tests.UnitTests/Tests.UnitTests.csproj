@@ -95,7 +95,7 @@
     <!-- Native workspace tests cannot run or compile in the Linux demo graph, which has no
          App.ControlPanel.WinForms: nor can the installer secret-handling tests, or the
          StringCipher test that saves through the installer's MainForm. -->
-    <Compile Remove="InstallTests\InstallerLayoutTests.cs;InstallTests\InstallerWorkspaceTests.cs;InstallTests\DeploymentPrerequisitesTests.cs;InstallTests\AzureAIConfigControlTests.cs;InstallTests\OpenAIModelCatalogTests.cs;InstallTests\InstallerSecretHandlingTests.cs;StringCipherCompatibilityTests.cs" Condition="'$(AnalyticsTargetOS)' == 'linux'" />
+    <Compile Remove="InstallTests\InstallerLayoutTests.cs;InstallTests\InstallerTestWindow.cs;InstallTests\InstallerWorkspaceTests.cs;InstallTests\DeploymentPrerequisitesTests.cs;InstallTests\AzureAIConfigControlTests.cs;InstallTests\OpenAIModelCatalogTests.cs;InstallTests\InstallerSecretHandlingTests.cs;StringCipherCompatibilityTests.cs" Condition="'$(AnalyticsTargetOS)' == 'linux'" />
     <Content Include="Generated\**" />
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
