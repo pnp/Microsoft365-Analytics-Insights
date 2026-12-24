@@ -197,6 +197,7 @@ namespace Tests.UnitTests
             ["TeamsExplorerAPIController.Collaboration"] = Any,        // drops teams and channels of teams with fewer than 5 members, withholds reactions of 1-4 people and the tab list, folds rare reactions
             ["TeamsExplorerAPIController.Conversations"] = Any,        // withholds key phrases and languages; drops the sentiment of teams with fewer than 5 members
             ["TeamsExplorerAPIController.People"] = Any,               // trims the champion and dormant lists; folds departments of fewer than 5 power users
+            ["TeamsExplorerAPIController.Workbook"] = Any,             // same reader projection as the selected tab
             ["TeamsExplorerAPIController.Export"] = Any,               // refuses the people sections without See PII; folds the adoption breakdown and floors the team and channel leaderboards as on screen
 
             ["UpdateCheckAPIController.Get"] = Admin,

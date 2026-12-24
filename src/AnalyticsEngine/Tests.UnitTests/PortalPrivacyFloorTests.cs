@@ -1009,6 +1009,20 @@ namespace Tests.UnitTests
                     Test<TeamsExplorerListFloorTests>(nameof(TeamsExplorerListFloorTests.People_WhenTheOverviewWithholdsThePowerSegment_TheDepartmentsNeverAddUpToIt)),
                     Test<TeamsExplorerPopulationSqlIntegrationTests>(nameof(TeamsExplorerPopulationSqlIntegrationTests.People_OverTheDirectoryPopulation_EveryDepartmentsPowerUsersAddUpToThePowerSegment_AndLeaveTheDisabledAccountOut)))
                 .WithAcceptedResidual(OverlappingPeriods),
+            ["TeamsExplorerAPIController.Workbook"] = Floored(
+                    "The selected tab's workbook uses its own reader projection, including complementary withholding, before any display cut.")
+                .By(typeof(TeamsOverview), nameof(TeamsOverview.WithoutSmallGroups))
+                .By(typeof(TeamsAdoption), nameof(TeamsAdoption.WithoutSmallGroups))
+                .By(typeof(TeamsMeetings), nameof(TeamsMeetings.WithoutIndividualData))
+                .By(typeof(TeamsMeetings), nameof(TeamsMeetings.WithoutSmallGroups))
+                .By(typeof(TeamsCollaboration), nameof(TeamsCollaboration.WithoutSmallGroups))
+                .By(typeof(TeamsConversations), nameof(TeamsConversations.WithoutSmallGroups))
+                .By(typeof(TeamsPeople), nameof(TeamsPeople.WithoutIndividualData))
+                .ProvenBy(
+                    Test<TeamsExplorerWorkbookTests>(nameof(TeamsExplorerWorkbookTests.Workbook_WithoutSeePii_OmitsNamesSmallRowsAndComplements_AndNeverRestoresTotals)),
+                    Test<TeamsExplorerWorkbookTests>(nameof(TeamsExplorerWorkbookTests.Workbook_UsesTheDisplayedScopeGroupingAndCache_AndFoldsSmallGroupsBeforeTop)))
+                .WithAcceptedResidual(TeamsListsApart)
+                .WithAcceptedResidual(OverlappingPeriods),
             ["TeamsExplorerAPIController.Export"] = Floored(
                     "The adoption, teams and channels files carry the same folded and floored rows as the page: the teams and "
                     + "channels files are floored over the export-sized list read with one row more, then cut to top.")

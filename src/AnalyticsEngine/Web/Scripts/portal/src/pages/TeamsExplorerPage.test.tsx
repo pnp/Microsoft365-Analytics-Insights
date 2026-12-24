@@ -21,6 +21,7 @@ const mockCollaboration = vi.fn();
 const mockConversations = vi.fn();
 const mockPeople = vi.fn();
 const mockExport = vi.fn();
+const mockWorkbook = vi.fn();
 
 vi.mock('../api/teamsExplorerApi', () => ({
   fetchTeamsAvailability: (...args: unknown[]) => mockAvailability(...args),
@@ -31,6 +32,7 @@ vi.mock('../api/teamsExplorerApi', () => ({
   fetchTeamsConversations: (...args: unknown[]) => mockConversations(...args),
   fetchTeamsPeople: (...args: unknown[]) => mockPeople(...args),
   downloadTeamsExport: (...args: unknown[]) => mockExport(...args),
+  downloadTeamsWorkbook: (...args: unknown[]) => mockWorkbook(...args),
 }));
 
 const window28: TeamsWindow = {
@@ -195,6 +197,60 @@ beforeEach(() => {
 });
 
 describe('TeamsExplorerPage', () => {
+  it('exports the displayed Spanish tab independently of CSV and cancels a stale workbook', async () => {
+    await loadCatalog('es');
+    mockPeople.mockResolvedValue(people());
+    mockWorkbook.mockReturnValueOnce(new Promise(() => {}));
+    renderWithProvider(<TeamsExplorerPage />, { language: 'es' });
+    const button = () => screen.getByRole('button', { name: 'Exportar pestaña a Excel' });
+    await waitFor(() => expect(button()).toBeEnabled());
+    fireEvent.click(screen.getByRole('tab', { name: 'Personas' }));
+    await screen.findByText('Promotores de Teams');
+    fireEvent.click(button());
+    expect(mockWorkbook).toHaveBeenCalledWith('people', 28, 'department', 'es', expect.any(AbortSignal));
+    expect(screen.getByRole('button', { name: 'Preparando el libro…' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Información general' }));
+    expect(mockWorkbook.mock.calls[0][4].aborted).toBe(true);
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(mockExport).not.toHaveBeenCalled();
+  });
+
+  it('only enables Excel after loading the current grouping, including a return to the first grouping', async () => {
+    mockAdoption.mockImplementation(async (days, groupBy) => ({
+      window: { ...window28, days }, queries: [], groupBy, segmentTrend: [], devices: [],
+      breakdown: [{ name: 'Sales', activeUsers: 8, knownUsers: 10, reachPct: 80 }],
+      rhythm: { meanDailyActiveUsers: 6, weeklyActiveUsers: 7, monthlyActiveUsers: 8, stickinessPct: 75 },
+      lifecycle: { newUsers: 0, lapsedUsers: 0 }, segmentMix: [],
+    }));
+    renderWithProvider(<TeamsExplorerPage />);
+    await screen.findByText('Teams reach');
+    fireEvent.change(screen.getByLabelText('Reporting period'), { target: { value: '90' } });
+    await waitFor(() => expect(mockOverview).toHaveBeenCalledWith(90, expect.any(AbortSignal)));
+    fireEvent.click(screen.getByRole('tab', { name: 'Adoption & reach' }));
+    const button = () => screen.getByRole('button', { name: 'Export tab to Excel' });
+    const grouping = () => screen.findByLabelText('Group the adoption breakdown by');
+    fireEvent.change(await grouping(), { target: { value: 'company' } });
+    await waitFor(() => expect(button()).toBeEnabled());
+    fireEvent.click(button());
+    expect(mockWorkbook).toHaveBeenCalledWith('adoption', 90, 'company', 'en', expect.any(AbortSignal));
+    fireEvent.change(await grouping(), { target: { value: 'department' } });
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(mockAdoption).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not offer an incomplete workbook for a pending, failed or unavailable tab', async () => {
+    mockOverview.mockResolvedValue(overview({ queries: [{ key: 'overview-usage', sql: '', error: 'timeout', elapsedMs: 0 }] }));
+    mockAvailability.mockResolvedValue(availability({ callsAvailable: false }));
+    renderWithProvider(<TeamsExplorerPage />);
+    const button = screen.getByRole('button', { name: 'Export tab to Excel' });
+    expect(button).toBeDisabled();
+    await screen.findByText('Teams reach');
+    expect(button).toBeDisabled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Meetings & calls' }));
+    await screen.findByText(/The Teams calls import is switched off, so there are no call records to analyse/);
+    expect(button).toBeDisabled();
+  });
+
   it('offers an explicit Excel download in Spanish and supports opening it from the keyboard', async () => {
     const user = userEvent.setup();
     mockPeople.mockResolvedValue(people());
