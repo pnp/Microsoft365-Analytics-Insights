@@ -1,0 +1,589 @@
+/*
+202612190930001_MatchRenderedConversationWords
+Run as dbo/db_owner outside a transaction, after 202612190910001_AddTeamsChannelReplayProtection.manual.sql.
+Updates only list_threads; there is no data rewrite, new index or change to the EF model.
+Portal keyword pages also return HTML and JSON originals for rendered-text verification even when the stored
+encoding does not match. They can be empty after verification and still have more to search. Start a fresh
+search after upgrading to check messages already passed by an older search. For each continuation keep the
+filters, capture_version and both resume keys unchanged. Default and explicitly selected direct SQL modes
+still search the stored encoding, not rendered text.
+*/
+SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+IF @@TRANCOUNT > 0 OR OBJECT_ID(N'dbo.__MigrationHistory', N'U') IS NULL
+BEGIN
+    RAISERROR(N'MatchRenderedConversationWords: NOT stamped - run outside a transaction on an upgraded analytics database.', 16, 1);
+    SET NOEXEC ON;
+END;
+GO
+
+IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory
+               WHERE MigrationId = N'202612190910001_AddTeamsChannelReplayProtection'
+                 AND ContextKey = N'Common.Entities.Migrations.Configuration')
+BEGIN
+    RAISERROR(N'MatchRenderedConversationWords: NOT stamped - apply 202612190910001_AddTeamsChannelReplayProtection first.', 16, 1);
+    SET NOEXEC ON;
+END;
+GO
+
+IF EXISTS (SELECT 1 FROM dbo.__MigrationHistory
+           WHERE MigrationId = N'202612190930001_MatchRenderedConversationWords'
+             AND ContextKey = N'Common.Entities.Migrations.Configuration')
+    SET NOEXEC ON;
+GO
+
+IF OBJECT_ID(N'conversation_content.list_threads', N'P') IS NULL
+BEGIN
+    RAISERROR(N'MatchRenderedConversationWords: NOT stamped - the existing list_threads procedure is required.', 16, 1);
+    SET NOEXEC ON;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE conversation_content.list_threads
+ @reason_code tinyint = NULL,
+ @from_utc datetime,
+ @to_utc datetime,
+ @case_reference nvarchar(200) = NULL,
+ @user_id int = NULL,
+ @search nvarchar(200) = NULL,
+ @max_threads int = 50,
+ @max_scanned int = 20000,
+ @after_created_utc datetime = NULL,
+ @after_interaction_id int = NULL,
+ @portal_user_upn nvarchar(256) = NULL,
+ @portal_user_object_id uniqueidentifier = NULL,
+ @audit_id bigint = NULL OUTPUT,
+ @more_available bit = NULL OUTPUT,
+ @retained_from_utc datetime2(7) = NULL OUTPUT,
+ @resume_after_created_utc datetime = NULL OUTPUT,
+ @resume_after_interaction_id int = NULL OUTPUT,
+ @scanned int = NULL OUTPUT,
+ @app nvarchar(200) = NULL,
+ @capture_version bigint = NULL,
+ @candidate_stream bit = NULL
+AS
+BEGIN
+ -- App context contract v1; capture version contract v1.
+ -- Direct keyword paging contract v1.
+ -- Unpruned keyword candidates contract v1.
+ -- Rendered keyword candidates contract v1.
+ -- Lists conversation threads (Copilot sessions) that hold content in the date range, newest first. One row per
+ -- thread: when it started, the app it was held in, how many messages it still holds and the message that opens it
+ -- (its first retained prompt). Each thread is described whole, from every message it still holds, in or out of the
+ -- range. With @search, lists only the threads with a message whose prompt, response or response summary contains
+ -- the text, and returns those messages in a second result set, so a match in a later reply still leads to its
+ -- thread. An app-only filter returns its qualifying message there too; an unfiltered list has no matches.
+ -- The third result set lists the apps of retained messages with content in each returned thread.
+ -- The fourth supplies capture_version. Keep it with the resume key, keeping the same dates and filters.
+ -- A continuation excludes bodies and summaries committed after that version. Retention and deletions still apply.
+ -- It advances through at most @max_scanned message keys in descending order, checking a five-second budget
+ -- between chunks. Direct keyword continuations also check the consumed prefix of selected threads. While @more_available
+ -- is 1, pass @resume_after_created_utc and @resume_after_interaction_id as @after_created_utc and
+ -- @after_interaction_id for the next page. A page can hold fewer than @max_threads threads, or none, and still have
+ -- more to read (including a page with only repeats in the raw candidates). @scanned is how many forward keys this page read.
+ -- Without @search a thread is listed at its newest qualifying message before @to_utc. With @search, SQL readers
+ -- get one listing at the newest raw match in the pinned range. Pass @candidate_stream = 1 when verifying rendered
+ -- text: the same thread can then recur on a later page so the caller can check its older candidates.
+ -- The portal call shape (@reason_code = 0, @candidate_stream omitted) also supplies HTML and envelopes
+ -- without a raw match. Only the portal verifies what readers see. An explicit @candidate_stream choice
+ -- preserves the direct SQL behavior, including the raw candidate stream.
+ -- Keep the mode, capture version, and filters unchanged over the whole search.
+ -- Matching ignores case and accents. Content is kept as captured: plain text (format 1), HTML (2), or the JSON
+ -- envelope of a message with attachments (3). The direct SQL modes search HTML and JSON as stored, for the text
+ -- and for the text as those formats escape it. A hit there can be in markup no reader sees: certain is 0, and the caller
+ -- must check the message against its rendered text. A match in plain text or a summary is certain only for
+ -- direct SQL readers, whose matches end at the first one of these per thread. Candidate readers must verify even
+ -- these matches: SQL collation and rendered-text matching differ.
+ -- Legacy reason, case, viewer and audit parameters are accepted but never recorded. The released portal already
+ -- sends reason 0 (not a historical read reason); preserve its candidate stream on mixed versions.
+ SET NOCOUNT ON;
+ SET @audit_id = NULL;
+ SET @more_available = 0;
+ SET @retained_from_utc = NULL;
+ SET @resume_after_created_utc = NULL;
+ SET @resume_after_interaction_id = NULL;
+ SET @scanned = 0;
+ IF @@TRANCOUNT > 0
+ BEGIN
+  -- RAISERROR rather than THROW, before XACT_ABORT: the caller is refused but its transaction is left as it was.
+  RAISERROR(N'list_threads [51110]: call this outside a transaction so retention reads use committed state. Nothing was read, and your transaction is unchanged.', 16, 1);
+  RETURN 51110;
+ END;
+ SET XACT_ABORT ON;
+ SET IMPLICIT_TRANSACTIONS OFF;
+ -- Only committed data, whatever the caller's isolation level, as in read_conversations.
+ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+ IF ISNULL(IS_MEMBER(N'conversation_content_reader'), 0) <> 1
+    AND ISNULL(IS_MEMBER(N'conversation_content_service'), 0) <> 1
+    AND ISNULL(IS_MEMBER(N'db_owner'), 0) <> 1 AND DATABASE_PRINCIPAL_ID() <> 1
+  THROW 51111, N'Conversation content requires the conversation_content_reader or conversation_content_service database role.', 1;
+ IF @from_utc IS NULL OR @to_utc IS NULL OR @to_utc <= @from_utc
+  THROW 51114, N'list_threads: give a date range, with @from_utc before @to_utc.', 1;
+ IF @max_threads IS NULL OR @max_threads NOT BETWEEN 1 AND 200 OR @max_scanned IS NULL OR @max_scanned NOT BETWEEN 1 AND 100000
+  THROW 51116, N'list_threads: @max_threads must be between 1 and 200, and @max_scanned between 1 and 100000.', 1;
+ IF (@after_created_utc IS NULL AND @after_interaction_id IS NOT NULL)
+    OR (@after_created_utc IS NOT NULL AND @after_interaction_id IS NULL)
+  THROW 51117, N'list_threads: for the next page, pass both @after_created_utc and @after_interaction_id: the @resume_after_created_utc and @resume_after_interaction_id the previous page returned.', 1;
+ SET @app = NULLIF(LTRIM(RTRIM(@app)), N'');
+ IF DATALENGTH(@app) > 200
+  THROW 51121, N'list_threads: @app must be at most 100 characters.', 1;
+ DECLARE @filter_app_id int;
+ SELECT @filter_app_id = id FROM dbo.copilot_interaction_app_classes WHERE name = @app;
+
+ DECLARE @needle nvarchar(200) = NULLIF(LTRIM(RTRIM(@search)), N'');
+ IF (@search IS NOT NULL AND @needle IS NULL) OR DATALENGTH(@needle) > 200
+  THROW 51119, N'list_threads: @search is the text to look for, from 1 to 100 characters, or NULL to list every thread.', 1;
+
+ DECLARE @now datetime2(3) = SYSUTCDATETIME(), @retention_days int, @latest_version bigint = 0;
+ SELECT @retention_days = retention_days, @latest_version = ISNULL(capture_version, 0)
+ FROM conversation_content.capture_state WHERE singleton = 1;
+ IF @capture_version < 0 OR @capture_version > @latest_version
+  THROW 51117, N'list_threads: the capture version is no longer available; start a new listing.', 1;
+ SET @capture_version = ISNULL(@capture_version, @latest_version);
+ DECLARE @retained_from datetime = CASE WHEN @retention_days IS NULL THEN @now ELSE DATEADD(DAY, -@retention_days, @now) END;
+ DECLARE @from datetime = CASE WHEN @from_utc > @retained_from THEN @from_utc ELSE @retained_from END;
+ DECLARE @render_candidates bit = CASE WHEN @needle IS NOT NULL AND @reason_code = 0 AND @candidate_stream IS NULL THEN 1 ELSE 0 END;
+ SET @candidate_stream = ISNULL(@candidate_stream, CASE WHEN @reason_code = 0 THEN 1 ELSE 0 END);
+
+ -- The search text as stored content can hold it. HTML writes an ampersand, angle brackets and double quotes as
+ -- entities. JSON puts a backslash before a backslash or a double quote. An attachment's card is JSON held as a string
+ -- inside the envelope, so it is escaped twice, and holds any character beyond ASCII that its own JSON escaped as a
+ -- backslash, u and four hex digits. Each form is NULL when it is the text itself. The replacements compare code
+ -- points, so that a collation that ignores width does not escape a full-width ampersand or backslash too.
+ DECLARE @needle_html nvarchar(800), @needle_json nvarchar(800), @needle_json2 nvarchar(800), @needle_u2 nvarchar(800),
+  @units varbinary(1600), @at int = 1, @unit binary(2), @beyond bit = 0;
+ IF @needle IS NOT NULL AND @render_candidates = 0
+ BEGIN
+  SET @needle_html = REPLACE(REPLACE(REPLACE(REPLACE(@needle COLLATE Latin1_General_100_BIN2, N'&', N'&amp;'), N'<', N'&lt;'), N'>', N'&gt;'), NCHAR(34), N'&quot;');
+  SET @needle_json = REPLACE(REPLACE(@needle COLLATE Latin1_General_100_BIN2, N'\', N'\\'), NCHAR(34), N'\' + NCHAR(34));
+  SET @needle_json2 = REPLACE(REPLACE(@needle COLLATE Latin1_General_100_BIN2, N'\', N'\\\\'), NCHAR(34), N'\\\' + NCHAR(34));
+  SET @units = CAST(@needle_json2 AS varbinary(1600));
+  SET @needle_u2 = N'';
+  WHILE @at < DATALENGTH(@units)
+  BEGIN
+   -- nvarchar holds UTF-16 little-endian, so the second byte of each pair is the high one.
+   SET @unit = SUBSTRING(@units, @at + 1, 1) + SUBSTRING(@units, @at, 1);
+   IF @unit > 0x007F
+   BEGIN
+    SET @needle_u2 += N'\\u' + CONVERT(nchar(4), @unit, 2);
+    SET @beyond = 1;
+   END
+   ELSE
+    SET @needle_u2 += NCHAR(CAST(@unit AS int));
+   SET @at += 2;
+  END;
+  IF @beyond = 0 SET @needle_u2 = NULL;
+  -- Every escape lengthens the text, so a form of the same length is the text itself.
+  IF DATALENGTH(@needle_html) = DATALENGTH(@needle) SET @needle_html = NULL;
+  IF DATALENGTH(@needle_json) = DATALENGTH(@needle) SET @needle_json = NULL;
+  IF DATALENGTH(@needle_json2) = DATALENGTH(@needle) SET @needle_json2 = NULL;
+ END;
+
+ DECLARE @chunk TABLE (interaction_id int NOT NULL PRIMARY KEY, created_utc datetime NOT NULL);
+ DECLARE @scan TABLE (seq int NOT NULL PRIMARY KEY, interaction_id int NOT NULL, created_utc datetime NOT NULL,
+  session_id int NULL, body_format tinyint NULL, body_bytes bigint NOT NULL DEFAULT (0), in_body bit NOT NULL DEFAULT (0),
+  in_summary bit NOT NULL DEFAULT (0), certain bit NOT NULL DEFAULT (0), matched bit NOT NULL DEFAULT (0));
+ DECLARE @listed TABLE (seq int NOT NULL PRIMARY KEY, session_id int NOT NULL UNIQUE);
+ DECLARE @cursor_created datetime = @after_created_utc, @cursor_id int = @after_interaction_id,
+  @take int, @got int, @cut int, @cut_size int, @cut_render int, @started datetime2(3) = SYSUTCDATETIME();
+
+ WHILE 1 = 1
+ BEGIN
+  SET @cut = NULL;
+  SET @take = CASE WHEN @max_scanned - @scanned < 500 THEN @max_scanned - @scanned ELSE 500 END;
+  -- The next keys, newest first, of messages that hold content: a body, or a summary of any outcome.
+  IF @user_id IS NOT NULL
+   INSERT @chunk (interaction_id, created_utc)
+   SELECT TOP (@take) i.id, i.created_utc
+   FROM dbo.copilot_interactions i
+   WHERE i.user_id = @user_id AND i.created_utc >= @from AND i.created_utc < @to_utc
+    AND (@cursor_created IS NULL OR i.created_utc < @cursor_created
+         OR (i.created_utc = @cursor_created AND i.id < @cursor_id))
+    AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = i.id)
+         OR EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id))
+   ORDER BY i.created_utc DESC, i.id DESC
+   OPTION (RECOMPILE);
+  ELSE
+  BEGIN
+   -- The newest @take keys of bodies and summaries together are all among the newest @take bodies and the newest
+   -- @take summaries of messages without one of those bodies.
+   INSERT @chunk (interaction_id, created_utc)
+   SELECT TOP (@take) b.interaction_id, b.created_utc
+   FROM conversation_content.interaction_bodies b
+   WHERE b.created_utc >= @from AND b.created_utc < @to_utc
+    AND (@cursor_created IS NULL OR b.created_utc < @cursor_created
+         OR (b.created_utc = @cursor_created AND b.interaction_id < @cursor_id))
+   ORDER BY b.created_utc DESC, b.interaction_id DESC
+   OPTION (RECOMPILE);
+   INSERT @chunk (interaction_id, created_utc)
+   SELECT TOP (@take) r.interaction_id, r.created_utc
+   FROM conversation_content.response_summaries r
+   WHERE r.created_utc >= @from AND r.created_utc < @to_utc
+    AND (@cursor_created IS NULL OR r.created_utc < @cursor_created
+         OR (r.created_utc = @cursor_created AND r.interaction_id < @cursor_id))
+    AND NOT EXISTS (SELECT 1 FROM @chunk c WHERE c.interaction_id = r.interaction_id)
+   ORDER BY r.created_utc DESC, r.interaction_id DESC
+   OPTION (RECOMPILE);
+   WITH ranked AS (SELECT ROW_NUMBER() OVER (ORDER BY created_utc DESC, interaction_id DESC) AS n FROM @chunk)
+   DELETE FROM ranked WHERE n > @take;
+  END;
+  SET @got = (SELECT COUNT(*) FROM @chunk);
+  -- Filter only this bounded chunk of keys, before decompressing/searching any text. Non-matching apps still
+  -- advance the cursor and consume the scan budget, so a rare app cannot turn a page into an unbounded scan.
+  -- New captures also count against the budget: filter them after selecting the bounded keys, not before TOP.
+  INSERT @scan (seq, interaction_id, created_utc, session_id)
+  SELECT @scanned + ROW_NUMBER() OVER (ORDER BY c.created_utc DESC, c.interaction_id DESC), c.interaction_id,
+   c.created_utc, CASE WHEN (@app IS NULL OR i.app_class_id = @filter_app_id)
+    AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = i.id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version))
+        OR EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version))) THEN i.session_id END
+  FROM @chunk c
+  LEFT JOIN dbo.copilot_interactions i ON i.id = c.interaction_id;
+  SELECT TOP (1) @cursor_created = created_utc, @cursor_id = interaction_id FROM @chunk ORDER BY created_utc, interaction_id;
+  DELETE @chunk;
+
+  IF @needle IS NULL
+  BEGIN
+   -- A thread is listed at its newest message before @to_utc, so a later page, which starts below this one, never
+   -- lists it again. The newest message read of a thread not listed yet is that message unless the thread has a
+   -- later one, which an earlier page read.
+   INSERT @listed (seq, session_id)
+   SELECT f.seq, f.session_id
+   FROM (SELECT MIN(s.seq) AS seq, s.session_id
+         FROM @scan s
+         WHERE s.seq > @scanned AND s.session_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM @listed l WHERE l.session_id = s.session_id)
+         GROUP BY s.session_id) f
+   JOIN @scan s ON s.seq = f.seq
+   WHERE NOT EXISTS (SELECT 1 FROM dbo.copilot_interactions j
+                     WHERE j.session_id = s.session_id AND j.created_utc < @to_utc
+                      AND (@app IS NULL OR j.app_class_id = @filter_app_id)
+                      AND (j.created_utc > s.created_utc OR (j.created_utc = s.created_utc AND j.id > s.interaction_id))
+                      AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = j.id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version))
+                           OR EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = j.id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version))))
+   OPTION (RECOMPILE);
+   IF (SELECT COUNT(*) FROM @listed) > @max_threads
+   BEGIN
+    SELECT @cut = x.seq FROM (SELECT seq, ROW_NUMBER() OVER (ORDER BY seq) AS n FROM @listed) x WHERE x.n = @max_threads + 1;
+    DELETE @listed WHERE seq >= @cut;
+   END;
+  END
+  ELSE
+  BEGIN
+   UPDATE s
+   SET body_format = m.body_format, in_body = m.in_body, in_summary = m.in_summary,
+       body_bytes = CASE WHEN m.in_body = 1 THEN m.body_bytes ELSE 0 END,
+       certain = CASE WHEN (m.body_format = 1 AND m.in_body = 1) OR m.in_summary = 1 THEN 1 ELSE 0 END,
+       matched = CASE WHEN m.in_body = 1 OR m.in_summary = 1 THEN 1 ELSE 0 END
+   FROM @scan s
+   CROSS APPLY (SELECT s.interaction_id) k(interaction_id)
+   CROSS APPLY (
+    SELECT b.content_format AS body_format,
+     CASE WHEN @candidate_stream = 1 THEN ISNULL(DATALENGTH(t.txt), 0)
+          ELSE CAST(ISNULL(b.char_count, 0) AS bigint) * 2 END AS body_bytes,
+     CASE WHEN b.interaction_id IS NULL THEN 0
+          WHEN @render_candidates = 1 AND b.content_format IN (2, 3) THEN 1
+          WHEN CHARINDEX(@needle, t.txt) > 0 THEN 1
+          WHEN b.content_format = 1 THEN 0
+          WHEN CHARINDEX(@needle_html, t.txt) > 0 THEN 1
+          WHEN b.content_format <> 3 THEN 0
+          WHEN CHARINDEX(@needle_json, t.txt) > 0 OR CHARINDEX(@needle_json2, t.txt) > 0
+               OR CHARINDEX(@needle_u2, t.txt) > 0 THEN 1
+          ELSE 0 END AS in_body,
+     CASE WHEN r.outcome = 1 AND CHARINDEX(@needle, r.summary COLLATE Latin1_General_100_CI_AI) > 0 THEN 1 ELSE 0 END AS in_summary
+    FROM (SELECT k.interaction_id AS interaction_id) held
+    LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = held.interaction_id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version)
+    OUTER APPLY (SELECT CASE WHEN @render_candidates = 0 OR b.content_format NOT IN (2, 3)
+       THEN CAST(DECOMPRESS(b.body) AS nvarchar(max)) COLLATE Latin1_General_100_CI_AI END AS txt) t
+    LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = held.interaction_id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version)) m
+   WHERE s.seq > @scanned AND s.session_id IS NOT NULL
+   OPTION (RECOMPILE);
+   -- At most @max_threads threads: stop before the first match of the next thread.
+   SELECT @cut = f.first_seq
+   FROM (SELECT g.first_seq, ROW_NUMBER() OVER (ORDER BY g.first_seq) AS n
+         FROM (SELECT MIN(seq) AS first_seq FROM @scan WHERE matched = 1 GROUP BY session_id) g) f
+   WHERE f.n = @max_threads + 1;
+   IF @render_candidates = 1
+   BEGIN
+    -- Allow at most 128 structured originals for rendering, even in one thread. Only decompress those
+    -- before the thread/row cut for the subsequent exact byte check.
+    SET @cut_render = NULL;
+    SELECT @cut_render = x.seq
+    FROM (SELECT seq, ROW_NUMBER() OVER (ORDER BY seq) AS n
+          FROM @scan WHERE matched = 1 AND body_format IN (2, 3)) x
+    WHERE x.n = 129;
+    IF @cut IS NULL OR @cut_render < @cut SET @cut = @cut_render;
+    UPDATE s SET body_bytes = ISNULL(DATALENGTH(DECOMPRESS(b.body)), 0)
+    FROM @scan s
+    JOIN conversation_content.interaction_bodies b ON b.interaction_id = s.interaction_id
+       AND (b.capture_version IS NULL OR b.capture_version <= @capture_version)
+    WHERE s.seq > @scanned AND (@cut IS NULL OR s.seq < @cut)
+      AND s.matched = 1 AND s.body_format IN (2, 3)
+    OPTION (RECOMPILE);
+   END;
+   -- Limit the matching originals to 16 MB per page, except that the first candidate is returned whole.
+   -- The candidate stream budgets every returned body by its decompressed UTF-16 length. Direct SQL retains
+   -- its existing estimate from char_count and charges only the matches up to the first SQL-certain hit.
+   SET @cut_size = NULL;
+   IF @candidate_stream = 1
+    SELECT @cut_size = MIN(x.seq)
+    FROM (SELECT seq, ROW_NUMBER() OVER (ORDER BY seq) AS n,
+           SUM(body_bytes) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS running
+          FROM @scan WHERE matched = 1 AND (@cut IS NULL OR seq < @cut)) x
+    WHERE x.n > 1 AND x.running > 16000000;
+   ELSE
+    SELECT @cut_size = MIN(x.seq)
+    FROM (SELECT y.seq, ROW_NUMBER() OVER (ORDER BY y.seq) AS n,
+           SUM(y.body_bytes) OVER (ORDER BY y.seq ROWS UNBOUNDED PRECEDING) AS running
+          FROM (SELECT seq, body_bytes,
+                 MAX(CAST(certain AS tinyint)) OVER (PARTITION BY session_id ORDER BY seq
+                  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS certain_before
+                FROM @scan WHERE matched = 1) y
+          WHERE ISNULL(y.certain_before, 0) = 0) x
+    WHERE x.n > 1 AND x.running > 16000000;
+   IF @cut IS NULL OR @cut_size < @cut SET @cut = @cut_size;
+   IF @cut IS NOT NULL UPDATE @scan SET matched = 0 WHERE seq >= @cut;
+  END;
+
+  IF @cut IS NOT NULL
+  BEGIN
+   -- The page ends before the key it cut at, which the next page starts with.
+   SET @more_available = 1;
+   SELECT @resume_after_created_utc = created_utc, @resume_after_interaction_id = interaction_id FROM @scan WHERE seq = @cut - 1;
+   SET @scanned = @cut - 1;
+   BREAK;
+  END;
+  SET @scanned += @got;
+  IF @got < @take BREAK;
+  IF @scanned >= @max_scanned OR DATEDIFF(MILLISECOND, @started, SYSUTCDATETIME()) > 5000
+  BEGIN
+   SET @more_available = 1;
+   SET @resume_after_created_utc = @cursor_created;
+   SET @resume_after_interaction_id = @cursor_id;
+   BREAK;
+  END;
+ END;
+
+ IF @needle IS NOT NULL
+ BEGIN
+  IF @candidate_stream = 0
+   UPDATE s SET matched = 0
+   FROM @scan s
+   WHERE s.matched = 1
+    AND EXISTS (SELECT 1 FROM @scan e WHERE e.session_id = s.session_id AND e.seq < s.seq AND e.matched = 1 AND e.certain = 1);
+  INSERT @listed (seq, session_id)
+  SELECT MIN(seq), session_id FROM @scan WHERE matched = 1 GROUP BY session_id;
+
+  IF @candidate_stream = 0 AND @after_created_utc IS NOT NULL
+  BEGIN
+   -- Keep the raw page cut and resume key. Only the selected sessions need a prefix seek, and a duplicate-only
+   -- page still advances. The incoming cursor key was already consumed, even when it shares a timestamp.
+   DECLARE @prefix_from datetime = CASE WHEN @after_created_utc > @from THEN @after_created_utc ELSE @from END;
+   DELETE l
+   FROM @listed l
+   CROSS APPLY (
+    SELECT TOP (1) i.id
+    FROM dbo.copilot_interactions i
+    CROSS APPLY (SELECT i.id) k(interaction_id)
+    CROSS APPLY (
+    SELECT b.content_format AS body_format,
+     CASE WHEN @candidate_stream = 1 THEN ISNULL(DATALENGTH(t.txt), 0)
+          ELSE CAST(ISNULL(b.char_count, 0) AS bigint) * 2 END AS body_bytes,
+     CASE WHEN b.interaction_id IS NULL THEN 0
+          WHEN @render_candidates = 1 AND b.content_format IN (2, 3) THEN 1
+          WHEN CHARINDEX(@needle, t.txt) > 0 THEN 1
+          WHEN b.content_format = 1 THEN 0
+          WHEN CHARINDEX(@needle_html, t.txt) > 0 THEN 1
+          WHEN b.content_format <> 3 THEN 0
+          WHEN CHARINDEX(@needle_json, t.txt) > 0 OR CHARINDEX(@needle_json2, t.txt) > 0
+               OR CHARINDEX(@needle_u2, t.txt) > 0 THEN 1
+          ELSE 0 END AS in_body,
+     CASE WHEN r.outcome = 1 AND CHARINDEX(@needle, r.summary COLLATE Latin1_General_100_CI_AI) > 0 THEN 1 ELSE 0 END AS in_summary
+    FROM (SELECT k.interaction_id AS interaction_id) held
+    LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = held.interaction_id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version)
+    OUTER APPLY (SELECT CASE WHEN @render_candidates = 0 OR b.content_format NOT IN (2, 3)
+       THEN CAST(DECOMPRESS(b.body) AS nvarchar(max)) COLLATE Latin1_General_100_CI_AI END AS txt) t
+    LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = held.interaction_id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version)) m
+    WHERE i.session_id = l.session_id AND i.created_utc >= @prefix_from AND i.created_utc < @to_utc
+     AND (i.created_utc > @after_created_utc OR (i.created_utc = @after_created_utc AND i.id >= @after_interaction_id))
+     AND (@user_id IS NULL OR i.user_id = @user_id)
+     AND (@app IS NULL OR i.app_class_id = @filter_app_id)
+     AND (m.in_body = 1 OR m.in_summary = 1)
+    ORDER BY i.created_utc DESC, i.id DESC) prior
+   OPTION (RECOMPILE);
+  END;
+ END;
+
+ DECLARE @threads TABLE (session_id int NOT NULL PRIMARY KEY, listed_created_utc datetime NOT NULL,
+  listed_interaction_id int NOT NULL, user_id int NULL, thread_started_utc datetime NULL, first_created_utc datetime NULL,
+  last_created_utc datetime NULL, message_count int NOT NULL DEFAULT (0), prompt_count int NOT NULL DEFAULT (0),
+  app_class nvarchar(100) NULL, preview_interaction_id int NULL, preview_kind tinyint NULL, preview_format tinyint NULL,
+  preview_text nvarchar(max) NULL, preview_summary nvarchar(1000) NULL, preview_omitted bit NOT NULL DEFAULT (0));
+ INSERT @threads (session_id, listed_created_utc, listed_interaction_id, user_id)
+ SELECT l.session_id, s.created_utc, s.interaction_id, ses.user_id
+ FROM @listed l
+ JOIN @scan s ON s.seq = l.seq
+ LEFT JOIN dbo.copilot_interaction_sessions ses ON ses.id = l.session_id;
+
+ UPDATE t
+ SET message_count = x.message_count, prompt_count = x.prompt_count,
+     first_created_utc = x.first_created_utc, last_created_utc = x.last_created_utc
+ FROM @threads t
+ CROSS APPLY (
+  SELECT COUNT(*) AS message_count, ISNULL(SUM(CASE WHEN ty.name = N'userPrompt' THEN 1 ELSE 0 END), 0) AS prompt_count,
+   MIN(i.created_utc) AS first_created_utc, MAX(i.created_utc) AS last_created_utc
+  FROM dbo.copilot_interactions i
+  LEFT JOIN dbo.copilot_interaction_types ty ON ty.id = i.interaction_type_id
+  WHERE i.session_id = t.session_id AND i.created_utc >= @retained_from
+   AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = i.id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version))
+        OR EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version)))) x
+ OPTION (RECOMPILE);
+ -- Expiry or a purge can delete a thread's content after it was listed.
+ DELETE @threads WHERE message_count = 0;
+
+ -- The message that opens the thread: its first retained prompt with text, or else its first retained message.
+ UPDATE t
+ SET thread_started_utc = (SELECT MIN(i.created_utc) FROM dbo.copilot_interactions i WHERE i.session_id = t.session_id),
+     app_class = (SELECT TOP (1) a.name FROM dbo.copilot_interactions i
+                  JOIN dbo.copilot_interaction_app_classes a ON a.id = i.app_class_id
+                  WHERE i.session_id = t.session_id ORDER BY i.created_utc, i.id),
+     preview_interaction_id = (SELECT TOP (1) i.id FROM dbo.copilot_interactions i
+                               LEFT JOIN dbo.copilot_interaction_types ty ON ty.id = i.interaction_type_id
+                               LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = i.id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version)
+                               WHERE i.session_id = t.session_id AND i.created_utc >= @retained_from
+                                AND (b.interaction_id IS NOT NULL
+                                     OR EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version)))
+                               ORDER BY CASE WHEN ty.name = N'userPrompt' AND b.interaction_id IS NOT NULL THEN 0 ELSE 1 END,
+                                i.created_utc, i.id)
+ FROM @threads t
+ OPTION (RECOMPILE);
+ -- Plain text can be cut; omit rather than cut a large structured original, so SQL does not transfer it for display.
+ UPDATE t
+ SET preview_kind = CAST(CASE ty.name WHEN N'userPrompt' THEN 1 ELSE 2 END AS tinyint), preview_format = b.content_format,
+     preview_text = CASE WHEN b.content_format = 1 THEN LEFT(p.txt, 2000)
+                         WHEN DATALENGTH(p.txt) <= 16384 THEN p.txt END,
+     preview_summary = r.summary,
+     preview_omitted = CASE WHEN b.content_format <> 1 AND (b.char_count > 8192 OR DATALENGTH(p.txt) > 16384) THEN 1 ELSE 0 END
+ FROM @threads t
+ JOIN dbo.copilot_interactions i ON i.id = t.preview_interaction_id
+ LEFT JOIN dbo.copilot_interaction_types ty ON ty.id = i.interaction_type_id
+ LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = t.preview_interaction_id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version)
+ LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = t.preview_interaction_id AND r.outcome = 1 AND (r.capture_version IS NULL OR r.capture_version <= @capture_version)
+ OUTER APPLY (SELECT CASE WHEN b.content_format = 1 OR b.char_count <= 8192 THEN CAST(DECOMPRESS(b.body) AS nvarchar(max)) END AS txt) p;
+
+ -- An app-only search also returns the message that qualified the thread, not its unrelated opening.
+ IF @needle IS NULL AND @app IS NOT NULL
+  UPDATE s SET matched = 1,
+   in_body = CASE WHEN b.interaction_id IS NOT NULL THEN 1 ELSE 0 END,
+   in_summary = CASE WHEN r.outcome = 1 THEN 1 ELSE 0 END,
+   certain = 1
+  FROM @scan s
+  JOIN @threads t ON t.listed_interaction_id = s.interaction_id
+  LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = s.interaction_id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version)
+  LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = s.interaction_id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version);
+
+ DECLARE @candidate_turns TABLE (interaction_id int NOT NULL PRIMARY KEY, turn int NULL);
+ IF @candidate_stream = 1 AND @needle IS NOT NULL
+ BEGIN
+  -- The stream can now have many candidates from one thread. Number its prompt turns in one pass, rather than
+  -- seeking and counting from the start for every matching row. This is thread metadata, not just retained prompts.
+  DECLARE @prompt_type_id int = (SELECT id FROM dbo.copilot_interaction_types WHERE name = N'userPrompt');
+  INSERT @candidate_turns (interaction_id, turn)
+  SELECT n.id, NULLIF(n.turn, 0)
+  FROM @threads t
+  CROSS APPLY (
+   SELECT j.id, SUM(CASE WHEN j.interaction_type_id = @prompt_type_id THEN 1 ELSE 0 END)
+      OVER (ORDER BY j.created_utc, j.id ROWS UNBOUNDED PRECEDING) AS turn
+   FROM dbo.copilot_interactions j
+   WHERE j.session_id = t.session_id AND j.created_utc <= t.listed_created_utc
+     AND (j.created_utc < t.listed_created_utc OR j.id <= t.listed_interaction_id)) n
+  JOIN @scan s ON s.interaction_id = n.id AND s.matched = 1
+  OPTION (RECOMPILE);
+ END;
+
+ DECLARE @matches TABLE (seq int NOT NULL PRIMARY KEY, session_id int NOT NULL, interaction_id int NOT NULL,
+  created_utc datetime NOT NULL, interaction_kind tinyint NOT NULL, turn int NULL, body_format tinyint NULL,
+  body_text nvarchar(max) NULL, summary_text nvarchar(1000) NULL, in_body bit NOT NULL, in_summary bit NOT NULL,
+  certain bit NOT NULL, preview_omitted bit NOT NULL);
+ -- turn is the number of prompts in the thread up to and including the message, as read_thread numbers them.
+ INSERT @matches (seq, session_id, interaction_id, created_utc, interaction_kind, turn, body_format, body_text,
+  summary_text, in_body, in_summary, certain, preview_omitted)
+ SELECT s.seq, s.session_id, s.interaction_id, s.created_utc,
+  CAST(CASE ty.name WHEN N'userPrompt' THEN 1 ELSE 2 END AS tinyint),
+  CASE WHEN @candidate_stream = 1 AND @needle IS NOT NULL THEN candidate_turn.turn
+  ELSE (SELECT NULLIF(COUNT(*), 0) FROM dbo.copilot_interactions j
+   JOIN dbo.copilot_interaction_types jt ON jt.id = j.interaction_type_id
+   WHERE j.session_id = s.session_id AND jt.name = N'userPrompt'
+    AND (j.created_utc < s.created_utc OR (j.created_utc = s.created_utc AND j.id <= s.interaction_id))) END,
+  b.content_format,
+  CASE WHEN @needle IS NULL AND b.content_format = 1 THEN LEFT(p.txt, 2000)
+       WHEN @needle IS NOT NULL OR DATALENGTH(p.txt) <= 16384 THEN p.txt END,
+  CASE WHEN s.in_summary = 1 THEN r.summary END,
+  s.in_body, s.in_summary, s.certain,
+  CASE WHEN @needle IS NULL AND s.in_body = 1 AND b.content_format <> 1
+        AND (b.char_count > 8192 OR DATALENGTH(p.txt) > 16384) THEN 1 ELSE 0 END
+ FROM @scan s
+ JOIN @threads t ON t.session_id = s.session_id
+ JOIN dbo.copilot_interactions i ON i.id = s.interaction_id
+ LEFT JOIN @candidate_turns candidate_turn ON candidate_turn.interaction_id = s.interaction_id
+ LEFT JOIN dbo.copilot_interaction_types ty ON ty.id = i.interaction_type_id
+ LEFT JOIN conversation_content.interaction_bodies b ON b.interaction_id = s.interaction_id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version)
+ LEFT JOIN conversation_content.response_summaries r ON r.interaction_id = s.interaction_id AND r.outcome = 1 AND (r.capture_version IS NULL OR r.capture_version <= @capture_version)
+ OUTER APPLY (SELECT CASE WHEN s.in_body = 1 AND (@needle IS NOT NULL OR b.content_format = 1 OR b.char_count <= 8192)
+                          THEN CAST(DECOMPRESS(b.body) AS nvarchar(max)) END AS txt) p
+ WHERE s.matched = 1
+ OPTION (RECOMPILE);
+
+
+ -- The content floor in force once the rows were read, worked out as read_conversations does.
+ DECLARE @retention_after int, @lost_before datetime2(7);
+ SELECT @retention_after = retention_days, @lost_before = content_lost_before_utc
+ FROM conversation_content.capture_state WHERE singleton = 1;
+ SET @retained_from_utc = DATEADD(MICROSECOND, 334, CAST(@retained_from AS datetime2(7)));
+ DECLARE @cutoff_after datetime2(7) = CASE WHEN @retention_after IS NULL THEN SYSUTCDATETIME()
+                                           ELSE DATEADD(DAY, -@retention_after, SYSUTCDATETIME()) END;
+ IF @cutoff_after > @retained_from_utc SET @retained_from_utc = @cutoff_after;
+ IF @lost_before > @retained_from_utc SET @retained_from_utc = @lost_before;
+
+ SELECT session_id, user_id, thread_started_utc, first_created_utc, last_created_utc, message_count, prompt_count,
+  app_class, CAST(CASE WHEN thread_started_utc < first_created_utc THEN 1 ELSE 0 END AS bit) AS earlier_not_kept,
+  listed_created_utc, listed_interaction_id, preview_interaction_id, preview_kind, preview_format, preview_text,
+  preview_summary, preview_omitted
+ FROM @threads
+ ORDER BY listed_created_utc DESC, listed_interaction_id DESC;
+ SELECT m.session_id, m.interaction_id, m.created_utc, m.interaction_kind, m.turn, m.body_format, m.body_text, m.summary_text,
+  m.in_body, m.in_summary, m.certain, a.name AS message_app_class, m.preview_omitted
+ FROM @matches m
+ LEFT JOIN dbo.copilot_interactions i ON i.id = m.interaction_id
+ LEFT JOIN dbo.copilot_interaction_app_classes a ON a.id = i.app_class_id
+ ORDER BY m.seq;
+
+ -- Only retained messages with content contribute app badges, including messages outside the search period.
+ SELECT DISTINCT t.session_id, a.name AS app_class
+ FROM @threads t
+ JOIN dbo.copilot_interactions i ON i.session_id = t.session_id
+ LEFT JOIN dbo.copilot_interaction_app_classes a ON a.id = i.app_class_id
+ WHERE i.created_utc >= @retained_from
+  AND (EXISTS (SELECT 1 FROM conversation_content.interaction_bodies b WHERE b.interaction_id = i.id AND (b.capture_version IS NULL OR b.capture_version <= @capture_version))
+       OR EXISTS (SELECT 1 FROM conversation_content.response_summaries r WHERE r.interaction_id = i.id AND (r.capture_version IS NULL OR r.capture_version <= @capture_version)))
+ ORDER BY t.session_id, a.name
+ OPTION (RECOMPILE);
+ SELECT @capture_version AS capture_version;
+END;
+GO
+
+IF ISNULL(CHARINDEX(N'Rendered keyword candidates contract v1.', OBJECT_DEFINITION(OBJECT_ID(N'conversation_content.list_threads', N'P'))), 0) = 0
+    THROW 51000, N'MatchRenderedConversationWords: NOT stamped - list_threads was not updated.', 1;
+
+IF NOT EXISTS (SELECT 1 FROM dbo.__MigrationHistory
+               WHERE MigrationId = N'202612190930001_MatchRenderedConversationWords'
+                 AND ContextKey = N'Common.Entities.Migrations.Configuration')
+    INSERT dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion)
+    SELECT N'202612190930001_MatchRenderedConversationWords', ContextKey, Model, ProductVersion
+    FROM dbo.__MigrationHistory
+    WHERE MigrationId = N'202612190910001_AddTeamsChannelReplayProtection'
+      AND ContextKey = N'Common.Entities.Migrations.Configuration';
+GO
+
+SET NOEXEC OFF;
+GO

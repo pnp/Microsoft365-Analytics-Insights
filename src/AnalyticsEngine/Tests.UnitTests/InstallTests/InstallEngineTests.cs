@@ -390,6 +390,7 @@ namespace Tests.UnitTests
         [DataTestMethod]
         [DataRow("[2000-01-01T00:00:00Z] MigrationSqlProgress: severity=Error sqlError=0; outcome=Failed sqlError=547", LogLevel.Error)]
         [DataRow("[2000-01-01T00:00:00Z] MigrationOutcome: migration=Contoso stage=apply outcome=Failed elapsedMs=100 sqlError=547.", LogLevel.Error)]
+        [DataRow("MigrationSchema: stage=after outcome=Failed pending=0 reason=defaultHealth.sqlUpgradeUnfinished.", LogLevel.Error)]
         [DataRow("[2000-01-01T00:00:00Z] MigrationSqlProgress: severity=Warning sqlError=0; retrying offline.", LogLevel.Warning)]
         [DataRow("[2000-01-01T00:00:00Z] MigrationSqlProgress: severity=Information sqlError=0; starting step=find.", LogLevel.Information)]
         public void DatabaseUpgrade_ChildProgressRetainsFailureAndWarningSeverity(string output, LogLevel expected)
@@ -410,8 +411,19 @@ namespace Tests.UnitTests
                         TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient")
                     }).Update("202610221500001_CopilotAgentNameAndFlagRecency");
                 var messages = new List<string>();
-
-                DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, messages.Add);
+                var recorder = new MigrationConnectionRecorder(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(db.ConnectionString).InitialCatalog);
+                System.Data.Entity.Infrastructure.Interception.DbInterception.Add(recorder);
+                try
+                {
+                    // The installer builds its connection string with this setting.
+                    DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString + ";MultipleActiveResultSets=True" }, messages.Add);
+                }
+                finally
+                {
+                    System.Data.Entity.Infrastructure.Interception.DbInterception.Remove(recorder);
+                }
+                Assert.AreEqual("False", string.Join(", ", recorder.MultipleActiveResultSets.Distinct()),
+                    "With the setting on, Entity Framework does not recognise a lost connection, and one network drop fails the upgrade.");
 
                 Assert.IsTrue(messages.Any(m => m.Contains("MigrationSqlProgress:") && m.Contains("EventFileExtensionUnicode:")),
                     "SQL InfoMessage progress must reach the caller's installer log.");
@@ -454,6 +466,59 @@ namespace Tests.UnitTests
                     }
                     Assert.AreEqual(countAfterDispose, messages.Count, "The scoped bridge must remove its connection event handlers.");
                 }
+            }
+        }
+
+        [TestMethod]
+        public async Task ALongUpgradeStep_SaysThatItIsStillRunning_AndWhatItIsWaitingFor()
+        {
+            using (var db = ScratchDatabase.Create("UpgradeHeartbeat"))
+            {
+                db.Execute("CREATE TABLE dbo.synthetic (id int NOT NULL); INSERT dbo.synthetic VALUES (1);");
+                var messages = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                // MARS is off, as on the upgrade's own connections: with it on, SqlClient doesn't know the session's number.
+                var connectionString = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(db.ConnectionString) { MultipleActiveResultSets = false }.ConnectionString;
+                using (var other = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+                using (var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
+                using (new MigrationProgressInterceptor(connectionString, messages.Enqueue, TimeSpan.FromMilliseconds(200)))
+                using (var step = new Microsoft.Data.SqlClient.SqlCommand("RAISERROR('Contoso step', 0, 1) WITH NOWAIT; UPDATE dbo.synthetic SET id = 3;", connection) { CommandTimeout = 120 })
+                {
+                    other.Open();
+                    connection.Open();
+                    using (var transaction = other.BeginTransaction())
+                    {
+                        using (var update = new Microsoft.Data.SqlClient.SqlCommand("UPDATE dbo.synthetic SET id = 2;", other, transaction)) update.ExecuteNonQuery();
+                        var running = Task.Run(() => System.Data.Entity.Infrastructure.Interception.DbInterception.Dispatch.Command.NonQuery(step,
+                            new System.Data.Entity.Infrastructure.Interception.DbCommandInterceptionContext()));
+                        var waiting = $"It is waiting for session {other.ServerProcessId},";
+                        for (var i = 0; i < 300 && !messages.Any(m => m.Contains(waiting)); i++) await Task.Delay(100);
+
+                        Assert.IsTrue(messages.Any(m => m.Contains("MigrationHeartbeat: elapsedSeconds=") && m.Contains(waiting)), string.Join("\n", messages));
+                        Assert.IsFalse(running.IsCompleted);
+
+                        transaction.Rollback();
+                        Assert.AreEqual(1, await running);
+                        var said = messages.Count;
+                        await Task.Delay(1000);
+                        Assert.AreEqual(said, messages.Count, "It stops with the step.");
+                    }
+                }
+            }
+        }
+
+        /// <summary>Notes how the connection that records each migration was opened.</summary>
+        private sealed class MigrationConnectionRecorder : System.Data.Entity.Infrastructure.Interception.DbCommandInterceptor
+        {
+            private readonly string _database;
+            public List<bool> MultipleActiveResultSets { get; } = new List<bool>();
+
+            public MigrationConnectionRecorder(string database) => _database = database;
+
+            public override void NonQueryExecuting(System.Data.Common.DbCommand command,
+                System.Data.Entity.Infrastructure.Interception.DbCommandInterceptionContext<int> interceptionContext)
+            {
+                if (command.Connection?.Database == _database && command.CommandText.Contains("INSERT [dbo].[__MigrationHistory]"))
+                    MultipleActiveResultSets.Add(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(command.Connection.ConnectionString).MultipleActiveResultSets);
             }
         }
 
@@ -1177,39 +1242,32 @@ namespace Tests.UnitTests
             Assert.IsTrue(aSunday == new DateTime(2024, 8, 4, 1, 0, 0, DateTimeKind.Utc));
         }
 
-        [TestMethod]
-        public void Automation_Next_Sunday_Midnight()
+        [DataTestMethod]
+        [DataRow(27, 23, 30, 7, 28)]
+        [DataRow(28, 0, 0, 8, 4)]
+        public void Automation_Next_Sunday_AroundMidnight(int day, int hour, int minute, int expectedMonth, int expectedDay)
         {
-            var thisDayWasSunday = new DateTime(2024, 7, 28, 0, 0, 0, DateTimeKind.Utc);
-            var aSunday = AutomationAccountTask.Next(thisDayWasSunday, DayOfWeek.Sunday);
-            Assert.IsTrue(aSunday.DayOfWeek == DayOfWeek.Sunday);
-            Assert.IsTrue(aSunday == new DateTime(2024, 8, 4, 0, 0, 0, DateTimeKind.Utc));
+            var now = new DateTime(2024, 7, day, hour, minute, 0, DateTimeKind.Utc);
+            Assert.AreEqual(new DateTime(2024, expectedMonth, expectedDay, hour, minute, 0, DateTimeKind.Utc),
+                AutomationAccountTask.Next(now, DayOfWeek.Sunday));
         }
 
-        [TestMethod]
-        public void Automation_NextSundayAt_UTC()
+        [DataTestMethod]
+        [TestCategory("TimeZone")]
+        [DataRow(DateTimeKind.Utc, 13)]
+        [DataRow(DateTimeKind.Local, 16)]
+        public void Automation_NextSundayAt_UsesTheRequestedClock(DateTimeKind kind, int hour)
         {
-            var now = DateTime.UtcNow;
-            var nextSunday = AutomationAccountTask.Next(now, DayOfWeek.Sunday);
+            var utc = kind == DateTimeKind.Utc;
+            var before = utc ? DateTime.UtcNow : DateTime.Now;
+            var scheduled = utc ? AutomationAccountTask.NextSundayAt(hour, kind) : AutomationAccountTask.NextSundayAt(hour);
+            var after = utc ? DateTime.UtcNow : DateTime.Now;
 
-            var nextSunday1pm = AutomationAccountTask.NextSundayAt(13);
-            Assert.IsTrue(nextSunday1pm.DayOfWeek == DayOfWeek.Sunday);
-            Assert.IsTrue(nextSunday1pm.Hour == 13);
-            Assert.IsTrue(nextSunday1pm.Minute == 0);
-            Assert.IsTrue(nextSunday1pm.Date == nextSunday.Date);
-        }
-
-        [TestMethod]
-        public void Automation_NextSundayAt_Local()
-        {
-            var now = DateTime.Now;
-            var nextSunday = AutomationAccountTask.Next(now, DayOfWeek.Sunday);
-
-            var nextSunday4pm = AutomationAccountTask.NextSundayAt(16);
-            Assert.IsTrue(nextSunday4pm.DayOfWeek == DayOfWeek.Sunday);
-            Assert.IsTrue(nextSunday4pm.Hour == 16);
-            Assert.IsTrue(nextSunday4pm.Minute == 0);
-            Assert.IsTrue(nextSunday4pm.Date == nextSunday.Date);
+            Assert.AreEqual(kind, scheduled.Kind);
+            var expectedBefore = AutomationAccountTask.Next(before, DayOfWeek.Sunday).Date.AddHours(hour);
+            var expectedAfter = AutomationAccountTask.Next(after, DayOfWeek.Sunday).Date.AddHours(hour);
+            Assert.IsTrue(scheduled == expectedBefore || scheduled == expectedAfter,
+                $"Expected {expectedBefore:o} or {expectedAfter:o}, got {scheduled:o}.");
         }
     }
 

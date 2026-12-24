@@ -3,6 +3,7 @@ using Common.Entities.Config;
 using Common.Entities.Entities.Email;
 using Common.Entities.UserScope;
 using DataUtils;
+using DataUtils.Http;
 using DataUtils.Sql;
 using Microsoft.Extensions.Logging;
 using System;
@@ -56,6 +57,19 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
         private readonly int _noMailboxRetryHours;
         private readonly IUserImportScopeProvider _userScopeProvider;
         private readonly SentEmailMailboxQuarantine _mailboxQuarantine;
+        private readonly SentEmailTimeLimit _timeLimit;
+        private readonly SentEmailImportPosition _importPosition;
+
+        private enum UnreadReason
+        {
+            NotStarted,
+            ThrottledPastLimit,
+            CutOff
+        }
+
+        // Mailboxes this run did not read because its time was up, by user ID. They have not failed: their checkpoints are
+        // unchanged and a later cycle reads them.
+        private readonly ConcurrentDictionary<int, UnreadReason> _unreadMailboxes = new ConcurrentDictionary<int, UnreadReason>();
 
         // UPNs discovered during this run to have no mailbox at all (Graph 404). Concurrent because the
         // Graph load phase populates it from parallel worker threads.
@@ -98,7 +112,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
             int noMailboxRetryHours = 0,
             ISentEmailDeltaTokenCommitter deltaTokenCommitter = null,
             IUserImportScopeProvider userScopeProvider = null,
-            SentEmailMailboxQuarantine mailboxQuarantine = null)
+            SentEmailMailboxQuarantine mailboxQuarantine = null,
+            SentEmailTimeLimit timeLimit = null,
+            SentEmailImportPosition importPosition = null)
             : base(logger, settings)
         {
             _sourceLoader = sourceLoader ?? throw new ArgumentNullException(nameof(sourceLoader));
@@ -111,6 +127,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
             _noMailboxRetryHours = noMailboxRetryHours;
             _userScopeProvider = userScopeProvider;
             _mailboxQuarantine = mailboxQuarantine;
+            _timeLimit = timeLimit ?? new SentEmailTimeLimit(0);
+            _importPosition = importPosition;
         }
 
         /// <summary>
@@ -220,6 +238,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                 return;
             }
 
+            var usePosition = _timeLimit.Enabled && _importPosition != null;
+            if (usePosition)
+            {
+                usersToScan = StartAfter(usersToScan, await _importPosition.LoadAsync());
+            }
+
             _logger.LogInformation(
                 $"Found {usersToScan.Count} users with email addresses to scan for sent items. " +
                 $"Processing in chunks of {_userChunkSize} (Graph load parallelism: {_graphLoadParallelism}; " +
@@ -238,18 +262,54 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                 }
             }
             await PersistMailboxSkipListAsync(skipList, knownNoMailbox, fullSweepDue);
+            if (usePosition)
+            {
+                await _importPosition.SaveAsync(NextPosition(usersToScan));
+            }
 
             swTotal.Stop();
             LogRunSummary(swTotal.Elapsed);
+            LogTimeLimit(usersToScan.Count);
             CommitFailures.Rethrow(failures, "sent-email mailbox chunks");
+        }
+
+        /// <summary>The mailboxes in the order to read them: the users after the one the last run got to, then the others.</summary>
+        private List<Common.Entities.User> StartAfter(List<Common.Entities.User> users, int afterUserId)
+        {
+            if (afterUserId <= 0) return users;
+
+            var notReachedLastTime = users.Where(u => u.ID > afterUserId).ToList();
+            _logger.LogInformation(
+                $"Sent emails: an earlier run stopped at its time limit, so this one carries on after user ID {afterUserId}: " +
+                $"{notReachedLastTime.Count} mailbox(es) from there, then the other {users.Count - notReachedLastTime.Count} from the start of the list.");
+            return notReachedLastTime.Concat(users.Where(u => u.ID <= afterUserId)).ToList();
+        }
+
+        /// <summary>
+        /// The user after whom the next run starts: the one before the first mailbox still to be read, or 0 when there is none.
+        /// A mailbox whose read had to be cut off is passed over until its turn comes round again, and so is one that Graph
+        /// throttled at the very start, so no single mailbox can hold every run at the same place.
+        /// </summary>
+        private int NextPosition(List<Common.Entities.User> scanned)
+        {
+            var firstToRead = scanned.FindIndex(u => _unreadMailboxes.TryGetValue(u.ID, out var reason) && reason != UnreadReason.CutOff);
+            return firstToRead < 0 ? 0 : scanned[Math.Max(firstToRead, 1) - 1].ID;
         }
 
         private async Task<List<Exception>> ProcessUserChunksAsync(List<Common.Entities.User> usersToScan)
         {
             var failures = new List<Exception>();
             var chunkCount = (usersToScan.Count + _userChunkSize - 1) / _userChunkSize;
+            _timeLimit.Start();
             for (int i = 0; i < usersToScan.Count; i += _userChunkSize)
             {
+                if (_timeLimit.Reached)
+                {
+                    foreach (var user in usersToScan.Skip(i))
+                        _unreadMailboxes[user.ID] = UnreadReason.NotStarted;
+                    break;
+                }
+
                 // GetRange instead of Skip().Take() - Skip() on a List walks past every
                 // prior element, so chunking N users in slices of K costs O(N^2/K). At
                 // 200k users with K=25 that's ~800M wasted iterations just for slicing.
@@ -275,6 +335,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
         /// Writes back the no-mailbox negative cache. A full sweep replaces the set outright (so users who
         /// have since been licensed drop out of it); an incremental run only adds newly-discovered entries
         /// and keeps the original sweep timestamp, so the next full sweep still happens on schedule.
+        /// A full sweep that runs out of time needs nothing more: the users it did not reach are no longer in the set, so
+        /// each is checked when a following cycle gets to it.
         /// </summary>
         private async Task PersistMailboxSkipListAsync(MailboxSkipList previous, HashSet<string> skippedThisRun, bool fullSweepDue)
         {
@@ -582,8 +644,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
         /// <summary>
         /// Counts each failed mailbox towards its quarantine, and returns the failures that still fail the run. A mailbox that has now
         /// failed <see cref="SentEmailMailboxQuarantine.QuarantineAfterConsecutiveFailures"/> cycles in a row is quarantined with an
-        /// Error instead and no longer fails the section, so one mailbox that can never be saved stops holding back every Graph
-        /// section after it. When every mailbox in a chunk of at least two failed, that is the database or storage failing, not
+        /// Error instead and no longer fails the section, so one mailbox that can never be saved stops failing the
+        /// import on every cycle. When every mailbox in a chunk of at least two failed, that is the database or storage failing, not
         /// the mailboxes, so nothing is counted against any of them.
         /// </summary>
         private List<Exception> ApplyQuarantine(List<MailboxFailure> failures, int succeeded, ChunkStats stats)
@@ -638,6 +700,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                     await sem.WaitAsync();
                     try
                     {
+                        if (_timeLimit.Reached)
+                        {
+                            _unreadMailboxes[user.ID] = UnreadReason.NotStarted;
+                            return;
+                        }
+
                         var load = await _sourceLoader.LoadSentEmailsForUserAsync(user, includeBody);
                         Interlocked.Add(ref _deltaTokenReads, load.DeltaTokenReads);
                         Interlocked.Add(ref _deltaTokenWrites, load.DeltaTokenWrites);
@@ -665,6 +733,18 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                         _logger.LogDebug(
                             $"User ID {user.ID} has no mailbox ({ex.GraphErrorCode ?? "unknown"}); " +
                             "skipping and adding to the no-mailbox list.");
+                    }
+                    catch (HttpCallTimeLimitException ex) when (ex.WasWaitingToRetry)
+                    {
+                        _timeLimit.StopForThrottling();
+                        _unreadMailboxes[user.ID] = UnreadReason.ThrottledPastLimit;
+                    }
+                    catch (HttpCallTimeLimitException)
+                    {
+                        _unreadMailboxes[user.ID] = UnreadReason.CutOff;
+                        _logger.LogInformation(
+                            $"Sent emails: the mailbox of user ID {user.ID} was still being read {SentEmailTimeLimit.InFlightGrace.TotalMinutes:0} minutes after the time limit, " +
+                            "so the read was abandoned. Its checkpoint is unchanged and it is read again when its turn comes round.");
                     }
                     catch (GraphHttpException ex)
                     {
@@ -1183,6 +1263,17 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Email
                 $"rejected sync checkpoints discarded and re-read from the start: {_mailboxCheckpointsReset}; " +
                 $"mailboxes not read (quarantined): {_mailboxesQuarantinedSkipped}, newly quarantined: {_mailboxesNewlyQuarantined}; " +
                 $"messages skipped for want of a usable sent date: {_messagesSkippedNoSentDate}.");
+        }
+
+        private void LogTimeLimit(int toRead)
+        {
+            if (_unreadMailboxes.IsEmpty) return;
+
+            var remaining = _unreadMailboxes.Count;
+            var reason = _timeLimit.StoppedByThrottling ? "throttledPastLimit" : "limitReached";
+            _logger.LogInformation(
+                $"SentEmailTimeLimit: read={toRead - remaining}; remaining={remaining}; toRead={toRead}; limitMinutes={_timeLimit.Minutes}; reason={reason}. " +
+                "The sent-email import stopped because of its time limit (SentEmailMaxMinutesPerCycle). This is not an error: everything read is saved, and the next cycle carries on with the mailboxes that remain.");
         }
 
         internal static string FormatMailboxFailureSummary(

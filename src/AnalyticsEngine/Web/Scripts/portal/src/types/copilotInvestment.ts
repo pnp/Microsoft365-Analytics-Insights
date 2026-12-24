@@ -287,7 +287,8 @@ export interface InvestmentTrajectory {
   available: boolean;
   unavailableReason: 'filtered' | 'noAudit' | 'noData' | null;
   seatHolders: number;
-  weeks: { weekStart: string; activeHolders: number | null; share: number | null }[];
+  /** `withheld`: too few people were active that week for a reader without See PII to be given its figures. */
+  weeks: { weekStart: string; activeHolders: number | null; share: number | null; withheld?: boolean }[];
 }
 
 export interface InvestmentCohort {
@@ -420,6 +421,8 @@ export interface InvestmentPolicyRow {
 }
 
 export interface InvestmentTenantBalanceRow {
+  /** Too few people in the tenant consumed credits: `consumed` and `remaining` are null, not unknown. */
+  withheld?: boolean;
   billingMethod: string;
   purchased: number | null;
   consumed: number | null;
@@ -502,6 +505,16 @@ export interface CopilotInvestmentSummary {
   trust: InvestmentTrust;
   individualDataHidden: boolean;
 }
+
+/** The report withheld as a whole; there are no figures to render apart from the scoped seat count. */
+export interface CopilotInvestmentSuppressedSummary
+  extends Pick<CopilotInvestmentSummary, 'generatedUtc' | 'fromUtc' | 'toUtc' | 'windowDays' | 'filtered'> {
+  suppressed: true;
+  seatHolders: number;
+  minimumPeople: number;
+}
+
+export type CopilotInvestmentView = CopilotInvestmentSummary | CopilotInvestmentSuppressedSummary;
 
 export interface InvestmentPersonRow {
   userId: number;

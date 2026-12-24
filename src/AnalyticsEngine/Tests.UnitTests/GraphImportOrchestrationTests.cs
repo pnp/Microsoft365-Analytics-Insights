@@ -270,13 +270,8 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task GraphImporter_SectionThrows_UnwindsAndSkipsTheSectionsAfterIt()
         {
-            // Documents CURRENT behaviour rather than the behaviour #376 proposed. GraphImporter has never
-            // isolated a throwing section - ProgramTasks treats only an HTTP 403 as a refused pass -
-            // and adding isolation here would quietly downgrade a hard failure to a logged warning. That is a
-            // behavioural change and belongs in its own issue; this test pins today's contract so the change
-            // cannot happen by accident.
             var throwing = FakeGraphImportSection.Gated("Throwing section", FirstSectionCadence, 24);
-            throwing.FailWith = new InvalidOperationException("section blew up");
+            throwing.FailWith = new DeltaTokenUnavailableException("synthetic checkpoint outage", null);
             var later = FakeGraphImportSection.Gated("Later section", SecondSectionCadence, 24);
 
             var store = new RecordingImportLastRunStore();
@@ -287,7 +282,7 @@ namespace Tests.UnitTests
             Console.SetOut(console);
             try
             {
-                await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => importer.GetAndSaveAllGraphData(GatingSettings()));
+                await Assert.ThrowsExceptionAsync<DeltaTokenUnavailableException>(() => importer.GetAndSaveAllGraphData(GatingSettings()));
             }
             finally
             {
@@ -295,10 +290,55 @@ namespace Tests.UnitTests
             }
 
             Assert.AreEqual(1, throwing.RunCount);
-            Assert.AreEqual(0, later.RunCount, "The exception unwinds out of the loop, so later sections are skipped this cycle.");
+            Assert.AreEqual(0, later.RunCount, "The exception remains fatal outside the user metadata section.");
             Assert.AreEqual(0, store.Writes.Count, "A section that threw must not be recorded as having run.");
             Assert.IsFalse(console.ToString().Contains("New event '" + nameof(AnalyticsLogger.AnalyticsEvent.FinishedSectionImport) + "'"),
                 "A section that threw must not report itself as successfully finished.");
+        }
+
+        [DataTestMethod]
+        [DataRow(24)]
+        [DataRow(0)]
+        public async Task GraphImporter_UserCheckpointUnavailable_ContinuesTheMainPass_AndRecoversAfterBackoff(int intervalHours)
+        {
+            var settings = GatingSettings();
+            settings.GraphMetadataImportIntervalHours = intervalHours;
+            var clock = new FixedClock(Now);
+            var store = new InMemoryImportLastRunStore();
+            var key = ProductionGraphImportSectionFactory.GraphUsersMetadataLastImportedKey;
+            var previousSuccess = Now.AddDays(-2);
+            await store.SetLastRunUtc(key, previousSuccess);
+            var attempts = 0;
+            var production = GraphImportSectionCompositionTests.MetadataFactory(settings, store, clock, () =>
+            {
+                if (++attempts == 1) throw new DeltaTokenUnavailableException("synthetic checkpoint outage", null);
+                return Task.FromResult(true);
+            });
+            settings.ImportJobSettings.GraphUsersMetadata = true;
+            var metadata = production.CreateSections(settings).Single(section => section.CadenceKey == key);
+            var later = FakeGraphImportSection.Ungated("Later section");
+            var importer = BuildImporter(settings, store, clock, metadata, later);
+
+            var output = await CaptureConsole(() => importer.GetAndSaveNonDeferredGraphData(settings));
+            Assert.AreEqual(1, later.RunCount);
+            Assert.AreEqual(previousSuccess, await store.GetLastRunUtc(key), "An isolated failure must not change the last successful refresh.");
+            Assert.AreEqual(1, (await store.GetFailureState(key)).ConsecutiveFailures);
+            StringAssert.Contains(output, "New event 'ImportStage'; 'Stage=User metadata refresh;Slot=Cycle;Outcome=Failed;");
+            StringAssert.Contains(output, "Reason=DeltaCheckpointUnavailable");
+            StringAssert.Contains(output, "ImportBackoff: section=User metadata refresh");
+            Assert.IsFalse(output.Contains("context=User metadata refresh:"), "The failed attempt must not report a finished-section event.");
+
+            clock.Advance(TimeSpan.FromMinutes(10));
+            await importer.GetAndSaveNonDeferredGraphData(settings);
+            Assert.AreEqual(1, attempts);
+            Assert.AreEqual(2, later.RunCount, "A waiting metadata retry does not gate other workloads.");
+
+            clock.Advance(TimeSpan.FromMinutes(50));
+            await importer.GetAndSaveNonDeferredGraphData(settings);
+            Assert.AreEqual(2, attempts);
+            Assert.AreEqual(3, later.RunCount);
+            Assert.AreEqual(clock.UtcNow, await store.GetLastRunUtc(key));
+            Assert.IsNull(await store.GetFailureState(key), "Success clears the failed attempts.");
         }
 
         [DataTestMethod]
@@ -727,6 +767,57 @@ namespace Tests.UnitTests
             Assert.AreSame(argumentSettings, factory.LastSettingsArgument, "The factory must be given the per-cycle settings argument.");
             Assert.AreSame(argumentSettings.ImportJobSettings, usageReports.LastEnabledCheckArgument,
                 "Deferred-section selection must use the per-cycle settings argument.");
+        }
+
+        // ---- End-of-cycle pass (#847) ------------------------------------------------------------------------
+        // Sent email. The WebJob runs GetAndSaveEndOfCycleGraphData after every other import of the cycle.
+
+        [TestMethod]
+        public async Task GraphImporter_EndOfCyclePass_RunsWhateverFailedBeforeIt_AndItsOwnFailureStopsNothingElse()
+        {
+            // Sent email sits first in the factory list on purpose: the split must follow the flag, not the position.
+            var order = new List<string>();
+            var sentEmail = RecordingRunsIn(order, FakeGraphImportSection.Ungated("Sent emails import"));
+            sentEmail.RunsAtEndOfCycle = true;
+            sentEmail.FailWith = new InvalidOperationException("sent email blew up");
+            var users = RecordingRunsIn(order, FakeGraphImportSection.Ungated("User metadata refresh"));
+            var history = RecordingRunsIn(order, FakeGraphImportSection.Ungated("Copilot interaction history import"));
+            var usageReports = RecordingRunsIn(order, Deferred(FakeGraphImportSection.Ungated("Usage reports")));
+            var importer = BuildImporter(GatingSettings(), new RecordingImportLastRunStore(), new FixedClock(Now), sentEmail, users, history, usageReports);
+            async Task Fails(Func<Task> pass) => await CaptureConsole(() => Assert.ThrowsExceptionAsync<InvalidOperationException>(pass));
+
+            await importer.GetAndSaveNonDeferredGraphData(GatingSettings());
+            await importer.GetAndSaveDeferredGraphData(GatingSettings());
+            await Fails(() => importer.GetAndSaveEndOfCycleGraphData(GatingSettings()));
+
+            CollectionAssert.AreEqual(new[] { "User metadata refresh", "Copilot interaction history import", "Usage reports", "Sent emails import" }, order);
+
+            // The next cycle: both earlier passes fail, and sent email still runs.
+            order.Clear();
+            users.FailWith = usageReports.FailWith = new InvalidOperationException("an earlier import blew up");
+            sentEmail.FailWith = null;
+            await Fails(() => importer.GetAndSaveNonDeferredGraphData(GatingSettings()));
+            await Fails(() => importer.GetAndSaveDeferredGraphData(GatingSettings()));
+            await importer.GetAndSaveEndOfCycleGraphData(GatingSettings());
+
+            CollectionAssert.AreEqual(new[] { "User metadata refresh", "Usage reports", "Sent emails import" }, order);
+        }
+
+        [TestMethod]
+        public async Task GraphImporter_OneShotRun_RunsTheEndOfCycleSectionLast_EvenWhenADeferredSectionFails()
+        {
+            // Sent email used to run before the usage reports in a one-shot run, so their failure must not skip it now.
+            var order = new List<string>();
+            var sentEmail = RecordingRunsIn(order, FakeGraphImportSection.Ungated("Sent emails import"));
+            sentEmail.RunsAtEndOfCycle = true;
+            var users = RecordingRunsIn(order, FakeGraphImportSection.Ungated("User metadata refresh"));
+            var usageReports = RecordingRunsIn(order, Deferred(FakeGraphImportSection.Ungated("Usage reports")));
+            usageReports.FailWith = new InvalidOperationException("usage reports blew up");
+            var importer = BuildImporter(GatingSettings(), new RecordingImportLastRunStore(), new FixedClock(Now), sentEmail, users, usageReports);
+
+            await CaptureConsole(() => Assert.ThrowsExceptionAsync<InvalidOperationException>(() => importer.GetAndSaveAllGraphData(GatingSettings())));
+
+            CollectionAssert.AreEqual(new[] { "User metadata refresh", "Usage reports", "Sent emails import" }, order);
         }
     }
 }

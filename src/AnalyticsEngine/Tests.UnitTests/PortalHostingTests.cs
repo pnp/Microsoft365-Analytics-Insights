@@ -93,6 +93,7 @@ namespace Tests.UnitTests
             _app = builder.Build();
 
             // Program.cs's order, less CORS (no cross-origin caller here).
+            _app.UsePortalResponseHeaders();
             _app.UsePortalStaticFiles();
             _app.UseRouting();
             _app.UseAuthentication();
@@ -140,6 +141,19 @@ namespace Tests.UnitTests
             {
                 Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
                 StringAssert.Contains(await response.Content.ReadAsStringAsync(), "synthetic asset");
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow("/assets/app.js")]
+        [DataRow("/sign-in.html")]
+        public async Task StaticFiles_AllowOnlySameOriginFraming(string path)
+        {
+            using (var response = await _client.GetAsync(path))
+            {
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                Assert.AreEqual("SAMEORIGIN", string.Join(",", response.Headers.GetValues("X-Frame-Options")));
+                Assert.AreEqual("nosniff", string.Join(",", response.Headers.GetValues("X-Content-Type-Options")));
             }
         }
 

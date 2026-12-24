@@ -9,6 +9,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -353,6 +354,7 @@ namespace Tests.UnitTests
             {
                 ("covered", s => { }, "2026-02-02", "2026-02-08", ConversationResultStates.NoActivity, null),
                 ("capture failures", s => s.PeriodBodyGapItems = 3, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.CaptureFailures),
+                ("gap check is a lower bound even with no known gaps", s => s.PeriodGapItemsLowerBound = true, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.CaptureGapsLowerBound),
                 ("capture off", s => s.FullCaptureEnabled = false, "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.FullCaptureOff),
                 ("before opt-in", s => s.FullCaptureSinceUtc = new DateTime(2026, 2, 5, 0, 0, 0, DateTimeKind.Utc), "2026-02-02", "2026-02-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.BeforeFullCapture),
                 ("expired", s => { }, "2026-01-02", "2026-01-08", ConversationResultStates.Unavailable, ConversationCoverageReasons.Expired),
@@ -633,8 +635,74 @@ namespace Tests.UnitTests
             }
         }
 
+        /// <summary>
+        /// Interaction IDs are 64-bit. A browser reads a JSON number as a double, which can't tell these two apart, so every
+        /// answer sends them as text, and every cursor carries them whole.
+        /// </summary>
         [TestMethod]
-        public async Task ListThreads_PassesSearchAppAndPeriod_NotLegacyAuditInputs_AndPagesByCursor()
+        public async Task InteractionIds_BeyondWhatABrowserCanCount_ReachItAsText_AndComeBackWholeInTheCursor()
+        {
+            const long id = 9007199254740993, neighbour = 9007199254740992;
+            Assert.AreEqual((double)id, (double)neighbour, "As numbers in a browser these are the same message.");
+            var ids = new[] { neighbour.ToString(CultureInfo.InvariantCulture), id.ToString(CultureInfo.InvariantCulture) };
+            var period = new { from = "2026-02-02", to = "2026-02-08" };
+
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
+            {
+                var rows = new[] { Row(1, 7, ConversationInteractionKind.Prompt), Row(2, 7, ConversationInteractionKind.Response) };
+                rows[0].InteractionId = neighbour;
+                rows[1].InteractionId = id;
+                harness.Source.Result = Page(rows);
+                harness.Source.Result.MoreAvailable = true;
+                harness.Source.Result.ResumeAfterCreatedUtc = Created(2);
+                harness.Source.Result.ResumeAfterInteractionId = id;
+                var read = await harness.Json(await harness.Post(new { period.from, period.to }));
+                AssertText(ids, read["messages"].Select(m => m["interactionId"]));
+                await harness.Json(await harness.Post(new { period.from, period.to, cursor = (string)read["nextCursor"] }));
+                Assert.AreEqual(id, harness.Source.LastRequest.AfterInteractionId);
+
+                var listed = ThreadRow(1, 7);
+                listed.PreviewInteractionId = neighbour;
+                listed.ListedInteractionId = id;
+                var match = BodyMatch(1, 2, ConversationContentFormat.Text, "The quarterly plan for Contoso");
+                match.InteractionId = id;
+                harness.Source.ThreadList = ThreadPage(listed);
+                harness.Source.ThreadList.Matches.Add(match);
+                harness.Source.ThreadList.MoreAvailable = true;
+                harness.Source.ThreadList.ResumeAfterCreatedUtc = Created(2);
+                harness.Source.ThreadList.ResumeAfterInteractionId = id;
+                harness.Source.ThreadList.CaptureVersion = 7;
+                var threads = await harness.Json(await harness.Post(ThreadsRoute, new { period.from, period.to, search = "quarterly plan" }));
+                AssertText(ids, new[] { threads["threads"][0]["opening"]["interactionId"], threads["threads"][0]["match"]["interactionId"] });
+                await harness.Json(await harness.Post(ThreadsRoute, new { period.from, period.to, search = "quarterly plan", cursor = (string)threads["nextCursor"] }));
+                Assert.AreEqual(id, harness.Source.LastThreadsRequest.AfterInteractionId);
+                Assert.AreEqual(7L, harness.Source.LastThreadsRequest.CaptureVersion);
+
+                var messages = new[] { ThreadMessage(1, ConversationInteractionKind.Prompt, 1), ThreadMessage(2, ConversationInteractionKind.Response, 1) };
+                messages[0].InteractionId = neighbour;
+                messages[1].InteractionId = id;
+                harness.Source.ThreadRead = ThreadMessages(7, messages);
+                harness.Source.ThreadRead.MoreAvailable = true;
+                harness.Source.ThreadRead.ResumeAfterCreatedUtc = Created(2);
+                harness.Source.ThreadRead.ResumeAfterInteractionId = id;
+                var thread = await harness.Json(await harness.Post(ThreadRoute, new { conversationId = 5 }));
+                AssertText(ids, thread["messages"].Select(m => m["interactionId"]));
+                await harness.Json(await harness.Post(ThreadRoute, new { conversationId = 5, cursor = (string)thread["nextCursor"] }));
+                Assert.AreEqual(id, harness.Source.LastThreadRequest.AfterInteractionId);
+            }
+
+            void AssertText(string[] expected, IEnumerable<JToken> tokens)
+            {
+                var sent = tokens.ToList();
+                Assert.IsTrue(sent.All(t => t.Type == JTokenType.String), "Sent as text, never as a number.");
+                CollectionAssert.AreEqual(expected, sent.Select(t => (string)t).ToArray());
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ListThreads_PassesSearchAppAndPeriod_NotLegacyAuditInputs_AndPagesByCursor(bool upgraded)
         {
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
@@ -643,6 +711,7 @@ namespace Tests.UnitTests
                 harness.Source.ThreadList.MoreAvailable = true;
                 harness.Source.ThreadList.ResumeAfterCreatedUtc = Created(11);
                 harness.Source.ThreadList.ResumeAfterInteractionId = 11;
+                harness.Source.ThreadList.CaptureVersion = upgraded ? 0L : (long?)null;
                 var first = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "legal", caseReference = "  CASE-0001  ", from = "2026-02-02", to = "2026-02-08", search = "  quarterly \t plan ", app = " Word " }));
 
                 var request = harness.Source.LastThreadsRequest;
@@ -657,13 +726,17 @@ namespace Tests.UnitTests
                 Assert.IsNull(request.UserId);
                 Assert.AreEqual(ConversationContentAPIController.ThreadsPageSize, request.MaxThreads);
                 Assert.IsNull(request.AfterCreatedUtc);
+                Assert.IsNull(request.CaptureVersion);
                 Assert.AreEqual(43L, (long)first["auditId"]);
                 Assert.AreEqual(120, (int)first["scanned"]);
                 Assert.IsTrue((bool)first["searched"]);
                 Assert.AreEqual(ConversationResultStates.Content, (string)first["resultState"]);
                 Assert.AreEqual("quarterly plan", (string)first["threads"][0]["match"]["text"]);
                 Assert.IsTrue((bool)first["moreAvailable"]);
-                Assert.AreEqual(ConversationCursor.Format(Created(11), 11), (string)first["nextCursor"]);
+                Assert.AreEqual(ConversationCursor.Format(Created(11), 11) + (upgraded ? ".0" : ""), (string)first["nextCursor"]);
+                Assert.AreEqual(request.FromUtc, harness.Source.StatusFrom);
+                Assert.AreEqual(request.ToUtc, harness.Source.StatusTo);
+                Assert.AreEqual(ConversationCoverageStates.Covered, (string)first["coverage"]["text"]);
 
                 // A search stops on time or on what it may read in one call, found or not: an empty page with more to read
                 // moves on, and says nothing about the period.
@@ -671,13 +744,47 @@ namespace Tests.UnitTests
                 harness.Source.ThreadList.MoreAvailable = true;
                 harness.Source.ThreadList.ResumeAfterCreatedUtc = Created(5);
                 harness.Source.ThreadList.ResumeAfterInteractionId = 5;
+                harness.Source.ThreadList.CaptureVersion = upgraded ? 0L : (long?)null;
                 var empty = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "legal", from = "2026-02-02", to = "2026-02-08", search = "quarterly plan", cursor = (string)first["nextCursor"] }));
                 Assert.AreEqual(Created(11), harness.Source.LastThreadsRequest.AfterCreatedUtc);
                 Assert.AreEqual(11, harness.Source.LastThreadsRequest.AfterInteractionId);
+                Assert.AreEqual(upgraded ? 0L : (long?)null, harness.Source.LastThreadsRequest.CaptureVersion);
                 Assert.AreEqual(0, ((JArray)empty["threads"]).Count);
                 Assert.AreEqual(ConversationResultStates.Unavailable, (string)empty["resultState"]);
-                Assert.AreEqual(ConversationCursor.Format(Created(5), 5), (string)empty["nextCursor"], "An empty page must still give the next page.");
-                Assert.AreEqual(2, harness.Source.Reads, "Every page is its own audited read.");
+                Assert.AreEqual(ConversationCursor.Format(Created(5), 5) + (upgraded ? ".0" : ""), (string)empty["nextCursor"],
+                    "An empty page must preserve the resume key and capture version.");
+                Assert.AreEqual(2, harness.Source.Reads, "Every page still calls the governed read.");
+                Assert.AreEqual(2, harness.Source.StatusCalls, "The resume still checks SQL installation, role and policy.");
+                Assert.IsNull(harness.Source.StatusFrom, "Only the first status call aggregates gaps.");
+                Assert.IsNull(harness.Source.StatusTo);
+                Assert.AreEqual(ConversationCoverageStates.Partial, (string)empty["coverage"]["text"]);
+                Assert.AreEqual(ConversationCoverageStates.Partial, (string)empty["coverage"]["summaries"]);
+                CollectionAssert.Contains(empty["coverage"]["reasons"].Select(r => (string)r).ToList(),
+                    ConversationCoverageReasons.CaptureGapsNotRechecked);
+            }
+        }
+
+        [TestMethod]
+        public async Task ListThreads_ContinuationDoesNotVouchForAPersonWhoseReadRecordWasRevoked()
+        {
+            using (var harness = new Harness(Viewer(PortalRoles.ConversationContent, PortalRoles.SeePii)))
+            {
+                harness.Source.Status.UserReadFromUtc = Day(1);
+                harness.Source.Status.UserReadToUtc = Day(9);
+                harness.Source.StatusAfterRead = Ready();
+                var json = await harness.Json(await harness.Post(ThreadsRoute, new
+                {
+                    from = "2026-02-02", to = "2026-02-08", userPrincipalName = "person1@contoso.com",
+                    cursor = ConversationCursor.Format(Created(11), 11),
+                }));
+
+                Assert.AreEqual(2, harness.Source.StatusCalls);
+                Assert.AreEqual(7, harness.Source.StatusUserId);
+                Assert.IsNull(harness.Source.StatusFrom);
+                Assert.IsNull(harness.Source.StatusTo);
+                Assert.AreEqual(ConversationCoverageStates.NotCovered, (string)json["coverage"]["text"]);
+                CollectionAssert.AreEqual(new[] { ConversationCoverageReasons.PersonNotRead },
+                    json["coverage"]["reasons"].Select(r => (string)r).ToArray());
             }
         }
 
@@ -724,7 +831,7 @@ namespace Tests.UnitTests
         /// <summary>
         /// A match in HTML or an envelope may be in markup no reader sees, so the server checks it against the text a reader
         /// is shown, ignoring case and accents as the database does, and shows the newest that holds the search there. A
-        /// thread with none is left out. A match in plain text or a summary is never left out, placed or not.
+        /// thread with none is left out, even when SQL described the candidate as certain.
         /// </summary>
         [TestMethod]
         public async Task ListThreads_InASearch_ShowsTheMatchAsAReaderSeesIt_AndLeavesOutAThreadThatHoldsItOnlyInMarkup()
@@ -741,8 +848,9 @@ namespace Tests.UnitTests
                 summary.PreviewText = null;
                 summary.PreviewSummary = "A summary of the Contoso budget";
                 var unplaced = ThreadRow(5, 8);
-                unplaced.PreviewText = "Draft" + new string(' ', ConversationThreadText.StoredPreviewLength - 5);
-                harness.Source.ThreadList = ThreadPage(ThreadRow(1, 7), ThreadRow(2, 7), plain, summary, unplaced);
+                var previousMatch = ThreadRow(2, 7);
+                previousMatch.PreviewText = "Draft" + new string(' ', ConversationThreadText.StoredPreviewLength - 5);
+                harness.Source.ThreadList = ThreadPage(ThreadRow(1, 7), previousMatch, plain, summary, unplaced);
                 harness.Source.ThreadList.Matches.AddRange(new[]
                 {
                     BodyMatch(1, 12, ConversationContentFormat.Html, link),
@@ -758,11 +866,11 @@ namespace Tests.UnitTests
                 var json = await harness.Json(response);
                 var threads = (JArray)json["threads"];
 
-                CollectionAssert.AreEqual(new[] { 2, 3, 4, 5 }, threads.Select(t => (int)t["conversationId"]).ToArray(),
-                    "Thread 1 holds the word only in a link's address, which no reader sees.");
+                CollectionAssert.AreEqual(new[] { 2, 3, 4 }, threads.Select(t => (int)t["conversationId"]).ToArray(),
+                    "Neither markup-only nor unverified 'certain' matches are shown.");
 
                 var match = threads[0]["match"];
-                Assert.AreEqual(23, (int)match["interactionId"], "Its newer match is only in markup, so the older one in the text is shown.");
+                Assert.AreEqual("23", (string)match["interactionId"], "Its newer match is only in markup, so the older one in the text is shown.");
                 Assert.AreEqual("message", (string)match["foundIn"]);
                 Assert.AreEqual("response", (string)match["kind"]);
                 Assert.AreEqual(2, (int)match["turn"]);
@@ -771,6 +879,8 @@ namespace Tests.UnitTests
                 Assert.AreEqual(" for Contoso is final.", (string)match["after"]);
                 Assert.IsFalse((bool)match["clippedStart"] || (bool)match["clippedEnd"]);
 
+                Assert.AreEqual("Draft", (string)threads[0]["opening"]["text"]);
+                Assert.IsTrue((bool)threads[0]["opening"]["clipped"], "The database cut the opening short, so it goes on.");
                 Assert.AreEqual("Draft the budget & the plan", (string)threads[1]["opening"]["text"], "An opening is plain text, never markup.");
                 Assert.AreEqual("Draft the ", (string)threads[1]["match"]["before"]);
                 Assert.AreEqual("budget", (string)threads[1]["match"]["text"]);
@@ -783,19 +893,13 @@ namespace Tests.UnitTests
                 Assert.AreEqual("A summary of the Contoso budget", (string)threads[2]["opening"]["summary"]);
                 Assert.AreEqual("response", (string)threads[2]["opening"]["kind"]);
 
-                match = threads[3]["match"];
-                Assert.AreEqual(string.Empty, (string)match["text"], "The database found it in plain text but this server can't place it, so nothing is marked.");
-                Assert.AreEqual("Plan the next quarter", (string)match["after"]);
-                Assert.AreEqual("Draft", (string)threads[3]["opening"]["text"]);
-                Assert.IsTrue((bool)threads[3]["opening"]["clipped"], "The database cut the opening short, so it goes on.");
-
                 Assert.IsTrue(threads.All(t => (string)t["app"] == "IPM.SkypeTeams.Message.Copilot.Word"), body);
                 Assert.IsFalse(body.Contains("href") || body.Contains("<"), "No markup reaches the page: " + body);
             }
         }
 
         [TestMethod]
-        public async Task ListThreads_SaysNoMatches_OnlyForACoveredPeriodReadToTheEnd()
+        public async Task ListThreads_DoesNotCertifyNoMatchesFromARawCandidateSearch()
         {
             using (var harness = new Harness(Viewer(PortalRoles.ConversationContent)))
             {
@@ -804,7 +908,20 @@ namespace Tests.UnitTests
                 var json = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "investigation", from = "2026-02-02", to = "2026-02-08", search = "zebra" }));
                 Assert.AreEqual(0, ((JArray)json["threads"]).Count);
                 Assert.IsTrue((bool)json["searched"]);
-                Assert.AreEqual(ConversationResultStates.NoMatches, (string)json["resultState"], "Its only match was markup, and the covered period was read to the end.");
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"],
+                    "Rejecting all raw candidates does not prove that no visible matches were skipped.");
+
+                harness.Source.ThreadList = ThreadPage();
+                json = await harness.Json(await harness.Post(ThreadsRoute, new { from = "2026-02-02", to = "2026-02-08", search = "quarterly forecast" }));
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"],
+                    "SQL may return no candidates even when the words are visible across markup.");
+
+                harness.Source.ThreadList = ThreadPage(ThreadRow(1, 7));
+                harness.Source.ThreadList.Matches.Add(BodyMatch(1, 11, ConversationContentFormat.Text, "q\u0870z"));
+                json = await harness.Json(await harness.Post(ThreadsRoute, new { from = "2026-02-02", to = "2026-02-08", search = "qz" }));
+                Assert.AreEqual(0, ((JArray)json["threads"]).Count);
+                Assert.AreEqual(ConversationResultStates.Unavailable, (string)json["resultState"],
+                    "SQL stopped at a candidate the portal did not verify; there may still be an older match.");
 
                 harness.Source.ThreadList = ThreadPage();
                 json = await harness.Json(await harness.Post(ThreadsRoute, new { reason = "investigation", from = "2026-02-02", to = "2026-02-08" }));
@@ -916,7 +1033,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual(Created(1), (DateTime)first["startedUtc"]);
                 Assert.IsTrue((bool)first["earlierNotKept"]);
                 var messages = (JArray)first["messages"];
-                CollectionAssert.AreEqual(new[] { 11, 12, 15 }, messages.Select(m => (int)m["interactionId"]).ToArray());
+                CollectionAssert.AreEqual(new[] { "11", "12", "15" }, messages.Select(m => (string)m["interactionId"]).ToArray());
                 CollectionAssert.AreEqual(new[] { "prompt", "response", "prompt" }, messages.Select(m => (string)m["kind"]).ToArray());
                 CollectionAssert.AreEqual(new[] { 1, 1, 3 }, messages.Select(m => (int)m["turn"]).ToArray(), "A jump in turns shows messages between are not kept.");
                 Assert.AreEqual("Here is the budget & plan", (string)messages[1]["text"], "Plain text, converted on the server: never markup.");
@@ -983,6 +1100,17 @@ namespace Tests.UnitTests
             Assert.AreEqual(4, ConversationThreadText.Find("The Re\u0301sume\u0301 is ready", "r\u00e9sum\u00e9", out length));
             Assert.AreEqual(8, length, "Combining accents belong to the match.");
             Assert.AreEqual(-1, ConversationThreadText.Find("The plan is ready", "resume", out _));
+        }
+
+        [TestMethod]
+        public void ThreadText_Find_RejectsRepeatedFalseCandidatesButStillFindsLiteralText()
+        {
+            var falseCandidates = string.Concat(Enumerable.Repeat("q\u0870z ", 200));
+            Assert.AreEqual(-1, ConversationThreadText.Find(falseCandidates, "qz", out _));
+            Assert.AreEqual(falseCandidates.Length, ConversationThreadText.Find(falseCandidates + "QZ", "qz", out var length));
+            Assert.AreEqual(2, length);
+            Assert.AreEqual(0, ConversationThreadText.Find("q\u0870z", "q\u0870z", out length));
+            Assert.AreEqual(3, length);
         }
 
         [TestMethod]
@@ -1242,7 +1370,7 @@ namespace Tests.UnitTests
             Assert.IsNull(at);
             Assert.IsNull(id);
 
-            foreach (var bad in new[] { "1.2.3", "-5.1", "5.-1", "5.0", "abc.1", "99999999999999999999.1", "5", "5.1" })
+            foreach (var bad in new[] { "1.2.3", "-5.1", "5.-1", "5.0", "abc.1", "99999999999999999999.1", "5", "5.1", "638000000000000000.9223372036854775808" })
             {
                 Assert.IsFalse(ConversationCursor.TryParse(bad, out _, out _), bad);
             }
@@ -1253,6 +1381,24 @@ namespace Tests.UnitTests
             Assert.AreEqual(last, at);
             Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(last.AddTicks(1), 1), out _, out _));
             Assert.IsFalse(ConversationCursor.TryParse(ConversationCursor.Format(DateTime.MaxValue, 1), out _, out _));
+
+            Assert.IsTrue(ConversationCursor.TryParseList(ConversationCursor.FormatList(last, long.MaxValue, long.MaxValue), out at, out id, out var version),
+                "The longest cursor there can be.");
+            Assert.AreEqual(last, at);
+            Assert.AreEqual(long.MaxValue, id);
+            Assert.AreEqual(long.MaxValue, version);
+        }
+
+        /// <summary>A page opened before the upgrade carries on after it: these are cursors the 32-bit version wrote.</summary>
+        [DataTestMethod]
+        [DataRow("639056970000000000.2147483647", null)]
+        [DataRow("639056970000000000.2147483647.12", 12L)]
+        public void Cursors_FromBeforeTheIdWasWidened_AreStillAccepted(string cursor, long? captureVersion)
+        {
+            Assert.IsTrue(ConversationCursor.TryParseList(cursor, out var at, out var id, out var version));
+            Assert.AreEqual(new DateTime(639056970000000000, DateTimeKind.Utc), at);
+            Assert.AreEqual(int.MaxValue, id);
+            Assert.AreEqual(captureVersion, version);
         }
 
         [TestMethod]

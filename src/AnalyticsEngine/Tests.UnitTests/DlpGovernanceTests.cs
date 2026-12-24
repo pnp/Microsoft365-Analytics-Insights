@@ -148,6 +148,84 @@ namespace Tests.UnitTests
         }
 
         /// <summary>
+        /// #844: a reader without See PII is given no total about one to four people. Nobody is not a few people, so a real
+        /// zero stays zero, and a rate whose numerator is withheld keeps the count it is out of.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(0, false)]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        [DataRow(25, false)]
+        public void WithoutFewPeople_WithholdsEachTotalOnItsOwnPeople_AndNeverAZero(int people, bool withheld)
+        {
+            DlpGovernanceSummary Summary() => new DlpGovernanceSummary
+            {
+                Interactions = 900,
+                People = 40,
+                Jailbreak = new DlpGovernanceRate { FlaggedInteractions = people * 2, FlaggedPeople = people, ReportedInteractions = 800, ReportedPeople = 30 },
+                Xpia = new DlpGovernanceRate { FlaggedInteractions = 0, FlaggedPeople = 0, ReportedInteractions = people * 3, ReportedPeople = people },
+                SensitivityLabels = new DlpGovernanceLabelShare
+                {
+                    LabelledResources = people, LabelledPeople = people, Resources = 100, InteractionsWithResources = 60, People = 20,
+                },
+                InteractionsWithModel = people,
+                PeopleWithModel = people,
+                Models = people == 0 ? new List<DlpGovernanceMixRow>() : new List<DlpGovernanceMixRow> { new DlpGovernanceMixRow { Name = "DEEP_LEO", Interactions = people } },
+                InteractionsWithPlugin = 300,
+                PeopleWithPlugin = 12,
+                Plugins = new List<DlpGovernanceMixRow> { new DlpGovernanceMixRow { Name = "BingWebSearch", Interactions = 2 } },
+            };
+
+            var original = Summary();
+            var trimmed = original.WithoutFewPeople(5);
+
+            Assert.AreEqual(900L, trimmed.Interactions);
+            Assert.AreEqual(withheld ? (long?)null : people * 2, trimmed.Jailbreak.FlaggedInteractions);
+            Assert.AreEqual(800L, trimmed.Jailbreak.ReportedInteractions, "What the rate is out of is thirty people's.");
+            Assert.AreEqual(withheld, trimmed.Jailbreak.RatePer10000 == null);
+            Assert.AreEqual(withheld ? (long?)null : people * 3, trimmed.Xpia.ReportedInteractions);
+            Assert.AreEqual(withheld ? (long?)null : 0, trimmed.Xpia.FlaggedInteractions, "'None of theirs was flagged' is about them too.");
+            Assert.AreEqual(withheld ? (long?)null : people, trimmed.SensitivityLabels.LabelledResources);
+            Assert.AreEqual(100L, trimmed.SensitivityLabels.Resources);
+            Assert.AreEqual(withheld ? (long?)null : people, trimmed.InteractionsWithModel);
+            Assert.AreEqual(withheld || people == 0 ? 0 : 1, trimmed.Models.Count);
+            Assert.AreEqual("BingWebSearch", trimmed.Plugins.Single().Name, "A rarely used plugin is Microsoft's, not a group of people.");
+            Assert.IsNull(trimmed.Withheld);
+            Assert.AreEqual(JsonConvert.SerializeObject(Summary()), JsonConvert.SerializeObject(original),
+                "The cached answer is shared with readers who hold See PII, so it must not change.");
+        }
+
+        [TestMethod]
+        public void WithoutFewPeople_WithholdsTheWholeSection_WhenFewerThanFivePeopleUsedCopilot()
+        {
+            var few = new DlpGovernanceSummary
+            {
+                Interactions = 70,
+                People = 4,
+                Jailbreak = new DlpGovernanceRate { FlaggedInteractions = 0, ReportedInteractions = 70, ReportedPeople = 4 },
+                Plugins = new List<DlpGovernanceMixRow> { new DlpGovernanceMixRow { Name = "BingWebSearch", Interactions = 9 } },
+                InteractionsWithPlugin = 9,
+                PeopleWithPlugin = 2,
+            }.WithoutFewPeople(5);
+
+            var json = JObject.FromObject(few);
+            Assert.IsTrue((bool)json["withheld"]);
+            foreach (var path in new[]
+            {
+                "interactions", "jailbreak.flaggedInteractions", "jailbreak.reportedInteractions", "jailbreak.ratePer10000",
+                "xpia.flaggedInteractions", "xpia.reportedInteractions", "sensitivityLabels.labelledResources",
+                "sensitivityLabels.resources", "sensitivityLabels.interactionsWithResources", "interactionsWithModel", "interactionsWithPlugin",
+            })
+            {
+                Assert.AreEqual(JTokenType.Null, json.SelectToken(path).Type, path + " must say withheld for every source, empty or not.");
+            }
+
+            Assert.AreEqual(0, few.Models.Count + few.Plugins.Count);
+            Assert.IsNull(JObject.FromObject(new DlpGovernanceSummary().WithoutFewPeople(5))["withheld"], "Nobody is not a few people.");
+        }
+
+        /// <summary>
         /// The governance figures read the largest Copilot tables. Every request that found the cache cold used to run
         /// them itself, and a failure was not remembered at all, so each reload of a struggling database ran them again.
         /// </summary>

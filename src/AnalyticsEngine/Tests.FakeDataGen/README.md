@@ -17,8 +17,9 @@ Tests.FakeDataGen.exe demo --help
 
 This non-interactive command creates a **new LocalDB-only** target, applies the
 existing schema, and generates current overlapping licence assignments, daily
-workload coverage (including explicit zero rows), Copilot adoption and official
-D28 snapshots, prompt/response pairs with default prompt categories, SharePoint/web facts, detailed
+workload coverage (including explicit zero rows), Copilot adoption and synthetic
+per-user Copilot usage snapshots (daily D28 and Sunday D7), prompt/response pairs
+with default prompt categories, SharePoint/web facts, detailed
 Teams activity, sent email, Power Platform activity, billed Copilot Studio credits and
 daily Azure agent spend, preview Copilot credit balance history, and complete-week Power BI
 profiles. Actual Power BI report
@@ -304,18 +305,20 @@ Default reporting period 2026-08-03 to 2026-08-30, licence "Contoso Demo Workpla
 Copilot unknowns are expected and correct: the official per-user report covers
 Copilot-licensed users only. *Every* user unknown is the symptom to look for.
 
-Two further things are worth knowing when a workload reads as unmeasured:
-
-- The official Copilot report is a **rolling 28-day** snapshot, and nothing in
-  this product imports a `report_period_days = 7` row, so Copilot licence bands
-  are only produced for a **28-day** reporting period. Other periods report
-  `missingCoverage`, which the portal shows as "Not measured". This applies to
-  real tenants too, not just the demo.
-- The demo warms its rolling Copilot counters up over the 28 days *before* the
-  window starts, so the official report rows cover the whole generated window.
-  Before that warm-up existed they began 27 days in, which left short-history
-  demos (`--days 31` to `--days 35`) with no Copilot coverage at all while the
-  M365 workloads still measured fine.
+- Starting with `contoso-demo-v8`, the `copilot` area (included by default)
+  produces a **7-day reading** for each Sunday in the reported dates, through
+  the existing three-day settlement cutoff. Like the live importer, it dates
+  the reading on Sunday and counts only that Monday–Sunday week's prompts and
+  active days. Licensed users with no use still get a zero reading.
+- Licence activity prefers complete weekly coverage: the default 28-day
+  range uses four Sunday readings. If weekly coverage is incomplete, the
+  report can still use a single D28 snapshot when it matches the selected
+  range exactly. Copilot Adoption still uses D28, not D7.
+- The existing 28 hidden days before the demo window warm both sets of
+  counters, so the first Sunday reading and the first D28 snapshot have
+  their full history even in a short demo. No snapshots are dated before the
+  reported window. Use a new database name to see the weekly readings:
+  existing completed demos are not backfilled.
 
 #### Agent costs
 

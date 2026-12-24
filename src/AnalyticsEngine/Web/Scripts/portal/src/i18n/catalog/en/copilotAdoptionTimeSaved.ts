@@ -41,6 +41,7 @@ export const copilotAdoptionTimeSaved = {
   // Shared: who a headline models
   'copilotAdoptionTimeSaved.cohort.label': 'People modelled',
   'copilotAdoptionTimeSaved.cohort.licence.recommended': 'Recommended for a licence ({users})',
+  'copilotAdoptionTimeSaved.cohort.licence.recommendedWithheld': 'Recommended for a licence (hidden)',
   'copilotAdoptionTimeSaved.cohort.licence.all': 'All candidates ({users})',
   'copilotAdoptionTimeSaved.table.work': 'Work',
   'copilotAdoptionTimeSaved.table.observed': 'Volume a month',
@@ -113,6 +114,10 @@ export const copilotAdoptionTimeSaved = {
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.label.one': 'a month from the {users} person already using Copilot Chat',
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.label.other': 'a month from the {users} people already using Copilot Chat',
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.hint': 'The strongest part of the case: their demand is observed, not inferred. Copilot Chat may already give them part of this.',
+  // Hidden from a reader without See PII because the estimate would model one to four people (#844)
+  'copilotAdoptionTimeSaved.licence.hero.withheld': 'The time that licences could save is hidden: fewer than {min} people are behind the estimate.',
+  'copilotAdoptionTimeSaved.licence.hero.recommendedWithheld': 'Fewer than {min} people are recommended for a licence, so the estimate for them is hidden and this models every licence candidate instead: the potential if each of them were licensed and used it fully.',
+  'copilotAdoptionTimeSaved.licence.hero.chatUsers.withheld': 'Hidden: fewer than {min} of the recommended candidates already used Copilot Chat, or fewer than {min} did not.',
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.none': 'None of the recommended candidates used Copilot Chat in this period, so every recommendation rests on workload.',
   'copilotAdoptionTimeSaved.licence.hero.perPerson.label': 'a working day, for each person recommended',
   'copilotAdoptionTimeSaved.licence.hero.perPerson.labelAll': 'a working day, for each licence candidate',
@@ -128,6 +133,8 @@ export const copilotAdoptionTimeSaved = {
   'copilotAdoptionTimeSaved.licence.hero.seeAll.one': 'See the {users} candidate',
   'copilotAdoptionTimeSaved.licence.hero.seeAll.other': 'See all {users} candidates',
   'copilotAdoptionTimeSaved.licence.hero.capped': 'The candidate list reached its {cap}-candidate limit, so people beyond it are not counted: treat these figures as a floor.',
+  'copilotAdoptionTimeSaved.licence.assumption.partialData': 'Partial-data estimate: uses only available activity. Missing workloads and days are not filled in, and people without observed activity contribute no hours. Monthly figures use the observed per-active-day averages, so this is not a complete forecast.',
+  'copilotAdoptionTimeSaved.licence.partialBadge': 'Modelled - partial data',
 
   // The licence estimate: the model
   'copilotAdoptionTimeSaved.licence.model.title': 'How the licensing estimate works',
@@ -205,6 +212,11 @@ export const copilotAdoptionTimeSaved = {
   'copilotAdoptionTimeSaved.seat.model.intro.other': 'Copilot actions observed in the audit log for the {users} seat holders with per-action detail, each multiplied by the minutes that kind of action is credited with. The counts are measured; the minutes are assumptions - the product\u2019s defaults, or yours. Change any figure below and this table and the overview\u2019s time already saved by seat holders both follow. Hours only, never money, and never added to the licensing or Cowork estimates.',
   'copilotAdoptionTimeSaved.seat.model.excluded.one': '{users} seat holder is not in this figure: they were scored from Microsoft\u2019s usage report, which counts prompts but not the per-action detail this model needs.',
   'copilotAdoptionTimeSaved.seat.model.excluded.other': '{users} seat holders are not in this figure: they were scored from Microsoft\u2019s usage report, which counts prompts but not the per-action detail this model needs.',
+  // Hidden from a reader without See PII because one to four people are behind it (#844)
+  'copilotAdoptionTimeSaved.seat.model.actionsWithheld':
+    'A dash is a kind of action fewer than {min} people took. Its count is hidden and its hours are not in the total.',
+  'copilotAdoptionTimeSaved.seat.departments.withheld':
+    'A dash means fewer than {min} people in the department took one of these kinds of action, or its hours would reveal those of a department like that.',
   'copilotAdoptionTimeSaved.seat.model.zeroCreditNote': 'Copilot Chat and other non-agent surfaces default to zero minutes because Microsoft has not published a per-prompt credit; give them minutes above if you want to model them. Agent and Cowork activity is left out; existing-user Cowork benefit is not estimated.',
   'copilotAdoptionTimeSaved.seat.model.sharedNote': 'The conservative share is the one the licensing and Cowork estimates use, so changing it here changes it on those tabs too. The minutes per action are used by this estimate alone.',
   'copilotAdoptionTimeSaved.seat.table.action': 'Copilot action',

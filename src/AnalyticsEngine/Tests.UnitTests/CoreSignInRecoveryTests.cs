@@ -111,6 +111,71 @@ namespace Tests.UnitTests
             Assert.IsFalse(SignedIn(retry));
         }
 
+        // The Core counterparts of the stable host's DelegatedGraphConsentPipelineTests for the session cookie and the
+        // response headers. The cookie options and the header middleware are the ones Program.cs registers.
+        [DataTestMethod]
+        [DataRow("https://contoso.example/", "https", true)]
+        [DataRow("https://contoso.example/", "http", true)]
+        [DataRow("http://localhost/", "http", false)]
+        public async Task SignIn_SessionCookieIsLax_AndSecureForThePublicHttpsUrl(string publicUrl, string callbackScheme, bool secure)
+        {
+            using var site = new Site(publicUrl: publicUrl);
+            var challenge = await site.Client.GetAsync("/insights");
+            Assert.AreEqual("form_post", QueryHelpers.ParseQuery(challenge.Headers.Location.Query)["response_mode"].ToString());
+            var nonce = CookieAttributes(challenge, ".AspNetCore.OpenIdConnect.Nonce.");
+            Assert.IsTrue(nonce.Contains("SameSite=None"), "The nonce must still cross the Entra form_post.");
+
+            // Vary the scheme the host reports at the callback independently of the browser-facing URL.
+            var callback = await site.Callback(challenge, scheme: callbackScheme);
+            Assert.IsTrue(SignedIn(callback));
+            var session = CookieAttributes(callback, ".AspNetCore.Cookies=");
+            Assert.IsTrue(session.Contains("SameSite=Lax"), "The portal cookie must state its SameSite policy.");
+            Assert.IsTrue(session.Contains("HttpOnly"));
+            Assert.AreEqual(secure, session.Contains("Secure"));
+        }
+
+        [DataTestMethod]
+        [DataRow("https://contoso.example/", false, "max-age=86400")]
+        [DataRow("http://contoso.example/", true, null)]
+        [DataRow("http://localhost/", false, null)]
+        [DataRow("https://localhost/", false, null)]
+        [DataRow("https://127.0.0.1:5001/", false, null)]
+        public async Task TransportSecurity_UsesTheHostsSecureScheme_ExceptOnLoopback(string requestUrl, bool forwardedHttps, string expected)
+        {
+            using var site = new Site(publicUrl: requestUrl);
+            var request = new HttpRequestMessage(HttpMethod.Get, "/insights");
+            if (forwardedHttps) request.Headers.Add("X-Forwarded-Proto", "https");
+            var response = await site.Client.SendAsync(request);
+
+            Assert.AreEqual(HttpStatusCode.Redirect, response.StatusCode, "The portal must not take over the host's HTTP redirects.");
+            Assert.AreEqual("/authorize", response.Headers.Location.AbsolutePath);
+            Assert.AreEqual(expected, Header(response, "Strict-Transport-Security"));
+        }
+
+        [TestMethod]
+        public async Task ResponseDefaults_OnChallengeAndCallback_DoNotReplaceAStricterPolicy()
+        {
+            using var site = new Site(publicUrl: "http://localhost/");
+            var challenge = await site.Client.GetAsync("/insights");
+            Assert.AreEqual("nosniff", Header(challenge, "X-Content-Type-Options"));
+            Assert.AreEqual("strict-origin-when-cross-origin", Header(challenge, "Referrer-Policy"));
+            Assert.AreEqual("SAMEORIGIN", Header(challenge, "X-Frame-Options"));
+
+            var callback = await site.Client.PostAsync("/copilot-cost/callback", new FormUrlEncodedContent(new Dictionary<string, string>()));
+            Assert.AreEqual(HttpStatusCode.Redirect, callback.StatusCode);
+            Assert.AreEqual("nosniff", Header(callback, "X-Content-Type-Options"));
+            Assert.AreEqual("no-referrer", Header(callback, "Referrer-Policy"));
+        }
+
+        /// <summary>The header's only value, or null when it is absent. More than one value fails.</summary>
+        private static string Header(HttpResponseMessage response, string name) =>
+            response.Headers.TryGetValues(name, out var values) ? values.Single() : null;
+
+        private static HashSet<string> CookieAttributes(HttpResponseMessage response, string prefix) =>
+            new HashSet<string>(response.Headers.GetValues("Set-Cookie")
+                .Single(cookie => cookie.StartsWith(prefix, StringComparison.Ordinal))
+                .Split(';').Skip(1).Select(part => part.Trim()), StringComparer.OrdinalIgnoreCase);
+
         private static bool SignedIn(HttpResponseMessage response) =>
             response.Headers.TryGetValues("Set-Cookie", out var cookies)
             && cookies.Any(c => c.StartsWith(".AspNetCore.Cookies=", StringComparison.Ordinal));
@@ -129,7 +194,7 @@ namespace Tests.UnitTests
             internal OpenIdConnectOptions Options => _host.Services
                 .GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(OpenIdConnectDefaults.AuthenticationScheme);
 
-            internal Site(bool brokenLogger = false)
+            internal Site(bool brokenLogger = false, string publicUrl = "https://contoso.example/")
             {
                 _host = new HostBuilder().ConfigureWebHost(web =>
                 {
@@ -137,11 +202,12 @@ namespace Tests.UnitTests
                     web.ConfigureServices(services =>
                     {
                         services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                        services.AddCopilotCostConnection();
                         services.AddAuthentication(options =>
                         {
                             options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
                             options.DefaultChallengeScheme = OpenIdConnectDefaults.AuthenticationScheme;
-                        }).AddCookie().AddOpenIdConnect(options =>
+                        }).AddCookie(options => PortalBrowserSecurity.ConfigureSessionCookie(options, publicUrl)).AddOpenIdConnect(options =>
                         {
                             options.ClientId = ClientId;
                             options.ClientSecret = "synthetic-client-secret";
@@ -173,6 +239,8 @@ namespace Tests.UnitTests
                     });
                     web.Configure(app =>
                     {
+                        app.UsePortalResponseHeaders();
+                        app.UseCopilotCostCallback();
                         // Capture only the test host's default failure response; the real OIDC handler,
                         // protected state, correlation/nonce cookies, token validator and cookie signer run.
                         app.Use(async (context, next) =>
@@ -187,10 +255,10 @@ namespace Tests.UnitTests
                     });
                 }).Start();
                 Client = _host.GetTestClient();
-                Client.BaseAddress = new Uri("https://contoso.example");
+                Client.BaseAddress = new Uri(publicUrl);
             }
 
-            internal Task<HttpResponseMessage> Callback(HttpResponseMessage challenge, string tamper = null)
+            internal Task<HttpResponseMessage> Callback(HttpResponseMessage challenge, string tamper = null, string scheme = null)
             {
                 _tamper = tamper;
                 var query = QueryHelpers.ParseQuery(challenge.Headers.Location.Query);
@@ -198,7 +266,8 @@ namespace Tests.UnitTests
                 var state = tamper == "state" ? "invalid-state" : query["state"].ToString();
                 var fields = new Dictionary<string, string> { ["state"] = state, ["code"] = "synthetic-code" };
                 if (tamper == "declined") { fields.Remove("code"); fields["error"] = "access_denied"; }
-                var request = new HttpRequestMessage(HttpMethod.Post, "/signin-oidc") { Content = new FormUrlEncodedContent(fields) };
+                var address = (scheme ?? Client.BaseAddress.Scheme) + "://" + Client.BaseAddress.Host + "/signin-oidc";
+                var request = new HttpRequestMessage(HttpMethod.Post, address) { Content = new FormUrlEncodedContent(fields) };
                 if (challenge.Headers.TryGetValues("Set-Cookie", out var cookies))
                 {
                     var selected = cookies.Where(c => !(tamper == "cookie" && c.StartsWith(".AspNetCore.OpenIdConnect.Nonce.", StringComparison.Ordinal))

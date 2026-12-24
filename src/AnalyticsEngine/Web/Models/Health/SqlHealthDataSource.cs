@@ -1,10 +1,9 @@
 using Common.Entities;
 using Common.Entities.Agent365;
-using DataUtils.Sql;
+using Common.Entities.Health;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
-using System.Data.Entity.Migrations;
 using Microsoft.Data.SqlClient;
 using System.Linq;
 using System.Threading;
@@ -28,8 +27,9 @@ namespace Web.AnalyticsWeb.Models.Health
         /// <summary>Per-query SQL timeout for the heavy Data-section scans.</summary>
         public const int SqlQueryTimeoutSecs = 20;
 
-        /// <summary>The overall roll-up only needs "can we reach the DB?", so its probe is capped even shorter.</summary>
+        /// <summary>Per-query timeout for the lightweight reachability probe.</summary>
         public const int DbProbeTimeoutSecs = 10;
+        private const int IdentityProbeTimeoutSecs = 3;
 
         private readonly IAnalyticsDbContextFactory _contextFactory;
 
@@ -50,13 +50,45 @@ namespace Web.AnalyticsWeb.Models.Health
                 {
                     db.Database.CommandTimeout = DbProbeTimeoutSecs;
                     await db.Database.SqlQuery<int>("SELECT 1").ToListAsync();
+
+                    var result = new DatabaseProbeResult();
+                    try
+                    {
+                        db.Database.CommandTimeout = IdentityProbeTimeoutSecs;
+                        // IDENT_CURRENT includes rolled-back and deleted IDs and requires only existing table
+                        // access, not VIEW DATABASE STATE. Guard the seed and increment the percentage assumes. The limit is
+                        // the column's own type: int until the database upgrade that widens it to bigint.
+                        var current = await db.Database.SqlQuery<IdentityPosition>(@"
+SELECT TRY_CONVERT(bigint, IDENT_CURRENT(N'dbo.copilot_interactions')) AS [Current],
+       CASE TYPE_NAME(system_type_id) WHEN N'int' THEN CONVERT(bigint, 2147483647)
+            WHEN N'bigint' THEN CONVERT(bigint, 9223372036854775807) END AS [Maximum]
+FROM sys.identity_columns
+WHERE object_id = OBJECT_ID(N'dbo.copilot_interactions', N'U') AND name = N'id'
+  AND seed_value = CONVERT(sql_variant, 1) AND increment_value = CONVERT(sql_variant, 1);").SingleOrDefaultAsync();
+
+                        if (current?.Current > 0 && current.Maximum.HasValue)
+                        {
+                            result.CopilotInteractionIdentity = current.Current;
+                            result.CopilotInteractionIdentityMaximum = current.Maximum;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Unknown identity headroom does not undo the successful reachability probe.
+                    }
+                    return result;
                 }
-                return new DatabaseProbeResult();
             }
             catch (Exception ex)
             {
                 return new DatabaseProbeResult { Error = HealthDataSectionRules.InnermostMessage(ex) };
             }
+        }
+
+        private sealed class IdentityPosition
+        {
+            public long? Current { get; set; }
+            public long? Maximum { get; set; }
         }
 
         public async Task<DatabaseCountsResult> GetDatabaseCountsAsync(bool includeAgent365CatalogHealth)
@@ -165,74 +197,10 @@ namespace Web.AnalyticsWeb.Models.Health
             return volume;
         }
 
-        public async Task<IReadOnlyList<string>> GetPendingMigrationsAsync()
-        {
-            // Read-only: compares this build's migrations against __MigrationHistory. Does NOT apply
-            // anything. Token connections read the history table directly (awaited); the DbMigrator path
-            // below is synchronous.
-            var migrationsConfig = new Common.Entities.Migrations.Configuration();
-            using (var db = _contextFactory.Create())
-            {
-                if (AzureSqlTokenAuth.NeedsAccessToken(db.Database.Connection.ConnectionString))
-                {
-                    return await GetPendingMigrationsFromHistoryAsync(db, migrationsConfig);
-                }
-            }
-
-            var migrator = new DbMigrator(migrationsConfig);
-            IReadOnlyList<string> pending = migrator.GetPendingMigrations().ToList();
-            return pending;
-        }
-
-        /// <summary>
-        /// Computes pending migrations without <see cref="DbMigrator.GetPendingMigrations"/>' database
-        /// existence probe. On Entra-only Azure SQL, the runtime identity is a contained database user:
-        /// it can read this database through the EF interceptor's access token, but it cannot log in to
-        /// <c>master</c>. EF6's migrator probes <c>master</c> first and reports every migration as pending
-        /// against an already-upgraded database. See issue #609.
-        /// </summary>
-        public static async Task<IReadOnlyList<string>> GetPendingMigrationsFromHistoryAsync(
-            AnalyticsEntitiesContext db,
-            Common.Entities.Migrations.Configuration migrationsConfig)
-        {
-            if (db == null) throw new ArgumentNullException(nameof(db));
-            if (migrationsConfig == null) throw new ArgumentNullException(nameof(migrationsConfig));
-
-            var migrator = new DbMigrator(migrationsConfig);
-            var localMigrations = migrator.GetLocalMigrations().ToList();
-            var appliedMigrations = await ReadAppliedMigrationsAsync(db, migrationsConfig.ContextKey);
-            return CompareMigrations(localMigrations, appliedMigrations);
-        }
-
-        public static IReadOnlyList<string> CompareMigrations(
-            IEnumerable<string> localMigrations,
-            IEnumerable<string> appliedMigrations)
-        {
-            var applied = new HashSet<string>(appliedMigrations ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
-            return (localMigrations ?? Enumerable.Empty<string>())
-                .Where(migration => !applied.Contains(migration))
-                .ToList();
-        }
-
-        private static async Task<IReadOnlyList<string>> ReadAppliedMigrationsAsync(AnalyticsEntitiesContext db, string contextKey)
-        {
-            const string sql =
-                "SELECT [MigrationId] " +
-                "FROM [dbo].[__MigrationHistory] " +
-                "WHERE [ContextKey] = @contextKey " +
-                "ORDER BY [MigrationId]";
-
-            try
-            {
-                return await db.Database.SqlQuery<string>(
-                    sql,
-                    new SqlParameter("@contextKey", contextKey)).ToListAsync();
-            }
-            catch (SqlException ex) when (ex.Number == 208)
-            {
-                return new List<string>();
-            }
-        }
+        // Like the jobs, read this database directly: EF's existence probe needs master, which a contained
+        // Entra user cannot access (#609). Checking only pending migrations misses newer and partial schemas.
+        public Task<SqlSchemaState> GetSchemaAsync(string connectionString, CancellationToken cancellationToken) =>
+            DefaultRuntimeHealth.ReadSchemaAsync(connectionString, cancellationToken);
 
         public async Task<CallWebhookStatusResult> GetCallWebhookStatusAsync()
         {
@@ -258,7 +226,7 @@ namespace Web.AnalyticsWeb.Models.Health
         /// <remarks>
         /// A catalog view, deliberately, not <c>sys.dm_db_partition_stats</c>. That DMV needs VIEW DATABASE STATE
         /// (VIEW DATABASE PERFORMANCE STATE on Azure SQL), and on an Entra-only server the web app signs in as its
-        /// managed identity, which the installer makes only db_datareader, db_datawriter and db_ddladmin - so the
+        /// managed identity, which gets scoped dbo staging grants, not VIEW DATABASE STATE - so the
         /// DMV failed on every such deployment, and every figure behind it fell back to a scan or to nothing. A
         /// catalog view shows a table, and its row count, to anyone allowed to read the table.
         /// </remarks>

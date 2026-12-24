@@ -23,15 +23,6 @@ import { dirname, join, relative, sep } from 'node:path';
 
 const SRC = join(process.cwd(), 'src');
 
-/**
- * Values that are local wall-clock time with no zone recorded. Reading one as UTC would move it by an
- * offset nobody can recover, so these keep `new Date`. Keyed on the file and the exact argument, so
- * any other parse in the same file is still checked.
- */
-const LOCAL_WALL_CLOCK = new Map<string, string>([
-  ['pages/InstallLogPage.tsx|e.dateApplied', "The installer's DateTime.Now on whichever machine ran it; that machine's zone is not stored."],
-]);
-
 /** The parser itself, the lint checks, and tests, which build dates for fixed instants on purpose. */
 const SKIPPED = [/^i18n\/apiDate\.ts$/, /^i18n\/lint\//, /\.test\.tsx?$/, /^test\//];
 
@@ -100,19 +91,12 @@ function statesItsZone(argument: ts.Expression): boolean {
   return tail !== undefined && /(?:Z|[+-]\d{2}:\d{2})$/.test(tail);
 }
 
-interface DateParseScan {
-  findings: string[];
-  /** The `LOCAL_WALL_CLOCK` entries that matched a parse, so a stale entry can be reported. */
-  exemptionsUsed: Set<string>;
-}
-
 /** Every parse of a date string in `files` (portal-relative path -> source text). */
-function findStringDateParses(files: Map<string, string>): DateParseScan {
+function findStringDateParses(files: Map<string, string>): string[] {
   const absolute = new Map([...files].map(([rel, text]) => [toPosix(join(SRC, rel)), text]));
   const program = programOf(absolute);
   const checker = program.getTypeChecker();
   const findings: string[] = [];
-  const exemptionsUsed = new Set<string>();
 
   for (const source of program.getSourceFiles()) {
     if (!absolute.has(source.fileName)) continue;
@@ -122,20 +106,15 @@ function findStringDateParses(files: Map<string, string>): DateParseScan {
     const visit = (node: ts.Node): void => {
       const argument = parsedArgument(node);
       if (argument && mayBeString(checker, argument) && !statesItsZone(argument)) {
-        const key = `${rel}|${argument.getText(source)}`;
-        if (LOCAL_WALL_CLOCK.has(key)) {
-          exemptionsUsed.add(key);
-        } else {
-          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-          findings.push(`${rel}:${line + 1}: ${node.getText(source)}`);
-        }
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        findings.push(`${rel}:${line + 1}: ${node.getText(source)}`);
       }
       ts.forEachChild(node, visit);
     };
     visit(source);
   }
 
-  return { findings, exemptionsUsed };
+  return findings;
 }
 
 /** The portal's own source, as portal-relative path -> text; tests are left out, they never reach a reader. */
@@ -156,7 +135,7 @@ describe('Dates from the API', () => {
   // Type-checks the portal's source with the TypeScript compiler; seconds on a laptop, more on a
   // loaded CI runner.
   it('parses every date string with parseApiDate, never new Date(string)', { timeout: 60000 }, () => {
-    const { findings, exemptionsUsed } = findStringDateParses(portalSources());
+    const findings = findStringDateParses(portalSources());
 
     expect(
       findings,
@@ -165,11 +144,6 @@ describe('Dates from the API', () => {
         'src/i18n instead (a value that already ends in Z is unchanged by it):\n  ' +
         findings.join('\n  '),
     ).toEqual([]);
-
-    expect(
-      [...LOCAL_WALL_CLOCK.keys()].filter((key) => !exemptionsUsed.has(key)),
-      'These LOCAL_WALL_CLOCK entries no longer match any parse; remove them.',
-    ).toEqual([]);
   });
 
   /**
@@ -177,8 +151,7 @@ describe('Dates from the API', () => {
    * cannot be turned off by someone tired of a false positive.
    */
   describe('the check itself', () => {
-    const scan = (code: string, file = 'components/Sample.tsx') =>
-      findStringDateParses(new Map([[file, code]])).findings;
+    const scan = (code: string) => findStringDateParses(new Map([['components/Sample.tsx', code]]));
 
     it('catches a date string from an API payload', () => {
       expect(scan('type Row = { weekStart: string };\nexport const f = (row: Row) => new Date(row.weekStart);')).toHaveLength(1);
@@ -211,10 +184,5 @@ describe('Dates from the API', () => {
       expect(scan('declare function parseApiDate(v: string): Date;\nexport const f = (iso: string) => parseApiDate(iso);')).toEqual([]);
     });
 
-    it('excuses a local wall-clock value only for its own argument', () => {
-      const code = 'type E = { dateApplied: string; other: string };\nexport const f = (e: E) => [new Date(e.dateApplied), new Date(e.other)];';
-      expect(scan(code, 'pages/InstallLogPage.tsx')).toEqual(['pages/InstallLogPage.tsx:2: new Date(e.other)']);
-      expect(scan(code, 'pages/OtherPage.tsx')).toHaveLength(2);
-    });
   });
 });

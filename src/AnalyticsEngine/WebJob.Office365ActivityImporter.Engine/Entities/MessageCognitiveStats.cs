@@ -2,8 +2,6 @@
 using Common.Entities.Entities.Teams;
 using System;
 using System.Collections.Generic;
-using System.Data.Entity;
-using System.Linq;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
 
@@ -29,6 +27,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Entities
         #region Props
 
         public int ChatsCount { get; set; }
+        public int ScoredMessagesCount { get; set; }
 
         public Dictionary<string, int> KeyWords { get; set; }
         public double? Sentiment { get; set; }
@@ -79,23 +78,22 @@ namespace WebJob.Office365ActivityImporter.Engine.Entities
 
         public void IncrementMessageStatsWithThis(ChannelStatsLog existingLog)
         {
-            // A side with no sentiment (not scored - e.g. a cycle that ran while Cognitive Services was unavailable)
-            // contributes nothing to the average, as when stats are combined in memory (Concat). Lifted nullable
-            // arithmetic used to turn the day's stored score into NULL for good.
-            if (this.Sentiment.HasValue && existingLog.SentimentScore.HasValue)
+            // A partial import cannot recover an older day's denominator. Keep its legacy mean unchanged.
+            if (existingLog.ScoredMessagesCount.HasValue && ScoredMessagesCount > 0)
             {
-                var totalChats = existingLog.ChatsCount + this.ChatsCount;
-                if (totalChats > 0)
-                {
-                    existingLog.SentimentScore = (existingLog.SentimentScore.Value * existingLog.ChatsCount + this.Sentiment.Value * this.ChatsCount) / totalChats;
-                }
-            }
-            else if (this.Sentiment.HasValue)
-            {
-                existingLog.SentimentScore = this.Sentiment;
+                var existingCount = existingLog.ScoredMessagesCount.Value;
+                existingLog.SentimentScore = MergeSentiment(existingLog.SentimentScore, existingCount, Sentiment, ScoredMessagesCount);
+                existingLog.ScoredMessagesCount = existingCount + ScoredMessagesCount;
             }
 
             existingLog.ChatsCount += this.ChatsCount;
+        }
+
+        private static double? MergeSentiment(double? previous, int previousCount, double? incoming, int incomingCount)
+        {
+            if (incomingCount == 0) return previous;
+            if (previousCount == 0) return incoming;
+            return (previous * previousCount + incoming * incomingCount) / (previousCount + incomingCount);
         }
 
         internal async Task InsertOrAppendSqlStats(TeamsAndCallsDBLookupManager lookupManager, Common.Entities.Entities.TeamDefinition dbTeam)
@@ -110,7 +108,6 @@ namespace WebJob.Office365ActivityImporter.Engine.Entities
         {
             if (otherStats == null) return;
 
-            var sentiments = new List<double>();
             foreach (var otherStat in otherStats)
             {
                 // Sanity. MessageStats are just for a single date & channel.
@@ -123,30 +120,18 @@ namespace WebJob.Office365ActivityImporter.Engine.Entities
                     throw new ArgumentOutOfRangeException("Cannot concat messages from another date");
                 }
 
-                if (otherStat.Sentiment.HasValue)
-                {
-                    sentiments.Add(otherStat.Sentiment.Value);
-                }
-
                 this.Concat(otherStat);
-            }
-
-            // Average out sentiment
-            if (sentiments.Count > 0)
-            {
-                this.Sentiment = sentiments.Average();
             }
         }
 
 
-        /// <summary>
-        /// Concat stats, minus sentiment
-        /// </summary>
         void Concat(MessageCognitiveStats otherStats)
         {
             if (otherStats is null) throw new ArgumentNullException(nameof(otherStats));
 
             this.ChatsCount += otherStats.ChatsCount;
+            this.Sentiment = MergeSentiment(this.Sentiment, this.ScoredMessagesCount, otherStats.Sentiment, otherStats.ScoredMessagesCount);
+            this.ScoredMessagesCount += otherStats.ScoredMessagesCount;
 
             // Add keywords
             foreach (string keyphrase in otherStats.KeyWords.Keys)

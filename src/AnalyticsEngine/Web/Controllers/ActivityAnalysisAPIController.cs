@@ -1,5 +1,6 @@
 using Common.Entities.ActivityAnalysis;
 using Common.Entities.Config;
+using Common.Entities.Localisation;
 using Common.Entities.UserFilters;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -82,7 +83,30 @@ namespace Web.AnalyticsWeb.Controllers
         public Task<IActionResult> Report(
             string from = null, string to = null, string metrics = null, string userFilter = null,
             string licences = null, string ranges = null, CancellationToken cancellationToken = default(CancellationToken)) =>
-            ExecuteAsync("Report", async () =>
+            WithReportAsync("Report", from, to, metrics, userFilter, licences, ranges, cancellationToken,
+                (report, _) => Reply(HttpStatusCode.OK, report));
+
+        /// <summary>The same filtered aggregates as the page, in a translated Excel workbook. No named-person rows.</summary>
+        [HttpGet, Route("export")]
+        public Task<IActionResult> Export(
+            string from = null, string to = null, string metrics = null, string userFilter = null,
+            string licences = null, string ranges = null, string language = null,
+            CancellationToken cancellationToken = default(CancellationToken)) =>
+            WithReportAsync("Export", from, to, metrics, userFilter, licences, ranges, cancellationToken, (report, request) =>
+            {
+                var lang = PortalLanguages.Parse(language);
+                var bytes = ActivityAnalysisWorkbook.Build(report, request.Query,
+                    lang, request.Scope.GlobalEcho, request.Scope.Global?.Bypassed == true);
+                Response.Headers.CacheControl = "no-store, private";
+                return File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    PortalCatalog.For("activityAnalysis", lang).Text("activityAnalysis.export.fileName",
+                        ("from", report.From), ("to", report.To)));
+            });
+
+        private Task<IActionResult> WithReportAsync(
+            string action, string from, string to, string metrics, string userFilter, string licences, string ranges,
+            CancellationToken cancellationToken, Func<ActivityAnalysisReport, PreparedRequest, IActionResult> respond) =>
+            ExecuteAsync(action, async () =>
             {
                 if (!CopilotAdoptionAPIController.TryParseUserFilter(userFilter, out var filter, out var filterError))
                 {
@@ -105,7 +129,8 @@ namespace Web.AnalyticsWeb.Controllers
 
                 var report = await request.Service.GetReportAsync(
                     request.Query, request.Audience, request.Scope.UserFilter?.ToEcho(request.Scope.Restriction), cancellationToken);
-                return Reply(HttpStatusCode.OK, report);
+                cancellationToken.ThrowIfCancellationRequested();
+                return respond(report, request);
             });
 
         /// <summary>

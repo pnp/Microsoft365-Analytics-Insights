@@ -201,7 +201,7 @@ namespace Tests.UnitTests
 
             foreach (var field in expected)
             {
-                StringAssert.Contains(typings, field + ":",
+                StringAssert.Matches(typings, new System.Text.RegularExpressions.Regex(@"\b" + field + @"\??:"),
                     $"types/dlp.ts does not declare '{field}', so the SPA cannot read it.");
             }
         }

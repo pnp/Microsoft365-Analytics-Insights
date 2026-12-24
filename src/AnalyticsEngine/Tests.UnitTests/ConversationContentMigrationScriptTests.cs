@@ -251,8 +251,9 @@ IF @captured <> 1 THROW 50000, N'expected the summary to be captured', 1;"));
         });
 
         /// <summary>The store's status read, as <paramref name="user"/>.</summary>
-        private static ConversationContentStatus StatusThroughTheStore(ScratchDatabase db, string user) => AsUser(db, user, connection =>
-            ConversationContentStore.ReadStatusAsync(connection, null, null, null, CancellationToken.None).GetAwaiter().GetResult());
+        private static ConversationContentStatus StatusThroughTheStore(ScratchDatabase db, string user, DateTime? from = null, DateTime? to = null) =>
+            AsUser(db, user, connection =>
+                ConversationContentStore.ReadStatusAsync(connection, from, to, null, CancellationToken.None).GetAwaiter().GetResult());
 
         private static SqlException Refused(ScratchDatabase db, string user, string sql) =>
             Assert.ThrowsException<SqlException>(() => AsUser(db, user, connection => Execute(connection, sql)), $"{user}: {sql}");
@@ -2126,6 +2127,97 @@ SELECT @d;";
 
                 Assert.AreEqual(3, GapIndexIncludedColumns(db), "A re-run must rebuild the index with the columns the status reads.");
                 db.Execute("EXEC conversation_content.validate_install;");
+            }
+        }
+
+        private const string BoundedStatusId = "202612181000001_BoundConversationCaptureGapStatus";
+        private const string BoundedStatusPredecessorId = "202612180900001_AddTeamsScoredMessageCount";
+        private static string BoundedStatusScript() => BoundedStatusChainScript(BoundedStatusId);
+        private static string BoundedStatusChainScript(string migrationId) => File.ReadAllText(Path.Combine(
+            Path.GetDirectoryName(FindThreadsScriptPath()), migrationId + ".manual.sql"));
+
+        private static void ApplyBoundedStatusPredecessor(ScratchDatabase db)
+        {
+            db.ExecuteScript(SearchScript(), quotedIdentifierOn: false);
+            db.ExecuteScript(AppContextScript(), quotedIdentifierOn: false);
+            db.Execute("CREATE TABLE dbo.teams_channel_stats_log (id int NOT NULL PRIMARY KEY);");
+            db.ExecuteScript(BoundedStatusChainScript(BoundedStatusPredecessorId), quotedIdentifierOn: false);
+        }
+
+        [TestMethod]
+        public void BoundedStatusPreservesExactSparseCountsAndMarksAnIncompleteZeroAsALowerBound()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                var from = new DateTime(2026, 2, 2, 0, 0, 0, DateTimeKind.Utc);
+                var to = from.AddDays(1);
+                db.Execute(@"
+INSERT conversation_content.capture_gaps (content_kind, reason, items, oldest_created_utc, newest_created_utc)
+VALUES (1, 1, 9, '20260130', '20260201 23:59'), (1, 1, 2147483647, '20260201', '20260202'),
+       (1, 1, 2, '20260202', '20260202'), (2, 3, 5, '20260202', '20260203'),
+       (2, 3, 17, '20260203', '20260203');");
+                var before = StatusThroughTheStore(db, "u_runtime", from, to);
+                Assert.AreEqual(2147483649L, before.PeriodBodyGapItems);
+                Assert.AreEqual(5L, before.PeriodSummaryGapItems);
+                Assert.IsFalse(before.PeriodGapItemsLowerBound, "The new store still reads the predecessor's result shape.");
+                ApplyBoundedStatusPredecessor(db);
+                db.ExecuteScript(BoundedStatusScript(), quotedIdentifierOn: false);
+                db.ExecuteScript(BoundedStatusScript(), quotedIdentifierOn: true);
+                Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
+                    JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{BoundedStatusPredecessorId}'
+                    WHERE n.MigrationId = N'{BoundedStatusId}' AND n.Model = p.Model"));
+
+                var exact = StatusThroughTheStore(db, "u_runtime", from, to);
+                Assert.AreEqual(before.PeriodBodyGapItems, exact.PeriodBodyGapItems);
+                Assert.AreEqual(before.PeriodSummaryGapItems, exact.PeriodSummaryGapItems);
+                Assert.IsFalse(exact.PeriodGapItemsLowerBound);
+
+                db.Execute(@"
+WITH digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n))
+INSERT conversation_content.capture_gaps (content_kind, reason, items, oldest_created_utc, newest_created_utc)
+SELECT TOP (5000) 1, 1, 1, '20260501', '20260501'
+FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d;");
+                var capped = StatusThroughTheStore(db, "u_runtime", from.AddDays(2), from.AddDays(3));
+                Assert.AreEqual(0L, capped.PeriodBodyGapItems);
+                Assert.AreEqual(0L, capped.PeriodSummaryGapItems);
+                Assert.IsTrue(capped.PeriodGapItemsLowerBound);
+                var wide = StatusThroughTheStore(db, "u_runtime", from, from.AddYears(1));
+                Assert.IsTrue(wide.PeriodGapItemsLowerBound);
+                Assert.IsTrue(wide.PeriodBodyGapItems > exact.PeriodBodyGapItems && wide.PeriodBodyGapItems < exact.PeriodBodyGapItems + 5000);
+                Assert.AreEqual(22L, wide.PeriodSummaryGapItems);
+
+                var dateless = StatusThroughTheStore(db, "u_runtime");
+                Assert.IsTrue(dateless.CallerIsService);
+                Assert.IsNull(dateless.PeriodBodyGapItems);
+                Assert.IsFalse(dateless.PeriodGapItemsLowerBound);
+                Assert.AreEqual(true, Status(db, "caller_is_service"));
+                Assert.AreEqual(51161, Refused(db, "u_writer", "EXEC conversation_content.get_content_status;").Number);
+            }
+        }
+
+        [TestMethod]
+        public void BoundedStatusRefusesWithoutItsPredecessorOrCoveringIndex()
+        {
+            using (var db = ThreadsDatabase())
+            {
+                const string definition = "SELECT OBJECT_DEFINITION(OBJECT_ID(N'conversation_content.get_content_status'))";
+                var previous = db.Scalar(definition);
+                var errors = RunLikeSqlcmd(db, BoundedStatusScript());
+                StringAssert.Contains(string.Join("\n", errors), "apply " + BoundedStatusPredecessorId + " first");
+                Assert.AreEqual(previous, db.Scalar(definition));
+
+                ApplyBoundedStatusPredecessor(db);
+                db.Execute("CREATE INDEX IX_conversation_content_capture_gaps_newest_created_utc ON conversation_content.capture_gaps " +
+                    "(newest_created_utc DESC) INCLUDE (content_kind, oldest_created_utc, items) WITH (DROP_EXISTING = ON);");
+                errors = RunLikeSqlcmd(db, BoundedStatusScript());
+                StringAssert.Contains(string.Join("\n", errors), "covering index is missing or has changed");
+                Assert.AreEqual(previous, db.Scalar(definition));
+                Assert.AreEqual(0, Count(db, $"SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'{BoundedStatusId}'"));
+
+                db.Execute("DROP TABLE dbo.__MigrationHistory;");
+                errors = RunLikeSqlcmd(db, BoundedStatusScript());
+                StringAssert.Contains(string.Join("\n", errors), "on an upgraded analytics database");
+                Assert.AreEqual(previous, db.Scalar(definition));
             }
         }
 

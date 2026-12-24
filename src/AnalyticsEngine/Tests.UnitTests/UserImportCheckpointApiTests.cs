@@ -131,8 +131,10 @@ namespace Tests.UnitTests
             Assert.AreEqual("UserImport", status.CheckpointPartition, "Documented in the wiki - operators look for it by name.");
         }
 
-        [TestMethod]
-        public async Task StateTableStore_ReadsAndClearsEachKeyInThePartitionTheImporterWritesItTo()
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task StateTableStore_ReadsAndClearsEachKeyInThePartitionTheImporterWritesItTo(bool runOnNextCycle)
         {
             // The importer keeps the delta token in the UserImport partition and its cadence stamp in ImportSchedule
             // (Program.cs / UserMetadataUpdater). Reading either from the wrong partition would report "nothing stored"
@@ -141,6 +143,7 @@ namespace Tests.UnitTests
             var schedule = new InMemoryKeyValueStore();
             await checkpoints.SetStringAsync(CheckpointKey, TokenValue);
             await schedule.SetStringAsync(UserImportCheckpointKeys.LastCompleted, StampValue);
+            await schedule.SetStringAsync("GraphUsersMetadataLastImported:FailedAttempts", "{}");
 
             var service = new UserImportCheckpointService(TenantId,
                 () => new StateTableUserImportCheckpointStore(checkpoints, schedule),
@@ -150,11 +153,11 @@ namespace Tests.UnitTests
             Assert.IsTrue(status.CheckpointStored);
             Assert.AreEqual(new DateTime(2026, 9, 1, 10, 0, 0, DateTimeKind.Utc), status.LastCompletedUtc);
 
-            var cleared = await service.ClearAsync(runOnNextCycle: true);
+            var cleared = await service.ClearAsync(runOnNextCycle);
             Assert.IsTrue(cleared.CheckpointCleared);
-            Assert.IsTrue(cleared.LastCompletedCleared);
+            Assert.AreEqual(runOnNextCycle, cleared.LastCompletedCleared);
             Assert.AreEqual(0, checkpoints.Count, "The delta token row is gone.");
-            Assert.AreEqual(0, schedule.Count, "The last-completed row is gone.");
+            Assert.AreEqual(runOnNextCycle ? 0 : 2, schedule.Count, "Only 'run on next cycle' clears both schedule rows.");
         }
 
         #endregion
@@ -598,23 +601,25 @@ namespace Tests.UnitTests
             Assert.AreEqual(3, store.Values.Count, "Nothing may be deleted when the key is not known.");
         }
 
-        /// <summary>SQL error 208 from LocalDB's master database, which has no user organisation tables.</summary>
+        /// <summary>SQL error 208 from an isolated database without user organisation tables.</summary>
         private static async Task<Exception> MissingOrganisationTablesFailureAsync()
         {
-            try
+            using (var scratch = ScratchDatabase.Create("UserImportCheckpoint"))
             {
-                await Common.Entities.UserOrgs.UserOrgStores
-                    .CreateTypeStore(@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true")
-                    .GetEnabledEntraTypesAsync();
-            }
-            catch (Exception ex)
-            {
-                Assert.IsTrue(UserImportCheckpointService.IsMissingTable(ex), "Expected SQL error 208, got: " + ex);
-                return ex;
-            }
+                try
+                {
+                    await Common.Entities.UserOrgs.UserOrgStores.CreateTypeStore(scratch.ConnectionString)
+                        .GetEnabledEntraTypesAsync();
+                }
+                catch (Exception ex)
+                {
+                    Assert.IsTrue(UserImportCheckpointService.IsMissingTable(ex), "Expected SQL error 208, got: " + ex);
+                    return ex;
+                }
 
-            Assert.Fail("master unexpectedly has the user organisation tables.");
-            return null;
+                Assert.Fail("The empty scratch database unexpectedly has user organisation tables.");
+                return null;
+            }
         }
 
         [TestMethod]

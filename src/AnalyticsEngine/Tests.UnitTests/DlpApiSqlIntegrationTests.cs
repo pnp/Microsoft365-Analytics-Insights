@@ -26,6 +26,7 @@ using Configuration = Common.Entities.Migrations.Configuration;
 using DlpAPIController = AnalyticsWeb::Web.AnalyticsWeb.Controllers.DlpAPIController;
 using DlpImpactRow = AnalyticsWeb::Web.AnalyticsWeb.Models.Dlp.DlpImpactRow;
 using DlpSummary = AnalyticsWeb::Web.AnalyticsWeb.Models.Dlp.DlpSummary;
+using DlpTrendPoint = AnalyticsWeb::Web.AnalyticsWeb.Models.Dlp.DlpTrendPoint;
 
 namespace Tests.UnitTests
 {
@@ -53,18 +54,15 @@ namespace Tests.UnitTests
     {
         private static string _database;
         private static string _connectionString;
-
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
+        private static ScratchDatabase _scratch;
 
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
         {
-            _database = "DlpApiIntegration_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _scratch = ScratchDatabase.Create("DlpApi");
+            var connection = new SqlConnectionStringBuilder(_scratch.ConnectionString) { MultipleActiveResultSets = true };
+            _database = connection.InitialCatalog;
+            _connectionString = connection.ConnectionString;
 
             // The full migration chain, so the queries run against the schema customers actually get
             // rather than a hand-built subset that could omit the very column a query needs.
@@ -72,17 +70,22 @@ namespace Tests.UnitTests
             {
                 TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient")
             };
-            new DbMigrator(migrationConfig).Update();
+            try
+            {
+                new DbMigrator(migrationConfig).Update();
+            }
+            catch
+            {
+                DropDatabase();
+                throw;
+            }
         }
 
         [ClassCleanup]
         public static void DropDatabase()
         {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
+            _scratch?.Dispose();
+            _scratch = null;
         }
 
         private static void Execute(string connectionString, string sql)
@@ -521,15 +524,13 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
             Assert.IsNull(summary.TopPolicies.Single().Policies,
                 "Only agent rows carry a nested breakdown; a policy row nesting policies would be meaningless.");
 
-            // A reader without the portal's See PII permission gets every aggregate above except the people (#661) - and,
-            // because one person is behind every agent, policy and label here, none of those rows either (#844): one
-            // person's matches are that person's.
+            // Both sources describe one person, so neither gives figures to a reader without See PII.
             var aggregateOnly = await NewController().BuildSummaryAsync(28, includeIndividuals: false);
             Assert.AreEqual(0, aggregateOnly.TopUsers.Count, "The top-users rows are sign-in names.");
-            Assert.AreEqual(1, aggregateOnly.UsersImpacted, "How many people were affected names nobody.");
+            Assert.IsNull(aggregateOnly.UsersImpacted);
             Assert.AreEqual(0, aggregateOnly.TopAgents.Count, "One person's agent is withheld.");
             Assert.AreEqual(0, aggregateOnly.TopPolicies.Count + aggregateOnly.TopSensitivityLabels.Count + aggregateOnly.TenantTopPolicies.Count);
-            Assert.AreEqual(4, aggregateOnly.WithheldRows);
+            Assert.AreEqual(0, aggregateOnly.WithheldRows);
             Assert.AreEqual(5, aggregateOnly.MinimumGroupSize);
             Assert.IsNull(summary.MinimumGroupSize, "A See PII reader is shown every row, as before.");
             Assert.AreEqual(0, summary.WithheldRows);
@@ -540,8 +541,8 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
         /// blocked matches, the 7 two people's, beside 132 blocked matches in all. Leaving out only the 7 gave it back as
         /// 132 - 100 - 25, so whenever a table leaves out a row of fewer than five people, the smallest row it still lists - by
         /// people, not by its place in the ranking - goes too, and the total less the rows listed always holds a row of five or
-        /// more. The same in every table, for matches with nobody to count, and among an agent's policies against the agent's
-        /// own figures. A table with no small row is shown as it is.
+        /// more. The same in every table, including matches with nobody to count. A table with no small row is shown
+        /// as it is, but without agent-level policy details.
         /// </summary>
         [TestMethod]
         public void WithoutSmallGroups_LeavesOutTheSmallestRowListedBesideASmallOne_SoNoTotalLessTheRowsListedIsOneSmallRow()
@@ -551,9 +552,9 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 Id = id,
                 Name = "Contoso " + id,
                 BlockedCount = blocked,
-                AuditedCount = 1,
                 UsersAffected = people,
                 People = people,
+                BlockedPeople = people,
                 Policies = policies,
             };
 
@@ -590,10 +591,7 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
 
             CollectionAssert.AreEqual(new[] { "agent-busy", "agent-quiet" }, summary.TopAgents.Select(r => r.Id).ToArray(),
                 "A table with no row of fewer than five people, and nothing past the rows it lists, is shown as it is.");
-            var busy = summary.TopAgents[0];
-            CollectionAssert.AreEqual(new[] { "agent-policy-1" }, busy.Policies.Select(r => r.Id).ToArray(),
-                "An agent's policies are held against the agent's own figures the same way.");
-            Assert.AreEqual(32, busy.BlockedCount - busy.Policies.Sum(r => r.BlockedCount), "Never the 7 on its own.");
+            Assert.IsNull(summary.TopAgents[0].Policies, "Policy details by agent are not served without See PII.");
 
             Assert.AreEqual(6, summary.WithheldRows, "Two rows from each of the policy, label and tenant policy tables.");
             Assert.AreEqual("0|2|2|2", DescribeWithheld(summary.WithheldRowsByTable), "Table by table, so a table left empty can say so.");
@@ -618,6 +616,7 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 Name = "Contoso " + prefix + " " + i.ToString(CultureInfo.InvariantCulture),
                 BlockedCount = 100 - i,
                 People = i > top ? 2 : i == 12 ? 5 : 10 + i,
+                BlockedPeople = i > top ? 2 : i == 12 ? 5 : 10 + i,
             }).ToList();
 
             var summary = new DlpSummary
@@ -648,11 +647,200 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
         }
 
         /// <summary>
+        /// #844: a row of many people can hold one or two who were blocked, so each verdict is held to the floor on its own
+        /// people. A count withheld is in the total beside the table, so the listed count with the fewest people goes with it
+        /// unless five or more people are already behind what is withheld. The same for the matches with no agent, policy or
+        /// label, which are in the totals and in no row, and for the days of the trend.
+        /// </summary>
+        [TestMethod]
+        public void WithoutSmallGroups_WithholdsAVerdictOfFewPeople_InARowOfMany_AndWhatWouldGiveItBack()
+        {
+            DlpImpactRow Row(string id, int blocked, int blockedPeople, int audited, int auditedPeople) => new DlpImpactRow
+            {
+                Id = id,
+                Name = "Contoso " + id,
+                BlockedCount = blocked,
+                BlockedPeople = blockedPeople,
+                AuditedCount = audited,
+                AuditedPeople = auditedPeople,
+                UsersAffected = 40,
+                People = 40,
+            };
+            string Describe(IEnumerable<DlpImpactRow> rows) => string.Join(" ", rows.Select(r => $"{r.Id}:{r.BlockedCount?.ToString() ?? "-"}/{r.AuditedCount?.ToString() ?? "-"}"));
+
+            var summary = new DlpSummary
+            {
+                // Two people's nine blocks, beside rows of twelve and thirty blocked people.
+                TopAgents = new List<DlpImpactRow> { Row("a", 90, 30, 50, 20), Row("b", 40, 12, 60, 25), Row("c", 9, 2, 70, 30) },
+                // Two withheld counts of two and four people are six people's together, but either can be only one more
+                // than the other's: the listed count of the fewest people goes with them all the same.
+                TopPolicies = new List<DlpImpactRow> { Row("a", 90, 30, 5, 5), Row("b", 8, 4, 0, 0), Row("c", 7, 2, 6, 6) },
+                // Every row is five people's or more; three people's audited matches have no label.
+                TopSensitivityLabels = new List<DlpImpactRow> { Row("a", 90, 30, 50, 20), Row("b", 40, 12, 60, 25) },
+                TenantTopPolicies = new List<DlpImpactRow> { Row("a", 90, 30, 0, 0), Row("b", 40, 12, 0, 0) },
+                Trend = new List<DlpTrendPoint>
+                {
+                    new DlpTrendPoint { BlockedCount = 60, BlockedPeople = 30, AuditedCount = 0 },
+                    new DlpTrendPoint { BlockedCount = 3, BlockedPeople = 1, AuditedCount = 9, AuditedPeople = 9 },
+                    new DlpTrendPoint { BlockedCount = 20, BlockedPeople = 6, AuditedCount = 30, AuditedPeople = 12 },
+                },
+            };
+
+            DlpAPIController.WithoutSmallGroups(summary, 5, new DlpAPIController.UnlistedPeople { NoLabelAudited = 3 });
+
+            Assert.AreEqual("a:90/50 c:-/70 b:-/60", Describe(summary.TopAgents), "The nine go, and the forty of the fewest people with "
+                + "them. A row with a withheld count is listed after the rest, by the figures it shows: its place would bound the hidden one.");
+            Assert.AreEqual("a:-/5 b:-/0 c:-/6", Describe(summary.TopPolicies.OrderBy(r => r.Id)));
+            Assert.AreEqual("b:40/60 a:90/-", Describe(summary.TopSensitivityLabels.OrderBy(r => r.AuditedCount == null)),
+                "The audited total less the labels listed was three people's matches with no label.");
+            Assert.AreEqual("a:90/0 b:40/0", Describe(summary.TenantTopPolicies), "Nothing is withheld where nothing is a few people's.");
+            Assert.AreEqual("60/0 -/9 -/30", string.Join(" ", summary.Trend.Select(d => $"{d.BlockedCount?.ToString() ?? "-"}/{d.AuditedCount?.ToString() ?? "-"}")));
+
+            Assert.AreEqual(0, summary.WithheldRows, "The rows themselves are all listed.");
+        }
+
+        /// <summary>
+        /// #844 end to end, unfiltered and under a filter: 25 people each audited once, and 0, 1, 4, 5 or 20 of them also
+        /// blocked, by the same policy, agent and label on both feeds. The blocked figures are the blocked people's alone, so
+        /// one to four of them get them withheld everywhere they appear; the audited figures are 25 people's and stay.
+        /// </summary>
+        /// <remarks>On clocks before every other test's rows, so these figures are this test's alone.</remarks>
+        [DataTestMethod]
+        [DataRow(0)]
+        [DataRow(1)]
+        [DataRow(4)]
+        [DataRow(5)]
+        [DataRow(20)]
+        public async Task Summary_WithoutSeePii_WithholdsTheBlockedFigures_WhenOneToFourPeopleWereBlocked(int blockedPeople)
+        {
+            var now = new DateTime(1980 + blockedPeople, 5, 15, 12, 0, 0, DateTimeKind.Utc);
+            var suffix = blockedPeople.ToString("D2", CultureInfo.InvariantCulture);
+            int[] people;
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var operation = new EventOperation { Name = "ContosoDlpVerdict" + suffix };
+                var agent = new CopilotAgent { AgentID = "contoso-verdict-" + suffix, Name = "Contoso Verdict Agent" };
+                var policy = new DlpPolicy { PolicyId = "contoso-verdict-policy-" + suffix, Name = "Contoso Verdict Policy" };
+                var label = new SensitivityLabel { LabelId = "00000000-0000-0000-0000-0000000844" + suffix };
+                var users = Enumerable.Range(1, 25).Select(i => new User { UserPrincipalName = $"dlp-verdict-{suffix}-{i}@contoso.com" }).ToList();
+                db.event_operations.Add(operation);
+                db.CopilotAgents.Add(agent);
+                db.dlp_policies.Add(policy);
+                db.SensitivityLabels.Add(label);
+                db.users.AddRange(users);
+                db.SaveChanges();
+                people = users.Select(u => u.ID).ToArray();
+
+                SeedBlockedMatches(db, operation, users, agent, policy, label, users.Count, now.AddDays(-1));
+                Execute(_connectionString, $@"
+UPDATE e SET is_blocked = 0 FROM dbo.copilot_dlp_events AS e JOIN dbo.copilot_chats AS c ON c.event_id = e.copilot_chat_id WHERE c.user_id IN ({string.Join(",", people)});
+UPDATE m SET is_blocked = 0 FROM dbo.dlp_rule_matches AS m JOIN dbo.audit_events AS ae ON ae.id = m.event_id WHERE ae.user_id IN ({string.Join(",", people)});");
+                if (blockedPeople > 0) SeedBlockedMatches(db, operation, users.Take(blockedPeople).ToList(), agent, policy, label, blockedPeople * 2, now.AddDays(-1));
+            }
+
+            var withheld = blockedPeople >= 1 && blockedPeople <= 4;
+            var controller = new DlpAPIController(new ConnectionStringAnalyticsDbContextFactory(_connectionString), utcNow: () => now);
+            foreach (var scope in new[] { null, ReportUserScope.ForUsers(people) })
+            {
+                var because = scope == null ? " (unfiltered)" : " (under a filter)";
+                var named = await controller.BuildSummaryAsync(7, includeIndividuals: true, scope: scope);
+                var anonymous = await controller.BuildSummaryAsync(7, includeIndividuals: false, scope: scope);
+
+                int? Blocked(int count) => withheld ? (int?)null : count;
+                void Check(DlpSummary summary, Func<int, int?> blocked, string who)
+                {
+                    Assert.AreEqual(blocked(blockedPeople * 2), summary.CopilotBlockedCount, who + because);
+                    Assert.AreEqual(blocked(blockedPeople), summary.UsersImpacted, who + because);
+                    Assert.AreEqual(blocked(blockedPeople > 0 ? 1 : 0), summary.AgentsImpacted, who + because);
+                    Assert.AreEqual(25, summary.CopilotAuditedCount, who + because);
+                    Assert.AreEqual(1, summary.PoliciesInvolved, who + because);
+                    Assert.AreEqual(blocked(blockedPeople * 2), summary.TenantBlockedCount, who + because);
+                    Assert.AreEqual(25, summary.TenantAuditedCount, who + because);
+                    foreach (var row in new[] { summary.TopAgents, summary.TopPolicies, summary.TopSensitivityLabels, summary.TenantTopPolicies }.Select(t => t.Single()))
+                    {
+                        Assert.AreEqual(blocked(blockedPeople * 2), row.BlockedCount, row.Name + who + because);
+                        Assert.AreEqual(25, row.AuditedCount, row.Name + who + because);
+                    }
+
+                    Assert.AreEqual(blocked(blockedPeople * 2), summary.Trend.Single().BlockedCount, who + because);
+                    Assert.AreEqual(25, summary.Trend.Single().AuditedCount, who + because);
+                }
+
+                Check(named, count => count, " with See PII");
+                Check(anonymous, Blocked, " without See PII");
+                Assert.IsNull(anonymous.CopilotWithheld, "The source itself is 25 people's" + because);
+            }
+        }
+
+        /// <summary>
+        /// The people behind the governance totals, end to end: 25 people each used Copilot once with every signal reported and
+        /// clear, and 0, 1, 4, 5 or 20 of them once more with every signal raised.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(0)]
+        [DataRow(1)]
+        [DataRow(4)]
+        [DataRow(5)]
+        [DataRow(20)]
+        public async Task Governance_WithoutSeePii_WithholdsTheSignalsOfOneToFourPeople(int raisedPeople)
+        {
+            var now = DateTime.UtcNow;
+            var suffix = raisedPeople.ToString("D2", CultureInfo.InvariantCulture);
+            int[] people;
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var operation = new EventOperation { Name = "ContosoGovernancePeople" + suffix };
+                var label = new SensitivityLabel { LabelId = "00000000-0000-0000-0000-0000000845" + suffix };
+                var model = new CopilotAIModel { Name = "contoso-people-model-" + suffix };
+                var plugin = new CopilotAISystemPlugin { PluginId = "Contoso.People." + suffix };
+                var users = Enumerable.Range(1, 25).Select(i => new User { UserPrincipalName = $"governance-people-{suffix}-{i}@contoso.com" }).ToList();
+                db.event_operations.Add(operation);
+                db.SensitivityLabels.Add(label);
+                db.CopilotAIModels.Add(model);
+                db.CopilotAISystemPlugins.Add(plugin);
+                db.users.AddRange(users);
+                db.SaveChanges();
+                people = users.Select(u => u.ID).ToArray();
+
+                void Interaction(User user, bool raised)
+                {
+                    var chat = Guid.NewGuid();
+                    db.AuditEventsCommon.Add(new CommonAuditEvent { Id = chat, TimeStamp = now.AddDays(-2), User = user, Operation = operation });
+                    db.CopilotChats.Add(new CopilotChat { EventID = chat, UserId = user.ID, TimeStampUtc = now.AddDays(-2) });
+                    db.SaveChanges();
+                    db.CopilotMessages.Add(new CopilotMessage { ChatId = chat, MessageId = chat.ToString("N"), IsPrompt = true, JailbreakDetected = raised });
+                    db.CopilotEventAccessedResources.Add(new CopilotEventAccessedResource { ChatId = chat, XpiaDetected = raised, SensitivityLabelId = raised ? label.ID : (int?)null });
+                    if (!raised) return;
+                    db.CopilotEventAIModels.Add(new CopilotEventAIModel { ChatId = chat, ModelId = model.ID });
+                    db.CopilotEventAISystemPlugins.Add(new CopilotEventAISystemPlugin { ChatId = chat, AISystemPluginId = plugin.ID });
+                }
+
+                foreach (var user in users) Interaction(user, raised: false);
+                foreach (var user in users.Take(raisedPeople)) Interaction(user, raised: true);
+                db.SaveChanges();
+            }
+
+            var named = await NewController().BuildGovernanceAsync(28, ReportUserScope.ForUsers(people));
+            var anonymous = named.WithoutFewPeople(5);
+
+            string Raised(int count) => raisedPeople >= 1 && raisedPeople <= 4 ? "" : count.ToString(CultureInfo.InvariantCulture);
+            string Expected(string raised, int modelsListed)
+            {
+                var mix = string.Join(",", Enumerable.Repeat("contoso-people-model-" + suffix + "=" + raisedPeople, modelsListed));
+                var plugins = string.Join(",", Enumerable.Repeat("Contoso.People." + suffix + "=" + raisedPeople, modelsListed));
+                var all = 25 + raisedPeople;
+                return $"{all};{raised}/{all};{raised}/{all};{raised}/{all}/{all};{raised}:{mix};{raised}:{plugins}";
+            }
+
+            Assert.AreEqual(Expected(raisedPeople.ToString(CultureInfo.InvariantCulture), raisedPeople > 0 ? 1 : 0), DescribeGovernance(named));
+            Assert.AreEqual(Expected(Raised(raisedPeople), raisedPeople >= 5 ? 1 : 0), DescribeGovernance(anonymous));
+        }
+
+        /// <summary>
         /// The release review's example end to end, unfiltered and under a filter: one agent's 132 blocked matches, 100 of
         /// them under one policy and label from ten people, 25 under another from five and 7 under a third from two - and the
-        /// same matches on the DLP.All feed. A reader without See PII is shown neither the 7 nor the 25 in any table, nor among
-        /// the agent's policies, so the totals - and the agent's own figures - less the rows listed are 32, never the 7. A
-        /// reader with See PII is shown every row, as before.
+        /// same matches on the DLP.All feed. A reader without See PII is shown neither the 7 nor the 25 in any table and
+        /// receives no agent policy breakdown. A reader with See PII is shown every row, as before.
         /// </summary>
         /// <remarks>On a clock fixed in March 2019, years before every other test's rows, so these figures are this test's alone.</remarks>
         [TestMethod]
@@ -712,12 +900,14 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 Assert.AreEqual(132, anonymous.TenantBlockedCount, because);
                 var agentRow = anonymous.TopAgents.Single();
                 Assert.AreEqual(17, agentRow.UsersAffected, "Seventeen people's agent is listed" + because);
+                Assert.IsNull(agentRow.Policies, "Even an otherwise publishable policy must not be attributed to this agent" + because);
+                var agentJson = Newtonsoft.Json.Linq.JObject.FromObject(agentRow);
+                Assert.IsNull(agentJson.Property("policies"), "The response must omit the breakdown, not send it as an empty list" + because);
                 foreach (var (table, total, rows) in new[]
                 {
                     ("policies", anonymous.CopilotBlockedCount, anonymous.TopPolicies),
                     ("labels", anonymous.CopilotBlockedCount, anonymous.TopSensitivityLabels),
                     ("tenant policies", anonymous.TenantBlockedCount, anonymous.TenantTopPolicies),
-                    ("the agent's policies", agentRow.BlockedCount, agentRow.Policies),
                 })
                 {
                     CollectionAssert.AreEqual(new[] { 100 }, rows.Select(r => r.BlockedCount).ToArray(),
@@ -800,7 +990,7 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 Assert.AreEqual(102, anonymous.CopilotBlockedCount, because);
                 Assert.AreEqual(7, anonymous.CopilotBlockedCount - anonymous.TopPolicies.Sum(r => r.BlockedCount),
                     "The total less the policies listed is the row past the cut with the first one's five - never its two alone" + because);
-                Assert.IsTrue(anonymous.TopAgents.All(a => a.Policies.Count == 1), "Five people's policy under each agent is listed" + because);
+                Assert.IsTrue(anonymous.TopAgents.All(a => a.Policies == null), "Per-agent policy details are withheld even when each has five contributors" + because);
                 Assert.AreEqual(4, anonymous.WithheldRows, "One of the rows listed, from each table" + because);
                 Assert.AreEqual("1|1|1|1", DescribeWithheld(anonymous.WithheldRowsByTable), because);
                 Assert.AreEqual(0, named.WithheldRows, because);
@@ -835,6 +1025,93 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
             }
 
             db.SaveChanges();
+        }
+
+        [DataTestMethod]
+        [DataRow(0)]
+        [DataRow(1)]
+        [DataRow(4)]
+        [DataRow(5)]
+        public async Task Summary_WithoutSeePii_WithholdsANonemptySourceWithFewerThanFiveDistinctPeople(int peopleCount)
+        {
+            var now = new DateTime(2010 + peopleCount, 8, 15, 12, 0, 0, DateTimeKind.Utc);
+            var suffix = peopleCount.ToString(CultureInfo.InvariantCulture);
+            int[] people;
+            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            {
+                var operation = new EventOperation { Name = "ContosoDlpWindow" + suffix };
+                var agent = new CopilotAgent { AgentID = "contoso-window-" + suffix, Name = "Contoso Window Agent" };
+                var policy = new DlpPolicy { PolicyId = "contoso-window-policy-" + suffix, Name = "Contoso Window Policy" };
+                var label = new SensitivityLabel { LabelId = "00000000-0000-0000-0000-00000000010" + suffix };
+                var users = Enumerable.Range(1, Math.Max(peopleCount, 1))
+                    .Select(i => new User { UserPrincipalName = $"dlp-window-{suffix}-{i}@contoso.com" }).ToList();
+                db.event_operations.Add(operation);
+                db.CopilotAgents.Add(agent);
+                db.dlp_policies.Add(policy);
+                db.SensitivityLabels.Add(label);
+                db.users.AddRange(users);
+                db.SaveChanges();
+                people = users.Select(u => u.ID).ToArray();
+
+                if (peopleCount > 0)
+                {
+                    SeedBlockedMatches(db, operation, users, agent, policy, label, 10, now.AddDays(-1));
+                }
+            }
+
+            var controller = new DlpAPIController(new ConnectionStringAnalyticsDbContextFactory(_connectionString), utcNow: () => now);
+            foreach (var scope in new[] { null, ReportUserScope.ForUsers(people) })
+            {
+                var named = await controller.BuildSummaryAsync(7, includeIndividuals: true, scope: scope);
+                var anonymous = await controller.BuildSummaryAsync(7, includeIndividuals: false, scope: scope);
+                Assert.AreEqual(peopleCount == 0 ? 0 : 10, named.CopilotBlockedCount);
+                Assert.AreEqual(named.CopilotBlockedCount, named.TenantBlockedCount);
+
+                if (peopleCount == 0 || peopleCount >= 5)
+                {
+                    Assert.AreEqual(named.CopilotBlockedCount, anonymous.CopilotBlockedCount);
+                    Assert.AreEqual(named.TenantBlockedCount, anonymous.TenantBlockedCount);
+                    Assert.AreEqual(named.Trend.Count, anonymous.Trend.Count);
+                    Assert.AreEqual(named.TopAgents.Count, anonymous.TopAgents.Count);
+                    Assert.IsNull(anonymous.CopilotWithheld ?? anonymous.TenantWithheld, "An empty source is a real zero.");
+                    continue;
+                }
+
+                var payload = Newtonsoft.Json.Linq.JObject.FromObject(anonymous);
+                foreach (var key in new[] { "copilotBlockedCount", "copilotAuditedCount", "usersImpacted",
+                    "agentsImpacted", "policiesInvolved", "tenantBlockedCount", "tenantAuditedCount" })
+                {
+                    Assert.AreEqual(Newtonsoft.Json.Linq.JTokenType.Null, payload[key].Type, key);
+                }
+                Assert.AreEqual(0, anonymous.Trend.Count);
+                Assert.AreEqual(0, anonymous.TopAgents.Count + anonymous.TopPolicies.Count + anonymous.TopSensitivityLabels.Count);
+                Assert.AreEqual(0, anonymous.TenantTopPolicies.Count);
+                Assert.AreEqual(0, anonymous.WithheldRows, "Do not send the size of the hidden tables.");
+                Assert.AreEqual(true, (bool)payload["copilotWithheld"] && (bool)payload["tenantWithheld"]);
+                Assert.IsFalse(payload.ToString().Contains("eople\":"), "How many people are behind a hidden figure is never sent.");
+                Assert.IsNull(named.CopilotWithheld ?? named.TenantWithheld);
+            }
+
+            if (peopleCount == 5)
+            {
+                Execute(_connectionString, $@"
+UPDATE m SET is_blocked = 0
+FROM dbo.dlp_rule_matches AS m JOIN dbo.audit_events AS ae ON ae.id = m.event_id
+WHERE ae.user_id IN ({string.Join(",", people)});
+DELETE m FROM dbo.dlp_rule_matches AS m JOIN dbo.audit_events AS ae ON ae.id = m.event_id
+WHERE ae.user_id = {people.Last()};");
+                foreach (var scope in new[] { null, ReportUserScope.ForUsers(people) })
+                {
+                    var named = await controller.BuildSummaryAsync(7, includeIndividuals: true, scope: scope);
+                    var anonymous = await controller.BuildSummaryAsync(7, includeIndividuals: false, scope: scope);
+                    Assert.AreEqual(8, named.TenantAuditedCount);
+                    Assert.AreEqual(10, anonymous.CopilotBlockedCount, "The five-person source is not hidden with the other one.");
+                    Assert.IsNull(anonymous.CopilotWithheld);
+                    Assert.AreEqual(true, anonymous.TenantWithheld);
+                    Assert.IsNull(anonymous.TenantAuditedCount, "The floor applies to audited-only matches as well.");
+                    Assert.AreEqual(0, anonymous.TenantTopPolicies.Count);
+                }
+            }
         }
 
         /// <summary>
@@ -1124,10 +1401,10 @@ WHERE x.copilot_chat_id IN ({ids}) ORDER BY x.id").ToArray();
                 nobody.TopAgents.Count + nobody.TopPolicies.Count + nobody.TopSensitivityLabels.Count
                 + nobody.TopUsers.Count + nobody.Trend.Count + nobody.TenantTopPolicies.Count);
 
-            // A reader without See PII still gets no people, filtered or not.
+            // The source floor counts only people left by the filter.
             var aggregateOnly = await NewController().BuildSummaryAsync(90, includeIndividuals: false, scope: ReportUserScope.ForUsers(new[] { grace }));
             Assert.AreEqual(0, aggregateOnly.TopUsers.Count);
-            Assert.AreEqual(1, aggregateOnly.UsersImpacted);
+            Assert.IsNull(aggregateOnly.UsersImpacted);
         }
 
         /// <summary>

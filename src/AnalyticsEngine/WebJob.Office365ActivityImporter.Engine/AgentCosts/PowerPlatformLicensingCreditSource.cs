@@ -212,6 +212,12 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
                         "The generated Copilot Credit usage report file was not found when it was downloaded (HTTP 404).");
                 }
 
+                if (response.StatusCode == HttpStatusCode.PartialContent)
+                {
+                    throw new AgentCostIncompleteReadException(
+                        "The Copilot Credit usage report download returned partial content (HTTP 206). Nothing was stored.");
+                }
+
                 if (!response.IsSuccessStatusCode)
                 {
                     ThrowIfRefused(response, "downloading the Copilot Credit usage report");
@@ -370,8 +376,7 @@ namespace WebJob.Office365ActivityImporter.Engine.AgentCosts
         /// </summary>
         private async Task<JObject> GetJsonAsync(string url, string what)
         {
-            using (var response = await _httpClient.ExecuteHttpCallWithThrottleRetries(
-                () => _httpClient.GetAsync(url), url, isReplayableIdempotentGet: true))
+            using (var response = await _httpClient.GetAsyncWithThrottleRetries(url, _logger))
             {
                 // 204 No Content is a documented response and simply means there is nothing to report.
                 if (response.StatusCode == HttpStatusCode.NoContent)

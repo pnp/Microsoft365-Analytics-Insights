@@ -103,6 +103,79 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow("attempt")]
+        [DataRow("retry-budget")]
+        [DataRow("response-headers")]
+        public async Task ActivityReportWebLoader_TimeoutIsIncompleteAndRedacted(string reason)
+        {
+            const string url = "https://manage.office.com/api/v1.0/contoso-tenant/activity/feed/audit/contoso-blob";
+            var clock = NewClock();
+            var exhaustBudget = reason == "retry-budget";
+            var pausedRetry = exhaustBudget ? new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9") : null;
+            var handler = pausedRetry ?? (reason == "attempt" ? new TimeoutHttpMessageHandler()
+                : (HttpMessageHandler)new AutoThrottleHttpClientTests.PacedHandler(clock, secondsToHeaders: null));
+            var log = new RecordingLogger();
+            using (var httpClient = NewAutoClient(handler, clock, retryBudgetSeconds: 10, maxRetries: exhaustBudget ? 2 : 1))
+            {
+                httpClient.ResponseHeadersTimeoutSeconds = 5;
+                var loader = new ActivityReportWebLoader(httpClient, log, Guid.Empty.ToString());
+                var call = loader.Load(new ActivityReportInfo { ContentUri = new Uri(url) });
+
+                if (exhaustBudget)
+                {
+                    Assert.AreEqual(TimeSpan.FromSeconds(9), clock.Elapsed);
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    Assert.IsTrue(pausedRetry.RetryToken.IsCancellationRequested);
+                    Assert.AreEqual(2, pausedRetry.Requests.Count);
+                }
+
+                var result = await call;
+                Assert.IsFalse(result.DownloadComplete, "A timeout must not checkpoint a missing audit blob.");
+                Assert.AreEqual(1, loader.ReportDownloadErrorCount);
+            }
+
+            AssertRedactedActivityTimeout(log, "content", url, reason);
+        }
+
+        [DataTestMethod]
+        [DataRow("attempt")]
+        [DataRow("retry-budget")]
+        [DataRow("response-headers")]
+        public async Task WebContentMetaDataLoader_TimeoutIsCountedAndRedacted(string reason)
+        {
+            const string url = "https://manage.office.com/api/v1.0/contoso-tenant/activity/feed/subscriptions/content?page=contoso-token";
+            var clock = NewClock();
+            var exhaustBudget = reason == "retry-budget";
+            var pausedRetry = exhaustBudget ? new AutoThrottleHttpClientTests.PausedRetryHandler(clock, "9") : null;
+            var handler = pausedRetry ?? (reason == "attempt" ? new TimeoutHttpMessageHandler()
+                : (HttpMessageHandler)new AutoThrottleHttpClientTests.PacedHandler(clock, secondsToHeaders: null));
+            var log = new RecordingLogger();
+            using (var httpClient = NewConfidentialClient(handler, clock, retryBudgetSeconds: 10, maxRetries: exhaustBudget ? 2 : 1))
+            {
+                httpClient.ResponseHeadersTimeoutSeconds = 5;
+                var loader = new WebContentMetaDataLoader(log, httpClient, NewConfig());
+                var call = loader.DownloadMetadata(url, batchId: 42);
+
+                if (exhaustBudget)
+                    clock.Advance(TimeSpan.FromSeconds(1));
+
+                Assert.AreEqual(0, (await call).Count);
+                Assert.AreEqual(1, loader.MetadataDownloadErrorCount);
+            }
+
+            AssertRedactedActivityTimeout(log, "metadata", url, reason);
+        }
+
+        private static void AssertRedactedActivityTimeout(RecordingLogger log, string operation, string url, string reason)
+        {
+            var error = log.Entries.Single(e => e.Level == LogLevel.Error);
+            Assert.IsFalse((error.Message + error.Exception).Contains("contoso-"));
+            StringAssert.Contains(error.Message, $"Timed out downloading activity {operation}");
+            StringAssert.Contains(error.Message, GraphEndpointTemplate.Redact(url));
+            StringAssert.Contains(error.Message, $"reason={reason}.");
+        }
+
         [TestMethod]
         public async Task ActivityReportWebLoader_GatewayTimeoutThenOk_RetriesAndKeepsEmptySuccessDistinctFromFailure()
         {
@@ -246,7 +319,7 @@ namespace Tests.UnitTests
         public async Task ActivityReportWebLoader_TraceEmail_WritesOnlyTheRecordsThatContainIt()
         {
             // --traceAuditEmail used to be ignored: with a trace directory set, every raw record was written to disk.
-            var traceDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audit-trace-" + Guid.NewGuid().ToString("N"));
+            var traceDirectory = Path.Combine(Path.GetTempPath(), "audit-trace-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(traceDirectory);
             var originalDirectory = AuditTraceConfig.TraceDirectory;
             var originalEmail = AuditTraceConfig.TraceEmail;

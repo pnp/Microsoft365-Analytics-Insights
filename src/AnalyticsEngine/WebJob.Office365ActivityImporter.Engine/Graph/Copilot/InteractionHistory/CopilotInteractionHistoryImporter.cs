@@ -270,6 +270,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     if (take > 0) { chunk.AddRange(due.GetRange(i, take)); i += take; }
                     carried = await ProcessUserChunkAsync(chunk, runLog);
                 }
+
+                // A partial failure keeps the normal cadence. If every attempt failed, don't advance it.
+                if (runLog.UsersScanned > 0 && runLog.UsersFailed == runLog.UsersScanned)
+                {
+                    runLog.Error = "Copilot interaction history failed for every user attempted; will retry next cycle.";
+                    _logger.LogWarning(runLog.Error);
+                }
             }
             catch (Exception ex)
             {
@@ -1033,7 +1040,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                 WindowStartUtc = fromUtc,
                 WindowEndUtc = toUtc,
                 UserNotAvailable = loadResult.UserNotAvailable,
-                Truncated = loadResult.Truncated,
+                CompletedBeforeUtc = loadResult.CompletedBeforeUtc,
                 Error = loadResult.Error
             };
 
@@ -1045,8 +1052,6 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             result.Stats = InteractionStatsExtractor.Extract(loadResult.Interactions);
             _content?.Collect(loadResult.Interactions, result.Stats);
             result.PromptBodies = BuildPromptBodyLookup(loadResult.Interactions, result.Stats);
-            result.NewestReadUtc = InteractionStatsExtractor.GetNewestReadUtc(loadResult.Interactions);
-
             return result;
         }
 
@@ -1384,9 +1389,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
 
         /// <summary>The saved interactions of these sessions created since <paramref name="fromUtc"/>, by
         /// <see cref="InteractionKey"/>, with their ids.</summary>
-        private async Task<Dictionary<string, int>> LoadExistingInteractionKeysAsync(AnalyticsEntitiesContext db, List<int> sessionIds, DateTime fromUtc)
+        private async Task<Dictionary<string, long>> LoadExistingInteractionKeysAsync(AnalyticsEntitiesContext db, List<int> sessionIds, DateTime fromUtc)
         {
-            var keys = new Dictionary<string, int>(StringComparer.Ordinal);
+            var keys = new Dictionary<string, long>(StringComparer.Ordinal);
             if (sessionIds == null || sessionIds.Count == 0)
                 return keys;
 
@@ -1502,9 +1507,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         // CopilotInteractionHistoryEmptyUserBackOffHours (72h by default). Counting a transient
                         // Graph failure towards it means a brief 5xx or throttling blip - which hits every user
                         // in the cycle, not one - parks the entire active pilot group for three days, which is
-                        // the opposite of "retried in full next cycle". A user that fails every cycle simply
-                        // gets retried daily; the per-cycle ceiling and least-recently-run ordering already
-                        // bound what that can cost.
+                        // the opposite of retrying at the next opportunity. A single consistently failing user
+                        // follows the normal cadence; the per-cycle ceiling and least-recently-run ordering
+                        // already bound what retries can cost.
                         runLog.UsersFailed++;
                         watermark.LastError = Truncate(result.Error, 500);
                         continue;
@@ -1524,43 +1529,24 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                         continue;
                     }
 
-                    if (result.Truncated)
+                    if (result.CompletedBeforeUtc is DateTime cut)
                     {
                         _usersTruncated++;
-                        // We stopped at the page cap, so the window was only partly read. Advance only as far
-                        // as the newest interaction actually received; the rest resumes next cycle. Not
-                        // counted as empty - this user is clearly active.
-                        //
-                        // Taken from what Graph returned, never from Stats: by now Stats holds only rows not
-                        // yet stored, and a capped read whose rows committed but whose watermark update then
-                        // failed holds none at all when it is re-read - which used to leave the watermark
-                        // nowhere to go, re-reading the same capped pages every cycle, for ever.
-                        var newestRead = result.NewestReadUtc;
-                        if (newestRead != null)
+                        // The Graph bounds are strict and expressed in whole seconds. Keep the cutoff itself
+                        // eligible on the next read, and never skip past the allowance for late arrivals.
+                        var coveredThrough = Earlier(cut.AddSeconds(-1),
+                            result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds));
+                        if (cut.AddSeconds(-WatermarkOverlapSeconds).Subtract(StoredWatermarkRoundingAllowance) <= result.WindowStartUtc)
                         {
-                            if (watermark.LastInteractionUtc != null && newestRead.Value <= watermark.LastInteractionUtc.Value)
-                            {
-                                // Every row the cap allowed sat inside the overlap behind the watermark, so the
-                                // usual overlap would ask for the very same capped rows next cycle, and every
-                                // cycle after. Pages arrive oldest first, so everything before the newest row
-                                // read has been seen: resume from there instead.
-                                _logger.LogWarning(
-                                    "Copilot interaction history: a user's page-capped read did not get past their " +
-                                    $"watermark - more interactions sit inside the {WatermarkOverlapSeconds}-second " +
-                                    "overlap than one cycle can read. Resuming from the newest interaction read " +
-                                    "(no earlier than the read time less the overlap), so the next cycle moves on.");
-                                AdvanceWatermark(watermark, ResumeAfterOverlapFilledTheCap(newestRead.Value, result.WindowEndUtc));
-                            }
-                            else
-                            {
-                                AdvanceWatermark(watermark, newestRead.Value);
-                            }
-
-                            // Pages arrive oldest first and Graph's filter is a strict "gt" at whole seconds, so everything
-                            // created before the newest row's second was read; nothing later than the overlap allows.
-                            AddRead(reads, result, Earlier(newestRead.Value.AddSeconds(-1),
-                                result.WindowEndUtc.AddSeconds(-WatermarkOverlapSeconds)));
+                            // Reapplying the whole overlap would repeat the capped range. Advance the next
+                            // lower bound through only the part we confirmed.
+                            AdvanceWatermark(watermark, coveredThrough.AddSeconds(WatermarkOverlapSeconds));
                         }
+                        else
+                        {
+                            AdvanceWatermark(watermark, cut);
+                        }
+                        AddRead(reads, result, coveredThrough);
 
                         watermark.ConsecutiveEmptyOrFailed = 0;
                         watermark.SkipUntilUtc = null;
@@ -1620,31 +1606,6 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         {
             if (watermark.LastInteractionUtc == null || toUtc > watermark.LastInteractionUtc.Value)
                 watermark.LastInteractionUtc = toUtc;
-        }
-
-        /// <summary>
-        /// The watermark whose next window starts one second before <paramref name="newestReadUtc"/> - that is,
-        /// without the usual overlap behind rows already read - but never later than <paramref name="readUtc"/>, so the
-        /// next window never starts after <c>readUtc - </c><see cref="WatermarkOverlapSeconds"/>. Only for a page-capped
-        /// read that never got past the existing watermark.
-        /// </summary>
-        /// <remarks>
-        /// One second rather than none because Graph's filter is a strict <c>gt</c> at whole-second precision:
-        /// starting exactly on the newest row could skip rows sharing its timestamp that fell beyond the cap.
-        /// More than a page cap's worth of interactions inside that one second would still repeat; only a
-        /// stored Graph continuation link could get past that.
-        ///
-        /// The overlap is also the late-arrival allowance: an interaction created up to that long before a read may not
-        /// be visible to it yet. Rows older than <paramref name="newestReadUtc"/> were read, but only those created at
-        /// least the overlap before <paramref name="readUtc"/> were certainly visible, so a resume that ran past
-        /// <c>readUtc - overlap</c> (a capped read soon after the previous cycle) would skip late arrivals for good. The
-        /// clamp keeps progress: the next window still starts later than this one, because <paramref name="readUtc"/> is
-        /// after the previous cycle's read, which set the watermark.
-        /// </remarks>
-        private static DateTime ResumeAfterOverlapFilledTheCap(DateTime newestReadUtc, DateTime readUtc)
-        {
-            var resume = newestReadUtc.AddSeconds(WatermarkOverlapSeconds - 1);
-            return resume < readUtc ? resume : readUtc;
         }
 
         /// <summary>
@@ -1779,18 +1740,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             public DateTime WindowEndUtc { get; set; }
             public List<InteractionStats> Stats { get; set; } = new List<InteractionStats>();
 
-            /// <summary>
-            /// Newest <c>createdDateTime</c> Graph returned, captured before anything is filtered out. A truncated
-            /// read's progress comes from this, not from <see cref="Stats"/>, which de-duplication cuts down to the
-            /// rows not yet stored.
-            /// </summary>
-            public DateTime? NewestReadUtc { get; set; }
+            public DateTime? CompletedBeforeUtc { get; set; }
 
             /// <summary>Plain-text prompt bodies aligned with <see cref="Stats"/>; discarded after enrichment.</summary>
             public List<string> PromptBodies { get; set; }
 
             public bool UserNotAvailable { get; set; }
-            public bool Truncated { get; set; }
             public string Error { get; set; }
         }
 

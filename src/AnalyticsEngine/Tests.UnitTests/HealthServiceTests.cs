@@ -1,6 +1,7 @@
 ﻿extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
+using AnalyticsWeb::Web.AnalyticsWeb.Models;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.Health;
 using Common.Entities;
 using Common.Entities.Config;
@@ -584,6 +585,54 @@ namespace Tests.UnitTests
 
         #region Overview probe row
 
+        [DataTestMethod]
+        [DataRow(1L, (long)int.MaxValue, 0, false)]
+        [DataRow(1610612735L, (long)int.MaxValue, 749, false)]
+        [DataRow(1610612736L, (long)int.MaxValue, 750, true)]
+        [DataRow(int.MaxValue - 1L, (long)int.MaxValue, 999, true)]
+        [DataRow(1610612736L, long.MaxValue, 0, false)]
+        [DataRow(int.MaxValue + 1L, long.MaxValue, 0, false)]
+        [DataRow(6917529027641081855L, long.MaxValue, 749, false)]
+        [DataRow(6917529027641081856L, long.MaxValue, 750, true)]
+        [DataRow(long.MaxValue - 1, long.MaxValue, 999, true)]
+        public async Task Overview_ShowsIdentityHeadroomAndWarnsAt75Percent(long identity, long maximum, int tenthsOfPercent, bool warns)
+        {
+            var source = new FakeHealthDataSource { ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = identity, CopilotInteractionIdentityMaximum = maximum } };
+            var summary = await Build(source, new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
+
+            Assert.AreEqual(tenthsOfPercent / 10m, summary.CopilotInteractionIdUsedPercent);
+            Assert.AreEqual(warns, summary.OverallReasons.Contains("copilotInteractionId.capacityWarning"));
+            CollectionAssert.DoesNotContain(summary.OverallReasons, "copilotInteractionId.capacityExhausted");
+            Assert.AreEqual(0, source.CountsCallCount, "The Overview must never scan interaction rows for identity headroom.");
+        }
+
+        [DataTestMethod]
+        [DataRow((long)int.MaxValue)]
+        [DataRow(long.MaxValue)]
+        public async Task Overview_ReportsExhaustedInteractionIdentityAsUnhealthy(long maximum)
+        {
+            var source = new FakeHealthDataSource
+            {
+                ProbeResult = new DatabaseProbeResult { CopilotInteractionIdentity = maximum, CopilotInteractionIdentityMaximum = maximum }
+            };
+            var summary = await Build(source, new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
+
+            Assert.AreEqual(100m, summary.CopilotInteractionIdUsedPercent);
+            Assert.AreEqual(HealthStatusNames.Unhealthy, summary.OverallStatus);
+            CollectionAssert.Contains(summary.OverallReasons, "copilotInteractionId.capacityExhausted");
+            CollectionAssert.DoesNotContain(summary.OverallReasons, "copilotInteractionId.capacityWarning");
+        }
+
+        [TestMethod]
+        public async Task Overview_LeavesUnavailableIdentityHeadroomUnknown()
+        {
+            var summary = await Build(new FakeHealthDataSource(), new InMemoryHealthCache()).LoadSummaryAsync(new TestsAppConfig());
+
+            Assert.IsNull(summary.CopilotInteractionIdUsedPercent);
+            Assert.IsFalse(summary.OverallReasons.Contains("copilotInteractionId.capacityWarning"));
+            Assert.AreEqual(HealthStatusNames.Healthy, summary.Sections.Single(s => s.Key == "data").Status);
+        }
+
         [TestMethod]
         public void OverviewDataRow_ReportsUnhealthyWhenTheProbeFailed()
         {
@@ -607,6 +656,68 @@ namespace Tests.UnitTests
         #endregion
 
         #region Config section
+
+        [DataTestMethod]
+        [DataRow(true, true, true, null, true, true)]
+        [DataRow(true, true, true, "contoso-synthetic", false, false)]
+        [DataRow(true, false, true, "", true, false)]
+        [DataRow(true, true, false, " ", false, true)]
+        [DataRow(true, false, false, null, false, false)]
+        [DataRow(false, true, true, null, true, true)]
+        public async Task Config_DiagnosesOnlyEnabledCapabilitiesWithoutARuntimeSecret(
+            bool useCertificate, bool calls, bool teams, string runtimeSecret, bool warnTeams, bool warnCalls)
+        {
+            const string teamsKey = "health.reason.teamsChannelContentNeedsRuntimeSecret";
+            const string callsKey = "health.reason.teamsCallRecordsNeedRuntimeSecret";
+            var config = new TestsAppConfig
+            {
+                UseClientCertificate = useCertificate,
+                KeyVaultUrl = null,
+                AppInsightsConnectionString = null,
+                ClientSecret = runtimeSecret,
+                ImportJobSettings = new ImportTaskSettings { GraphTeams = teams, Calls = calls }
+            };
+            var source = new FakeHealthDataSource
+            {
+                PendingMigrations = new List<string>(),
+                CallWebhookStatus = new CallWebhookStatusResult
+                {
+                    CallsImportEnabled = calls,
+                    WebhookState = calls ? "Active" : "Disabled"
+                },
+                CallWebhookStatusException = warnCalls ? new InvalidOperationException("The subscription probe should be skipped.") : null
+            };
+            var service = Build(source, new InMemoryHealthCache());
+
+            var section = await service.LoadConfigAsync(config);
+            Assert.IsNull(section.ConfigError);
+            Assert.AreEqual(true, section.SchemaUpToDate);
+            Assert.AreEqual(warnTeams, section.Reasons.Contains(teamsKey));
+            Assert.AreEqual(warnCalls, section.Reasons.Contains(callsKey));
+            Assert.AreEqual(warnTeams || warnCalls ? HealthStatusNames.Degraded : HealthStatusNames.Healthy, section.Status);
+            Assert.AreEqual(warnCalls ? "MissingRuntimeSecret" : calls ? "Active" : "Disabled", section.WebhookState);
+
+            var summary = await service.LoadSummaryAsync(config);
+            Assert.AreEqual(warnTeams, summary.OverallReasons.Contains(teamsKey));
+            Assert.AreEqual(warnCalls, summary.OverallReasons.Contains(callsKey));
+        }
+
+        [TestMethod]
+        public async Task ServiceConfiguration_ReportsMissingCallsSecretBeforeCheckingTheWebhookUrl()
+        {
+            var status = new SystemStatus(null);
+            await status.LoadCallWebhookStatus(new TestsAppConfig
+            {
+                UseClientCertificate = true,
+                ClientSecret = null,
+                WebAppURL = null,
+                ImportJobSettings = new ImportTaskSettings { Calls = true }
+            });
+
+            Assert.AreEqual("MissingRuntimeSecret", status.CallWebhookState.ToString());
+            Assert.IsNull(status.CallWebhookStatusDetail);
+            Assert.IsNull(status.CallWebhookExpiry);
+        }
 
         [TestMethod]
         public async Task Config_SchemaReadFailure_IsReportedWithoutLosingTheRestOfTheSection()
@@ -643,6 +754,23 @@ namespace Tests.UnitTests
             StringAssert.Contains(section.ConfigError, "Graph call failed");
             Assert.AreEqual(true, section.SchemaUpToDate, "the schema check still ran and found nothing pending");
             Assert.AreNotEqual(HealthStatusNames.Healthy, section.Status);
+        }
+
+        [TestMethod]
+        [DataRow(true, "defaultHealth.sqlUpgradeUnfinished")]
+        [DataRow(false, "defaultHealth.sqlSchemaNewer")]
+        public async Task Config_ZeroPendingDoesNotHideAnUnfinishedOrNewerSchema(bool checkpoint, string reason)
+        {
+            var source = new FakeHealthDataSource
+            {
+                Schema = new Common.Entities.Health.SqlSchemaState(new[] { "a" }, new[] { "a", "b" }, checkpoint)
+            };
+            var section = await Build(source, new InMemoryHealthCache()).LoadConfigAsync(new TestsAppConfig());
+            Assert.AreEqual(false, section.SchemaUpToDate);
+            Assert.AreEqual(0, section.PendingMigrations.Count);
+            Assert.AreEqual(reason, section.SchemaIssueKey);
+            Assert.AreEqual("Unhealthy", section.Status);
+            CollectionAssert.Contains(section.Reasons, reason);
         }
 
         [TestMethod]

@@ -214,8 +214,51 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(ConnectionString, runner.ConnectionStrings.Single());
             var script = runner.Scripts.Single();
             StringAssert.Contains(script, $"CREATE USER [contosoanalytics] WITH SID = {SqlContainedUserScript.ToSqlSid(ClientId)}, TYPE = E;");
-            Assert.IsFalse(script.Contains(SqlContainedUserScript.ToSqlSid(ObjectId)),
+            Assert.IsFalse(script.Contains($"WITH SID = {SqlContainedUserScript.ToSqlSid(ObjectId)}"),
                 "The object ID must never be written as a service principal's SID.");
+            StringAssert.Contains(script, "GRANT CREATE TABLE TO [contosoanalytics];");
+            StringAssert.Contains(script, "GRANT ALTER ON SCHEMA::[dbo] TO [contosoanalytics];");
+            StringAssert.Contains(script, "ALTER ROLE [db_ddladmin] DROP MEMBER [contosoanalytics];");
+            Assert.IsFalse(script.Contains("ALTER ROLE [db_ddladmin] ADD MEMBER"),
+                "Only the App Service's staging schema needs runtime DDL.");
+        }
+
+        [TestMethod]
+        [TestCategory("SqlIntegration")]
+        public void RuntimeDdl_StagesDataAndDropsOnlyTheVerifiedUsersLegacyMembership()
+        {
+            using (var db = ScratchDatabase.Create("RuntimeDdl"))
+            {
+                db.Execute(@"
+CREATE USER [contoso_app] WITHOUT LOGIN;
+CREATE USER [contoso_operator] WITHOUT LOGIN;
+CREATE USER [contoso_content_owner] WITHOUT LOGIN;
+EXEC(N'CREATE SCHEMA [conversation_content] AUTHORIZATION [contoso_content_owner];');
+ALTER ROLE [db_ddladmin] ADD MEMBER [contoso_app];
+ALTER ROLE [db_ddladmin] ADD MEMBER [contoso_operator];
+ALTER ROLE [db_datareader] ADD MEMBER [contoso_app];
+ALTER ROLE [db_datawriter] ADD MEMBER [contoso_app];
+CREATE TABLE [dbo].[readings] ([id] int PRIMARY KEY, [amount] int NOT NULL);");
+                var sql = SqlContainedUserScript.AppServiceStagingPermissionSql("contoso_app");
+                // LocalDB cannot create an Azure external principal; exercise the same role transition with a contained test user.
+                db.Execute(sql);
+                db.Execute(sql);
+                db.Execute(@"
+IF IS_ROLEMEMBER(N'db_ddladmin', N'contoso_app') <> 0 OR IS_ROLEMEMBER(N'db_ddladmin', N'contoso_operator') <> 1
+    THROW 51000, 'Direct role transition is incorrect.', 1;
+EXECUTE AS USER = N'contoso_app';
+IF COALESCE(HAS_PERMS_BY_NAME(N'conversation_content', N'SCHEMA', N'ALTER'), 0) <> 0
+    THROW 51001, 'Runtime must not have DDL rights in conversation_content.', 1;
+CREATE TABLE [dbo].[contoso_stage] ([id] int PRIMARY KEY, [amount] int NOT NULL);
+ALTER TABLE [dbo].[contoso_stage] ADD [extra] tinyint NULL;
+INSERT [dbo].[contoso_stage] ([id], [amount]) VALUES (1, 23);
+MERGE [dbo].[readings] AS t USING [dbo].[contoso_stage] AS s ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT ([id], [amount]) VALUES (s.[id], s.[amount]);
+DROP TABLE [dbo].[contoso_stage];
+IF NOT EXISTS (SELECT 1 FROM [dbo].[readings] WHERE id = 1 AND amount = 23)
+    THROW 51002, 'Runtime staging did not commit.', 1;
+REVERT;");
+            }
         }
 
         /// <summary>

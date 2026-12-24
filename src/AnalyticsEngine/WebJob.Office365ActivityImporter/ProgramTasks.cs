@@ -98,8 +98,9 @@ namespace WebJob.Office365ActivityImporter
         }
 
         /// <summary>
-        /// Graph data: every Graph section except the deferred ones, user metadata first. Program runs this at the
-        /// start of each cycle; the deferred sections run in the background via <see cref="GetDeferredGraphData"/>.
+        /// Graph data: every Graph section except the deferred ones and sent email, user metadata first. Program runs this
+        /// at the start of each cycle; the deferred sections run in the background via <see cref="GetDeferredGraphData"/>,
+        /// and sent email at the end of the cycle via <see cref="GetSentEmailData"/>.
         /// </summary>
         internal async Task GetGraphTeamsAndUserData()
         {
@@ -132,6 +133,23 @@ namespace WebJob.Office365ActivityImporter
             if (completed)
             {
                 _logger.LogInformation("Finished deferred Graph API import tasks.");
+            }
+        }
+
+        /// <summary>
+        /// Sent email, the last import of the cycle. It costs at least one Graph call per mailbox, so on a large tenant it used
+        /// to hold up everything after it for hours (#847). Bounded by <see cref="AppConfig.SentEmailMaxMinutesPerCycle"/>.
+        /// </summary>
+        internal async Task GetSentEmailData()
+        {
+            _logger.LogInformation("Starting end-of-cycle Graph import (sent emails).");
+
+            var completed = await RunGraphStageAsync("GraphSentEmailPass", StageSlot.Cycle, graphReader => graphReader.GetAndSaveEndOfCycleGraphData(_settings),
+                "ERROR: Can't access sent emails - are application permissions configured correctly?", HostRuntime.ShutdownToken);
+
+            if (completed)
+            {
+                _logger.LogInformation("Finished end-of-cycle Graph API import tasks.");
             }
         }
 

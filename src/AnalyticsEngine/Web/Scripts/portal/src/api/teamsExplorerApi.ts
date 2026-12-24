@@ -1,7 +1,9 @@
 import { translateActive } from '../i18n/runtime';
 import type { TranslationKey } from '../i18n/catalog';
+import type { Language } from '../i18n/languages';
 import { apiFetch } from './http';
 import { filenameFromResponse, saveBlob } from './download';
+import { reportCsvQuery, type ReportCsvExportOptions } from './reportCsvExport';
 import type {
   TeamsAdoption,
   TeamsAvailability,
@@ -12,6 +14,7 @@ import type {
   TeamsMeetings,
   TeamsOverview,
   TeamsPeople,
+  TeamsTab,
 } from '../types/teamsExplorer';
 
 const baseUrl = (): string => `${window.location.origin}/api/TeamsExplorer`;
@@ -72,6 +75,20 @@ export function fetchTeamsPeople(days: number, signal?: AbortSignal): Promise<Te
   return getJson<TeamsPeople>(`people?days=${days}`, 'errors.teamsExplorer.peopleFailed', signal);
 }
 
+export async function downloadTeamsWorkbook(
+  tab: TeamsTab, days: number, groupBy: TeamsGrouping, language: Language, signal: AbortSignal,
+): Promise<void> {
+  const qs = new URLSearchParams({ days: String(days), language });
+  if (tab === 'adoption') qs.set('groupBy', groupBy);
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const response = await apiFetch(`${baseUrl()}/workbook/${tab}?${qs}`, { headers: { Accept: mime }, signal });
+  if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== mime) {
+    throw new Error(translateActive('teamsExplorer.excel.failed'));
+  }
+  const blob = await response.blob();
+  if (!signal.aborted) saveBlob(blob, filenameFromResponse(response) ?? translateActive('teamsExplorer.excel.fileName'));
+}
+
 /**
  * Downloads one section as CSV.
  *
@@ -84,15 +101,14 @@ export async function downloadTeamsExport(
   section: TeamsExportSection,
   days: number,
   groupBy: TeamsGrouping,
-  top = 500,
-  signal?: AbortSignal,
+  options: ReportCsvExportOptions = {},
 ): Promise<void> {
-  const qs = new URLSearchParams({ days: String(days), groupBy, top: String(top) });
+  const qs = reportCsvQuery({ days: String(days), groupBy }, options);
 
   const response = await apiFetch(`${baseUrl()}/export/${section}?${qs}`, {
     method: 'GET',
     headers: { Accept: 'text/csv' },
-    signal,
+    signal: options.signal,
   });
 
   if (!response.ok) {

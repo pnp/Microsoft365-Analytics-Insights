@@ -968,6 +968,25 @@ describe('CoworkPanel', () => {
     expect(screen.queryByText('Prime candidate')).toBeNull();
   });
 
+  it('shows a dash for the fluency of a department where few people used Copilot, and says why the chart has no point for it (#844)', async () => {
+    const department = { licensedUsers: 25, primeCandidates: 6, primeCandidateRatePct: 24, regularCoworkUsers: 7, coworkAdoptionPct: 28, averageCoordinationLoad: 41 };
+    await renderSettled(withEstimates({
+      coworkByDepartment: [
+        { segment: 'Finance', ...department, averageFluency: 58 },
+        { segment: 'Legal', ...department, averageFluency: null },
+      ],
+      coworkQuadrant: [],
+      smallestGroupsWithheld: ['fewActiveDepartments'],
+    }));
+
+    const legal = within(screen.getByText('Legal').closest('tr')!);
+    expect(legal.getByTitle(/^Hidden: fewer than 5 people are behind this figure/)).toHaveTextContent('\u2014');
+    expect(legal.queryByText('0')).toBeNull();
+    expect(within(screen.getByText('Finance').closest('tr')!).getByText('58')).toBeInTheDocument();
+    expect(screen.getByText(/^A department is also missing from this chart when too few people used Copilot in it/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Not enough Copilot seats in any one department to plot/)).toBeNull();
+  });
+
   it('opens all observed accounts, including disabled-account diagnostics, without changing the forecast', async () => {
     const user = userEvent.setup();
     await renderSettled(withEstimates());

@@ -20,6 +20,9 @@ namespace App.ControlPanel.Engine
     /// (for example 1785 with 1750) ends the same way, so the advice tells the reader to check them rather than assume a
     /// lock. RAISERROR with text reports error number 50000, so the marker in the message is the only reliable signal:
     /// never classify this failure by number.
+    /// The 64-bit interaction ID upgrade (<see cref="WideInteractionIdsMigration"/>) rewrites large tables, so it is the
+    /// migration most likely to stop on a full log or a size limit. Those errors do not name it, so it is recognised by the
+    /// installer's own outcome line.
     /// </remarks>
     public static class MigrationFailureAdvice
     {
@@ -33,6 +36,24 @@ namespace App.ControlPanel.Engine
             "an export) kept a table busy. Stop the Office 365 importer WebJob, let long queries finish, then run the " +
             "upgrade again. If they show anything else, fix that first, then run the upgrade again. Nothing is lost: " +
             "everything already created is kept, and the re-run carries on from where this one stopped.";
+
+        public const string WideInteractionIdsMigration = Common.Entities.Migrations.WidenCopilotInteractionIds.MigrationId;
+
+        public const string WideInteractionIdsAdvice =
+            "The database upgrade stopped while changing the Copilot interaction IDs to 64-bit. Fix the SQL Server error it " +
+            "reported, then run the upgrade again: it carries on from where it stopped. For a full transaction log or a " +
+            "database at its size limit, make room for the index rebuilds first. Copilot interaction writes may be blocked " +
+            "until the upgrade finishes.";
+
+        private const string WideInteractionIdsPermissionAdvice =
+            "SQL Server denied a permission (229) during the 64-bit Copilot interaction ID upgrade. Check the effective SQL " +
+            "permissions of the deployment identity, not the App Service identity. Database CONTROL alone does not override " +
+            "the conversation_content schema DENY. Leave the DENY and any write guards in place. Have a DBA review the " +
+            "reported permission and resume with the corrected installer or matching manual script as dbo. Copilot " +
+            "interaction writes may be blocked until the upgrade finishes.";
+
+        /// <summary>The line the installer logs when <paramref name="migration"/> fails, up to its elapsed time.</summary>
+        internal static string FailedOutcome(string migration) => $"MigrationOutcome: migration={migration} stage=apply outcome=Failed";
 
         /// <summary>Advice for <paramref name="error"/> or any of its inner exceptions; null when none applies.</summary>
         public static string For(Exception error)
@@ -56,9 +77,17 @@ namespace App.ControlPanel.Engine
 
         /// <summary>Advice for a failure's text (an exception message or a process's captured output); null when none
         /// applies.</summary>
-        public static string For(string failureText) =>
-            failureText != null && failureText.IndexOf(InteractionsLockTimeoutMarker, StringComparison.Ordinal) >= 0
-                ? InteractionsLockTimeoutAdvice
-                : null;
+        public static string For(string failureText)
+        {
+            if (failureText == null) return null;
+            if (failureText.IndexOf(InteractionsLockTimeoutMarker, StringComparison.Ordinal) >= 0) return InteractionsLockTimeoutAdvice;
+            var start = failureText.IndexOf(FailedOutcome(WideInteractionIdsMigration), StringComparison.Ordinal);
+            if (start < 0) return null;
+            // A child process can report several migrations. Only use the error on this outcome line.
+            var end = failureText.IndexOfAny(new[] { '\r', '\n' }, start);
+            return failureText.IndexOf(" sqlError=229.", start, (end < 0 ? failureText.Length : end) - start, StringComparison.Ordinal) >= 0
+                ? WideInteractionIdsPermissionAdvice
+                : WideInteractionIdsAdvice;
+        }
     }
 }

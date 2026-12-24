@@ -313,6 +313,7 @@ namespace Common.Entities.CopilotInvestment
         {
             var balances = input.Credits?.Context?.TenantBalances;
             if (balances == null) return new List<CopilotInvestmentTenantBalanceRow>();
+            var contributors = input.Credits.Users.Count(u => (u.Credits ?? 0) != 0 || u.UnknownConsumptionRows > 0);
             return balances.Select(b => new CopilotInvestmentTenantBalanceRow
             {
                 BillingMethod = b.BillingMethod,
@@ -321,6 +322,7 @@ namespace Common.Entities.CopilotInvestment
                 Remaining = b.RemainingQuantity,
                 Unit = b.Unit,
                 LastModified = b.Freshness?.LastModifiedDateTime,
+                Contributors = contributors,
             }).ToList();
         }
 

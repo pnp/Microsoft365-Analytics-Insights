@@ -8,7 +8,7 @@ import { formatNumber, plural, useT, type TFunction, type TranslationKey } from 
 import { concentrationLabel } from './serverText';
 import { formatCount, formatPct } from '../shared/KpiGrid';
 import { serverPlaceholderText } from '../shared/serverPlaceholder';
-import { useAdoptionTableStyles } from './adoptionShared';
+import { PRIVACY_FLOOR, useAdoptionTableStyles } from './adoptionShared';
 
 /**
  * An agent counts as having spread beyond its home team once people in this many departments use it (#647).
@@ -47,6 +47,8 @@ export type AgentAdoptionTotals = Pick<
   | 'agentBuilders'
   | 'agentsInThreeOrMoreDepartments'
   | 'agentsInThreeOrMoreDepartmentsUnknownOrigin'
+  | 'agentBreadthWithheld'
+  | 'agentBreadthDepartmentsFloored'
 >;
 
 const NOT_MEASURED = '\u2014';
@@ -365,12 +367,18 @@ export function CombinedSegmentTable({
                 ? complementWithheld
                 : r.agentFiguresWithheld ? withheld : undefined;
               const buildersTitle = buildersWithheld(r);
+              const licensedAverageTitle = r.interactionsPerLicensedUser === null
+                ? t('copilotAdoption.shared.fewPeopleOrReveals', { min: formatCount(PRIVACY_FLOOR) })
+                : undefined;
+              const agentShareTitle = r.agentUserPctWithheld
+                ? t('copilotAdoption.combinedViews.segment.agentShares.withheld', { count: formatCount(r.minimumPeople ?? WITHHELD_FLOOR) })
+                : undefined;
               return (
                 <tr key={r.segment}>
                   <td className={table.td}>{serverPlaceholderText(t, r.segment)}</td>
                   <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle}>{formatOptionalCount(r.licensedUsers)}</td>
                   <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle}>{formatOptionalCount(r.licensedActiveUsers)}</td>
-                  <td className={styles.heat} title={licensedTitle}>
+                  <td className={styles.heat} title={licensedTitle ?? licensedAverageTitle}>
                     <span
                       style={{
                         ...shade(r.interactionsPerLicensedUser, maxLicensed, '#0f6cbd'),
@@ -381,7 +389,7 @@ export function CombinedSegmentTable({
                       {formatTenth(r.interactionsPerLicensedUser)}
                     </span>
                   </td>
-                  <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle}>{formatOptionalPct(r.licensedAgentUserPct)}</td>
+                  <td className={`${table.td} ${table.tdNumeric}`} title={licensedTitle ?? agentShareTitle}>{formatOptionalPct(r.licensedAgentUserPct)}</td>
                   <td className={`${table.td} ${table.tdNumeric}`} title={unlicensedTitle}>{formatOptionalCount(r.unlicensedActiveUsers)}</td>
                   <td className={styles.heat} title={unlicensedTitle}>
                     <span
@@ -394,7 +402,7 @@ export function CombinedSegmentTable({
                       {formatTenth(r.interactionsPerUnlicensedUser)}
                     </span>
                   </td>
-                  <td className={`${table.td} ${table.tdNumeric}`} title={unlicensedTitle}>{formatOptionalPct(r.unlicensedAgentUserPct)}</td>
+                  <td className={`${table.td} ${table.tdNumeric}`} title={unlicensedTitle ?? agentShareTitle}>{formatOptionalPct(r.unlicensedAgentUserPct)}</td>
                   <td
                     className={`${table.td} ${table.tdNumeric}`}
                     title={
@@ -505,6 +513,16 @@ function AgentTotals({ totals, minSeatsPerSegment }: { totals: AgentAdoptionTota
             plural(unknownAgents, 'copilotAdoption.combinedViews.agents.unknownOrigin.one', 'copilotAdoption.combinedViews.agents.unknownOrigin.other'),
             { count: formatCount(unknownAgents) },
           )}
+        </Text>
+      )}
+      {totals.agentBreadthWithheld && (
+        <Text size={200} block className={styles.muted} data-testid="agent-totals-withheld">
+          {t('copilotAdoption.combinedViews.agents.withheld', { count: formatCount(WITHHELD_FLOOR) })}
+        </Text>
+      )}
+      {totals.agentBreadthDepartmentsFloored && (
+        <Text size={200} block className={styles.muted} data-testid="agent-departments-floored">
+          {t('copilotAdoption.combinedViews.agents.departmentsFloored', { count: formatCount(WITHHELD_FLOOR) })}
         </Text>
       )}
       <div className={styles.agentTotals}>

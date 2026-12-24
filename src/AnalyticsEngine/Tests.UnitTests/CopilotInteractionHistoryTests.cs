@@ -413,7 +413,7 @@ namespace Tests.UnitTests
             // watermark past data it may never have seen.
             Assert.IsTrue(AiInteractionLoadResult.Empty().IsCompleteSuccess);
 
-            Assert.IsFalse(new AiInteractionLoadResult { Truncated = true }.IsCompleteSuccess);
+            Assert.IsFalse(new AiInteractionLoadResult { CompletedBeforeUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) }.IsCompleteSuccess);
             Assert.IsFalse(new AiInteractionLoadResult { Error = "HTTP 500 on page 3." }.IsCompleteSuccess);
             Assert.IsFalse(new AiInteractionLoadResult { UserNotAvailable = true }.IsCompleteSuccess);
         }
@@ -700,15 +700,16 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
             var capped = Enumerable.Range(1, 6)
                 .Select(i => NewPrompt("replay-" + i, "replay-thread", "replay-request-" + i, watermark.AddMinutes(i), GreekPrompt))
                 .ToList();
-            var newestRead = watermark.AddMinutes(6);
-            var source = new ScriptedInteractionSource(() => new AiInteractionLoadResult { Interactions = capped, Truncated = true });
+            var confirmedEnd = watermark.AddMinutes(7);
+            var source = new ScriptedInteractionSource(() => new AiInteractionLoadResult { Interactions = capped, CompletedBeforeUtc = confirmedEnd });
 
             using (var fixture = await HistoryFixture.CreateAsync(watermark))
             {
                 var first = await fixture.ImportOnceAsync(source, now);
                 Assert.IsNull(first.Error);
                 Assert.AreEqual(6, first.InteractionsSaved);
-                Assert.AreEqual(newestRead, await fixture.ReadWatermarkAsync(), "A capped read advances to the newest row read.");
+                Assert.AreEqual(confirmedEnd, await fixture.ReadWatermarkAsync(),
+                    "Advance to the end of the complete older range, not the latest row returned.");
 
                 // The failure this guards: the interactions committed, the watermark update did not.
                 await fixture.SetWatermarkAsync(watermark);
@@ -718,8 +719,8 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
                 Assert.AreEqual(source.Windows[0].Item1, source.Windows[1].Item1, "Sanity: the replay asked for the same window.");
                 Assert.IsNull(replay.Error);
                 Assert.AreEqual(0, replay.InteractionsSaved, "Everything re-read was already stored.");
-                Assert.AreEqual(newestRead, await fixture.ReadWatermarkAsync(),
-                    "Truncated-read progress must come from what Graph returned, not from what was left after " +
+                Assert.AreEqual(confirmedEnd, await fixture.ReadWatermarkAsync(),
+                    "Truncated-read progress must come from the range read all the way to its end, not from what was left after " +
                     "de-duplication - otherwise the user re-reads the same capped pages for ever.");
             }
         }
@@ -729,23 +730,25 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
         /// asks for the very same capped prefix next cycle - a permanent replay with no failure anywhere. The next
         /// window must start later than this one, but never after a row that was not read.
         /// </summary>
-        [TestMethod]
-        public async Task CappedReadInsideTheOverlap_NextWindowMovesOnWithoutSkippingUnreadRows()
+        [DataTestMethod]
+        [DataRow(202, 5)]
+        [DataRow(3, 0)]
+        public async Task CappedReadInsideTheOverlap_NextWindowMovesOnWithoutSkippingUnreadRows(int confirmedSeconds, int rows)
         {
             RequireIsolatedLocalDb();
             var now = new DateTime(2026, 6, 2, 0, 0, 0, DateTimeKind.Utc);
             var watermark = now.AddHours(-12);
-            var capped = Enumerable.Range(1, 5)
+            var capped = Enumerable.Range(1, rows)
                 .Select(i => NewPrompt("dense-" + i, "dense-thread", "dense-request-" + i, watermark.AddSeconds(-250 + i * 30), GreekPrompt))
                 .ToList();
-            var newestRead = watermark.AddSeconds(-100);
-            var source = new ScriptedInteractionSource(() => new AiInteractionLoadResult { Interactions = capped, Truncated = true });
+            var confirmedEnd = watermark.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds - 1 + confirmedSeconds);
+            var source = new ScriptedInteractionSource(() => new AiInteractionLoadResult { Interactions = capped, CompletedBeforeUtc = confirmedEnd });
 
             using (var fixture = await HistoryFixture.CreateAsync(watermark))
             {
                 var first = await fixture.ImportOnceAsync(source, now);
                 Assert.IsNull(first.Error);
-                Assert.AreEqual(5, first.InteractionsSaved);
+                Assert.AreEqual(rows, first.InteractionsSaved);
 
                 await fixture.ImportOnceAsync(source, now.AddDays(1));
 
@@ -755,13 +758,15 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
                     .AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds), firstStart);
                 Assert.IsTrue(nextStart > firstStart,
                     $"The next window ({nextStart:o}) must start after this one ({firstStart:o}), or the same capped prefix is re-read for ever.");
-                Assert.IsTrue(nextStart < newestRead,
-                    $"The next window ({nextStart:o}) must start before the newest row read ({newestRead:o}), so rows sharing its timestamp beyond the cap are not skipped.");
+                Assert.IsTrue((nextStart.Ticks / TimeSpan.TicksPerSecond) > (firstStart.Ticks / TimeSpan.TicksPerSecond),
+                    "The next Graph filter must advance even after rounding down to whole seconds.");
+                Assert.IsTrue(nextStart < confirmedEnd,
+                    $"The next window ({nextStart:o}) must start before the exclusive upper bound ({confirmedEnd:o}), so that instant is not skipped.");
             }
         }
 
         /// <summary>
-        /// D-6: when the stuck capped read happens soon after the previous cycle, resuming from the newest row read used
+        /// D-6: when the stuck capped read happens soon after the previous cycle, resuming from the confirmed older range
         /// to start the next window after <c>read time - overlap</c>, so an interaction created in that last five minutes but
         /// not yet visible to the read was skipped for good. The next window must still move on, but never past that point.
         /// </summary>
@@ -774,8 +779,8 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
             var capped = Enumerable.Range(1, 5)
                 .Select(i => NewPrompt("late-" + i, "late-thread", "late-request-" + i, watermark.AddSeconds(-250 + i * 40), GreekPrompt))
                 .ToList();
-            var newestRead = watermark.AddSeconds(-50);
-            var source = new ScriptedInteractionSource(() => new AiInteractionLoadResult { Interactions = capped, Truncated = true });
+            var confirmedEnd = watermark.AddSeconds(-49);
+            var source = new ScriptedInteractionSource(() => new AiInteractionLoadResult { Interactions = capped, CompletedBeforeUtc = confirmedEnd });
 
             using (var fixture = await HistoryFixture.CreateAsync(watermark))
             {
@@ -791,7 +796,7 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
                 Assert.IsTrue(nextStart <= now.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds),
                     $"The next window ({nextStart:o}) must not start after the read time less the overlap " +
                     $"({now.AddSeconds(-CopilotInteractionHistoryImporter.WatermarkOverlapSeconds):o}): interactions created then may not have been visible yet.");
-                Assert.IsTrue(nextStart < newestRead);
+                Assert.IsTrue(nextStart < confirmedEnd);
             }
         }
 
@@ -912,8 +917,9 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
         [TestMethod]
         public void KeyPhrases_AreDedupedCappedAndLengthLimited()
         {
+            const string text = "Summarise the Contoso sales forecast and compare it with the budget.";
             var phrases = new List<string> { "sales forecast", "Sales Forecast", "  budget  ", "", null };
-            var result = AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(phrases);
+            var result = AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(phrases, text);
 
             CollectionAssert.AreEqual(new[] { "sales forecast", "budget" }, result,
                 "Phrases are trimmed and de-duplicated case-insensitively, matching SQL Server's collation.");
@@ -922,13 +928,13 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
             // chopped phrase is meaningless as a topic and would merge distinct phrases sharing a prefix.
             var tooLong = new string('x', AzureLanguageInteractionCognitiveEnricher.MaxKeyPhraseLength + 1);
             CollectionAssert.DoesNotContain(
-                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(new[] { tooLong }), tooLong);
+                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(new[] { tooLong }, text), tooLong);
 
             // Azure returns phrases ranked, so capping keeps the most salient and bounds the link table.
             var many = Enumerable.Range(0, 50).Select(i => "phrase " + i).ToList();
             Assert.AreEqual(
                 AzureLanguageInteractionCognitiveEnricher.MaxKeyPhrasesPerPrompt,
-                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(many).Count);
+                AzureLanguageInteractionCognitiveEnricher.NormaliseKeyPhrases(many, text).Count);
         }
 
         [TestMethod]

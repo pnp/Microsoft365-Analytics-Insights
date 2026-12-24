@@ -16,7 +16,7 @@ export function prepareRelease({ repository, baseline, commit, artifacts, output
   const resolvedBaseline = git('rev-parse', '--verify', `${baseline}^{commit}`).toString().trim();
   const changed = git('diff', '--name-only', '-z', '--diff-filter=AMR', resolvedBaseline, resolvedCommit)
     .toString().split('\0').filter(Boolean);
-  const scripts = new Set(changed.filter(path => path.endsWith('.manual.sql') || /\/repair_[^/]+\.sql$/.test(path)));
+  const scripts = new Set(changed.filter(path => /\.(manual|sizing)\.sql$/.test(path) || /\/repair_[^/]+\.sql$/.test(path)));
   const migrations = changed.filter(path => /\/Migrations\/\d{15}_[^/]+\.cs$/.test(path) && !path.endsWith('.Designer.cs'));
   for (const migration of migrations) {
     const script = migration.replace(/\.cs$/, '.manual.sql');

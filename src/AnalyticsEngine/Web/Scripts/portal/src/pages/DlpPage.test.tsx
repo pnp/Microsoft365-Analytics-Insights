@@ -101,16 +101,16 @@ beforeEach(() => {
 describe('DlpPage', () => {
   it('says that agents, policies and labels of fewer than five people are left out, and the smallest beside them, for a reader without See PII', async () => {
     mockSummary.mockResolvedValue(summary({ minimumGroupSize: 5, withheldRows: 2, topUsers: [] }));
-    renderWithProvider(<DlpPage />);
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
 
     expect(
       await screen.findByText(
-        'An agent, policy or sensitivity label that affected fewer than 5 people is not listed, nor is a policy under an agent that affected fewer. When a table or an agent’s policies leave one out, or a table has more rows than it can list, the one that affected the fewest people of those still listed is left out too, so that none can be worked out from the totals.',
+        'An agent, policy or sensitivity label that affected fewer than 5 people is not listed. If a table leaves out a row or has more rows than it can list, it also leaves out the remaining row that affected the fewest people, to protect the figures left out. A dash in place of a count means that fewer than 5 people are behind it, or that showing it would reveal such a count.',
       ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        'A policy that matched the activity of fewer than 5 people is not listed. When one is left out, or there are more policies than can be listed, the one that matched the activity of the fewest people of those still listed is left out too, so that none can be worked out from the totals.',
+        'A policy that matched the activity of fewer than 5 people is not listed. When one is left out, or there are more policies than can be listed, the one that matched the activity of the fewest people of those still listed is left out too, so that none can be worked out from the totals. A dash in place of a count means that fewer than 5 people are behind it, or that showing it would reveal such a count.',
       ),
     ).toBeInTheDocument();
   });
@@ -158,6 +158,60 @@ describe('DlpPage', () => {
     expect(await screen.findByText('Contoso HR Agent')).toBeInTheDocument();
     expect(screen.queryByText(/is not listed/)).not.toBeInTheDocument();
   });
+
+  it('distinguishes withheld Copilot figures from no activity and still shows the other source', async () => {
+    mockSummary.mockResolvedValue(summary({
+      minimumGroupSize: 5,
+      copilotWithheld: true,
+      copilotBlockedCount: null,
+      copilotAuditedCount: null,
+      usersImpacted: null,
+      agentsImpacted: null,
+      policiesInvolved: null,
+    }));
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+    expect(await screen.findByText('Copilot DLP figures are withheld to protect a small group.')).toBeInTheDocument();
+    expect(screen.queryByText(/No DLP policy affected Copilot/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Contoso HR Agent')).not.toBeInTheDocument();
+    expect(screen.getByText('3', { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('explains withheld tenant-wide figures in Spanish without hiding true zero Copilot activity', async () => {
+    await loadCatalog('es');
+    mockSummary.mockResolvedValue(summary({
+      copilotBlockedCount: 0,
+      copilotAuditedCount: 0,
+      topAgents: [],
+      topPolicies: [],
+      topUsers: [],
+      tenantWithheld: true,
+      tenantBlockedCount: null,
+      tenantAuditedCount: null,
+    }));
+    renderWithProvider(<DlpPage />, { language: 'es', access: { administration: false, seePii: false } });
+
+    expect(await screen.findByText('Las cifras de DLP del inquilino se ocultan para proteger a un grupo reducido.')).toBeInTheDocument();
+    expect(screen.getByText(translateStatic('es', 'dlp.noCopilotActivity'))).toBeInTheDocument();
+  });
+
+  it('shows a dash, never a zero, for a count of fewer than five people beside figures that are shown', async () => {
+    mockSummary.mockResolvedValue(summary({
+      minimumGroupSize: 5,
+      topUsers: [],
+      copilotBlockedCount: null,
+      usersImpacted: null,
+      agentsImpacted: null,
+      topAgents: [{ id: 'agent-1', name: 'Contoso HR Agent', blockedCount: null, auditedCount: 31, usersAffected: 25, totalCount: null, policies: [] }],
+    }));
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+    const cells = Array.from((await screen.findByText('Contoso HR Agent')).closest('tr')!.querySelectorAll('td'), (cell) => cell.textContent);
+    expect(cells.slice(1)).toEqual(['—', '31', '25']);
+    expect(screen.getByText('A dash means that fewer than five people are behind the figure.')).toBeInTheDocument();
+    expect(screen.queryByText('Copilot DLP figures are withheld to protect a small group.')).not.toBeInTheDocument();
+  });
+
   it('shows the blocked/audited split, the agents that were affected, and the policies responsible', async () => {
     renderWithProvider(<DlpPage />);
 
@@ -300,6 +354,16 @@ describe('DlpPage', () => {
     expect(screen.getByText('Individual details are hidden')).toBeInTheDocument();
   });
 
+  it('does not offer an agent policy expander without See PII even if a response includes the old breakdown', async () => {
+    renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+    const agent = await screen.findByText('Contoso HR Agent');
+    expect(agent.closest('button')).toBeNull();
+    expect(screen.getByText(/policy details by agent are only shown to readers with permission to see personal data/i)).toBeInTheDocument();
+    expect(screen.queryByText('Payment card data')).not.toBeInTheDocument();
+    expect(screen.getByText('Block Copilot on Confidential')).toBeInTheDocument();
+  });
+
   it('does not offer an expander for an agent with no policy breakdown', async () => {
     mockSummary.mockResolvedValue(
       summary({
@@ -358,6 +422,47 @@ describe('DlpPage', () => {
         screen.getByText('Microsoft reported this signal on none of the 20,000 interactions in this period, so there is no rate.'),
       ).toBeInTheDocument();
       expect(screen.queryByText('0 per 10,000')).not.toBeInTheDocument();
+    });
+
+    it('says a governance figure is withheld, not that Microsoft reported nothing', async () => {
+      mockGovernance.mockResolvedValue(governance({
+        jailbreak: { flaggedInteractions: null, reportedInteractions: 12000, ratePer10000: null },
+        xpia: { flaggedInteractions: null, reportedInteractions: null, ratePer10000: null },
+        sensitivityLabels: { labelledResources: null, resources: 100, interactionsWithResources: 60, share: null },
+        interactionsWithModel: null,
+        models: [],
+        interactionsWithPlugin: null,
+        plugins: [],
+      }));
+      renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
+
+      expect(await screen.findByText('Withheld: Microsoft flagged the interactions of fewer than five people.')).toBeInTheDocument();
+      expect(screen.getByText('Reported on 12,000 of 20,000 interactions in this period (60%).')).toBeInTheDocument();
+      expect(screen.getByText('Withheld: Microsoft reported this signal for fewer than five people.')).toBeInTheDocument();
+      expect(screen.getByText('Withheld: Copilot used labelled content for fewer than five people. It used 100 resources in all.')).toBeInTheDocument();
+      expect(screen.getByText('Withheld: Microsoft named a model for fewer than five people.')).toBeInTheDocument();
+      expect(screen.getByText('Withheld: Copilot invoked a plugin for fewer than five people.')).toBeInTheDocument();
+      expect(screen.queryByText('Not reported')).not.toBeInTheDocument();
+      expect(screen.queryByText('0 per 10,000')).not.toBeInTheDocument();
+    });
+
+    it('withholds the whole section in Spanish when fewer than five people used Copilot', async () => {
+      await loadCatalog('es');
+      mockGovernance.mockResolvedValue(governance({
+        withheld: true,
+        interactions: null,
+        jailbreak: { flaggedInteractions: null, reportedInteractions: null, ratePer10000: null },
+        xpia: { flaggedInteractions: null, reportedInteractions: null, ratePer10000: null },
+        sensitivityLabels: { labelledResources: null, resources: null, interactionsWithResources: null, share: null },
+        interactionsWithModel: null,
+        models: [],
+        interactionsWithPlugin: null,
+        plugins: [],
+      }));
+      renderWithProvider(<DlpPage />, { language: 'es', access: { administration: false, seePii: false } });
+
+      expect(await screen.findByText(translateStatic('es', 'dlp.governance.withheld'))).toBeInTheDocument();
+      expect(screen.queryByText(translateStatic('es', 'dlp.governance.jailbreak.title'))).not.toBeInTheDocument();
     });
 
     it('shows the share of labelled content with its denominator, and the model and plugin mix as Microsoft named it', async () => {

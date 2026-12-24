@@ -56,7 +56,8 @@ namespace Tests.UnitTests
                 var savedChannel = await db.TeamChannels.AsNoTracking().SingleAsync(c => c.GraphID == channel.Id);
                 Assert.AreEqual(channel.DisplayName, savedChannel.Name, "Unicode crosses the real SQL boundary.");
                 var stats = await db.TeamChannelStats.AsNoTracking().SingleAsync(s => s.ChannelID == savedChannel.ID);
-                Assert.AreEqual(2, stats.ChatsCount);
+                Assert.AreEqual(8, stats.ChatsCount);
+                Assert.AreEqual(1, stats.ScoredMessagesCount);
                 Assert.AreEqual(0.75, stats.SentimentScore.Value, 0.001);
                 Assert.AreEqual(1, await db.TeamChannelStatKeywords.CountAsync(s => s.ChannelStatsLogID == stats.ID));
                 Assert.AreEqual(1, await db.TeamChannelStatLanguages.CountAsync(s => s.ChannelStatsLogID == stats.ID));
@@ -67,13 +68,15 @@ namespace Tests.UnitTests
                 Assert.AreEqual("synthetic-checkpoint", (await tokens.GetDeltaToken(source.Id, channel.Id)).Token);
 
                 cognitive.Sentiment = 0.25;
+                cognitive.ScoredMessagesCount = 3;
                 source.HasRefreshToken = false;
                 source.LastRefreshed = date.AddDays(1);
                 using (var adapter = new SqlTeamsPersistenceStore(lookup))
                     await source.SaveToSQL(adapter, cognitive, tokens, logger);
                 var updated = await db.TeamChannelStats.AsNoTracking().SingleAsync(s => s.ID == stats.ID);
-                Assert.AreEqual(4, updated.ChatsCount, "DetectChanges must persist in-place updates, not just new rows.");
-                Assert.AreEqual(0.5, updated.SentimentScore.Value, 0.001);
+                Assert.AreEqual(16, updated.ChatsCount, "DetectChanges must persist in-place updates, not just new rows.");
+                Assert.AreEqual(4, updated.ScoredMessagesCount);
+                Assert.AreEqual(0.375, updated.SentimentScore.Value, 0.001);
                 var updatedTeam = await db.Teams.AsNoTracking().SingleAsync(t => t.ID == saved.ID);
                 Assert.IsFalse(updatedTeam.HasRefreshToken);
                 Assert.AreEqual(source.LastRefreshed, updatedTeam.LastRefreshed);
@@ -143,10 +146,12 @@ namespace Tests.UnitTests
             private readonly DateTime _date;
             public FixedStats(DateTime date) { _date = date; }
             public double Sentiment { get; set; } = 0.75;
+            public int ScoredMessagesCount { get; set; } = 1;
             public Task<List<MessageCognitiveStats>> LoadStats(ChannelWithReactions channel, ILogger logger) =>
                 Task.FromResult(new List<MessageCognitiveStats> { new MessageCognitiveStats(channel, _date)
                 {
-                    ChatsCount = 2, Sentiment = Sentiment, KeyWords = new Dictionary<string, int> { ["Contoso Καλημέρα"] = 1 }, Languages = new List<string> { "en" }
+                    ChatsCount = 8, ScoredMessagesCount = ScoredMessagesCount, Sentiment = Sentiment,
+                    KeyWords = new Dictionary<string, int> { ["Contoso Καλημέρα"] = 1 }, Languages = new List<string> { "en" }
                 } });
         }
     }

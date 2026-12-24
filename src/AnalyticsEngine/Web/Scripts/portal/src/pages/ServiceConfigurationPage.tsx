@@ -25,7 +25,7 @@ import { fetchUpdateCheck } from '../api/updateCheckApi';
 import type { SystemStatus } from '../types/systemStatus';
 import type { ConfigSection } from '../types/health';
 import type { UpdateCheck } from '../types/updateCheck';
-import { formatUtc } from '../components/health/healthShared';
+import { formatUtc, translateHealthReasonText } from '../components/health/healthShared';
 import { serverPlaceholderText } from '../components/shared/serverPlaceholder';
 import Spinner from '../components/Spinner';
 import { EN_CATALOG, useT, useTNode, type TFunction } from '../i18n';
@@ -43,6 +43,7 @@ const useStyles = makeStyles({
   label: {
     fontWeight: tokens.fontWeightSemibold,
     width: '260px',
+    '@media (max-width: 720px)': { width: '40%' },
     verticalAlign: 'top',
   },
   value: {
@@ -158,6 +159,17 @@ function WebhookSubscriptionBadge({ status }: { status: SystemStatus }) {
             {tNode('admin.serviceConfiguration.webhook.missingHelp', {
               permission: <code>{t('admin.serviceConfiguration.webhook.callRecordsPermission')}</code>,
             })}
+          </Text>
+        </div>
+      );
+    case 'MissingRuntimeSecret':
+      return (
+        <div>
+          <Badge appearance="filled" color="warning" style={{ height: 'auto', minHeight: 20, whiteSpace: 'normal' }}>
+            {t('admin.serviceConfiguration.webhook.runtimeSecretRequired')}
+          </Badge>
+          <Text size={200} block style={{ marginTop: 4 }}>
+            {t('health.reason.teamsCallRecordsNeedRuntimeSecret')}
           </Text>
         </div>
       );
@@ -453,6 +465,11 @@ export default function ServiceConfigurationPage() {
                 </MessageBarBody>
               </MessageBar>
             )}
+            {health.reasons?.includes('health.reason.teamsChannelContentNeedsRuntimeSecret') && (
+              <MessageBar intent="warning">
+                <MessageBarBody>{t('health.reason.teamsChannelContentNeedsRuntimeSecret')}</MessageBarBody>
+              </MessageBar>
+            )}
 
             <Body1>
               {t('admin.serviceConfiguration.importsAndSchema.description')}
@@ -480,6 +497,10 @@ export default function ServiceConfigurationPage() {
                           error: health.schemaError,
                         })}
                       </Text>
+                    ) : health.schemaIssueKey ? (
+                      <div role="alert">
+                        <Text weight="semibold">{translateHealthReasonText(health.schemaIssueKey, t)}</Text>
+                      </div>
                     ) : health.schemaUpToDate === true ? (
                       <Badge appearance="filled" color="success">
                         {t('admin.serviceConfiguration.importsAndSchema.upToDate')}

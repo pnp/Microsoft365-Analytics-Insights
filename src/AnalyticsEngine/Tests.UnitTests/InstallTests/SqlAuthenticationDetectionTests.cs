@@ -1,3 +1,4 @@
+using Common.Entities.Config;
 using App.ControlPanel.Engine;
 using App.ControlPanel.Engine.Entities;
 using App.ControlPanel.Engine.InstallerTasks;
@@ -126,11 +127,15 @@ namespace Tests.UnitTests.InstallTests
                 var database = (await server.GetSqlDatabases().GetAsync("analytics")).Value;
                 var dbInfo = new DatabasePaaSInfo(server, database, config) { AuthMethod = decision.Method };
                 var tasks = new SqlInstallerTasks(config, null, dbInfo, null, "Synthetic operator", null);
+                Assert.IsFalse(tasks.CreateDatabaseUpgradeInfo(new List<string>()).UpgradeLengthChecked, "Until the check has been made, the upgrade makes its own.");
+                await tasks.CheckDatabaseSizeBeforeUpgradeAsync(new SqlConnectionStringBuilder(
+                    AnalyticsConfig.ConnectionStrings["SPOInsightsEntities"].ConnectionString) { InitialCatalog = "master" }.ConnectionString);
                 var payload = tasks.CreateDatabaseUpgradeInfo(new List<string> { "https://contoso.sharepoint.com" });
                 var received = DatabaseUpgradeInfo.GetFromBase64String(payload.ToBase64());
 
                 Assert.AreEqual(dbInfo.ConnectionString, received.ConnectionString);
                 CollectionAssert.AreEqual(payload.OrgURLs, received.OrgURLs);
+                Assert.IsTrue(received.UpgradeLengthChecked, "This installer checks the upgrade's length itself, before it stops the site.");
                 Assert.AreEqual(entraOnly, received.HasEntraCredential);
                 var builder = new SqlConnectionStringBuilder(received.ConnectionString);
                 Assert.AreEqual(entraOnly ? "" : "sqladmin", builder.UserID);

@@ -117,12 +117,14 @@ namespace Tests.UnitTests
 
         internal sealed class Handler : HttpMessageHandler
         {
-            private readonly Func<HttpRequestMessage, JObject> _read;
-            public Handler(Func<HttpRequestMessage, JObject> read) { _read = read; }
+            private readonly Func<HttpRequestMessage, HttpResponseMessage> _read;
+            public Handler(Func<HttpRequestMessage, JObject> read)
+                : this(request => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(read(request).ToString()) }) { }
+            public Handler(Func<HttpRequestMessage, HttpResponseMessage> read) { _read = read; }
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
             {
                 Assert.AreEqual(HttpMethod.Get, request.Method);
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(_read(request).ToString()) });
+                return Task.FromResult(_read(request));
             }
         }
     }
@@ -134,61 +136,19 @@ namespace Tests.UnitTests
         private static readonly CancellationToken Ct = CancellationToken.None;
         private static readonly Guid User1 = Guid.Parse("00000000-0000-0000-0000-000000000001");
         private static readonly Guid User2 = Guid.Parse("00000000-0000-0000-0000-000000000002");
-        private static string _instance, _connection, _folder;
-        private static bool _instanceCreated;
+        private static ScratchDatabase _database;
         private SqlCostCollectorStore _store;
         public TestContext TestContext { get; set; }
 
         [ClassInitialize]
         public static void Start(TestContext context)
         {
-            _instance = "CopilotCost769_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, _instance);
-            Directory.CreateDirectory(_folder);
-            LocalDb("create " + _instance);
-            _instanceCreated = true;
-            LocalDb("start " + _instance);
-            var master = $@"Server=(localdb)\{_instance};Database=master;Integrated Security=true;TrustServerCertificate=true";
-            using (var db = new SqlConnection(master))
-            {
-                db.Open();
-                var mdf = Path.Combine(_folder, "CopilotCostPreview.mdf").Replace("'", "''");
-                var ldf = Path.Combine(_folder, "CopilotCostPreview_log.ldf").Replace("'", "''");
-                using (var cmd = new SqlCommand(
-                    $"CREATE DATABASE CopilotCostPreview ON (NAME=CopilotCostPreview,FILENAME=N'{mdf}') " +
-                    $"LOG ON (NAME=CopilotCostPreview_log,FILENAME=N'{ldf}'); " + ScratchDatabase.AutoCloseOffSql("CopilotCostPreview"), db))
-                    cmd.ExecuteNonQuery();
-            }
-            _connection = $@"Server=(localdb)\{_instance};Database=CopilotCostPreview;Integrated Security=true;TrustServerCertificate=true";
+            LocalDbTestSql.LocalDbConnectionStringOrInconclusive();
+            _database = ScratchDatabase.Create("CopilotCostCollector");
         }
 
         [ClassCleanup]
-        public static void Stop()
-        {
-            SqlConnection.ClearAllPools();
-            if (_instanceCreated)
-            {
-                LocalDb("stop " + _instance);
-                LocalDb("delete " + _instance);
-                _instanceCreated = false;
-            }
-            if (_folder != null && Directory.Exists(_folder)) Directory.Delete(_folder, true);
-        }
-
-        private static void LocalDb(string arguments)
-        {
-            var path = FindLocalDbExecutable(Environment.GetEnvironmentVariable("PATH"),
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
-            Assert.IsNotNull(path, "SQL LocalDB is required: no SqlLocalDB.exe was found on PATH or in installed SQL Server tools.");
-            using (var process = Process.Start(new ProcessStartInfo(path, arguments)
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }))
-            {
-                var output = process.StandardOutput.ReadToEnd();
-                var error = process.StandardError.ReadToEnd();
-                process.WaitForExit();
-                Assert.AreEqual(0, process.ExitCode, output + error);
-            }
-        }
+        public static void Stop() => _database?.Drop(120);
 
         internal static string FindLocalDbExecutable(string path, string programFiles)
         {
@@ -218,12 +178,12 @@ DELETE dbo.copilot_cost_work;DELETE dbo.copilot_cost_runs;
 DELETE dbo.copilot_cost_control;
 IF OBJECT_ID(N'dbo.users',N'U') IS NULL CREATE TABLE dbo.users(id int IDENTITY PRIMARY KEY,user_name varchar(250),azure_ad_id nvarchar(max));
 DELETE dbo.users;");
-            _store = new SqlCostCollectorStore(() => new SqlConnection(_connection));
+            _store = new SqlCostCollectorStore(() => new SqlConnection(_database.ConnectionString));
         }
 
         private static int Sql(string sql)
         {
-            using (var db = new SqlConnection(_connection))
+            using (var db = new SqlConnection(_database.ConnectionString))
             {
                 db.Open();
                 using (var cmd = new SqlCommand(sql, db) { CommandTimeout = 300 })
@@ -247,6 +207,22 @@ DELETE dbo.users;");
         {
             return CostGraphSource.ParseUser(CopilotCostCollectorTests.User(user.ToString(), category, amount),
                 user.ToString(), new DateTimeOffset(2001, 2, 1, 0, 0, 0, TimeSpan.Zero));
+        }
+
+        [TestMethod]
+        public void CollectorCatalogIsOnTheConfiguredLocalDbInstance()
+        {
+            var fixtureCatalog = new SqlConnectionStringBuilder(_database.ConnectionString).InitialCatalog;
+            var master = new SqlConnectionStringBuilder(LocalDbTestSql.LocalDbConnectionStringOrInconclusive()) { InitialCatalog = "master" };
+            using (var connection = new SqlConnection(master.ConnectionString))
+            using (var command = connection.CreateCommand())
+            {
+                connection.Open();
+                command.CommandText = "SELECT is_auto_close_on FROM sys.databases WHERE name = @catalog;";
+                command.Parameters.AddWithValue("@catalog", fixtureCatalog);
+                Assert.AreEqual(false, command.ExecuteScalar(),
+                    "The collector must have its own AUTO_CLOSE OFF catalog on the runner's selected instance.");
+            }
         }
 
         [TestMethod]
@@ -617,6 +593,63 @@ INSERT dbo.__MigrationHistory VALUES('202610221500003_UniqueOnlineMeetingIds','S
             }
         }
 
+        [DataTestMethod]
+        [DataRow("Resource not found for the segment 'contoso'.", "schemaMismatch", 1)]
+        [DataRow("The value for this user is invalid.", "sourceFailure", 2)]
+        public async Task BrokenSchemaStopsTheSliceWithoutTreatingOtherBadRequestsAsGlobal(
+            string message, string outcome, int requests)
+        {
+            var documents = new Documents();
+            await documents.WriteAsync("connection", CostConnectionEncoding.Serialize(new CostConnectionState
+            { AccountId = "synthetic-reader", Cache = Convert.ToBase64String(new byte[] { 1 }), Status = "connected" }), null, Ct);
+            var connection = new CostConnectionService(documents, new Identity(), "00000000-0000-0000-0000-000000000001",
+                "00000000-0000-0000-0000-000000000002", "https://contoso.example/copilot-cost/callback",
+                _ => Task.FromResult(new Common.Entities.State.AgentCostTokenProtection(
+                    "synthetic-runtime-credential", null, CostTokenCacheProtection.Purpose)),
+                publicationFence: _store);
+            var userReads = 0;
+            using (var http = new HttpClient(new CopilotCostCollectorTests.Handler(request =>
+            {
+                var path = request.RequestUri.AbsolutePath;
+                if (path.StartsWith("/beta/copilot/costManagement/userBalances/", StringComparison.Ordinal))
+                {
+                    userReads++;
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    {
+                        Content = new StringContent(new JObject
+                        {
+                            ["error"] = new JObject { ["code"] = "BadRequest", ["message"] = message }
+                        }.ToString())
+                    };
+                }
+                var body = path == "/v1.0/users"
+                    ? new JObject { ["value"] = new JArray(new JObject { ["id"] = User1 }, new JObject { ["id"] = User2 }) }
+                    : JObject.Parse(path.EndsWith("/getTenantCreditBalance", StringComparison.Ordinal)
+                        ? "{'billingMethodBalances':[]}" : "{'value':[]}");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body.ToString()) };
+            })))
+            {
+                var collector = new CostCollector(_store, connection, http, _ => Task.FromResult("synthetic-directory-token"));
+                for (var i = 0; i < 3; i++) await collector.RunSliceAsync(Ct);
+                var result = await CostCollectorRuntime.RunIfEnabledAsync(true, "synthetic-storage", collector.RunSliceAsync, Ct);
+                Assert.AreEqual(outcome, result);
+                Assert.AreEqual(requests, userReads);
+                var status = await _store.ReadStatusAsync(Ct);
+                Assert.AreEqual(0L, status.Observed);
+                Assert.AreEqual(2L, status.Pending + status.Retrying);
+                var health = await connection.ReadAsync(Ct);
+                Assert.AreEqual(outcome, health.CollectionHealth.FailureCode);
+                Assert.AreEqual("connected", health.Status, "A failed request is not a reason to ask the admin to reconnect.");
+                if (outcome == "schemaMismatch")
+                {
+                    Assert.AreEqual(outcome, status.LastOutcome);
+                    Assert.AreEqual(2L, status.Pending, "A run-level failure must not consume a per-user attempt.");
+                    Assert.AreEqual("idle", await collector.RunSliceAsync(Ct), "The same run must back off.");
+                    Assert.AreEqual(requests, userReads);
+                }
+            }
+        }
+
         private sealed class Identity : ICostIdentity
         {
             public Task<CostToken> RedeemAsync(string code, string verifier, string nonce, CancellationToken ct) => throw new NotSupportedException();
@@ -670,7 +703,7 @@ DECLARE @ids nvarchar(max)=(SELECT N'['+STRING_AGG(CONVERT(nvarchar(max),N'""'+C
  FROM (SELECT TOP(999) object_id FROM dbo.copilot_cost_work) ids);
 " + SqlCostCollectorStore.LinkSql.TrimEnd(';') + " OPTION(RECOMPILE);");
             Sql(@"SELECT 0;");
-            using (var db = new SqlConnection(_connection))
+            using (var db = new SqlConnection(_database.ConnectionString))
             {
                 db.Open();
                 using (var cmd = new SqlCommand(@"SELECT SUM(reserved_page_count)*8 FROM sys.dm_db_partition_stats
@@ -689,7 +722,7 @@ WHERE object_id IN(OBJECT_ID('dbo.copilot_cost_work'),OBJECT_ID('dbo.copilot_cos
             for (var attempt = 0; attempt < 6; attempt++)
             {
                 var messages = new List<string>();
-                using (var db = new SqlConnection(_connection))
+                using (var db = new SqlConnection(_database.ConnectionString))
                 {
                     db.InfoMessage += (_, e) => messages.Add(e.Message);
                     db.Open();

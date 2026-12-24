@@ -82,11 +82,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
         public bool UserNotAvailable { get; set; }
 
         /// <summary>
-        /// True when paging stopped at the safety cap rather than at the end of the data. The caller must
-        /// then advance the watermark only as far as the interactions it actually received, so the rest is
-        /// picked up next cycle instead of being skipped.
+        /// After a capped read, the exclusive end of the older range that was read completely. Interactions are
+        /// returned only from this range. A cap without a confirmed range is an <see cref="Error"/>.
         /// </summary>
-        public bool Truncated { get; set; }
+        public DateTime? CompletedBeforeUtc { get; set; }
+
+        public bool Truncated => CompletedBeforeUtc.HasValue;
 
         /// <summary>
         /// Set when the call failed for a reason that may resolve on a later run.

@@ -181,6 +181,10 @@ namespace WebJob.Office365ActivityImporter
             HostRuntime.Attach(logger, ImporterHeartbeat.ActivityJob, configuredSettings.BuildLabel);
             MessageTraceBlobUploader messageTraceUploader = ConfigureMessageTracing(configuredSettings, logger);
 
+            // Apply the HTTP time limits process-wide, before anything creates a client that uses them.
+            DataUtils.Http.HttpResponseTimeLimits.HeadersTimeoutSeconds = configuredSettings.HttpResponseHeadersTimeoutSeconds;
+            DataUtils.Http.HttpResponseTimeLimits.StallTimeoutSeconds = configuredSettings.HttpResponseStallTimeoutSeconds;
+
             // The UserGroupsFilter scope, shared by every import in this process - the Graph sections, the audit
             // import, the calls queue and the agent-cost import - so they all apply the same resolution and the
             // groups are read once per refresh interval, not once per import. Process-lifetime for the same reason
@@ -264,6 +268,9 @@ namespace WebJob.Office365ActivityImporter
                 await ShutdownMessageTracingAsync(messageTraceUploader);
                 ConsoleApp.BombOut(false);
             }
+
+            await Common.Entities.Health.DefaultRuntimeHealth.CheckRuntimeSchemaAsync(configuredSettings.ConnectionStrings.DatabaseConnectionString,
+                logger, HostRuntime.ShutdownToken);
 
             // Loop forever?
             var runAgain = true;
@@ -445,7 +452,7 @@ namespace WebJob.Office365ActivityImporter
                 try
                 {
                     // Get Teams & user data: every Graph section except the deferred usage reports, which are
-                    // started in the background at the end of the cycle (issue #706).
+                    // started in the background at the end of the cycle (issue #706), and sent email, which runs last (#847).
                     await tasks.GetGraphTeamsAndUserData();
                 }
                 catch (Exception ex) when (!(ex is ShutdownRequestedException))
@@ -530,6 +537,25 @@ namespace WebJob.Office365ActivityImporter
                     new ProgramTasks(logger, configuredSettings, activityReportsLastImportedStore, graphLastRunStore,
                         sentEmailMailboxSkipList, reportCompletionStore, userScopeProvider)
                     .GetDeferredGraphData());
+
+                // Sent email, after every other import (#847): at least one Graph call per mailbox, which on a large tenant held
+                // up everything above for hours. In its own try/catch, so neither it nor an earlier import can stop the other.
+                HostRuntime.ThrowIfShutdownRequested();
+                try
+                {
+                    await tasks.GetSentEmailData();
+                }
+                catch (Exception ex) when (!(ex is ShutdownRequestedException))
+                {
+                    logger.LogCritical($"Got exception on {nameof(ProgramTasks.GetSentEmailData)}: {CommonExceptionHandler.GetErrorText(ex)}", ex);
+#if DEBUG
+                    throw;
+#endif
+                }
+
+                // A portal request made while mailboxes were being read shouldn't also wait for the pause between cycles.
+                HostRuntime.ThrowIfShutdownRequested();
+                if (userRefreshWorker != null) await userRefreshWorker.DrainAsync();
 
 #if DEBUG
                 // Debug runs a single cycle and then exits, so let the background run finish first.
@@ -734,6 +760,7 @@ namespace WebJob.Office365ActivityImporter
             logger.LogInformation($"Import aggressiveness='{settings.ImportAggressiveness}' (audit-load threads={settings.MaxAuditReportLoadConcurrency}, " +
                 $"SQL-commit threads={settings.MaxSqlCommitConcurrency}, " +
                 $"cycle pause={settings.ImportCyclePauseMinutes} min, non-fresh Graph import interval={settings.GraphMetadataImportIntervalHours}h).");
+            logger.LogInformation($"HTTP time limits: {settings.HttpResponseHeadersTimeoutSeconds}s for a response to begin, {settings.HttpResponseStallTimeoutSeconds}s without data while it arrives.");
 
             // Print & verify O365 workloads to import
             var validWorkloadsConfig = false;

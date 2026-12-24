@@ -174,7 +174,7 @@ namespace Tests.FakeDataGen.Copilot
             }
         }
 
-        public void Write(IDemoSink sink, int interactionId, DateTime createdUtc, DateTime capturedUtc,
+        public void Write(IDemoSink sink, long interactionId, DateTime createdUtc, DateTime capturedUtc,
             bool response, bool fullContent, bool summaries)
         {
             if (fullContent)

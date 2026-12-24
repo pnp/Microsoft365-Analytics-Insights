@@ -274,7 +274,8 @@ namespace Common.Entities.CopilotSpend
             sheet.AddHeaderRow(words.W("balances.col.tenantBalance"), words.W("balances.col.purchased"), words.W("balances.col.consumed"),
                 words.W("balances.col.remaining"), words.W("col.unit"), words.W("balances.col.lastModified"));
             foreach (var t in balances.TenantBalances)
-                sheet.AddRow(words.Shared("copilotInvestment.policies.billing." + t.BillingMethod, t.BillingMethod), t.Purchased, t.Consumed, t.Remaining, t.Unit,
+                sheet.AddRow(words.Shared("copilotInvestment.policies.billing." + t.BillingMethod, t.BillingMethod), t.Purchased,
+                    t.Withheld ? (object)serviceWithheld : t.Consumed, t.Withheld ? (object)serviceWithheld : t.Remaining, t.Unit,
                     t.LastModified?.UtcDateTime);
         }
 

@@ -120,119 +120,143 @@ namespace Tests.UnitTests.InstallTests
         [TestMethod]
         public async Task SqlProbe_ReadsOnlyItsDatabase_RecognisesHistoryDriftAndReadOnly_WithoutApplyingMigrations()
         {
-            var catalog = "ContosoHealth144_" + Guid.NewGuid().ToString("N");
-            var masterString = @"Server=(localdb)\MSSQLLocalDB;Database=master;Integrated Security=true;TrustServerCertificate=true;Pooling=false";
-            var builder = new SqlConnectionStringBuilder(masterString) { InitialCatalog = catalog };
-            var created = false;
-            using (var master = new SqlConnection(masterString))
+            using (var scratch = ScratchDatabase.Create("RuntimeHealth"))
             {
-                await master.OpenAsync();
-                try
+                var builder = new SqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false, MultipleActiveResultSets = false };
+                var connectionString = builder.ConnectionString;
+                var migrations = new Common.Entities.Migrations.Configuration();
+                var expected = new DbMigrator(migrations).GetLocalMigrations().ToArray();
+                Assert.IsTrue(expected.Length > 0);
+                using (var connection = new SqlConnection(connectionString))
+                using (var command = connection.CreateCommand())
                 {
-                    using (var command = master.CreateCommand())
+                    await connection.OpenAsync();
+                    command.CommandText = "CREATE TABLE dbo.__MigrationHistory (MigrationId nvarchar(150) NOT NULL, " +
+                        "ContextKey nvarchar(300) NOT NULL, Model varbinary(max) NOT NULL, ProductVersion nvarchar(32) NOT NULL, " +
+                        "PRIMARY KEY(MigrationId, ContextKey));";
+                    await command.ExecuteNonQueryAsync();
+                    command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                    command.Parameters.AddWithValue("@id", "");
+                    command.Parameters.AddWithValue("@context", "Contoso.WrongContext");
+                    foreach (var id in expected)
                     {
-                        command.CommandText = ScratchDatabase.CreateDatabaseSql(catalog);
-                        await command.ExecuteNonQueryAsync();
-                        created = true;
-                        // LocalDB/Express inherits AUTO_CLOSE ON. A catalog flag read from master
-                        // is not proof that a subsequently reopened target is still read-only:
-                        // SQL 2025 cold-reopen reproduction allowed writes after that flag was true.
-                        // Keep this owned fixture open independently of connection lifetimes.
-                        command.CommandText = "ALTER DATABASE [" + catalog + "] SET AUTO_CLOSE OFF;";
+                        command.Parameters["@id"].Value = id;
                         await command.ExecuteNonQueryAsync();
                     }
-                    var migrations = new Common.Entities.Migrations.Configuration();
-                    var expected = new DbMigrator(migrations).GetLocalMigrations().ToArray();
-                    Assert.IsTrue(expected.Length > 0);
-                    using (var connection = new SqlConnection(builder.ConnectionString))
+                    Assert.AreEqual(HealthStatus.Unhealthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    command.Parameters.Clear();
+                    command.CommandText = "UPDATE dbo.__MigrationHistory SET ContextKey = @context;";
+                    command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                    await command.ExecuteNonQueryAsync();
+                    scratch.Execute(@"CREATE TABLE dbo.copilot_interactions (id bigint);
+CREATE TABLE dbo.copilot_interaction_keywords (id bigint, interaction_id int);
+CREATE TABLE dbo.copilot_prompt_classifications (interaction_id bigint);");
+                    Assert.AreEqual("defaultHealth.sqlInteractionSchemaMismatch",
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).ReasonKey);
+                    scratch.Execute("ALTER TABLE dbo.copilot_interaction_keywords ALTER COLUMN interaction_id bigint;");
+                    Assert.AreEqual(HealthStatus.Healthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    scratch.Execute("CREATE USER contoso_runtime WITHOUT LOGIN; ALTER ROLE db_datareader ADD MEMBER contoso_runtime;");
+                    using (var runtime = new SqlConnection(connectionString))
                     {
-                        await connection.OpenAsync();
-                        using (var command = connection.CreateCommand())
-                        {
-                            command.CommandText = "CREATE TABLE dbo.__MigrationHistory (MigrationId nvarchar(150) NOT NULL, " +
-                                "ContextKey nvarchar(300) NOT NULL, Model varbinary(max) NOT NULL, ProductVersion nvarchar(32) NOT NULL, " +
-                                "PRIMARY KEY(MigrationId, ContextKey));";
-                            await command.ExecuteNonQueryAsync();
-                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
-                            command.Parameters.AddWithValue("@id", "");
-                            command.Parameters.AddWithValue("@context", "Contoso.WrongContext");
-                            foreach (var id in expected)
-                            {
-                                command.Parameters["@id"].Value = id;
-                                await command.ExecuteNonQueryAsync();
-                            }
-                            Assert.AreEqual(HealthStatus.Unhealthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.Parameters.Clear();
-                            command.CommandText = "UPDATE dbo.__MigrationHistory SET ContextKey = @context;";
-                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Healthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.Parameters.Clear();
-                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
-                            command.Parameters.AddWithValue("@id", "200001010000001_RetiredMigration");
-                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Healthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.Parameters.Clear();
-                            command.CommandText = "SELECT COUNT(*) FROM dbo.__MigrationHistory;";
-                            Assert.AreEqual(expected.Length + 1, (int)await command.ExecuteScalarAsync(),
-                                "The health check must preserve historical migration rows.");
-                            command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
-                            command.Parameters.AddWithValue("@id", "299901010000001_NewerBuild");
-                            command.Parameters.AddWithValue("@context", migrations.ContextKey);
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Unhealthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                            command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id AND ContextKey = @context;";
-                            await command.ExecuteNonQueryAsync();
-                            command.Parameters.Clear();
-                            command.CommandText = "SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0;";
-                            Assert.AreEqual(1, (int)await command.ExecuteScalarAsync(), "The health check must never initialize the entity schema.");
-                            command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id;";
-                            command.Parameters.AddWithValue("@id", expected.Last());
-                            await command.ExecuteNonQueryAsync();
-                            Assert.AreEqual(HealthStatus.Unhealthy,
-                                (await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None)).Status);
-                        }
+                        await runtime.OpenAsync();
+                        using (var change = new SqlCommand("EXECUTE AS USER = 'contoso_runtime';", runtime))
+                            await change.ExecuteNonQueryAsync();
+                        Assert.IsTrue((await DefaultRuntimeHealth.ReadSchemaAsync(runtime, CancellationToken.None)).Current);
+                        scratch.Execute("CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                        var interrupted = await DefaultRuntimeHealth.ReadSchemaAsync(runtime, CancellationToken.None);
+                        Assert.AreEqual(HealthStatus.Unhealthy, interrupted.Health().Status);
+                        Assert.AreEqual("defaultHealth.sqlUpgradeUnfinished", interrupted.IssueKey);
+                        Assert.IsFalse(interrupted.CanUpgrade, "A checkpoint with an existing stamp is not a forward resume.");
                     }
-                    using (var command = master.CreateCommand())
+                    scratch.Execute("DROP TABLE dbo.copilot_interaction_id_upgrade;");
+                    command.Parameters.Clear();
+                    command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                    command.Parameters.AddWithValue("@id", "200001010000001_RetiredMigration");
+                    command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                    await command.ExecuteNonQueryAsync();
+                    Assert.AreEqual(HealthStatus.Healthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    command.Parameters.Clear();
+                    command.CommandText = "SELECT COUNT(*) FROM dbo.__MigrationHistory;";
+                    Assert.AreEqual(expected.Length + 1, (int)await command.ExecuteScalarAsync(),
+                        "The health check must preserve historical migration rows.");
+                    command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
+                    command.Parameters.AddWithValue("@id", "299901010000001_NewerBuild");
+                    command.Parameters.AddWithValue("@context", migrations.ContextKey);
+                    await command.ExecuteNonQueryAsync();
+                    Assert.AreEqual("defaultHealth.sqlSchemaNewer",
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).ReasonKey);
+                    command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id AND ContextKey = @context;";
+                    await command.ExecuteNonQueryAsync();
+                    command.Parameters.Clear();
+                    command.CommandText = "SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0;";
+                    Assert.AreEqual(4, (int)await command.ExecuteScalarAsync(), "The health check must never initialize the entity schema.");
+                    command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id;";
+                    command.Parameters.AddWithValue("@id", expected.Last());
+                    await command.ExecuteNonQueryAsync();
+                    Assert.AreEqual(HealthStatus.Unhealthy,
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                }
+
+                var catalog = builder.InitialCatalog;
+                builder.InitialCatalog = "master";
+                using (var master = new SqlConnection(builder.ConnectionString))
+                using (var command = master.CreateCommand())
+                {
+                    await master.OpenAsync();
+                    command.CommandText = $"ALTER DATABASE [{catalog}] SET READ_ONLY WITH ROLLBACK IMMEDIATE;";
+                    await command.ExecuteNonQueryAsync();
+                    try
                     {
-                        command.CommandText = "ALTER DATABASE [" + catalog + "] SET READ_ONLY;";
-                        await command.ExecuteNonQueryAsync();
                         command.CommandText = "SELECT is_read_only FROM sys.databases WHERE name = @catalog;";
                         command.Parameters.AddWithValue("@catalog", catalog);
                         Assert.IsTrue((bool)await command.ExecuteScalarAsync(), "The isolated fixture must really be read-only.");
-                    }
-                    // Prove the target connection itself rejects a write, not merely that master's
-                    // metadata says READ_ONLY. No change to the monitor or its expected reason.
-                    using (var connection = new SqlConnection(builder.ConnectionString))
-                    {
-                        await connection.OpenAsync();
-                        using (var command = connection.CreateCommand())
+                        // Prove the target connection itself rejects a write, not merely that master's
+                        // metadata says READ_ONLY. No change to the monitor or its expected reason.
+                        using (var target = new SqlConnection(connectionString))
+                        using (var write = target.CreateCommand())
                         {
-                            command.CommandText = "CREATE TABLE dbo.MustNotCreate (id int);";
+                            await target.OpenAsync();
+                            write.CommandText = "CREATE TABLE dbo.MustNotCreate (id int);";
                             var rejection = await Assert.ThrowsExceptionAsync<SqlException>(
-                                async () => await command.ExecuteNonQueryAsync());
+                                async () => await write.ExecuteNonQueryAsync());
                             Assert.AreEqual(3906, rejection.Number, "The owned target must reject writes as read-only.");
                         }
+                        var readOnly = await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None);
+                        Assert.AreEqual("defaultHealth.sqlReadOnly", readOnly.ReasonKey);
                     }
-                    var readOnly = await DefaultRuntimeHealth.CheckSqlAsync(builder.ConnectionString, CancellationToken.None);
-                    Assert.AreEqual("defaultHealth.sqlReadOnly", readOnly.ReasonKey);
-                }
-                finally
-                {
-                    if (created)
+                    finally
                     {
-                        using (var command = master.CreateCommand())
-                        {
-                            command.CommandText = "ALTER DATABASE [" + catalog + "] SET READ_WRITE; DROP DATABASE [" + catalog + "];";
-                            await command.ExecuteNonQueryAsync();
-                        }
+                        // ScratchDatabase's drop does not restore write access.
+                        command.Parameters.Clear();
+                        command.CommandText = $"ALTER DATABASE [{catalog}] SET READ_WRITE WITH ROLLBACK IMMEDIATE;";
+                        await command.ExecuteNonQueryAsync();
                     }
                 }
+            }
+        }
+
+        [TestMethod]
+        public async Task StartupSchemaCheck_ReportsAnInterruptedUpgradeAndAnUnreadableProbeWithoutRawErrors()
+        {
+            var channel = new RecordingChannel();
+            using (var db = ScratchDatabase.Create("StartupSchema"))
+            using (var configuration = new TelemetryConfiguration
+            {
+                TelemetryChannel = channel,
+                ConnectionString = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+            })
+            {
+                db.Execute("CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                var logger = new AnalyticsLogger(new TelemetryClient(configuration), ImporterHeartbeat.ActivityJob);
+                Assert.IsFalse(await DefaultRuntimeHealth.CheckRuntimeSchemaAsync(db.ConnectionString, logger, CancellationToken.None));
+                Assert.IsTrue(channel.Traces.Any(t => t.SeverityLevel == SeverityLevel.Error
+                    && t.Message.Contains("STARTUP-SCHEMA-CHECK: outcome=Unhealthy reason=defaultHealth.sqlUpgradeUnfinished")));
+                Assert.IsFalse(await DefaultRuntimeHealth.CheckRuntimeSchemaAsync("ContosoUnknownSetting=invalid", logger, CancellationToken.None));
+                Assert.IsTrue(channel.Traces.Any(t => t.Message.Contains("outcome=Unknown")));
+                Assert.IsFalse(channel.Traces.Any(t => t.Message.IndexOf("ContosoUnknownSetting", StringComparison.OrdinalIgnoreCase) >= 0));
             }
         }
 
@@ -274,9 +298,14 @@ namespace Tests.UnitTests.InstallTests
         private sealed class RecordingChannel : ITelemetryChannel
         {
             public ConcurrentQueue<EventTelemetry> Events { get; } = new ConcurrentQueue<EventTelemetry>();
+            public ConcurrentQueue<TraceTelemetry> Traces { get; } = new ConcurrentQueue<TraceTelemetry>();
             public bool? DeveloperMode { get; set; }
             public string EndpointAddress { get; set; }
-            public void Send(ITelemetry item) { if (item is EventTelemetry e) Events.Enqueue(e); }
+            public void Send(ITelemetry item)
+            {
+                if (item is EventTelemetry e) Events.Enqueue(e);
+                if (item is TraceTelemetry t) Traces.Enqueue(t);
+            }
             public void Flush() { }
             public void Dispose() { }
         }

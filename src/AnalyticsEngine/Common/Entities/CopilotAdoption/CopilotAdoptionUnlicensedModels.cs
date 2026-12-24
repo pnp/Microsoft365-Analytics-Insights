@@ -48,14 +48,14 @@ namespace Common.Entities.CopilotAdoption
         public int ActiveUsers { get; set; }
 
         [JsonProperty("interactions")]
-        public long Interactions { get; set; }
+        public long? Interactions { get; set; }
 
         /// <summary>Mean interactions per active unlicensed user, normalised to a month.</summary>
         [JsonProperty("interactionsPerUserPerMonth")]
-        public double InteractionsPerUserPerMonth { get; set; }
+        public double? InteractionsPerUserPerMonth { get; set; }
 
         [JsonProperty("agentUsers")]
-        public int AgentUsers { get; set; }
+        public int? AgentUsers { get; set; }
 
         /// <summary>The same habit buckets the licensed population uses, so the two are comparable.</summary>
         [JsonProperty("habitBuckets")]
@@ -70,6 +70,17 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>True when the row cap was hit, so the figures are a floor rather than a total.</summary>
         [JsonProperty("truncated")]
         public bool Truncated { get; set; }
+
+        /// <summary>
+        /// True when everything but the head count is withheld from a reader without See PII, because one to four people
+        /// used Copilot without a licence (#844). Never on a cached summary.
+        /// </summary>
+        [JsonProperty("activityWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? ActivityWithheld { get; set; }
+
+        /// <summary>True when only <see cref="AgentUsers"/> is withheld, because it is about one to four people.</summary>
+        [JsonProperty("agentUsersWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? AgentUsersWithheld { get; set; }
 
         /// <summary>A shallow copy, so a reader's trimmed summary can replace a list without editing the cached one.</summary>
         internal UnlicensedPopulationSummary ShallowCopy() => (UnlicensedPopulationSummary)MemberwiseClone();

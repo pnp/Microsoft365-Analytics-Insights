@@ -6,19 +6,28 @@ using App.ControlPanel;
 using App.ControlPanel.Engine;
 using App.ControlPanel.Engine.Entities;
 using App.ControlPanel.Engine.Models;
+using Common.Entities;
+using Common.Entities.Config;
 using Common.Entities.Installer;
+using Common.Entities.Migrations;
 using DataUtils;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Data.Entity;
+using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
+using System.Data.Entity.Migrations.Infrastructure;
 using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Tests.UnitTests.InstallTests
@@ -31,6 +40,8 @@ namespace Tests.UnitTests.InstallTests
     [TestClass]
     public class InstallerSecretHandlingTests
     {
+        private const string InstallLogClockPredecessor = "202612181430001_PinConversationThreadPages";
+
         const string ConfigPassword = "Synthetic-Config-1";
         const string SqlPassword = "Synthetic-Sql-P@ss1";
         const string InstallerSecret = "Synthetic~Installer.Secret_1";
@@ -82,6 +93,107 @@ namespace Tests.UnitTests.InstallTests
             Assert.IsNull(rows[1].ConfigJson, "Text that is not JSON can't be redacted, so it must not be shown raw.");
             Assert.IsNull(rows[2].ConfigJson);
             CollectionAssert.AreEqual(new[] { true, false, false }, rows.Select(r => r.IsCurrent).ToArray());
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        [TestCategory("SqlIntegration")]
+        public async Task InstallLog_KeepsHistoricalTimeAndUsesTheLastSaveAfterUpgrade(bool manual)
+        {
+            using (var db = ScratchDatabase.Create("InstallClock"))
+            {
+                var migrator = new DbMigrator(new Common.Entities.Migrations.Configuration
+                {
+                    TargetDatabase = new DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient"),
+                });
+                var migration = (IMigrationMetadata)new RecordInstallLogOffset();
+                migrator.Update(InstallLogClockPredecessor);
+                db.Execute("INSERT dbo.sys_configs (date_applied) VALUES ('2026-03-29T02:30:00');");
+
+                if (manual)
+                {
+                    Assert.AreEqual(0, RunInstallLogClockScript(db).Count);
+                    Assert.AreEqual(0, RunInstallLogClockScript(db).Count);
+                    CollectionAssert.AreEqual(Convert.FromBase64String(migration.Target), (byte[])db.Scalar(
+                        $"SELECT Model FROM dbo.__MigrationHistory WHERE MigrationId = N'{migration.Id}'"));
+                    Assert.IsFalse(migrator.GetPendingMigrations().Contains(migration.Id),
+                        "EF must recognize the manually applied install-clock migration.");
+                }
+                else
+                {
+                    migrator.Update(migration.Id);
+                }
+
+                // The current entity model only opens a fully upgraded database.
+                migrator.Update();
+
+                var applied = new DateTimeOffset(2026, 3, 29, 1, 40, 0, TimeSpan.FromHours(-4));
+                using (var context = new AnalyticsEntitiesContext(db.ConnectionString, true, false))
+                {
+                    context.ConfigStates.Add(new ConfigState { DateApplied = applied.DateTime, DateAppliedWithOffset = applied });
+                    await context.SaveChangesAsync();
+                }
+
+                using (var context = new AnalyticsEntitiesContext(db.ConnectionString, true, false))
+                {
+                    var rows = await InstallLogAPIController.LoadEntriesAsync(context);
+                    Assert.AreEqual(2, rows.Count);
+                    Assert.IsTrue(rows[0].IsCurrent);
+                    Assert.AreEqual(applied.DateTime, rows[0].DateApplied);
+                    Assert.AreEqual(applied.UtcDateTime, rows[0].DateAppliedWithOffset.Value.UtcDateTime);
+                    Assert.AreEqual(applied.Offset, rows[0].DateAppliedWithOffset.Value.Offset);
+                    StringAssert.Contains(JsonConvert.SerializeObject(rows[0]), "\"dateAppliedWithOffset\":\"2026-03-29T01:40:00-04:00\"");
+                    Assert.IsFalse(rows[1].IsCurrent);
+                    Assert.AreEqual(new DateTime(2026, 3, 29, 2, 30, 0), rows[1].DateApplied);
+                    Assert.IsNull(rows[1].DateAppliedWithOffset);
+                    Assert.IsNull(JObject.FromObject(rows[1])["dateAppliedWithOffset"]);
+                }
+            }
+        }
+
+        [TestMethod]
+        [TestCategory("SqlIntegration")]
+        public void InstallLogClockScript_RefusesAMissingPredecessorEvenIfTheClientContinues()
+        {
+            using (var db = ScratchDatabase.Create("InstallClockMissingPredecessor"))
+            {
+                db.Execute(@"
+CREATE TABLE dbo.sys_configs (id int NOT NULL PRIMARY KEY);
+CREATE TABLE dbo.__MigrationHistory (MigrationId nvarchar(150) NOT NULL, ContextKey nvarchar(300) NOT NULL,
+    Model varbinary(max) NOT NULL, ProductVersion nvarchar(32) NOT NULL);");
+                var refusal = RunInstallLogClockScript(db).Single();
+                Assert.AreEqual((byte)16, refusal.Class);
+                StringAssert.Contains(refusal.Message, "apply " + InstallLogClockPredecessor + " first");
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM sys.columns WHERE name = N'date_applied_with_offset';"));
+                Assert.AreEqual(0, db.Scalar("SELECT COUNT(*) FROM dbo.__MigrationHistory;"));
+            }
+        }
+
+        private static List<SqlException> RunInstallLogClockScript(ScratchDatabase db)
+        {
+            var directory = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+            while (directory != null && !Directory.Exists(Path.Combine(directory.FullName, "Common", "Entities", "Migrations")))
+                directory = directory.Parent;
+            Assert.IsNotNull(directory, "Run from a build within the AnalyticsEngine checkout.");
+            var migration = (IMigrationMetadata)new RecordInstallLogOffset();
+            var script = File.ReadAllText(Path.Combine(directory.FullName, "Common", "Entities", "Migrations", migration.Id + ".manual.sql"));
+            var errors = new List<SqlException>();
+            using (var connection = new SqlConnection(db.ConnectionString))
+            using (var command = connection.CreateCommand())
+            {
+                connection.Open();
+                // SSMS and sqlcmd without -b continue on the same connection after an error.
+                foreach (var batch in Regex.Split(script, @"(?im)^[ \t]*GO[ \t]*\r?$"))
+                {
+                    command.CommandText = batch;
+                    try { command.ExecuteNonQuery(); }
+                    catch (SqlException ex) { errors.Add(ex); }
+                }
+                command.CommandText = "SELECT 42;";
+                Assert.AreEqual(42, command.ExecuteScalar(), "The script must restore NOEXEC before returning to the client.");
+            }
+            return errors;
         }
 
         [TestMethod]

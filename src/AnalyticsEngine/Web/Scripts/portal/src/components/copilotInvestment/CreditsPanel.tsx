@@ -18,6 +18,7 @@ import {
   BILLING_METHOD_KEYS,
   POLICY_STATUS_KEYS,
   SectionHeading,
+  WithheldMark,
   formatCredits,
   formatMoney,
   formatShare,
@@ -372,8 +373,17 @@ export default function CreditsPanel({ summary, trend, trendLoading, trendError 
                 <TableRow key={b.billingMethod}>
                   <TableCell>{BILLING_METHOD_KEYS[b.billingMethod] ? t(BILLING_METHOD_KEYS[b.billingMethod]) : b.billingMethod}</TableCell>
                   <TableCell className={styles.num}>{b.purchased === null ? t('copilotInvestment.value.unknown') : formatCredits(b.purchased)}</TableCell>
-                  <TableCell className={styles.num}>{b.consumed === null ? t('copilotInvestment.value.unknown') : formatCredits(b.consumed)}</TableCell>
-                  <TableCell className={styles.num}>{b.remaining === null ? t('copilotInvestment.value.unknown') : formatCredits(b.remaining)}</TableCell>
+                  {[b.consumed, b.remaining].map((quantity, i) => (
+                    <TableCell key={i} className={styles.num}>
+                      {b.withheld ? (
+                        <WithheldMark reason={serviceWithheld} />
+                      ) : quantity === null ? (
+                        t('copilotInvestment.value.unknown')
+                      ) : (
+                        formatCredits(quantity)
+                      )}
+                    </TableCell>
+                  ))}
                   <TableCell>{formatShortDate(b.lastModified)}</TableCell>
                 </TableRow>
               ))}

@@ -13,7 +13,7 @@ import {
   tokens,
   type SelectTabEventHandler,
 } from '@fluentui/react-components';
-import { ArrowClockwise16Regular } from '@fluentui/react-icons';
+import { ArrowClockwise16Regular, ArrowDownload16Regular } from '@fluentui/react-icons';
 import Spinner from '../components/Spinner';
 import toast from '../components/toast';
 import AvailabilityBar from '../components/teamsExplorer/AvailabilityBar';
@@ -26,6 +26,7 @@ import PeoplePanel from '../components/teamsExplorer/PeoplePanel';
 import GlobalFilterBar from '../components/globalFilter/GlobalFilterBar';
 import {
   downloadTeamsExport,
+  downloadTeamsWorkbook,
   fetchTeamsAdoption,
   fetchTeamsAvailability,
   fetchTeamsCollaboration,
@@ -44,8 +45,9 @@ import type {
   TeamsMeetings,
   TeamsOverview,
   TeamsPeople,
+  TeamsTab,
 } from '../types/teamsExplorer';
-import { useT, type TranslationKey } from '../i18n';
+import { useI18n, useT, type TranslationKey } from '../i18n';
 import { usePortalAccess } from '../access';
 
 /** The windows the API accepts. Anything else is snapped server-side, so these must agree with it. */
@@ -57,9 +59,7 @@ const WINDOWS: { days: number; labelKey: TranslationKey }[] = [
   { days: 365, labelKey: 'teamsExplorer.page.window.last365Days' },
 ];
 
-type TabKey = 'overview' | 'adoption' | 'meetings' | 'collaboration' | 'conversations' | 'people';
-
-const TABS: { key: TabKey; labelKey: TranslationKey }[] = [
+const TABS: { key: TeamsTab; labelKey: TranslationKey }[] = [
   { key: 'overview', labelKey: 'teamsExplorer.page.tab.overview' },
   { key: 'adoption', labelKey: 'teamsExplorer.page.tab.adoption' },
   { key: 'meetings', labelKey: 'teamsExplorer.page.tab.meetings' },
@@ -78,6 +78,7 @@ const useStyles = makeStyles({
   },
   controls: {
     display: 'flex',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: '8px',
   },
@@ -107,14 +108,17 @@ const useStyles = makeStyles({
 export default function TeamsExplorerPage() {
   const styles = useStyles();
   const t = useT();
+  const { language } = useI18n();
   const access = usePortalAccess();
   const canSeePii = access.seePii;
 
   const [days, setDays] = useState(28);
   const [groupBy, setGroupBy] = useState<TeamsGrouping>('department');
-  const [selectedTab, setSelectedTab] = useState<TabKey>('overview');
+  const [selectedTab, setSelectedTab] = useState<TeamsTab>('overview');
   const [reloadToken, setReloadToken] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const workbook = useRef<AbortController | null>(null);
 
   const [availability, setAvailability] = useState<TeamsAvailability | null>(null);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
@@ -148,9 +152,10 @@ export default function TeamsExplorerPage() {
   useEffect(() => {
     const controller = new AbortController();
     setAvailabilityError(null);
+    setAvailability(null);
 
     fetchTeamsAvailability(controller.signal)
-      .then(setAvailability)
+      .then(value => { if (!controller.signal.aborted) setAvailability(value); })
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
         setAvailabilityError(e instanceof Error ? e.message : t('teamsExplorer.page.error.loadDataSources'));
@@ -159,50 +164,37 @@ export default function TeamsExplorerPage() {
     return () => controller.abort();
   }, [reloadToken]);
 
-  // Loads whichever tab is showing, once. Keeping the "already loaded?" check inside the effect
-  // rather than in the click handler means a period change reloads the visible tab automatically.
-  const loadedRef = useRef<Record<string, boolean>>({});
+  const current = { overview, adoption, meetings, collaboration, conversations, people }[selectedTab];
 
   useEffect(() => {
-    const key = `${selectedTab}:${days}:${groupBy}:${reloadToken}`;
-    if (loadedRef.current[key]) return;
-
-    const alreadyHave =
-      (selectedTab === 'overview' && overview) ||
-      (selectedTab === 'adoption' && adoption) ||
-      (selectedTab === 'meetings' && meetings) ||
-      (selectedTab === 'collaboration' && collaboration) ||
-      (selectedTab === 'conversations' && conversations) ||
-      (selectedTab === 'people' && people);
-    if (alreadyHave) return;
-
-    loadedRef.current[key] = true;
-    const controller = new AbortController();
-    setLoading(true);
     setError(null);
+    setLoading(!current);
+    if (current) return;
+    const controller = new AbortController();
+    const accept = <T,>(set: (value: T) => void) => (value: T) => {
+      if (!controller.signal.aborted) set(value);
+    };
 
     const request = (() => {
       switch (selectedTab) {
         case 'adoption':
-          return fetchTeamsAdoption(days, groupBy, controller.signal).then(setAdoption);
+          return fetchTeamsAdoption(days, groupBy, controller.signal).then(accept(setAdoption));
         case 'meetings':
-          return fetchTeamsMeetings(days, controller.signal).then(setMeetings);
+          return fetchTeamsMeetings(days, controller.signal).then(accept(setMeetings));
         case 'collaboration':
-          return fetchTeamsCollaboration(days, controller.signal).then(setCollaboration);
+          return fetchTeamsCollaboration(days, controller.signal).then(accept(setCollaboration));
         case 'conversations':
-          return fetchTeamsConversations(days, controller.signal).then(setConversations);
+          return fetchTeamsConversations(days, controller.signal).then(accept(setConversations));
         case 'people':
-          return fetchTeamsPeople(days, controller.signal).then(setPeople);
+          return fetchTeamsPeople(days, controller.signal).then(accept(setPeople));
         default:
-          return fetchTeamsOverview(days, controller.signal).then(setOverview);
+          return fetchTeamsOverview(days, controller.signal).then(accept(setOverview));
       }
     })();
 
     request
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
-        // A failed load must be retryable, so drop the "loaded" marker for this key.
-        delete loadedRef.current[key];
         setError(e instanceof Error ? e.message : t('teamsExplorer.page.error.loadSection'));
       })
       .finally(() => {
@@ -210,18 +202,18 @@ export default function TeamsExplorerPage() {
       });
 
     return () => controller.abort();
-  }, [selectedTab, days, groupBy, reloadToken, overview, adoption, meetings, collaboration, conversations, people]);
+  }, [selectedTab, days, groupBy, reloadToken, current]);
 
-  const onTabSelect: SelectTabEventHandler = (_: any, d: any) => setSelectedTab(d.value as TabKey);
+  const onTabSelect: SelectTabEventHandler = (_, d) => setSelectedTab(d.value as TeamsTab);
 
   const runExport = useCallback(
-    async (section: TeamsExportSection) => {
+    async (section: TeamsExportSection, excelLocale?: string) => {
       setExporting(true);
       try {
-        await downloadTeamsExport(section, days, groupBy);
-      toast.success(t('teamsExplorer.page.toast.exportDownloaded'));
+        await downloadTeamsExport(section, days, groupBy, excelLocale ? { excelLocale } : undefined);
+        toast.success(t('teamsExplorer.page.toast.exportDownloaded'));
       } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : t('teamsExplorer.page.toast.exportFailed'));
+        toast.error(e instanceof Error ? e.message : t('teamsExplorer.page.toast.exportFailed'));
       } finally {
         setExporting(false);
       }
@@ -229,13 +221,30 @@ export default function TeamsExplorerPage() {
     [days, groupBy, t],
   );
 
-  const hasData =
-    (selectedTab === 'overview' && overview) ||
-    (selectedTab === 'adoption' && adoption) ||
-    (selectedTab === 'meetings' && meetings) ||
-    (selectedTab === 'collaboration' && collaboration) ||
-    (selectedTab === 'conversations' && conversations) ||
-    (selectedTab === 'people' && people);
+  useEffect(() => {
+    setPreparing(false);
+    return () => workbook.current?.abort();
+  }, [selectedTab, days, groupBy, reloadToken, language, canSeePii]);
+
+  const canDownload = current && !current.queries.some(q => q.error) && availability?.available &&
+    (selectedTab !== 'meetings' || (availability.callsAvailable && !meetings?.distributionsWithheld)) &&
+    (selectedTab !== 'people' || availability.usageReportsAvailable) &&
+    (selectedTab !== 'collaboration' || availability.teamsAnalyticsAvailable) &&
+    (selectedTab !== 'conversations' || conversations?.cognitiveAvailable);
+
+  const exportWorkbook = async () => {
+    const controller = new AbortController();
+    workbook.current = controller;
+    setPreparing(true);
+    try {
+      await downloadTeamsWorkbook(selectedTab, days, groupBy, language, controller.signal);
+      if (!controller.signal.aborted) toast.success(t('teamsExplorer.page.toast.exportDownloaded'));
+    } catch {
+      if (!controller.signal.aborted) toast.error(t('teamsExplorer.excel.failed'));
+    } finally {
+      if (!controller.signal.aborted) setPreparing(false);
+    }
+  };
 
   return (
     <div>
@@ -266,6 +275,10 @@ export default function TeamsExplorerPage() {
             disabled={loading}
           >
             {t('teamsExplorer.page.refresh')}
+          </Button>
+          <Button icon={<ArrowDownload16Regular />} onClick={exportWorkbook}
+            disabled={!canDownload || loading || preparing} aria-busy={preparing}>
+            {preparing ? t('teamsExplorer.excel.busy') : t('teamsExplorer.excel.button')}
           </Button>
         </div>
       </div>
@@ -308,7 +321,7 @@ export default function TeamsExplorerPage() {
           </MessageBar>
         )}
 
-        {loading && !hasData && <Spinner label={t('teamsExplorer.page.loading')} />}
+        {loading && !current && <Spinner label={t('teamsExplorer.page.loading')} />}
 
         {selectedTab === 'overview' && overview && <OverviewPanel data={overview} />}
 
@@ -330,8 +343,8 @@ export default function TeamsExplorerPage() {
             data={collaboration}
             analyticsAvailable={availability?.teamsAnalyticsAvailable ?? true}
             authorisedTeams={availability?.authorisedTeams ?? 0}
-            onExportTeams={() => runExport('teams')}
-            onExportChannels={() => runExport('channels')}
+            onExportTeams={(locale) => runExport('teams', locale)}
+            onExportChannels={(locale) => runExport('channels', locale)}
             exporting={exporting}
           />
         )}
@@ -342,8 +355,8 @@ export default function TeamsExplorerPage() {
           <PeoplePanel
             data={people}
             usageReportsAvailable={availability?.usageReportsAvailable ?? true}
-            onExportChampions={() => runExport('people')}
-            onExportDormant={() => runExport('dormant')}
+            onExportChampions={(locale) => runExport('people', locale)}
+            onExportDormant={(locale) => runExport('dormant', locale)}
             exporting={exporting}
             showPii={canSeePii}
           />

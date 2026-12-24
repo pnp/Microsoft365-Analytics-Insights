@@ -35,43 +35,28 @@ namespace Tests.UnitTests
         private const string CurrentTeam = "Contoso Current";
         private const string LapsedTeam = "Contoso Lapsed";
 
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
-
-        private static string _database;
-        private static string _connectionString;
+        private static ScratchDatabase _database;
         private static TeamsExplorerQuery _window;
 
         [ClassInitialize]
         public static void CreateMigratedDatabase(TestContext context)
         {
             _window = TeamsExplorerQuery.Create(28, DateTime.UtcNow);
-            _database = "TeamsExplorerMembership_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _database = ScratchDatabase.Create("TeamsExplorerMembership");
             new DbMigrator(new Configuration
             {
-                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient"),
+                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
             }).Update();
 
             Seed();
         }
 
         [ClassCleanup]
-        public static void DropDatabase()
-        {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
-        }
+        public static void DropDatabase() => _database?.Drop(timeoutSeconds: 30);
 
         private static void Seed()
         {
-            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var members = Enumerable.Range(1, ReportScopeResolver.MinimumPeopleWithoutSeePii)
                     .Select(i => new User { UserPrincipalName = $"member{i}@contoso.com", AccountEnabled = true })
@@ -108,6 +93,7 @@ namespace Tests.UnitTests
                 Date = _window.ToExclusiveUtc.AddDays(-2),
                 ChatsCount = 12,
                 SentimentScore = 0.8,
+                ScoredMessagesCount = 1,
             });
         }
 
@@ -167,27 +153,47 @@ namespace Tests.UnitTests
                 "The current team's channel sentiment is shown.");
         }
 
+        [TestMethod]
+        public async Task AnUnweightedTeamWithTheSameName_DoesNotRaiseTheSentimentPrivacyFloor()
+        {
+            using (var scratch = ScratchDatabase.Create("TeamsSentimentFloor"))
+            {
+                scratch.Execute(@"
+CREATE TABLE dbo.teams (id int NOT NULL PRIMARY KEY, [name] nvarchar(100) NOT NULL);
+CREATE TABLE dbo.teams_channels (id int NOT NULL PRIMARY KEY, team_id int NOT NULL, [name] nvarchar(100) NOT NULL);
+CREATE TABLE dbo.team_membership_log (team_id int NOT NULL, user_id int NOT NULL, [date] datetime NOT NULL);
+CREATE TABLE dbo.teams_channel_stats_log (channel_id int NOT NULL, [date] datetime NOT NULL,
+    chats_count int NULL, sentiment_score float NULL, scored_messages_count int NULL);
+INSERT dbo.teams VALUES (1, N'Contoso'), (2, N'Contoso');
+INSERT dbo.teams_channels VALUES (1, 1, N'General'), (2, 2, N'General');
+INSERT dbo.team_membership_log VALUES (1, 1, '20260105'), (2, 2, '20260105'), (2, 3, '20260105'),
+    (2, 4, '20260105'), (2, 5, '20260105'), (2, 6, '20260105');
+INSERT dbo.teams_channel_stats_log VALUES (1, '20260105', 10, 0.8, 1), (2, '20260105', 30, 0.3, NULL);");
+
+                using (var db = new AnalyticsEntitiesContext(scratch.ConnectionString, true, false))
+                {
+                    foreach (var sql in new[] { TeamsExplorerSql.SentimentByTeam, TeamsExplorerSql.SentimentByChannel })
+                    {
+                        var rows = await db.Database.SqlQuery<TeamsSentimentRow>(sql,
+                            new SqlParameter("@top", 10), new SqlParameter("@from", new DateTime(2026, 1, 1)),
+                            new SqlParameter("@to", new DateTime(2026, 1, 6))).ToListAsync();
+                        var row = rows.Single();
+                        Assert.AreEqual(1, row.Members, "Only the team that contributed scores can count toward the floor.");
+                        Assert.AreEqual(40, row.Messages, "The message total still includes the older activity.");
+                    }
+                }
+            }
+        }
+
         private static async Task<(TeamsCollaboration Collaboration, TeamsConversations Conversations)> ReadSectionsAsync()
         {
-            var store = new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_connectionString));
+            var store = new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString));
             var collaboration = await store.GetCollaborationAsync(_window);
             var conversations = await store.GetConversationsAsync(_window, true);
 
             var failed = collaboration.Queries.Concat(conversations.Queries).Where(q => q.Error != null).ToList();
             Assert.AreEqual(0, failed.Count, string.Join(" | ", failed.Select(q => $"{q.Key}: {q.Error}")));
             return (collaboration, conversations);
-        }
-
-        private static void Execute(string connectionString, string sql)
-        {
-            using (var connection = new SqlConnection(connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = sql;
-                command.CommandTimeout = 0;
-                command.ExecuteNonQuery();
-            }
         }
     }
 }

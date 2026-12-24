@@ -2,6 +2,7 @@ using Common.Entities;
 using Common.Entities.Entities;
 using Common.Entities.Entities.Teams;
 using Common.Entities.Teams;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Data.Entity;
@@ -15,17 +16,21 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
     /// <summary>
     /// A per-save adapter over the existing per-chunk lookup manager. Disabling automatic detection
     /// avoids quadratic EF tracking on large Teams; each existing flush explicitly detects changes.
-    /// Dispose restores the caller's tracking setting, including on failure. No new transaction.
+    /// Dispose restores the caller's tracking setting, including on failure.
     /// </summary>
     public sealed class SqlTeamsPersistenceStore : ITeamsPersistenceStore, IDisposable
     {
         private readonly TeamsAndCallsDBLookupManager _lookup;
         private readonly bool _autoDetectWasEnabled;
         private readonly System.Data.Entity.Core.Objects.ObjectContext _objectContext;
+        private readonly TeamsChannelReplayStore _replay;
+        private readonly Dictionary<string, TeamChannel> _savedChannels = new Dictionary<string, TeamChannel>(StringComparer.Ordinal);
+        private readonly List<(TeamsUserReaction Fact, string Key)> _reactionClaims = new List<(TeamsUserReaction, string)>();
 
         public SqlTeamsPersistenceStore(TeamsAndCallsDBLookupManager lookup)
         {
             _lookup = lookup ?? throw new ArgumentNullException(nameof(lookup));
+            _replay = new TeamsChannelReplayStore(lookup.Database);
             _autoDetectWasEnabled = lookup.Database.Configuration.AutoDetectChangesEnabled;
             _objectContext = ((IObjectContextAdapter)lookup.Database).ObjectContext;
             lookup.Database.Configuration.AutoDetectChangesEnabled = false;
@@ -81,6 +86,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         /// (<c>TeamMembershipLookupBenchmarkTests</c>): a 2,000-member Team's check went from 2,000 queries and 7.0M logical
         /// reads to one query and 59. Rows are written at midnight UTC, but the range also matches any time of day, as the old
         /// comparison did.
+        /// When there are enough uncached UPNs, read existing users in bounded groups. Only exact spellings enter the
+        /// existing cache from this lookahead, in member order. A miss or legacy spelling still follows the original lookup and save path.
         /// </remarks>
         public async Task SaveMembers(List<BaseUser> members, O365Team team)
         {
@@ -93,12 +100,35 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     .Select(t => t.UserID)
                     .ToListAsync()
                 : new List<int>());
-            foreach (var member in members)
+            const int window = TeamsAndCallsDBLookupManager.MemberLookupWindow;
+            for (var start = 0; start < members.Count; start += window)
             {
-                var user = await _lookup.GetOrCreateUser(member.UserPrincipalName, true);
-                if (loggedToday.IsNew(user))
+                var end = start + Math.Min(window, members.Count - start);
+                IReadOnlyDictionary<string, User> existing = null;
+                var canReadAhead = true;
+                for (var i = start; i < end; i++)
                 {
-                    _lookup.Database.TeamMembershipLogs.Add(new TeamMembershipLog { Team = dbTeam, User = user, Date = today });
+                    var name = members[i].UserPrincipalName;
+                    if (!_lookup.TryUseMemberUser(name, existing, out var user))
+                    {
+                        if (canReadAhead)
+                        {
+                            canReadAhead = false;
+                            existing = await _lookup.ReadExistingMemberUsers(Enumerable.Range(i, end - i)
+                                .Select(index => members[index]?.UserPrincipalName));
+                        }
+                        if (!_lookup.TryUseMemberUser(name, existing, out user))
+                        {
+                            // The normal lookup can create a user and flush pending relationships. Never
+                            // consume a result read before that boundary, or seed the cache out of order.
+                            existing = null;
+                            user = await _lookup.GetOrCreateUser(name, true);
+                        }
+                    }
+                    if (loggedToday.IsNew(user))
+                    {
+                        _lookup.Database.TeamMembershipLogs.Add(new TeamMembershipLog { Team = dbTeam, User = user, Date = today });
+                    }
                 }
             }
         }
@@ -106,6 +136,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         public async Task<TeamChannel> SaveChannel(ChannelWithReactions channel, TeamDefinition team)
         {
             var existingChannelSQL = await _lookup.GetTeamChannel(channel.Id, channel.DisplayName, team);
+            _savedChannels[channel.Id] = existingChannelSQL;
             if (!existingChannelSQL.IsSavedToDB)
             {
                 _lookup.Database.TeamChannels.Add(existingChannelSQL);
@@ -134,6 +165,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             return existingChannelSQL;
         }
 
+        public Task PrepareChannelActivity(O365Team source, ILogger logger)
+            => _replay.Prepare(source, _savedChannels, logger);
+
+        public Task<ITeamsActivityTransaction> BeginChannelActivity() => _replay.Begin();
+
         public async Task SaveStats(MessageCognitiveStats stats, TeamDefinition team)
         {
             var dbChannel = await _lookup.GetTeamChannel(stats.Channel.Id, stats.Channel.DisplayName, team);
@@ -141,7 +177,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 .Where(s => s.Date == stats.ForDate.Date && s.ChannelID == dbChannel.ID).SingleOrDefaultAsync();
             if (existingLog == null)
             {
-                existingLog = new ChannelStatsLog { Channel = dbChannel, ChatsCount = stats.ChatsCount, SentimentScore = stats.Sentiment, Date = stats.ForDate.Date };
+                existingLog = new ChannelStatsLog
+                {
+                    Channel = dbChannel,
+                    ChatsCount = stats.ChatsCount,
+                    ScoredMessagesCount = stats.ScoredMessagesCount,
+                    SentimentScore = stats.Sentiment,
+                    Date = stats.ForDate.Date
+                };
                 _lookup.Database.TeamChannelStats.Add(existingLog);
             }
             else
@@ -184,7 +227,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     ? await _lookup.GetOrCreateUser(r.GraphUser.UserPrincipalName, false)
                     : await _lookup.GetOrCreateUnknownUser(false);
                 var channel = await _lookup.GetTeamChannel(r.ChannelId);
-                _lookup.Database.TeamsUserReactions.Add(new TeamsUserReaction { Reaction = reaction, User = user, Channel = channel, Date = r.When });
+                var fact = new TeamsUserReaction { Reaction = reaction, User = user, Channel = channel, Date = r.When };
+                _lookup.Database.TeamsUserReactions.Add(fact);
+                if (r.ReplayKey != null) _reactionClaims.Add((fact, r.ReplayKey));
             }
         }
 
@@ -199,6 +244,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             }
             _lookup.Database.ChangeTracker.DetectChanges();
             await _lookup.Database.SaveChangesAsync();
+            await _replay.ClaimReactions(_reactionClaims);
         }
 
         /// <summary>

@@ -51,8 +51,8 @@ namespace Web.AnalyticsWeb.Models.Health
     /// <summary>
     /// Lightweight overview served by <c>api/Health/summary</c> (the default sub-section). Rolls the
     /// individual sections up into one traffic-light, but deliberately skips the heavy SQL row-count /
-    /// freshness scans (those load only when the Data sub-section is opened): the roll-up only needs
-    /// database <em>reachability</em>, which is a cheap <c>SELECT 1</c> probe.
+    /// freshness scans (those load only when the Data sub-section is opened). The SQL probes check
+    /// reachability and identity metadata without reading the interaction table.
     /// </summary>
     public class HealthSummary
     {
@@ -68,6 +68,10 @@ namespace Web.AnalyticsWeb.Models.Health
         public string OverallStatus { get; set; } = HealthStatusNames.Unknown;
         [JsonProperty("overallReasons")]
         public List<string> OverallReasons { get; set; } = new List<string>();
+
+        /// <summary>Percent of the ID column's positive range reached, for the type it has now, rounded down to one decimal. Null is unknown.</summary>
+        [JsonProperty("copilotInteractionIdUsedPercent")]
+        public decimal? CopilotInteractionIdUsedPercent { get; set; }
 
         /// <summary>Per-section traffic-lights so the Overview is an at-a-glance board without opening every tab.</summary>
         [JsonProperty("sections")]
@@ -230,9 +234,11 @@ namespace Web.AnalyticsWeb.Models.Health
         [JsonProperty("configError")]
         public string ConfigError { get; set; }
 
-        /// <summary>Null = couldn't check; true = DB at this build's latest migration; false = migrations pending (DB behind build).</summary>
+        /// <summary>Null = couldn't check; false = pending, unfinished or newer schema.</summary>
         [JsonProperty("schemaUpToDate")]
         public bool? SchemaUpToDate { get; set; }
+        [JsonProperty("schemaIssueKey")]
+        public string SchemaIssueKey { get; set; }
         [JsonProperty("pendingMigrations")]
         public List<string> PendingMigrations { get; set; } = new List<string>();
         [JsonProperty("schemaError")]

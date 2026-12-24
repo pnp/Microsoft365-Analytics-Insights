@@ -89,7 +89,7 @@ namespace Tests.UnitTests
         [TestMethod]
         public void ReportParser_Csv_IsReadByColumnName_WithQuotedValues()
         {
-            var csv = "\uFEFFBilledCredits,ResourceName,ConsumptionDate,EnvironmentID,ResourceID,Feature,Channel,NonBilledCredits\r\n"
+            var csv = "\uFEFFbilledcredits,ResourceName,ConsumptionDate,EnvironmentID,ResourceID,Feature,Channel,NonBilledCredits\r\n"
                 + "1.50,\"Contoso \"\"HR\"\", helper\",2026-11-18T00:00:00,env-1,agent-1,Generative answer,Teams,0.25\r\n"
                 + "\"2.00\",\"Multi\nline\",2026-11-19T00:00:00Z,env-1,agent-2,,,0\r\n";
 
@@ -408,6 +408,46 @@ namespace Tests.UnitTests
             Assert.AreEqual(9m, store.Credits.Single().BilledCredits);
             Assert.AreEqual(0, store.CreditReplaceCalls.Count);
             Assert.AreEqual(1, (await operations.GetAsync()).DownloadAttempts);
+        }
+
+        [DataTestMethod]
+        [DataRow(206, "[{\"consumptiondate\":\"2026-11-18\",\"BilledCredits\":2,\"NonBilledCredits\":0}]",
+            DisplayName = "Partial HTTP response with valid JSON")]
+        [DataRow(200, "[{\"ConsumptionDate\":\"2026-11-18\",\"BilledCredits\":1,\"NonBilledCredits\":0},"
+            + "{\"ConsumptionDate\":\"2026-11-18\",\"BilledCredits\":2,\"BilledCredits\":3,\"NonBilledCredits\":0}]",
+            DisplayName = "JSON repeated property after a valid row")]
+        [DataRow(200, "[{\"ConsumptionDate\":\"2026-11-18\",\"BilledCredits\":2,\"billedcredits\":3,\"NonBilledCredits\":0}]",
+            DisplayName = "JSON repeated property with different casing")]
+        [DataRow(200, "ConsumptionDate,BilledCredits, billedcredits ,NonBilledCredits\r\n2026-11-18,2,3,0\r\n",
+            DisplayName = "CSV repeated header after normalisation")]
+        public async Task ReportImport_RejectsPartialOrAmbiguousDownloadsWithoutReplacingStoredDays(int statusCode, string body)
+        {
+            var (_, _, store, operations) = PendingImporter();
+            var day = new DateTime(2026, 11, 18);
+            store.Credits.Add(new CopilotStudioCreditDaily
+            {
+                UsageDate = day, AgentId = "agent-a", BilledCredits = 9m, DimensionHash = "stored-1",
+            });
+            var handler = new ScriptedHttpHandler(request =>
+            {
+                if (request.Uri == OperationUrl)
+                    return Respond(HttpStatusCode.OK, location: DownloadUrl, body: "{\"status\":\"Succeeded\"}");
+                Assert.AreEqual(DownloadUrl, request.Uri);
+                return new HttpResponseMessage((HttpStatusCode)statusCode) { Content = new ByteArrayContent(Gzip(body)) };
+            });
+
+            using (var client = new AutoThrottleHttpClient(handler, Logger))
+            {
+                var source = new PowerPlatformLicensingCreditSource(client, Logger, delegated: true);
+                var clock = new FixedClock(new DateTime(2026, 11, 20, 6, 0, 0, DateTimeKind.Utc));
+                var outcome = await new CopilotStudioCreditImporter(Logger, source, store, 7, clock, operations).ImportConsumptionAsync();
+
+                Assert.IsTrue(outcome.IsPending, "A failed download retries the existing report rather than marking it imported.");
+                Assert.AreEqual(0, store.CreditReplaceCalls.Count);
+                Assert.AreEqual(9m, store.Credits.Single().BilledCredits);
+                Assert.AreEqual(1, (await operations.GetAsync()).DownloadAttempts);
+                CollectionAssert.AreEqual(new[] { OperationUrl, DownloadUrl }, handler.Requests.Select(r => r.Uri).ToArray());
+            }
         }
 
         [TestMethod]

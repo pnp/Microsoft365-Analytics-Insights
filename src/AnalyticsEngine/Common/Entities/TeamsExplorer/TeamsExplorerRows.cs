@@ -53,6 +53,20 @@ namespace Common.Entities.TeamsExplorer
         {
             public long Calls { get; set; }
             public int OutOfHoursCalls { get; set; }
+            public int? DistinctAttendees { get; set; }
+
+            /// <summary>Of the attendees, those of a call that started outside working hours; null, with the two below, when not counted.</summary>
+            public int? OutOfHoursAttendees { get; set; }
+            public int? InHoursAttendees { get; set; }
+            public int? OutOfHoursBeforeNightAttendees { get; set; }
+        }
+
+        /// <summary>The people behind one of the Meetings tab's figures - see <see cref="TeamsCallPeople"/>.</summary>
+        public class CallPeopleRow
+        {
+            public string Kind { get; set; }
+            public string Key { get; set; }
+            public int People { get; set; }
         }
 
         public class UsageTrendRow
@@ -218,6 +232,7 @@ namespace Common.Entities.TeamsExplorer
             public int ActiveChannels { get; set; }
             public long ChannelMessages { get; set; }
             public long Reactions { get; set; }
+            public int ReactingPeople { get; set; }
         }
 
         public class TeamLeaderboardRow
@@ -271,6 +286,9 @@ namespace Common.Entities.TeamsExplorer
             public DateTime WeekStart { get; set; }
             public double? Sentiment { get; set; }
             public long Messages { get; set; }
+
+            /// <summary>Members of the largest team whose messages were scored that week (see <see cref="SentimentRow.Members"/>).</summary>
+            public int Members { get; set; }
         }
 
         public class SentimentRow

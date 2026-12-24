@@ -16,7 +16,6 @@ import {
   Tooltip,
 } from '@fluentui/react-components';
 import {
-  ArrowDownload16Regular,
   ArrowClockwise16Regular,
   ArrowTrendingLines20Regular,
   Clock20Regular,
@@ -31,6 +30,7 @@ import {
   coworkExportUrl,
   type AdoptionFailure,
 } from '../../api/copilotAdoptionApi';
+import ReportCsvExportButton from '../shared/ReportCsvExportButton';
 import type {
   AdoptionFilterOptions,
   CopilotAdoptionOptions,
@@ -52,6 +52,7 @@ import {
   DetailStats,
   ExpandAllButton,
   ExpandableUserCell,
+  FewPeopleDash,
   PartialPrintNote,
   PrintedFilters,
   ScoreBar,
@@ -510,10 +511,8 @@ export default function CoworkPanel({
     summary.diagnostics?.generationId, onGenerationChanged, onLoadingChange]);
 
   const sortValue = `${filters.sortBy}:${filters.sortDesc ? 'desc' : 'asc'}`;
-  const exportUrl = useMemo(
-    () => coworkExportUrl(windowDays, filters, seatLicenceTypeIds, ...(dateRange ? [dateRange] as const : [])),
-    [windowDays, filters, seatLicenceTypeIds],
-  );
+  const exportUrl = (excelLocale?: string) =>
+    coworkExportUrl(windowDays, filters, seatLicenceTypeIds, dateRange, excelLocale);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
@@ -742,8 +741,10 @@ export default function CoworkPanel({
         <Text size={200} className={styles.sectionNote}>
           {t('copilotAdoptionCowork.departmentReadiness.guidance')}
         </Text>
-        <CoworkQuadrant points={summary.coworkQuadrant} options={options} />
-        <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments']} />
+        {(summary.coworkQuadrant.length > 0 || !summary.smallestGroupsWithheld?.includes('fewActiveDepartments')) && (
+          <CoworkQuadrant points={summary.coworkQuadrant} options={options} />
+        )}
+        <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments', 'fewActiveDepartments']} />
       </Card>
       </div>
 
@@ -801,7 +802,9 @@ export default function CoworkPanel({
                     <td className={`${table.td} ${table.tdNumeric}`}>
                       {formatCount(row.averageCoordinationLoad)}
                     </td>
-                    <td className={`${table.td} ${table.tdNumeric}`}>{Math.round(row.averageFluency)}</td>
+                    <td className={`${table.td} ${table.tdNumeric}`}>
+                      {row.averageFluency === null ? <FewPeopleDash /> : Math.round(row.averageFluency)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -962,11 +965,16 @@ export default function CoworkPanel({
           </Button>
           <Tooltip
             content={t('copilotAdoptionCowork.actions.exportTooltip')}
-            relationship="description"
+            relationship="inaccessible"
           >
-            <Button size="small" icon={<ArrowDownload16Regular />} as="a" href={exportUrl}>
-              {t('copilotAdoptionCowork.actions.exportCsv')}
-            </Button>
+            <div>
+              <ReportCsvExportButton
+                appearance="secondary"
+                description={t('copilotAdoptionCowork.actions.exportTooltip')}
+                label={t('copilotAdoptionCowork.actions.exportCsv')}
+                exportUrl={exportUrl}
+              />
+            </div>
           </Tooltip>
         </div>
 

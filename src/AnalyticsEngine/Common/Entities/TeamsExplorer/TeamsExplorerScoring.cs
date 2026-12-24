@@ -61,6 +61,8 @@ namespace Common.Entities.TeamsExplorer
 
         /// <summary>False when Teams deep analytics is off, so governance cannot be judged.</summary>
         public bool TeamsAnalyticsAvailable { get; set; }
+
+        internal TeamsJudgementInputs Copy() => (TeamsJudgementInputs)MemberwiseClone();
     }
 
     /// <summary>A short plain-English statement about the tenant, with the tone it should be shown in.</summary>
@@ -93,6 +95,11 @@ namespace Common.Entities.TeamsExplorer
 
         /// <summary>Why it matters / what to do, in one sentence.</summary>
         public string Detail { get; }
+
+        // Only the figure in this finding, so the workbook can translate it without parsing English
+        // prose or reaching back into the unprojected inputs. The JSON contract stays unchanged.
+        [JsonIgnore] internal double? SharePct { get; set; }
+        [JsonIgnore] internal int? OwnerlessTeams { get; set; }
     }
 
     /// <summary>
@@ -141,6 +148,9 @@ namespace Common.Entities.TeamsExplorer
         /// figures are withheld (<see cref="TeamsOverview.WithoutSmallGroups"/>).
         /// </summary>
         public static readonly IReadOnlyCollection<string> UsageJudgementKeys = new[] { "reach", "open-collaboration", "meeting-load" };
+
+        // Even the usage-report fallback is selected using the two call-record figures.
+        internal static readonly IReadOnlyCollection<string> CallSelectedJudgementKeys = new[] { "after-hours", "organiser-concentration", "meeting-load" };
 
         /// <summary>
         /// Working days (Mon-Fri) in a half-open UTC window. This is the denominator for the segment
@@ -283,11 +293,12 @@ namespace Common.Entities.TeamsExplorer
             var total = ordered.Sum();
             if (total <= 0) return 0;
 
-            var take = (int)Math.Ceiling(ordered.Count * TopDecileFraction);
-            if (take < 1) take = 1;
-
-            return Percentage(ordered.Take(take).Sum(), total);
+            return Percentage(ordered.Take(TopDecilePeople(ordered.Count)).Sum(), total);
         }
+
+        /// <summary>How many of <paramref name="contributors"/> the busiest tenth is: at least one of any, and none of none.</summary>
+        internal static int TopDecilePeople(int contributors) =>
+            contributors <= 0 ? 0 : Math.Max(1, (int)Math.Ceiling(contributors * TopDecileFraction));
 
         /// <summary>
         /// The headline findings for the Overview tab.
@@ -346,7 +357,7 @@ namespace Common.Entities.TeamsExplorer
                     : "Channel posts stay searchable for the whole team, unlike private chats.");
         }
 
-        private static TeamsJudgement MeetingLoadFinding(TeamsJudgementInputs inputs)
+        internal static TeamsJudgement MeetingLoadFinding(TeamsJudgementInputs inputs)
         {
             var afterHours = inputs.AfterHoursPct;
             var concentration = inputs.OrganiserConcentrationPct;
@@ -359,7 +370,7 @@ namespace Common.Entities.TeamsExplorer
                     $"{FormatPercent(afterHours)}% of calls started outside working hours or at the weekend.",
                     "Sustained out-of-hours meeting load is a wellbeing signal worth looking at by "
                     + "department. Note that call times are recorded in UTC, so a genuinely global "
-                    + "tenant will read high here.");
+                    + "tenant will read high here.") { SharePct = afterHours };
             }
 
             if (concentration >= 60)
@@ -369,7 +380,7 @@ namespace Common.Entities.TeamsExplorer
                     "warning",
                     $"The busiest tenth of organisers ran {FormatPercent(concentration)}% of all meetings.",
                     "Meeting organisation is concentrated in a small group. That is normal for a "
-                    + "coordination function, and a bottleneck anywhere else.");
+                    + "coordination function, and a bottleneck anywhere else.") { SharePct = concentration };
             }
 
             return new TeamsJudgement(
@@ -389,7 +400,7 @@ namespace Common.Entities.TeamsExplorer
                     "critical",
                     $"{inputs.OwnerlessTeams:N0} of {inputs.TotalTeams:N0} teams have no recorded owner.",
                     "An ownerless team cannot be governed: nobody can approve membership, manage its "
-                    + "files or archive it when the work ends.");
+                    + "files or archive it when the work ends.") { OwnerlessTeams = inputs.OwnerlessTeams };
             }
 
             var dormant = inputs.TotalTeams - inputs.ActiveTeams;

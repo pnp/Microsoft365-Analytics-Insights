@@ -48,9 +48,6 @@ namespace Tests.UnitTests
     [TestCategory("SqlIntegration")]
     public class AgentProfileSqlIntegrationTests
     {
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
-
         private const string AgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000a1";
         private const string OtherAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000a2";
         private const string IdleAgentKey = "CopilotStudio.Declarative.00000000-0000-0000-0000-0000000000a3";
@@ -77,32 +74,36 @@ namespace Tests.UnitTests
 
         private static string _database;
         private static string _connectionString;
+        private static ScratchDatabase _scratch;
         private static readonly Dictionary<string, int> UserIds = new Dictionary<string, int>(StringComparer.Ordinal);
 
         [ClassInitialize]
         public static void CreateSeededDatabase(TestContext context)
         {
-            _database = "AgentProfileIntegration_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
-            new DbMigrator(new Configuration
+            _scratch = ScratchDatabase.Create("AgentProfile");
+            try
             {
-                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient")
-            }).Update();
-
-            Seed();
+                var connection = new SqlConnectionStringBuilder(_scratch.ConnectionString) { MultipleActiveResultSets = true };
+                _database = connection.InitialCatalog;
+                _connectionString = connection.ConnectionString;
+                new DbMigrator(new Configuration
+                {
+                    TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient")
+                }).Update();
+                Seed();
+            }
+            catch
+            {
+                DropDatabase();
+                throw;
+            }
         }
 
         [ClassCleanup]
         public static void DropDatabase()
         {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
+            _scratch?.Dispose();
+            _scratch = null;
         }
 
         #region The summary

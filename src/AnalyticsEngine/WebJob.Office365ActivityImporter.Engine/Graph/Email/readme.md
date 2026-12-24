@@ -59,6 +59,14 @@ enabled. Relevant settings:
   whose mailbox Graph can't find (HTTP 404: a deleted account, or one with no Exchange Online mailbox) is
   remembered in a no-mailbox skip list and not asked for again until the next full sweep, every
   `SentEmailNoMailboxRetryHours` (default 24; 0 checks every mailbox every cycle).
+- **Time limit** – At least one Graph call is made per mailbox per cycle, so sent email runs after every other import in the
+  cycle, for at most `SentEmailMaxMinutesPerCycle` minutes (default 60; 0 means no limit; a negative or non-numeric value means
+  the default). When the time is up no further mailbox is started, the ones being read are finished and saved, and the next cycle
+  carries on with the ones not reached before starting again at the first user. So on a tenant whose mailboxes don't all fit
+  in one cycle, sent email lags by the number of cycles a full round takes. A throttling wait (`Retry-After`) that would outlast
+  the limit ends the run instead of being waited for, and a request still unanswered 5 minutes after the limit is cancelled;
+  neither counts as a failed mailbox. The position is one row, `SentEmailImportPosition`, in the `SentEmails` partition: the ID of
+  the user the last run got to, present only while a round is part-way through. Delete it to start again at the first user.
 - **Cognitive Services (optional)** – Set `CognitiveEndpoint` and `CognitiveKey` in app settings to
   enable sentiment scoring (`SentEmail.CognitiveScore`). When not configured, messages are imported
   without a sentiment score.
@@ -80,7 +88,7 @@ enabled. Relevant settings:
   (a `SentEmailStateDegraded` warning says so, once). Progress survives from cycle to cycle but not a restart, after which
   every mailbox is read again from the start of its sent items.
 - **Quarantine** – A mailbox whose save or checkpoint write fails on 3 cycles in a row is quarantined for 24 hours: it is
-  not read, its failure no longer fails the section (which would skip every Graph section after it), and a
+  not read, its failure no longer fails the section, and a
   `SentEmailMailboxQuarantined` error names its user id. Its checkpoint is left as it was. State is one row,
   `SentEmailMailboxQuarantine`, in the `SentEmails` partition, keyed by user id; delete it to release every mailbox. If every mailbox
   in a chunk fails, that is the database or storage failing and nothing is counted against any mailbox.
@@ -93,6 +101,10 @@ enabled. Relevant settings:
 One `SentEmailChunk:` line per chunk of mailboxes (Warning when anything failed or was skipped): mailboxes, loaded, committed,
 failed, quarantined, messages, inserted, recipients, and the milliseconds spent loading, resolving addresses, checking existing
 keys, scoring, persisting and writing checkpoints. A mailbox that fails is logged on its own, by user id - never by UPN.
+
+One `SentEmailTimeLimit:` line (Information) per run that stopped at its time limit: mailboxes read, remaining and to read, the
+limit, and whether the time was up (`limitReached`) or Graph asked for a longer wait than was left (`throttledPastLimit`).
+`SentEmailPositionUnavailable:` (Warning) means the state store could not read or write where the next run starts; the run goes on.
 
 ## Data model
 
@@ -124,6 +136,15 @@ recorded twice for the same message.
 
 Lookup table for sender and recipient email addresses, shared by `from_address_id` on `sent_emails`
 and `recipient_address_id` on `sent_email_recipients`.
+
+The User Scope purge removes a recipient address when deleting its last reference, in the same SQL
+transaction as the recipient link. It keeps addresses still used by any message, as either sender or
+recipient. This cleanup does not search for orphan addresses from earlier runs. If a mailbox import
+has already looked up an address that the purge then removes, SQL rejects the stale ID; the mailbox
+transaction rolls back and the unchanged checkpoint lets a later cycle replay it. A message that
+arrives too late for recipient cleanup is kept, and the affected user is reported as skipped. Rerun
+the purge to clear the late rows. Apply the database upgrade before using the updated purge; its
+recipient-address index is built offline on editions without online builds and can block writes.
 
 ## Operational notes
 

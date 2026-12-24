@@ -77,11 +77,25 @@ const reports: Record<keyof typeof en, string> = {
   'reports.callsInfo.teamsExplorerLink': 'Explorador de Teams',
   'reports.clampedWindow': 'Se muestran los últimos {current} meses en lugar de {selected}. Este informe lee un registro por persona y día, por lo que no se puede generar una ventana más larga a tiempo en un inquilino grande.',
   'reports.promptInsights.notConfigured': 'Los datos de solicitudes (frases comunes, sentimiento semanal e idioma de las solicitudes) no se muestran porque Azure AI Language no está configurado. Esos tres gráficos se crean a partir del enriquecimiento cognitivo del historial de solicitudes de Copilot, así que sin él siempre estarían vacíos. Añada un punto de conexión y una clave de Cognitive Services en el instalador y vuelva a ejecutar la importación del historial de interacciones de Copilot para habilitarlos.',
+  'reports.promptInsights.breakdownsRequireSeePii': 'No se muestran los gráficos de frases e idiomas de las solicitudes. Requieren el permiso {permission}.',
   'reports.chart.sqlTitle': 'SQL de este gráfico',
   'reports.chart.loadError': 'No se ha podido cargar este gráfico: {error}',
   'reports.chart.noData': 'Sin datos para este periodo.',
   'reports.withheld.matrix':
     'No se muestran las columnas de menos de {count} personas, y una celda de menos de {count} personas aparece como un guion, para que no se pueda identificar a nadie.',
+  'reports.withheld.cells':
+    'Una celda de menos de {count} personas aparece como un guion, para que no se pueda identificar a nadie.',
+  'reports.withheld.bars': 'No se muestran las barras de menos de {count} personas, para que no se pueda identificar a nadie.',
+  'reports.withheld.barsNone': 'Ninguna barra de este gráfico abarca al menos {count} personas.',
+  'reports.withheld.weeks':
+    'Una semana con menos de {count} personas detrás de sus datos se deja en blanco, para que no se pueda identificar a nadie. La siguiente semana con menos personas también puede quedar en blanco, porque el total permitiría deducir la primera.',
+  'reports.withheld.weeksNone': 'No se puede mostrar ninguna cifra semanal de este periodo: hay muy pocas personas detrás de los datos.',
+  'reports.withheld.period': 'Hay menos de {count} personas detrás de las cifras de este periodo, así que no se muestran.',
+  'reports.withheld.unchecked':
+    'Algunas cifras no se muestran porque en este momento no se ha podido contar cuántas personas hay detrás. Actualice dentro de un minuto para volver a intentarlo.',
+  'reports.withheld.officeApps':
+    'Solo se muestran los totales de al menos {count} personas que coinciden con los dos desgloses publicados.',
+  'reports.withheld.officeAppsNone': 'No se puede mostrar ningún total por aplicación para este periodo.',
   'reports.withheld.prompts':
     'Solo se muestran las frases y los idiomas que usaron al menos {count} personas distintas, para que no se pueda identificar a nadie.',
   'reports.withheld.agents':

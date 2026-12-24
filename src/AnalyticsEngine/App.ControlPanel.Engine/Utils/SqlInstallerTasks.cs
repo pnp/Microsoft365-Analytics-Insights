@@ -1,7 +1,10 @@
 ﻿using App.ControlPanel.Engine.Entities;
 using App.ControlPanel.Engine.Models;
+using Common.Entities.Health;
+using Common.Entities.Migrations;
 using DataUtils;
 using DataUtils.Sql;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
@@ -16,6 +19,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
     {
         public CancellationToken CancellationToken { get; set; }
         internal bool SchemaUpgradeDeferred { get; private set; }
+        private bool _upgradeLengthChecked;
+        private bool _interactionUpgradeRequired;
         private readonly SolutionInstallConfig _config;
         private readonly FileInfo _exeFile;
         private readonly DatabasePaaSInfo _dbInfo;
@@ -42,7 +47,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
             {
                 // Run downloaded installer to init DB schema
                 if (installerExeFile != null) await InitDatabaseSchema(_config.SharePointConfig.TargetSites);
-                else _logger.LogError("Couldn't find installer application to initialise database with.");
+                else throw new UnexpectedInstallException(MissingControlPanel);
             }
 
             CancellationToken.ThrowIfCancellationRequested();
@@ -124,6 +129,9 @@ namespace App.ControlPanel.Engine.InstallerTasks
             var result = await SendMsgToInstaller(InstallerConstants.PARAM_INITDB, upgradeInfo.ToBase64());
             if (result.FailedToStart)
             {
+                if (_interactionUpgradeRequired)
+                    throw new UnexpectedInstallException("Windows could not launch the downloaded installer and the 64-bit Copilot interaction ID upgrade is still required. " +
+                        "Content deployment has been stopped. Use an approved machine or have a DBA complete the matching manual SQL upgrade first. Leave any write guards in place.");
                 SchemaUpgradeDeferred = true;
                 _logger.LogError("Database initialisation did not run because Windows could not launch the downloaded installer. " +
                     "Continuing the remaining installation tasks; WebJobs pause cleanup will still run. " +
@@ -147,6 +155,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     $" Full details in Windows application log (event ID {InstallerConstants.EVENT_LOG_CATEGORY_ID}).");
             }
         }
+
+        private const string MissingControlPanel = "The downloaded control-panel app is missing. Use the complete release package before upgrading the database.";
 
         internal const string DownloadedBuildTooOldForPayloadFile =
             "The control-panel app downloaded for this release is older than this installer, and can only receive the " +
@@ -173,7 +183,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
         /// </summary>
         internal Task CheckDownloadedBuildBeforeUpgradeAsync()
         {
-            if (!_config.TasksConfig.UpgradeSchema || _exeFile == null) return Task.CompletedTask;
+            if (!_config.TasksConfig.UpgradeSchema) return Task.CompletedTask;
+            if (_exeFile == null) throw new UnexpectedInstallException(MissingControlPanel);
 
             if (AzureSqlTokenAuth.NeedsAccessToken(_dbInfo?.ConnectionString)
                 && DownloadedBuildCapabilityProbe.SupportsEntraSqlAuth(_exeFile.Directory) == DownloadedBuildCapability.NotSupported)
@@ -187,12 +198,71 @@ namespace App.ControlPanel.Engine.InstallerTasks
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Says how long this release's largest database upgrade should take, before the upgrade pauses the WebJobs and stops
+        /// the site, and refuses one that can't fit or that would lose Teams calls.
+        /// </summary>
+        internal async Task CheckDatabaseSizeBeforeUpgradeAsync(string connectionString = null)
+        {
+            if (!_config.TasksConfig.UpgradeSchema) return;
+
+            var widening = DownloadedBuildCapabilityProbe.HasMarker(_exeFile?.Directory, nameof(WidenCopilotInteractionIds));
+            if (widening == DownloadedBuildCapability.Supported && DownloadedBuildCapabilityProbe.HasMarker(
+                _exeFile.Directory, nameof(WidenCopilotInteractionIds.ProtectedInteractionChanges_Sql)) == DownloadedBuildCapability.NotSupported)
+                throw new UnexpectedInstallException("The downloaded control-panel app contains the original 64-bit interaction ID upgrade, which can fail with SQL error 229. Use a corrected release and its matching packages.");
+            InteractionIdsUpgradeEstimate estimate;
+            try
+            {
+                var target = connectionString ?? _dbInfo.ConnectionString;
+                var schema = await DefaultRuntimeHealth.ReadSchemaAsync(target, CancellationToken);
+                if (widening == DownloadedBuildCapability.NotSupported)
+                {
+                    // After a release is withdrawn, "latest stable" can be older than the interrupted upgrade.
+                    if (schema.InteractionUpgradeStarted)
+                        throw new UnexpectedInstallException("The 64-bit Copilot interaction ID upgrade has started or finished. The downloaded build is too old for this database. Use the matching corrected release; do not downgrade.");
+                    return;
+                }
+                // The downloaded upgrader may be newer than this launcher. It checks its own migration list.
+                if (schema.ReadOnly || (!schema.Newer && !schema.CanUpgrade))
+                    throw new UnexpectedInstallException("SQL upgrade readiness check failed before stopping the site. " + schema.Health().Detail);
+                _interactionUpgradeRequired = schema.InteractionUpgradePending;
+                estimate = await InteractionIdsUpgradeEstimate.ReadAsync(target, CancellationToken);
+            }
+            catch (Exception ex) when (!(ex is UnexpectedInstallException) && !CancellationToken.IsCancellationRequested)
+            {
+                throw new UnexpectedInstallException($"Could not verify SQL upgrade readiness (exceptionType={ex.GetType().Name} sqlError={(ex as SqlException)?.Number}). " +
+                    "Nothing was paused or stopped. Check the deployment account's SQL connectivity and permissions, then retry.");
+            }
+            CheckUpgradeEstimate(estimate);
+        }
+
+        internal void CheckUpgradeEstimate(InteractionIdsUpgradeEstimate estimate)
+        {
+            var importsCalls = _config.SolutionConfig.ImportTaskSettings.Calls;
+            var refusal = estimate?.Refusal(importsCalls);
+            if (refusal != null) throw new UnexpectedInstallException(refusal);
+            _upgradeLengthChecked = true;
+            if (estimate == null) return;
+            if (estimate.Resuming)
+            {
+                _logger.LogWarning("UpgradeDeployment: stage=preflight migration={Migration} outcome=CheckpointFound; the 64-bit interaction ID upgrade has started but not finished. " +
+                    "Copilot interaction writes may be blocked. Keep the write guards in place. This run will attempt to finish the upgrade.", MigrationFailureAdvice.WideInteractionIdsMigration);
+                return;
+            }
+
+            _logger.LogInformation("The database upgrade changes the Copilot interaction IDs to 64-bit, and the site is stopped while it runs. {Estimate}", estimate.Text);
+            var warning = estimate.UnknownLengthWarning(importsCalls);
+            if (warning != null) _logger.LogWarning("{Warning}", warning);
+        }
+
         internal DatabaseUpgradeInfo CreateDatabaseUpgradeInfo(List<string> targetSites)
         {
             var upgradeInfo = new DatabaseUpgradeInfo
             {
                 ConnectionString = _dbInfo.ConnectionString,
-                OrgURLs = targetSites
+                OrgURLs = targetSites,
+                // With the configuration being installed. When that check could not be made, the upgrade makes its own.
+                UpgradeLengthChecked = _upgradeLengthChecked
             };
             if (AzureSqlTokenAuth.NeedsAccessToken(upgradeInfo.ConnectionString))
             {
@@ -376,7 +446,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
 
         internal static LogLevel ChildOutputLevel(string line)
         {
-            if (line != null && (line.Contains("MigrationSqlProgress:") || line.Contains("MigrationOutcome:")))
+            if (line != null && (line.Contains("MigrationSqlProgress:") || line.Contains("MigrationOutcome:") || line.Contains("MigrationSchema:")))
             {
                 if (line.Contains("severity=Error") || line.Contains("outcome=Failed")) return LogLevel.Error;
                 if (line.Contains("severity=Warning")) return LogLevel.Warning;

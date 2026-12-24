@@ -22,6 +22,13 @@ namespace Common.Entities.CopilotAdoption
 
         [JsonProperty("value")]
         public double? Value { get; set; }
+
+        /// <summary>
+        /// True when the week is about one to four people, so its value is withheld from a reader without See PII (#844)
+        /// rather than unknown. Never on a cached series.
+        /// </summary>
+        [JsonProperty("withheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Withheld { get; set; }
     }
 
     /// <summary>
@@ -317,8 +324,12 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("adoptionRatePct")]
         public double AdoptionRatePct { get; set; }
 
+        /// <summary>
+        /// Mean engagement score over every seat, an idle one scoring zero. Null - never 0 - only for a reader without
+        /// See PII, when one to four active people make it or it would give such a segment's back (#844).
+        /// </summary>
         [JsonProperty("averageAdoptionScore")]
-        public double AverageAdoptionScore { get; set; }
+        public double? AverageAdoptionScore { get; set; }
 
         /// <summary>
         /// The segment's unlicensed people recommended for a Copilot licence, counted over every recommended
@@ -385,6 +396,24 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Agent builders by department.</summary>
         public const string BuilderDepartments = "builderDepartments";
+
+        /// <summary>The agent estate's interactions by department.</summary>
+        public const string AgentUseDepartments = "agentUseDepartments";
+
+        /// <summary>
+        /// The two charts that plot what a department's active people did, frequency against intensity and Cowork
+        /// readiness. Unlike the others this one also says that a department listed elsewhere is left out for having one
+        /// to four active people.
+        /// </summary>
+        public const string FewActiveDepartments = "fewActiveDepartments";
+    }
+
+    /// <summary>The licence estimates <see cref="CopilotAdoptionSummary.LicenceEstimatesWithheld"/> names (#844).</summary>
+    public static class CopilotAdoptionWithheldEstimates
+    {
+        public const string Recommended = "recommended";
+        public const string ChatUsers = "chatUsers";
+        public const string AllCandidates = "allCandidates";
     }
 
     /// <summary>
@@ -486,6 +515,10 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("adoptionRatePct")]
         public double? AdoptionRatePct { get; set; }
 
+        /// <summary>
+        /// Null on its own, with the seat holders' counts shown, as <see cref="AdoptionSegmentRow.AverageAdoptionScore"/>;
+        /// so is <see cref="InteractionsPerLicensedUser"/>.
+        /// </summary>
         [JsonProperty("averageAdoptionScore")]
         public double? AverageAdoptionScore { get; set; }
 
@@ -552,6 +585,10 @@ namespace Common.Entities.CopilotAdoption
         /// <summary>The fewest people a figure on this row may describe, when any of them is withheld.</summary>
         [JsonProperty("minimumPeople", NullValueHandling = NullValueHandling.Ignore)]
         public int? MinimumPeople { get; set; }
+
+        /// <summary>The people behind <see cref="InteractionsPerLicensedUser"/>. Never serialised (#844).</summary>
+        [JsonIgnore]
+        internal int LicensedAuditActivePeople { get; set; }
 
         /// <summary>A copy, so a reader's trimmed summary never edits the cached row.</summary>
         internal AdoptionDomainRow Clone() => (AdoptionDomainRow)MemberwiseClone();
@@ -662,7 +699,11 @@ namespace Common.Entities.CopilotAdoption
         /// floored on its own; the departments' licence-candidate counts beside the tenant's recommended candidates; and
         /// the departments' manager figures beside the whole population's - each read from the rows the breakdowns left.
         /// Cowork audit and readiness figures, including their legacy estimates, are withheld together when a Cowork cohort
-        /// or one of its complements would be smaller than five.
+        /// or one of its complements would be smaller than five.</para>
+        /// <para>Before any of that, a population that is itself one to four people - the active seat holders, the unlicensed
+        /// users, the people behind a week of a trend, a licence estimate or the agents - leaves only its head count
+        /// (<see cref="CopilotAdoptionSmallGroups.WithholdSmallPopulations"/>); and an agent that few people used keeps its name
+        /// and verdict but none of its figures (<see cref="CopilotAdoptionSmallGroups.WithholdAgentsOfFewPeople"/>).
         /// When nothing applies the summary is returned as it is.</para>
         /// </remarks>
         public CopilotAdoptionSummary WithoutIndividualData()
@@ -681,9 +722,41 @@ namespace Common.Entities.CopilotAdoption
                 return reader;
             }
 
-            // First, because they decide which department rows the floors below are read from.
+            // The whole population first: with one to four people behind it there is no breakdown left to floor.
+            CopilotAdoptionSmallGroups.WithholdSmallPopulations(reader, Writable, minPeople);
+
+            // Then these, because they decide which department rows the floors below are read from.
             CopilotAdoptionSmallGroups.WithholdSmallestListedGroups(reader, Writable, minPeople);
+            CopilotAdoptionSmallGroups.WithholdAgentsOfFewPeople(reader, Writable, minPeople);
             CopilotAdoptionSmallGroups.WithholdCoworkOpportunity(reader, Writable, minPeople);
+
+            if (reader.Concentration.Any(band => band.Users < minPeople))
+            {
+                var copy = Writable();
+                copy.Concentration = new List<AdoptionConcentrationBand>();
+                copy.ConcentrationWithheld = true;
+            }
+
+            var timeSaved = reader.SeatHolderTimeSavedEstimate;
+            if (timeSaved != null && CopilotInvestment.SmallPopulations.IsSmall(timeSaved.CohortUsers, minPeople))
+            {
+                var copy = Writable();
+                copy.SeatHolderTimeSavedEstimate = null;
+                copy.SeatHolderTimeSavedWithheld = true;
+            }
+            else if (timeSaved?.ByBand?.Any(band => CopilotInvestment.SmallPopulations.IsSmall(band.CohortUsers, minPeople)) == true)
+            {
+                // The total less the other bands would give back the withheld band.
+                var estimate = timeSaved.ShallowCopy();
+                estimate.ByBand = new List<SeatHolderTimeSavedSegment>();
+                estimate.BandBreakdownWithheld = true;
+                Writable().SeatHolderTimeSavedEstimate = estimate;
+            }
+
+            CopilotAdoptionSmallGroups.WithholdFewContributors(reader, Writable, minPeople);
+
+            var meetingWorkload = reader.MeetingWorkload?.WithoutSmallGroups(minPeople);
+            if (!ReferenceEquals(meetingWorkload, reader.MeetingWorkload)) Writable().MeetingWorkload = meetingWorkload;
 
             var seats = LicenceTypeClassification.WithoutSmallSeatIdleCounts(reader.SeatLicenceTypes, minPeople);
             if (!ReferenceEquals(seats, reader.SeatLicenceTypes)) Writable().SeatLicenceTypes = seats;
@@ -707,6 +780,8 @@ namespace Common.Entities.CopilotAdoption
                 copy.HabitByDepartment = habitByDepartment;
                 copy.OpportunityByDepartment = opportunityByDepartment;
             }
+
+            CopilotAdoptionSmallGroups.WithholdAveragesOfFewActivePeople(reader, Writable, minPeople);
 
             return reader;
         }
@@ -825,10 +900,32 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Licensed users whose engagement is Established or Champion - i.e. Copilot is a habit.</summary>
         [JsonProperty("habitualUsers")]
-        public int HabitualUsers { get; set; }
+        public int? HabitualUsers { get; set; }
 
         [JsonProperty("habitRatePct")]
-        public double HabitRatePct { get; set; }
+        public double? HabitRatePct { get; set; }
+
+        /// <summary>
+        /// True when one to four seat holders used Copilot in the period, so a reader without See PII is given only how many
+        /// seat holders there are and how many used it: every figure about what those few did is withheld (#844), and an empty
+        /// breakdown means withheld, not nothing. Never on a cached summary.
+        /// </summary>
+        [JsonProperty("licensedActivityWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? LicensedActivityWithheld { get; set; }
+
+        /// <summary>
+        /// The same for the interaction totals alone, when the seat holders the audit log saw are one to four people although
+        /// Microsoft's usage report saw more.
+        /// </summary>
+        [JsonProperty("interactionTotalsWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? InteractionTotalsWithheld { get; set; }
+
+        /// <summary>
+        /// Active seat holders scored from the audit log: the people behind <see cref="TotalInteractions"/> and
+        /// <see cref="UsageByApp"/>. Never serialised: what a reader without See PII is given is decided on it.
+        /// </summary>
+        [JsonIgnore]
+        internal int AuditActiveUsers { get; set; }
 
         /// <summary>
         /// Seats held by users who did nothing in the window: the directly actionable number. These are
@@ -878,14 +975,14 @@ namespace Common.Entities.CopilotAdoption
 
         /// <summary>Mean engagement score across all licensed users, including the ones scoring zero.</summary>
         [JsonProperty("averageAdoptionScore")]
-        public double AverageAdoptionScore { get; set; }
+        public double? AverageAdoptionScore { get; set; }
 
         /// <summary>Median engagement score - reported alongside the mean because a few Champions skew the mean upwards.</summary>
         [JsonProperty("medianAdoptionScore")]
-        public double MedianAdoptionScore { get; set; }
+        public double? MedianAdoptionScore { get; set; }
 
         [JsonProperty("totalInteractions")]
-        public long TotalInteractions { get; set; }
+        public long? TotalInteractions { get; set; }
 
         /// <summary>
         /// Licensed users whose engagement row was scored from Microsoft's per-user usage report rather
@@ -1105,6 +1202,16 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("coworkAverageFluency")]
         public double? CoworkAverageFluency { get; set; }
 
+        /// <summary>
+        /// The people behind <see cref="CoworkAverageFluency"/>, and those of them it was raised for because they used an
+        /// agent. Never serialised: what a reader without See PII is given is decided on them (#844).
+        /// </summary>
+        [JsonIgnore]
+        internal int CoworkFluentPeople { get; set; }
+
+        [JsonIgnore]
+        internal int CoworkAgentUplifts { get; set; }
+
         /// <summary>Every Cowork tier with its population, in report order.</summary>
         [JsonProperty("coworkTiers")]
         public List<CoworkTierSummary> CoworkTiers { get; set; } = new List<CoworkTierSummary>();
@@ -1204,8 +1311,8 @@ namespace Common.Entities.CopilotAdoption
         /// The modelled licence estimate: the time Microsoft 365 Copilot could give back to every person
         /// recommended for a licence, and the Licence opportunities tab's headline. Every figure inside is
         /// an assumption applied to observed volume - see <see cref="LicenceValueEstimate"/>. Empty when
-        /// nobody is recommended or the Microsoft 365 usage reports are unavailable, rather than a
-        /// modelled zero.
+        /// nobody is recommended or there is no activity to model. Incomplete coverage is explicitly
+        /// labelled on the estimate rather than withholding available activity.
         /// </summary>
         [JsonProperty("licenceOpportunityEstimate")]
         public LicenceValueEstimate LicenceOpportunityEstimate { get; set; }
@@ -1232,10 +1339,17 @@ namespace Common.Entities.CopilotAdoption
         /// than the population it is drawn from, and capped by the same
         /// <see cref="CopilotAdoptionOptions.MaxOpportunityCandidates"/> - which it is far likelier to
         /// reach, and says so through <see cref="LicenceValueEstimate.CandidatesCapped"/>. Empty when the
-        /// candidate list is, or the Microsoft 365 usage reports are unavailable.
+        /// candidate list is, or there is no activity to model under incomplete coverage.
         /// </remarks>
         [JsonProperty("licenceAllCandidatesEstimate")]
         public LicenceValueEstimate LicenceAllCandidatesEstimate { get; set; }
+
+        /// <summary>
+        /// The licence estimates withheld from a reader without See PII because they, or one less another, model one to four
+        /// people (#844): <see cref="CopilotAdoptionWithheldEstimates"/> keys. A null estimate not named here was not assessed.
+        /// </summary>
+        [JsonProperty("licenceEstimatesWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string> LicenceEstimatesWithheld { get; set; }
 
         /// <summary>
         /// Modelled hours Microsoft 365 Copilot has already given back to people who hold a Copilot seat.
@@ -1244,6 +1358,12 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("seatHolderTimeSavedEstimate")]
         public SeatHolderTimeSavedEstimate SeatHolderTimeSavedEstimate { get; set; } = new SeatHolderTimeSavedEstimate();
+
+        [JsonProperty("seatHolderTimeSavedWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? SeatHolderTimeSavedWithheld { get; set; }
+
+        [JsonProperty("meetingWorkload")]
+        public CopilotMeetingWorkload MeetingWorkload { get; set; }
 
         #endregion
 
@@ -1524,6 +1644,10 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("concentration")]
         public List<AdoptionConcentrationBand> Concentration { get; set; } = new List<AdoptionConcentrationBand>();
 
+        /// <summary>All ranked bands are withheld together so the remaining shares cannot reveal a small band.</summary>
+        [JsonProperty("concentrationWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? ConcentrationWithheld { get; set; }
+
         /// <summary>Licensed and unlicensed Copilot use per department, side by side.</summary>
         [JsonProperty("combinedByDepartment")]
         public List<AdoptionCombinedSegmentRow> CombinedByDepartment { get; set; } = new List<AdoptionCombinedSegmentRow>();
@@ -1536,12 +1660,20 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("topResourceTypes")]
         public List<AdoptionResourceTypeRow> TopResourceTypes { get; set; } = new List<AdoptionResourceTypeRow>();
 
+        /// <summary>True when the resource types are withheld: one to four people used Copilot, with or without a seat (#844).</summary>
+        [JsonProperty("resourceTypesWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? ResourceTypesWithheld { get; set; }
+
         /// <summary>
         /// The shape of engagement for the average active user and for the Champions, so the gap
         /// between "typical here" and "best here" is visible. See <see cref="AdoptionScoreProfile"/>.
         /// </summary>
         [JsonProperty("scoreProfiles")]
         public List<AdoptionScoreProfile> ScoreProfiles { get; set; } = new List<AdoptionScoreProfile>();
+
+        /// <summary>True when the Champions' profile is withheld: they, or the other active users, are one to four people (#844).</summary>
+        [JsonProperty("championProfileWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? ChampionProfileWithheld { get; set; }
 
         /// <summary>The agent estate: what exists, who uses it, and what should be retired.</summary>
         [JsonProperty("agents")]
@@ -1635,6 +1767,27 @@ namespace Common.Entities.CopilotAdoption
         /// </summary>
         [JsonProperty("agentUnknownOriginAgents")]
         public int? AgentUnknownOriginAgents { get; set; }
+
+        /// <summary>
+        /// True when the breadth and depth figures are withheld from a reader without See PII, because one to four people used
+        /// an agent or were active at all (#844) - so a null is not read as "not measured". Never on a cached summary.
+        /// </summary>
+        [JsonProperty("agentBreadthWithheld", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? AgentBreadthWithheld { get; set; }
+
+        /// <summary>
+        /// True when the department counts leave out departments with one to four active people, whose own agent figures are
+        /// withheld: counting them would say whether any of those few used an agent (#844). Never on a cached summary.
+        /// </summary>
+        [JsonProperty("agentBreadthDepartmentsFloored", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? AgentBreadthDepartmentsFloored { get; set; }
+
+        /// <summary>The two department counts over departments with no active people or at least the floor; never serialised.</summary>
+        [JsonIgnore]
+        internal int? AgentBreadthReportableDepartments { get; set; }
+
+        [JsonIgnore]
+        internal int? AgentBreadthReportableDepartmentsWithAgentUsers { get; set; }
 
         /// <summary>
         /// People who created, published or shared a Copilot Studio agent in the period, from the Copilot
@@ -1969,7 +2122,7 @@ namespace Common.Entities.CopilotAdoption
             { CopilotAdoptionWarningKeys.LicenceCandidatesAuditOnly, "The Microsoft 365 usage reports are not available, so licence candidates are ranked only on unlicensed Copilot Chat use. Heavy Microsoft 365 users who have never tried Copilot will not appear." },
             { CopilotAdoptionWarningKeys.CoworkReadinessNoSources, "Cowork readiness needs the Copilot audit import or the Microsoft 365 usage reports. Neither has data for this period, so no readiness assessment is possible." },
             { CopilotAdoptionWarningKeys.CoworkM365UsageMissing, "The Microsoft 365 workload reports are unverified. Coordination load and workload-fit classifications are unavailable, not zero. Check daily usage-report imports and durable runtime state." },
-            { CopilotAdoptionWarningKeys.WorkloadCoverageUnverified, "Daily import outcomes do not verify every workload for the assessed period. Positive retained observations are partial; missing values are unknown, not zero. Workload-fit classifications and prospective hours are withheld. Legacy completion stamps cannot establish this coverage." },
+            { CopilotAdoptionWarningKeys.WorkloadCoverageUnverified, "Daily import outcomes do not verify every workload for the assessed period. Missing values are unknown, not zero. Workload-fit classifications are withheld. Licence estimates can use available activity with a partial-data caveat; Cowork forecasts remain withheld. Legacy completion stamps cannot establish this coverage." },
             { CopilotAdoptionWarningKeys.CoworkAuditMissing, "The Copilot audit import has no data for this period. Cowork interactions come only from the Copilot audit log, so nobody can be shown as already using Cowork, and everyone is assessed on coordination load and Copilot fluency alone." },
             { CopilotAdoptionWarningKeys.UsageReportSourcedUsers, "{count} licensed user{userPlural} ({percentage}%) were scored from Microsoft's Copilot usage report because the audit import had no per-user signal for them. Their Microsoft prompt counts are not added to audit interaction totals, concentration, intensity or licensed/unlicensed interaction comparisons." },
             { CopilotAdoptionWarningKeys.UsageReportWindowMismatch, "Microsoft's pinned Copilot usage-report period is D{reportDays}, but this analysis window is D{analysisDays}. A report whose last activity predates this window supplies historical evidence only, not current activity or habit. Other report-sourced rows retain report-native counters: an in-window or missing last-activity date does not establish how many prompts or active days belong to this window. These rows remain in the population rather than becoming never used. A report-sourced PROBABLE reclaim is held back for window mismatch, outside reclaimable-seat totals; certain (disabled-account) seats are not, because disabling is not an inference from absent use." },

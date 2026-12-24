@@ -1,5 +1,6 @@
 extern alias AnalyticsWeb;
 
+using Common.Entities.CopilotCosts;
 using Common.Entities.CopilotInvestment;
 using Common.Entities.State;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -111,6 +112,24 @@ namespace Tests.UnitTests
             Assert.AreEqual(9, summary.Sensitivity.Grid.Count);
             Assert.IsTrue(summary.Value.Scenarios.Select(s => s.Value).SequenceEqual(summary.Value.Scenarios.Select(s => s.Value).OrderBy(v => v)),
                 "Conservative, base and upside must not cross.");
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void TheSeatCountIsAllAReaderMaySee_WhenALargeReclaimGroupLeavesOneOtherIdleHolder(bool tooNew)
+        {
+            var people = Enumerable.Range(1, 10).Select(id => Holder(id, id <= 5 ? 0 : 7)).ToList();
+            var otherIdle = Holder(11, 0);
+            otherIdle.TooNewToJudge = tooNew;
+            otherIdle.ReclaimEligibility = tooNew ? AdoptionScoring.ReclaimEligibilityTiers.Review
+                : AdoptionScoring.ReclaimEligibilityTiers.Excluded;
+            people.Add(otherIdle);
+
+            var report = CopilotInvestmentCalculator.Calculate(Input(people, Assumptions()));
+
+            Assert.AreEqual(5, report.Actions.Single(a => a.Code == CopilotInvestmentActionCodes.ReclaimIdle).People);
+            Assert.AreEqual(11, report.SuppressSmallView(5)?.SeatHolders);
         }
 
         [TestMethod]
@@ -1074,6 +1093,71 @@ namespace Tests.UnitTests
             Assert.IsTrue(tenant.Trajectory.Weeks.Any(w => w.ActiveHolders == null), "A week the audit import misses stays absent, not zero.");
             Assert.AreEqual(1d, tenant.Trajectory.Weeks.Last().Share);
             Assert.IsTrue(tenant.Findings.Any(f => f.Code == CopilotInvestmentFindingCodes.Trajectory));
+        }
+
+        [DataTestMethod]
+        [DataRow(0, false)]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        [DataRow(20, false)]
+        public void ThePoolsConsumption_OfOneToFourAccountsInTheTenant_IsWithheldFromAReaderWithoutSeePii_InAFilteredViewToo(int consumers, bool withheld)
+        {
+            var consumed = 1234.5 * consumers;
+            var input = Input(Enumerable.Range(1, 30).Select(id => Holder(id, 10)).ToList(), Assumptions());
+            input.Filtered = true;
+            input.Credits.Users.AddRange(Enumerable.Range(1, consumers).Select(id => Balance(id, 1234.5)));
+            input.Credits.Context = new CreditContextFact
+            {
+                TenantBalances =
+                {
+                    new CostTenantBalance
+                    {
+                        BillingMethod = "prepaidCredits", PurchasedQuantity = 90000, ConsumedQuantity = consumed, RemainingQuantity = 90000 - consumed,
+                        Unit = CopilotInvestmentSql.CreditUnit,
+                    },
+                },
+            };
+            var summary = CopilotInvestmentCalculator.Calculate(input);
+
+            var trimmed = summary.WithoutIndividualData();
+            var pool = trimmed.TenantBalances.Single();
+            Assert.AreEqual(withheld, pool.Withheld);
+            Assert.AreEqual(withheld ? (double?)null : consumed, pool.Consumed);
+            Assert.AreEqual(withheld ? (double?)null : 90000 - consumed, pool.Remaining);
+            Assert.AreEqual(90000d, pool.Purchased);
+            Assert.AreEqual(consumed, summary.TenantBalances.Single().Consumed, "The cached summary is never edited.");
+
+            var remaining = ">" + (90000 - consumed).ToString(CultureInfo.InvariantCulture) + "<";
+            var sheet = WorkbookParts(CopilotInvestmentWorkbook.Build(trimmed, includeIndividualData: false, buildLabel: "test"))["Credits and sources"];
+            Assert.AreEqual(!withheld, sheet.Contains(remaining), "The workbook says what the page does.");
+        }
+
+        [TestMethod]
+        public void AWeekOfOneToFourActiveSeatHolders_IsWithheldFromAReaderWithoutSeePii_WithTheFindingThatQuotesIt()
+        {
+            var input = Input(Enumerable.Range(1, 30).Select(id => Holder(id, 10)).ToList(), Assumptions());
+            CopilotInvestmentSummary Of(params double?[] weeks)
+            {
+                input.WeeklyActiveHolders = weeks.Select((value, i) => new AdoptionTimePoint { WeekStart = From.AddDays(7 * (i - weeks.Length)), Value = value }).ToList();
+                return CopilotInvestmentCalculator.Calculate(input);
+            }
+            bool Quoted(CopilotInvestmentSummary s) => s.Findings.Any(f => f.Code == CopilotInvestmentFindingCodes.Trajectory);
+
+            var summary = Of(20, 0, 1, 4, 5, null, 22);
+            var trimmed = summary.WithoutIndividualData();
+            CollectionAssert.AreEqual(new double?[] { 20, 0, null, null, 5, null, 22 }, trimmed.Trajectory.Weeks.Select(w => w.ActiveHolders).ToList());
+            CollectionAssert.AreEqual(new[] { false, false, true, true, false, false, false }, trimmed.Trajectory.Weeks.Select(w => w.Withheld).ToList(),
+                "A week of nobody is a zero, and a week the import misses is missing rather than withheld.");
+            Assert.IsTrue(trimmed.Trajectory.Weeks.Where(w => w.Withheld).All(w => w.Share == null), "The share gives the count back.");
+            Assert.IsTrue(Quoted(trimmed), "It quotes the first and the last week, which are both shown.");
+            Assert.AreEqual(1d, summary.Trajectory.Weeks[2].ActiveHolders, "The cached summary is never edited.");
+
+            foreach (var ends in new[] { Of(4, 20, 22), Of(20, 22, 4) })
+            {
+                Assert.IsTrue(Quoted(ends));
+                Assert.IsFalse(Quoted(ends.WithoutIndividualData()), "The finding would say what the week does not.");
+            }
         }
 
         [TestMethod]

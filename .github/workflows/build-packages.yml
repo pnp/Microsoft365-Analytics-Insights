@@ -88,16 +88,28 @@ jobs:
         if: matrix.project.package == 'Office365ActivityImporter'
         shell: pwsh
         run: Copy-Item -Recurse -Force src\AnalyticsEngine\WebJob.Office365ActivityImporter\AutomationPS "$env:RUNNER_TEMP\Office365ActivityImporter"
-      - name: Setup SignTool
+      - name: Select installer signing provider
         if: inputs.sign_installer && matrix.project.package == 'ControlPanelApp'
+        id: signing
+        shell: pwsh
+        env:
+          SIGNING_PROVIDER: ${{ vars.INSTALLER_SIGNING_PROVIDER }}
+        run: |
+          switch ($env:SIGNING_PROVIDER) {
+            { -not $_ -or $_ -eq 'pfx' } { 'provider=pfx' >> $env:GITHUB_OUTPUT }
+            'artifact-signing' { 'provider=artifact-signing' >> $env:GITHUB_OUTPUT }
+            default { throw 'INSTALLER_SIGNING_PROVIDER must be pfx or artifact-signing.' }
+          }
+      - name: Setup SignTool
+        if: steps.signing.outputs.provider == 'pfx'
         uses: KamaranL/add-signtool-action@d0027a4cf430f8dfdb15fba53410d0c76b7566f4 # v1
         id: signtool
-      - name: Test private-CA signature verification
+      - name: Test installer signature verification
         if: matrix.project.package == 'ControlPanelApp'
         shell: pwsh
         run: ./.github/scripts/Test-InstallerSignature.Tests.ps1
-      - name: Sign and verify installer
-        if: inputs.sign_installer && matrix.project.package == 'ControlPanelApp'
+      - name: Sign and verify installer with PFX
+        if: steps.signing.outputs.provider == 'pfx'
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.PFX_BASE64 }}
@@ -121,6 +133,30 @@ jobs:
           finally {
             if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
           }
+      - name: Sign installer with Azure Artifact Signing
+        if: steps.signing.outputs.provider == 'artifact-signing'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.SIGNING_AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.SIGNING_AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.SIGNING_AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ secrets.SIGNING_CERT_PROFILE_NAME }}
+          files: ${{ runner.temp }}\ControlPanelApp\AnalyticsInstaller.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-azure-cli-credential: 'true'
+          cache-dependencies: 'false'
+      - name: Verify publicly trusted installer signature
+        if: steps.signing.outputs.provider == 'artifact-signing'
+        shell: pwsh
+        env:
+          SIGNING_PUBLISHER_SUBJECT: ${{ secrets.SIGNING_PUBLISHER_SUBJECT }}
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'ControlPanelApp\AnalyticsInstaller.exe'
+          ./.github/scripts/Test-InstallerSignature.ps1 -Path $exe -ExpectedPublisherSubject $env:SIGNING_PUBLISHER_SUBJECT
       - name: Validate and archive package
         shell: pwsh
         env:

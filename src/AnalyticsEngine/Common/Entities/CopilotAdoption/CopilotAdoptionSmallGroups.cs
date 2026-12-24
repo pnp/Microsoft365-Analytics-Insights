@@ -17,7 +17,7 @@ namespace Common.Entities.CopilotAdoption
     /// total stays: it is the headline, and withholding it would take every figure that adds up to it with it.</para>
     /// <para>A reader with See PII is given the rows as they are; they can read the people behind them anyway.</para>
     /// </remarks>
-    internal static class CopilotAdoptionSmallGroups
+    internal static partial class CopilotAdoptionSmallGroups
     {
         internal static void WithholdCoworkOpportunity(
             CopilotAdoptionSummary summary, Func<CopilotAdoptionSummary> writable, int minPeople)
@@ -308,7 +308,7 @@ namespace Common.Entities.CopilotAdoption
                 {
                     if (combined[i]?.LicensedUsers.HasValue == true && departments.Contains(Key(combined[i].Segment)))
                     {
-                        combined[i] = WithoutLicensedSide(combined[i], minPeople);
+                        combined[i] = WithoutLicensedSide(combined[i], SmallGroupWithheldReasons.RevealsSmallerGroup, minPeople);
                     }
                 }
             }
@@ -351,11 +351,22 @@ namespace Common.Entities.CopilotAdoption
             }
 
             // The agent figures, over the department's active users seen in the audit log - read after the sides, whose
-            // withholding takes them too.
+            // withholding takes them too. A department where one to four people used an agent is withheld first, however many
+            // are active; the agent users then answer to the tenant's, as the active users do.
+            WithholdAgentUserShares(summary, combined, minPeople);
             if (summary.AgentActiveUsers.HasValue)
             {
-                var agentDepartments = SmallestListedGroups(minPeople, (summary.AgentActiveUsers.Value,
-                    Groups(combined.Where(r => r != null && !r.AgentFiguresWithheld), r => r.Segment, r => r.AgentActiveUsers ?? 0)));
+                for (var i = 0; i < combined.Count; i++)
+                {
+                    if (combined[i]?.AgentUsers is int agentUsers && SmallPopulations.IsSmall(agentUsers, minPeople))
+                        combined[i] = WithoutAgentFigures(combined[i].Clone(), SmallGroupWithheldReasons.FewPeople, minPeople);
+                }
+
+                var agentRows = combined.Where(r => r != null && !r.AgentFiguresWithheld).ToList();
+                var agentDepartments = SmallestListedGroups(
+                    minPeople,
+                    (summary.AgentBreadthAgentUsers ?? 0, Groups(agentRows, r => r.Segment, r => r.AgentUsers ?? 0)),
+                    (summary.AgentActiveUsers.Value, Groups(agentRows, r => r.Segment, r => r.AgentActiveUsers ?? 0)));
                 if (agentDepartments.Count > 0)
                 {
                     named.Add(CopilotAdoptionWithheldBreakdowns.AgentDepartments);
@@ -363,7 +374,7 @@ namespace Common.Entities.CopilotAdoption
                     {
                         if (combined[i] != null && !combined[i].AgentFiguresWithheld && agentDepartments.Contains(Key(combined[i].Segment)))
                         {
-                            combined[i] = WithoutAgentFigures(combined[i].Clone(), minPeople);
+                            combined[i] = WithoutAgentFigures(combined[i].Clone(), SmallGroupWithheldReasons.RevealsSmallerGroup, minPeople);
                         }
                     }
                 }
@@ -466,15 +477,15 @@ namespace Common.Entities.CopilotAdoption
             return rows.Where(r => r == null || !withheld.Contains(Key(name(r)))).ToList();
         }
 
-        private static AdoptionCombinedSegmentRow WithoutLicensedSide(AdoptionCombinedSegmentRow row, int minPeople)
+        private static AdoptionCombinedSegmentRow WithoutLicensedSide(AdoptionCombinedSegmentRow row, string reason, int minPeople)
         {
             var copy = row.Clone();
             copy.LicensedUsers = null;
             copy.LicensedActiveUsers = null;
             copy.InteractionsPerLicensedUser = null;
             copy.LicensedAgentUserPct = null;
-            copy.LicensedWithheld = SmallGroupWithheldReasons.RevealsSmallerGroup;
-            return WithoutAgentFigures(copy, minPeople);
+            copy.LicensedWithheld = reason;
+            return WithoutAgentFigures(copy, reason, minPeople);
         }
 
         private static AdoptionCombinedSegmentRow WithoutUnlicensedSide(AdoptionCombinedSegmentRow row, int minPeople)
@@ -484,19 +495,19 @@ namespace Common.Entities.CopilotAdoption
             copy.InteractionsPerUnlicensedUser = null;
             copy.UnlicensedAgentUserPct = null;
             copy.UnlicensedWithheld = SmallGroupWithheldReasons.RevealsSmallerGroup;
-            return WithoutAgentFigures(copy, minPeople);
+            return WithoutAgentFigures(copy, SmallGroupWithheldReasons.RevealsSmallerGroup, minPeople);
         }
 
         /// <summary>
         /// The agent figures withheld on a copy already made: they count both sides together, so withholding either side
         /// takes them too, as it does for every reader. Figures that were never measured stay unmeasured.
         /// </summary>
-        private static AdoptionCombinedSegmentRow WithoutAgentFigures(AdoptionCombinedSegmentRow copy, int minPeople)
+        private static AdoptionCombinedSegmentRow WithoutAgentFigures(AdoptionCombinedSegmentRow copy, string reason, int minPeople)
         {
             if (copy.AgentFiguresWithheld || !copy.AgentActiveUsers.HasValue) return copy;
 
             copy.AgentFiguresWithheld = true;
-            copy.AgentFiguresWithheldReason = SmallGroupWithheldReasons.RevealsSmallerGroup;
+            copy.AgentFiguresWithheldReason = reason;
             copy.MinimumPeople = minPeople;
             copy.AgentActiveUsers = null;
             copy.AgentUsers = null;
@@ -506,6 +517,43 @@ namespace Common.Entities.CopilotAdoption
             copy.AgentInteractions = null;
             copy.InteractionsPerActiveAgent = null;
             return copy;
+        }
+
+        /// <summary>
+        /// The share of each side's people who used any agent. A share of one to four people is that many people's use, and
+        /// the two sides together are the department's, so both go; then the agent users of each side answer to the tenant's.
+        /// </summary>
+        private static void WithholdAgentUserShares(CopilotAdoptionSummary summary, List<AdoptionCombinedSegmentRow> combined, int minPeople)
+        {
+            bool Shares(AdoptionCombinedSegmentRow r) => r != null && (r.LicensedAgentUserPct.HasValue || r.UnlicensedAgentUserPct.HasValue);
+            int Licensed(AdoptionCombinedSegmentRow r) => r.LicensedAgentUserPct.HasValue ? r.LicensedAgentPeople : 0;
+            int Unlicensed(AdoptionCombinedSegmentRow r) => r.UnlicensedAgentUserPct.HasValue ? r.UnlicensedAgentPeople : 0;
+            AdoptionCombinedSegmentRow WithoutShares(AdoptionCombinedSegmentRow row, string reason)
+            {
+                var copy = row.Clone();
+                copy.LicensedAgentUserPct = null;
+                copy.UnlicensedAgentUserPct = null;
+                copy.AgentUserPctWithheld = reason;
+                copy.MinimumPeople = minPeople;
+                return copy;
+            }
+
+            for (var i = 0; i < combined.Count; i++)
+            {
+                if (Shares(combined[i]) && (SmallPopulations.IsSmall(Licensed(combined[i]), minPeople) || SmallPopulations.IsSmall(Unlicensed(combined[i]), minPeople)))
+                    combined[i] = WithoutShares(combined[i], SmallGroupWithheldReasons.FewPeople);
+            }
+
+            var rows = combined.Where(Shares).ToList();
+            var withheld = SmallestListedGroups(
+                minPeople,
+                (summary.Agents?.LicensedAgentUsers ?? 0, Groups(rows, r => r.Segment, Licensed)),
+                (summary.Unlicensed?.AgentUsers ?? 0, Groups(rows, r => r.Segment, Unlicensed)));
+            for (var i = 0; i < combined.Count; i++)
+            {
+                if (Shares(combined[i]) && withheld.Contains(Key(combined[i].Segment)))
+                    combined[i] = WithoutShares(combined[i], SmallGroupWithheldReasons.RevealsSmallerGroup);
+            }
         }
 
         private static AdoptionCombinedSegmentRow WithoutBuilders(AdoptionCombinedSegmentRow row, string reason, int minPeople)
@@ -583,16 +631,7 @@ namespace Common.Entities.CopilotAdoption
                 copy.MinimumPeople = minPeople;
                 if (seatsWithheld[i])
                 {
-                    copy.SeatHoldersWithheld = Reason(seatsSmall[i]);
-                    copy.LicensedUsers = null;
-                    copy.ActiveUsers = null;
-                    copy.HabitualUsers = null;
-                    copy.NeverUsedUsers = null;
-                    copy.AdoptionRatePct = null;
-                    copy.AverageAdoptionScore = null;
-                    copy.ReclaimableSeats = null;
-                    copy.InteractionsPerLicensedUser = null;
-                    copy.CoworkPrimeCandidates = null;
+                    WithoutSeatHolders(copy, Reason(seatsSmall[i]), minPeople);
                 }
 
                 if (chatWithheld[i])
@@ -628,6 +667,23 @@ namespace Common.Entities.CopilotAdoption
                 .ThenBy(r => r.Index)
                 .Select(r => r.Row)
                 .ToList();
+        }
+
+        /// <summary>A copy already made, without the figures of the domain's seat holders.</summary>
+        private static AdoptionDomainRow WithoutSeatHolders(AdoptionDomainRow copy, string reason, int minPeople)
+        {
+            copy.MinimumPeople = minPeople;
+            copy.SeatHoldersWithheld = reason;
+            copy.LicensedUsers = null;
+            copy.ActiveUsers = null;
+            copy.HabitualUsers = null;
+            copy.NeverUsedUsers = null;
+            copy.AdoptionRatePct = null;
+            copy.AverageAdoptionScore = null;
+            copy.ReclaimableSeats = null;
+            copy.InteractionsPerLicensedUser = null;
+            copy.CoworkPrimeCandidates = null;
+            return copy;
         }
 
         private static bool HasShownRate(AdoptionDomainRow row) => row.LicensedUsers.GetValueOrDefault() > 0;

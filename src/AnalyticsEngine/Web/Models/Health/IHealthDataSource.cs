@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Web.AnalyticsWeb.Models.Health
@@ -12,8 +13,9 @@ namespace Web.AnalyticsWeb.Models.Health
     public interface IHealthDataSource
     {
         /// <summary>
-        /// Cheap "can we reach the DB?" probe (<c>SELECT 1</c>) for the overall roll-up - no table scans.
-        /// Never throws: a failure comes back as <see cref="DatabaseProbeResult.Error"/>.
+        /// Cheap database-reachability and Copilot interaction identity probes for the roll-up - no table scans.
+        /// Never throws: reachability failures set <see cref="DatabaseProbeResult.Error"/>; an unreadable identity
+        /// leaves <see cref="DatabaseProbeResult.CopilotInteractionIdentity"/> null.
         /// </summary>
         Task<DatabaseProbeResult> ProbeDatabaseAsync();
 
@@ -33,11 +35,9 @@ namespace Web.AnalyticsWeb.Models.Health
         Task<RecentVolumeResult> GetRecentVolumeAsync(string table, string timestampColumn);
 
         /// <summary>
-        /// The migrations this build has that the database has not applied. Read-only - it does NOT
-        /// apply anything. Throws when the schema can't be read; the caller reports that as a
-        /// schema error.
+        /// Read-only schema assessment, including unfinished work and a database newer than this build.
         /// </summary>
-        Task<IReadOnlyList<string>> GetPendingMigrationsAsync();
+        Task<Common.Entities.Health.SqlSchemaState> GetSchemaAsync(string connectionString, CancellationToken cancellationToken);
 
         /// <summary>
         /// Teams call-records webhook subscription state (from the applied installer config plus a
@@ -51,6 +51,12 @@ namespace Web.AnalyticsWeb.Models.Health
     {
         /// <summary>The failure message, or null when the database was reachable.</summary>
         public string Error { get; set; }
+
+        /// <summary>Current positive identity position, or null if it could not be measured.</summary>
+        public long? CopilotInteractionIdentity { get; set; }
+
+        /// <summary>The largest value the ID column's own type holds. Null whenever the position is null.</summary>
+        public long? CopilotInteractionIdentityMaximum { get; set; }
 
         public bool Reachable => string.IsNullOrEmpty(Error);
     }

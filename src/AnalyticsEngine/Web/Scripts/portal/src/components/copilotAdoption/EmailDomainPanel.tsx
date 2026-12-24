@@ -2,7 +2,7 @@ import { makeStyles, tokens, Text, Badge, Button } from '@fluentui/react-compone
 import type { AdoptionDomainRow, CopilotAdoptionSummary, SmallGroupWithheldReason } from '../../types/copilotAdoption';
 import { formatCount, formatPct } from '../shared/KpiGrid';
 import InfoTip from '../shared/InfoTip';
-import { rateColour, scoreColour, ScoreBar, useAdoptionTableStyles } from './adoptionShared';
+import { FewPeopleDash, rateColour, scoreColour, ScoreBar, useAdoptionTableStyles } from './adoptionShared';
 import { serverPlaceholderText } from '../shared/serverPlaceholder';
 import { formatNumber, useT, type TFunction, type TranslationKey } from '../../i18n';
 
@@ -292,7 +292,9 @@ export default function EmailDomainPanel({
                     </td>
                     <td className={table.td}>
                       {hasSeats ? (
-                        <ScoreBar score={row.averageAdoptionScore ?? 0} colour={scoreColour(row.averageAdoptionScore ?? 0, bands)} />
+                        row.averageAdoptionScore === null
+                          ? <FewPeopleDash />
+                          : <ScoreBar score={row.averageAdoptionScore} colour={scoreColour(row.averageAdoptionScore, bands)} />
                       ) : (
                         <Text size={200} className={styles.noSeats}>
                           {NO_VALUE}
@@ -303,7 +305,11 @@ export default function EmailDomainPanel({
                       {hasSeats ? formatCount(row.reclaimableSeats ?? 0) : NO_VALUE}
                     </td>
                     <td className={`${table.td} ${table.tdNumeric}`}>
-                      {hasSeats ? formatNumber(row.interactionsPerLicensedUser ?? 0, { maximumFractionDigits: 1 }) : NO_VALUE}
+                      {!hasSeats
+                        ? NO_VALUE
+                        : row.interactionsPerLicensedUser === null
+                          ? <FewPeopleDash />
+                          : formatNumber(row.interactionsPerLicensedUser, { maximumFractionDigits: 1 })}
                     </td>
                   </>
                 )}

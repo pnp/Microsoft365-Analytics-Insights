@@ -17,6 +17,8 @@ import {
   queryFor,
   toStackedSeries,
   useWebActivityStyles,
+  weeksLeftOutNote,
+  withNote,
   withRemainder,
 } from './webActivityShared';
 
@@ -164,11 +166,15 @@ export default function GeographyPanel({ data }: { data: WebActivityGeography })
         <SectionCard
           title={t('webActivity.geography.countryMix.title')}
           description={t('webActivity.geography.countryMix.description')}
-          note={countriesLeftOut}
+          note={withNote(countriesLeftOut, weeksLeftOutNote(t, data.minimumGroupSize, data.withheldWeeks))}
           query={queryFor(data.queries, 'geo-country-over-time')}
           isEmpty={data.countryOverTime.length === 0}
         >
-          <StackedAreaChart series={toStackedSeries(data.countryOverTime)} valueLabel={t('webActivity.common.pageViews')} />
+          <StackedAreaChart
+            series={toStackedSeries(data.countryOverTime)}
+            valueLabel={t('webActivity.common.pageViews')}
+            withheldLabel={t('charts.timeSeries.withheld')}
+          />
         </SectionCard>
       </div>
     </div>

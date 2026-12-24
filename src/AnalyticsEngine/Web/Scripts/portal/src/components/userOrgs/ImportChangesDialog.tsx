@@ -24,6 +24,8 @@ import {
 } from '@fluentui/react-components';
 import { SearchRegular } from '@fluentui/react-icons';
 import Spinner from '../Spinner';
+import ReportCsvExportButton from '../shared/ReportCsvExportButton';
+import { reportCsvDialect, reportCsvFileName } from '../../api/reportCsvExport';
 import { MAX_CHANGE_PAGE_SIZE, fetchImportChanges } from '../../api/userOrgsApi';
 import { formatDateParts, formatNumber, parseApiDate, useT, type TFunction, type TranslationKey } from '../../i18n';
 import { csvDocument, csvRows, derivedFileName, downloadCsv } from './csvUnusableRows';
@@ -157,7 +159,8 @@ function ChangesBody({ job, onDismiss }: { job: UserOrgImportJob; onDismiss: () 
   // Each page becomes a piece of CSV as it arrives and its rows are let go: a first import of a large
   // tenant changes 200,000 people, and holding every row and then the whole document as one string as
   // well would need twice the memory. Closing the dialog stops it, rather than a file appearing later.
-  const downloadAll = async () => {
+  const downloadAll = async (excelLocale?: string) => {
+    const { separator } = reportCsvDialect(excelLocale);
     exportAbort.current?.abort();
     const controller = new AbortController();
     exportAbort.current = controller;
@@ -171,7 +174,7 @@ function ChangesBody({ job, onDismiss }: { job: UserOrgImportJob; onDismiss: () 
           t('userOrgs.changes.column.after'),
           t('userOrgs.changes.column.change'),
         ],
-      ]),
+      ], separator),
     ];
     let written = 0;
     try {
@@ -185,14 +188,15 @@ function ChangesBody({ job, onDismiss }: { job: UserOrgImportJob; onDismiss: () 
         if (controller.signal.aborted) return;
         if (page.status !== 'available') throw new Error(page.status);
         parts.push(
-          csvRows(page.items.map((change) => [change.upn, change.before ?? '', change.after ?? '', kindLabel(change.kind, t)])),
+          csvRows(page.items.map((change) => [change.upn, change.before ?? '', change.after ?? '', kindLabel(change.kind, t)]), separator),
         );
         written += page.items.length;
         setExporting(written);
         continuation = page.continuation;
       } while (continuation);
 
-      downloadCsv(parts, derivedFileName(job.fileName, t('userOrgs.changes.defaultFileName'), `changes-${job.id}`));
+      const filename = derivedFileName(job.fileName, t('userOrgs.changes.defaultFileName'), `changes-${job.id}`);
+      downloadCsv(parts, reportCsvFileName(filename, excelLocale));
     } catch {
       if (!controller.signal.aborted) setExportFailed(true);
     } finally {
@@ -308,9 +312,13 @@ function ChangesBody({ job, onDismiss }: { job: UserOrgImportJob; onDismiss: () 
                   </Button>
                 )}
                 {summary.storedChanges > 0 && (
-                  <Button onClick={downloadAll} disabled={exporting !== null}>
-                    {t('userOrgs.changes.download')}
-                  </Button>
+                  <ReportCsvExportButton
+                    appearance="secondary"
+                    size="medium"
+                    label={t('userOrgs.changes.download')}
+                    disabled={exporting !== null}
+                    onExport={downloadAll}
+                  />
                 )}
                 {exporting !== null && (
                   <Text size={200}>{t('userOrgs.changes.downloading', { count: formatNumber(exporting) })}</Text>

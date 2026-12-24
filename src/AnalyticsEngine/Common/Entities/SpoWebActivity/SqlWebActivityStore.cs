@@ -229,10 +229,11 @@ namespace Common.Entities.SpoWebActivity
             // tracker that has never collected anything. Cheap - a backward seek on
             // IX_hits_hit_timestamp for a single row.
             var everTask = RunAsync<LatestHitRow>("overview-ever-collected", WebActivitySql.LatestHit, query);
+            var peopleTask = PeopleForFloorAsync("overview-people", WebActivitySql.OverviewPeople, query);
 
             await Task.WhenAll(
                 kpiTask, halvesTask, trendTask, segmentTask, depthTask, heatTask, siteTask,
-                deviceTask, distributionTask, searchTask, histogramTask, everTask).ConfigureAwait(false);
+                deviceTask, distributionTask, searchTask, histogramTask, everTask, peopleTask).ConfigureAwait(false);
 
             var model = new WebActivityOverview { Window = window };
             model.Queries.AddRange(new[]
@@ -242,11 +243,15 @@ namespace Common.Entities.SpoWebActivity
                 distributionTask.Result.Info, searchTask.Result.Info, histogramTask.Result.Info,
                 everTask.Result.Info,
             });
+            AddPeople(model, peopleTask.Result);
 
             var kpi = kpiTask.Result.Rows.FirstOrDefault() ?? new OverviewKpiRow();
             var halves = halvesTask.Result.Rows.FirstOrDefault() ?? new VisitorHalvesRow();
             var mobilePct = MobileSharePct(deviceTask.Result.Rows);
+            var pagesPerVisit = kpi.Visits > 0 ? (double)kpi.VisitPageViews / kpi.Visits : 0;
+            var bouncePct = WebActivityScoring.Percentage(kpi.Bounces, kpi.Visits);
 
+            model.LapsedVisitors = halves.LapsedVisitors;
             model.Kpis = new WebActivityOverviewKpis
             {
                 PageViews = kpi.PageViews,
@@ -266,8 +271,8 @@ namespace Common.Entities.SpoWebActivity
 
                 UniquePages = kpi.UniquePages,
                 Sites = kpi.Sites,
-                PagesPerVisit = kpi.Visits > 0 ? (double)kpi.VisitPageViews / kpi.Visits : 0,
-                BouncePct = WebActivityScoring.Percentage(kpi.Bounces, kpi.Visits),
+                PagesPerVisit = pagesPerVisit,
+                BouncePct = bouncePct,
                 AverageSecondsOnPage = kpi.AverageSecondsOnPage,
                 AverageLoadSeconds = kpi.AverageLoadSeconds,
                 NewVisitors = halves.NewVisitors,
@@ -293,6 +298,7 @@ namespace Common.Entities.SpoWebActivity
                 kpi.PageViews);
 
             var search = searchTask.Result.Rows.FirstOrDefault() ?? new SearchKpiRow();
+            model.Searchers = search.Searchers;
 
             model.Judgements = WebActivityScoring.Judgements(new WebActivityJudgementInputs
             {
@@ -317,8 +323,8 @@ namespace Common.Entities.SpoWebActivity
                 EnabledVisitors = kpi.EnabledVisitors,
                 KnownUsers = kpi.KnownUsers,
                 UniquePages = kpi.UniquePages,
-                BouncePct = model.Kpis.BouncePct,
-                PagesPerVisit = model.Kpis.PagesPerVisit,
+                BouncePct = bouncePct,
+                PagesPerVisit = pagesPerVisit,
                 AverageLoadSeconds = kpi.AverageLoadSeconds,
 
                 // The slow tail, not just the mean. A 1.2s average next to a 12s p95 is a fast site
@@ -351,8 +357,9 @@ namespace Common.Entities.SpoWebActivity
             var browserTask = RunAsync<PlatformRow>("visits-browsers", BrowserByVisitsSql, query);
             var heatTask = RunAsync<HeatCellRow>("visits-heatmap", WebActivitySql.Heatmap, query);
             var siteTimeTask = RunAsync<SiteStackRow>("visits-site-over-time", WebActivitySql.SiteOverTime, query);
+            var peopleTask = PeopleForFloorAsync("visits-people", WebActivitySql.VisitsPeople, query);
 
-            await Task.WhenAll(kpiTask, trendTask, siteTask, pageTask, deviceTask, browserTask, heatTask, siteTimeTask)
+            await Task.WhenAll(kpiTask, trendTask, siteTask, pageTask, deviceTask, browserTask, heatTask, siteTimeTask, peopleTask)
                 .ConfigureAwait(false);
 
             var model = new WebActivityVisits { Window = window };
@@ -361,6 +368,7 @@ namespace Common.Entities.SpoWebActivity
                 kpiTask.Result.Info, trendTask.Result.Info, siteTask.Result.Info, pageTask.Result.Info,
                 deviceTask.Result.Info, browserTask.Result.Info, heatTask.Result.Info, siteTimeTask.Result.Info,
             });
+            AddPeople(model, peopleTask.Result);
 
             var kpi = kpiTask.Result.Rows.FirstOrDefault() ?? new VisitKpiRow();
 
@@ -420,8 +428,9 @@ namespace Common.Entities.SpoWebActivity
             var periodTask = RunAsync<WeekHourRow>("pages-period-over-time", WebActivitySql.PeriodOverTime, query);
             var distributionTask = RunAsync<PageViewDistributionRow>(
                 "pages-distribution", WebActivitySql.PageViewDistribution, query);
+            var peopleTask = PeopleForFloorAsync("pages-people", WebActivitySql.PagesPeople, query);
 
-            await Task.WhenAll(kpiTask, topTask, slowTask, quietTask, siteTask, periodTask, distributionTask)
+            await Task.WhenAll(kpiTask, topTask, slowTask, quietTask, siteTask, periodTask, distributionTask, peopleTask)
                 .ConfigureAwait(false);
 
             var model = new WebActivityPages { Window = window };
@@ -430,6 +439,7 @@ namespace Common.Entities.SpoWebActivity
                 kpiTask.Result.Info, topTask.Result.Info, slowTask.Result.Info, quietTask.Result.Info,
                 siteTask.Result.Info, periodTask.Result.Info, distributionTask.Result.Info,
             });
+            AddPeople(model, peopleTask.Result);
 
             var kpi = kpiTask.Result.Rows.FirstOrDefault() ?? new OverviewKpiRow();
             var distribution = distributionTask.Result.Rows;
@@ -487,9 +497,10 @@ namespace Common.Entities.SpoWebActivity
             var flowTask = RunAsync<StartEndFlowRow>("journeys-flows", WebActivitySql.StartEndFlows, query);
             var clickTask = RunAsync<NamedPeopleCountRow>("journeys-clicks", WebActivitySql.ClickedElements, query);
             var clickCountTask = RunAsync<ClickCountRow>("journeys-click-count", WebActivitySql.ClickCount, query);
+            var peopleTask = PeopleForFloorAsync("journeys-people", WebActivitySql.JourneysPeople, query);
 
             await Task.WhenAll(
-                depthTask, entryTask, exitTask, bounceTask, transitionTask, flowTask, clickTask, clickCountTask)
+                depthTask, entryTask, exitTask, bounceTask, transitionTask, flowTask, clickTask, clickCountTask, peopleTask)
                 .ConfigureAwait(false);
 
             var model = new WebActivityJourneys { Window = window };
@@ -498,6 +509,7 @@ namespace Common.Entities.SpoWebActivity
                 depthTask.Result.Info, entryTask.Result.Info, exitTask.Result.Info, bounceTask.Result.Info,
                 transitionTask.Result.Info, flowTask.Result.Info, clickTask.Result.Info, clickCountTask.Result.Info,
             });
+            AddPeople(model, peopleTask.Result);
 
             var depth = depthTask.Result.Rows;
             var visits = depth.Sum(r => r.Visits);
@@ -575,7 +587,7 @@ namespace Common.Entities.SpoWebActivity
 
             model.ClickedElements = WithShare(
                 clickTask.Result.Rows.Select(r => new WebActivityNamedCount { Name = r.Name, Count = r.Count, People = r.People }),
-                model.Kpis.Clicks);
+                model.Kpis.Clicks ?? 0);
 
             return model;
         }
@@ -593,8 +605,9 @@ namespace Common.Entities.SpoWebActivity
             var cityTask = RunAsync<PlaceRow>("geo-cities", CitySql, query);
             var provinceTask = RunAsync<PlaceRow>("geo-provinces", ProvinceSql, query);
             var trendTask = RunAsync<StackRow>("geo-country-over-time", WebActivitySql.CountryOverTime, query);
+            var peopleTask = PeopleForFloorAsync("geo-people", WebActivitySql.WeeklyPeople, query);
 
-            await Task.WhenAll(kpiTask, countryTask, cityTask, provinceTask, trendTask).ConfigureAwait(false);
+            await Task.WhenAll(kpiTask, countryTask, cityTask, provinceTask, trendTask, peopleTask).ConfigureAwait(false);
 
             var model = new WebActivityGeography { Window = window };
             model.Queries.AddRange(new[]
@@ -602,6 +615,7 @@ namespace Common.Entities.SpoWebActivity
                 kpiTask.Result.Info, countryTask.Result.Info, cityTask.Result.Info,
                 provinceTask.Result.Info, trendTask.Result.Info,
             });
+            AddPeople(model, peopleTask.Result);
 
             var kpi = kpiTask.Result.Rows.FirstOrDefault() ?? new GeographyKpiRow();
 
@@ -646,8 +660,9 @@ namespace Common.Entities.SpoWebActivity
             var trendTask = RunAsync<TrendRow>("search-trend", WebActivitySql.OverviewTrend, query);
             var dayHourTask = RunAsync<DayHourRow>("search-day-hour", WebActivitySql.SearchesByDayHour, query);
             var siteTask = RunAsync<NamedCountRow>("search-sites", WebActivitySql.SearchesBySite, query);
+            var peopleTask = PeopleForFloorAsync("search-people", WebActivitySql.SearchPeople, query);
 
-            await Task.WhenAll(kpiTask, termTask, deadEndTask, trendTask, dayHourTask, siteTask)
+            await Task.WhenAll(kpiTask, termTask, deadEndTask, trendTask, dayHourTask, siteTask, peopleTask)
                 .ConfigureAwait(false);
 
             var model = new WebActivitySearch { Window = window };
@@ -656,6 +671,7 @@ namespace Common.Entities.SpoWebActivity
                 kpiTask.Result.Info, termTask.Result.Info, deadEndTask.Result.Info,
                 trendTask.Result.Info, dayHourTask.Result.Info, siteTask.Result.Info,
             });
+            AddPeople(model, peopleTask.Result);
 
             var kpi = kpiTask.Result.Rows.FirstOrDefault() ?? new SearchKpiRow();
 
@@ -708,9 +724,10 @@ namespace Common.Entities.SpoWebActivity
             var histogramTask = RunAsync<LoadBucketRow>("tech-load-histogram", WebActivitySql.LoadHistogram, query);
             var deviceTimeTask = RunAsync<StackRow>("tech-device-over-time", WebActivitySql.DeviceOverTime, query);
             var detailTask = RunAsync<TechnologyDetailRow>("tech-detail", WebActivitySql.TechnologyDetail, query);
+            var peopleTask = PeopleForFloorAsync("tech-people", WebActivitySql.WeeklyPeople, query);
 
             await Task.WhenAll(kpiTask, browserTask, osTask, deviceTask, deviceTotalsTask, histogramTask,
-                deviceTimeTask, detailTask).ConfigureAwait(false);
+                deviceTimeTask, detailTask, peopleTask).ConfigureAwait(false);
 
             var model = new WebActivityTechnology { Window = window };
             model.Queries.AddRange(new[]
@@ -719,6 +736,7 @@ namespace Common.Entities.SpoWebActivity
                 deviceTotalsTask.Result.Info, histogramTask.Result.Info, deviceTimeTask.Result.Info,
                 detailTask.Result.Info,
             });
+            AddPeople(model, peopleTask.Result);
 
             var kpi = kpiTask.Result.Rows.FirstOrDefault() ?? new TechnologyKpiRow();
             var buckets = histogramTask.Result.Rows
@@ -1272,6 +1290,25 @@ namespace Common.Entities.SpoWebActivity
         {
             public WebActivityQueryInfo Info { get; set; }
             public List<T> Rows { get; set; } = new List<T>();
+        }
+
+        /// <summary>
+        /// The people behind the section's figures over the whole scope (<see cref="WebActivitySql.PeopleCounts"/>), counted
+        /// only for the section a reader without See PII is floored from (<see cref="WebActivityQuery.ForFloor"/>, #844);
+        /// null for every other reader, who needs no such query.
+        /// </summary>
+        private Task<QueryResult<PeopleCountRow>> PeopleForFloorAsync(string key, string sql, WebActivityQuery query)
+        {
+            return query.Top == WebActivityQuery.FloorTop
+                ? RunAsync<PeopleCountRow>(key, sql, query)
+                : Task.FromResult<QueryResult<PeopleCountRow>>(null);
+        }
+
+        private static void AddPeople(WebActivitySection model, QueryResult<PeopleCountRow> people)
+        {
+            if (people == null) return;
+            model.Queries.Add(people.Info);
+            model.People = WebActivityPeopleCounts.From(people.Rows);
         }
 
         /// <summary>

@@ -64,7 +64,7 @@ namespace Tests.UnitTests
             try
             {
                 var watch = Stopwatch.StartNew();
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     var summary = DemoCommand.NewSummary(options);
@@ -73,7 +73,7 @@ namespace Tests.UnitTests
                     database.ValidateAndComplete(summary, null);
                     TestContext.WriteLine($"Generated {summary.TotalRows:N0} rows ({summary.Rows["copilot_cost_observations"]:N0} credit observations) in {watch.Elapsed.TotalSeconds:F1}s.");
                 }
-                var connection = SqlDemoDatabase.LocalConnection(name);
+                var connection = DemoSqlTestDatabase.ConnectionString(name);
                 // A sweep and a Copilot Studio charge on the 27th - the day after the window ends. A window ending on the
                 // 26th must read neither: not in its balances, not in its Studio cost, not in a person's drill-down.
                 var (sentinelUser, sentinelObject) = AddNextDaySentinels(connection);
@@ -418,7 +418,7 @@ GROUP BY i.user_id;";
 
         private static void Drop(string name)
         {
-            using (var master = new SqlConnection(SqlDemoDatabase.LocalConnection("master")))
+            using (var master = new SqlConnection(DemoSqlTestDatabase.ConnectionString("master")))
             {
                 master.Open();
                 using (var command = master.CreateCommand())

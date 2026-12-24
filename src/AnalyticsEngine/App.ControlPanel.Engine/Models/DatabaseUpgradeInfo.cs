@@ -33,6 +33,12 @@ namespace App.ControlPanel.Engine.Models
         public string EntraClientSecret { get; set; }
 
         /// <summary>
+        /// Set by an installer that has already checked, before it stopped the site, that the upgrade isn't long enough to
+        /// lose Teams calls. Installers older than that check don't send it.
+        /// </summary>
+        public bool UpgradeLengthChecked { get; set; }
+
+        /// <summary>
         /// Whether this upgrade needs Microsoft Entra ID authentication, i.e. all three credential
         /// properties are populated.
         /// </summary>

@@ -48,6 +48,7 @@ const summary = (over: Partial<HealthSummary> = {}): HealthSummary => ({
   appInsightsConfigured: true,
   overallStatus: 'Healthy',
   overallReasons: [],
+  copilotInteractionIdUsedPercent: null,
   sections: [
     { key: 'data', label: 'Data overview', status: 'Healthy', reasons: [] },
     { key: 'liveness', label: 'Import liveness', status: 'Degraded', reasons: ['No cycle in 30 hours'] },

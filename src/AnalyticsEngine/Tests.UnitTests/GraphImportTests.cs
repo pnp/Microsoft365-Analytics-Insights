@@ -31,49 +31,61 @@ namespace Tests.UnitTests
     public class GraphImportTests
     {
         [TestMethod]
-        public void MessageCognitiveStatsTests()
+        public void MessageCognitiveStats_WeightsDailyAndStoredBatchesByScoredMessages()
         {
-            var stats = new MessageCognitiveStats(new ChannelWithReactions(), DateTime.Now);
-            stats.ChatsCount = 4;
-            stats.Sentiment = 0;
+            var channel = new ChannelWithReactions();
+            var day = new DateTime(2026, 1, 10);
+            var incoming = new MessageCognitiveStats(channel, day) { ChatsCount = 9 };
+            incoming.Concat(new List<MessageCognitiveStats>
+            {
+                new MessageCognitiveStats(channel, day) { Sentiment = 0, ScoredMessagesCount = 1 },
+                new MessageCognitiveStats(channel, day) { Sentiment = 0.75, ScoredMessagesCount = 3 },
+                new MessageCognitiveStats(channel, day) // No score, e.g. unsupported language.
+            });
+            Assert.AreEqual(4, incoming.ScoredMessagesCount);
+            Assert.AreEqual(0.5625, incoming.Sentiment.Value, 0.0001);
 
-            var existingLog = new ChannelStatsLog();
-            existingLog.ChatsCount = 1;
-            existingLog.SentimentScore = 1;
-
-            stats.IncrementMessageStatsWithThis(existingLog);
-            Assert.IsTrue(existingLog.SentimentScore == 0.2);
-            Assert.IsTrue(existingLog.ChatsCount == 5);
+            var stored = new ChannelStatsLog { ChatsCount = 30, ScoredMessagesCount = 1, SentimentScore = 1 };
+            incoming.IncrementMessageStatsWithThis(stored);
+            Assert.AreEqual(39, stored.ChatsCount);
+            Assert.AreEqual(5, stored.ScoredMessagesCount);
+            Assert.AreEqual(0.65, stored.SentimentScore.Value, 0.0001);
         }
 
-        /// <summary>
-        /// Regression: a day's stored channel sentiment used to become NULL - permanently - the moment either side of an
-        /// increment had no sentiment (e.g. a cycle that ran while Cognitive Services was unavailable). An unscored side
-        /// now contributes nothing to the average, as it already did when stats were combined in memory.
-        /// </summary>
         [TestMethod]
         public void MessageCognitiveStats_AnUnscoredSideDoesNotWipeTheStoredSentiment()
         {
-            ChannelStatsLog Increment(double? stored, int storedCount, double? incoming, int incomingCount)
+            var channel = new ChannelWithReactions();
+            var day = new DateTime(2026, 1, 10);
+            var log = new ChannelStatsLog { ChatsCount = 2, ScoredMessagesCount = 0 };
+            var unscored = new MessageCognitiveStats(channel, day) { ChatsCount = 3 };
+            unscored.IncrementMessageStatsWithThis(log);
+            Assert.IsNull(log.SentimentScore);
+            Assert.AreEqual(0, log.ScoredMessagesCount);
+
+            new MessageCognitiveStats(channel, day) { ChatsCount = 1, ScoredMessagesCount = 1, Sentiment = 0 }
+                .IncrementMessageStatsWithThis(log);
+            unscored.IncrementMessageStatsWithThis(log);
+            Assert.AreEqual(0.0, log.SentimentScore);
+            Assert.AreEqual(1, log.ScoredMessagesCount);
+            Assert.AreEqual(9, log.ChatsCount);
+        }
+
+        [TestMethod]
+        public void MessageCognitiveStats_AHistoricalDayKeepsItsUnknownDenominatorAfterAPartialImport()
+        {
+            foreach (var historicalMean in new double?[] { 0.8, null })
             {
-                var log = new ChannelStatsLog { SentimentScore = stored, ChatsCount = storedCount };
-                new MessageCognitiveStats(new ChannelWithReactions(), DateTime.Now) { Sentiment = incoming, ChatsCount = incomingCount }
-                    .IncrementMessageStatsWithThis(log);
-                return log;
+                var log = new ChannelStatsLog { ChatsCount = 30, SentimentScore = historicalMean };
+                var incoming = new MessageCognitiveStats(new ChannelWithReactions(), new DateTime(2026, 1, 10))
+                {
+                    ChatsCount = 10, ScoredMessagesCount = 1, Sentiment = 0,
+                };
+                incoming.IncrementMessageStatsWithThis(log);
+                Assert.IsNull(log.ScoredMessagesCount, "A partial import cannot supply the count for the full day.");
+                Assert.AreEqual(historicalMean, log.SentimentScore);
+                Assert.AreEqual(40, log.ChatsCount);
             }
-
-            var unscoredIncrement = Increment(0.8, 2, null, 3);
-            Assert.AreEqual(0.8, unscoredIncrement.SentimentScore, "Unscored new messages keep the day's existing score.");
-            Assert.AreEqual(5, unscoredIncrement.ChatsCount, "...but still count as messages.");
-
-            var firstScore = Increment(null, 2, 0.4, 1);
-            Assert.AreEqual(0.4, firstScore.SentimentScore, "The first scored increment sets the day's score.");
-            Assert.AreEqual(3, firstScore.ChatsCount);
-
-            Assert.IsNull(Increment(null, 2, null, 1).SentimentScore);
-
-            var noMessages = Increment(0.5, 0, 0.7, 0);
-            Assert.AreEqual(0.5, noMessages.SentimentScore, "Nothing to weight by is not a reason to store NaN.");
         }
 
 #if DEBUG

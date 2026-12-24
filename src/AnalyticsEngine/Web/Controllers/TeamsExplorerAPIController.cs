@@ -1,6 +1,7 @@
 using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.CopilotAdoption;
+using Common.Entities.Localisation;
 using Common.Entities.TeamsExplorer;
 using DataUtils;
 using Microsoft.Extensions.Logging;
@@ -52,7 +53,8 @@ namespace Web.AnalyticsWeb.Controllers
     /// <para>
     /// The same reader is held to that floor in the other sections too (#844): meetings withholds a week of fewer than
     /// five attendees - with the week of fewest attendees still shown, so that the calls and call hours less the weeks shown
-    /// are never one week's - the distributions when fewer than five people attended at all, and folds modalities used by fewer;
+    /// are never one week's - the distributions when fewer than five people attended at all, folds the sizes, lengths, times of
+    /// day and modalities of fewer, and withholds the shares, call types, hours, feedback and failures of fewer;
     /// collaboration leaves out teams - and the channels of teams - with fewer than five members, withholds reactions one
     /// to four people made, folds rarely-used reactions and withholds the tab list; conversations withholds the key phrases
     /// and languages and leaves out the sentiment of teams with fewer than five members. Each such list leaves out the smallest
@@ -139,7 +141,10 @@ namespace Web.AnalyticsWeb.Controllers
         // GET: api/TeamsExplorer/overview?days=28
         [HttpGet]
         [Route("overview")]
-        public async Task<IActionResult> Overview(int days = TeamsExplorerQuery.DefaultWindowDays)
+        public Task<IActionResult> Overview(int days = TeamsExplorerQuery.DefaultWindowDays) =>
+            OverviewAsync(days, null);
+
+        private async Task<IActionResult> OverviewAsync(int days, PortalLanguage? workbook)
         {
             var query = await BuildQueryAsync(days).ConfigureAwait(false);
             Func<TeamsOverview, TeamsOverview> forReader = null;
@@ -149,16 +154,19 @@ namespace Web.AnalyticsWeb.Controllers
                 query = query.WithDirectoryPopulation();
                 forReader = o => o.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
             }
-            return await CachedAsync("overview", query, () => _store.GetOverviewAsync(query, ReadSources()), forReader).ConfigureAwait(false);
+            return await CachedAsync("overview", query, () => _store.GetOverviewAsync(query, ReadSources()), forReader,
+                workbook, privateResponse: true).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/adoption?days=28&groupBy=department
         [HttpGet]
         [Route("adoption")]
-        public async Task<IActionResult> Adoption(
+        public Task<IActionResult> Adoption(
             int days = TeamsExplorerQuery.DefaultWindowDays,
             string groupBy = TeamsExplorerQuery.DefaultGrouping,
-            int top = TeamsExplorerQuery.DefaultTop)
+            int top = TeamsExplorerQuery.DefaultTop) => AdoptionAsync(days, groupBy, top, null);
+
+        private async Task<IActionResult> AdoptionAsync(int days, string groupBy, int top, PortalLanguage? workbook)
         {
             var seePii = PortalAccess.Evaluate(Request, User).SeePii;
             // Without See PII, small groups are folded over every group, whatever top was asked for, and only then cut to
@@ -172,29 +180,38 @@ namespace Web.AnalyticsWeb.Controllers
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
                 forReader = a => a.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstGroups(shown);
             }
-            return await CachedAsync("adoption", query, () => _store.GetAdoptionAsync(query), forReader).ConfigureAwait(false);
+            return await CachedAsync("adoption", query, () => _store.GetAdoptionAsync(query), forReader, workbook).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/meetings?days=28
         [HttpGet]
         [Route("meetings")]
-        public async Task<IActionResult> Meetings(
+        public Task<IActionResult> Meetings(
             int days = TeamsExplorerQuery.DefaultWindowDays,
-            int top = TeamsExplorerQuery.DefaultTop)
+            int top = TeamsExplorerQuery.DefaultTop) => MeetingsAsync(days, top, null);
+
+        private async Task<IActionResult> MeetingsAsync(int days, int top, PortalLanguage? workbook)
         {
             var query = await BuildQueryAsync(days, TeamsExplorerQuery.DefaultGrouping, top).ConfigureAwait(false);
             Func<TeamsMeetings, TeamsMeetings> forReader = null;
             if (!PortalAccess.Evaluate(Request, User).SeePii)
+            {
+                // Read with the people behind each figure, and cached apart from a See PII reader's section.
+                query = query.WithDirectoryPopulation();
                 forReader = m => m.WithoutIndividualData().WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
-            return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader).ConfigureAwait(false);
+            }
+            return await CachedAsync("meetings", query, () => _store.GetMeetingsAsync(query), forReader,
+                workbook, privateResponse: true).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/collaboration?days=28
         [HttpGet]
         [Route("collaboration")]
-        public async Task<IActionResult> Collaboration(
+        public Task<IActionResult> Collaboration(
             int days = TeamsExplorerQuery.DefaultWindowDays,
-            int top = TeamsExplorerQuery.DefaultTop)
+            int top = TeamsExplorerQuery.DefaultTop) => CollaborationAsync(days, top, null);
+
+        private async Task<IActionResult> CollaborationAsync(int days, int top, PortalLanguage? workbook)
         {
             var seePii = PortalAccess.Evaluate(Request, User).SeePii;
             // For a reader without See PII the leaderboards are floored over the export-sized list, read with one row more to
@@ -208,15 +225,17 @@ namespace Web.AnalyticsWeb.Controllers
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
                 forReader = c => c.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstRows(shown);
             }
-            return await CachedAsync("collaboration", query, () => _store.GetCollaborationAsync(query), forReader).ConfigureAwait(false);
+            return await CachedAsync("collaboration", query, () => _store.GetCollaborationAsync(query), forReader, workbook).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/conversations?days=28
         [HttpGet]
         [Route("conversations")]
-        public async Task<IActionResult> Conversations(
+        public Task<IActionResult> Conversations(
             int days = TeamsExplorerQuery.DefaultWindowDays,
-            int top = TeamsExplorerQuery.DefaultTop)
+            int top = TeamsExplorerQuery.DefaultTop) => ConversationsAsync(days, top, null);
+
+        private async Task<IActionResult> ConversationsAsync(int days, int top, PortalLanguage? workbook)
         {
             var seePii = PortalAccess.Evaluate(Request, User).SeePii;
             // As for collaboration: the sentiment lists are floored over the export-sized list before the cut to top.
@@ -229,15 +248,17 @@ namespace Web.AnalyticsWeb.Controllers
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
                 forReader = c => c.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstRows(shown);
             }
-            return await CachedAsync("conversations", query, () => _store.GetConversationsAsync(query, cognitive), forReader).ConfigureAwait(false);
+            return await CachedAsync("conversations", query, () => _store.GetConversationsAsync(query, cognitive), forReader, workbook).ConfigureAwait(false);
         }
 
         // GET: api/TeamsExplorer/people?days=28&top=20
         [HttpGet]
         [Route("people")]
-        public async Task<IActionResult> People(
+        public Task<IActionResult> People(
             int days = TeamsExplorerQuery.DefaultWindowDays,
-            int top = TeamsExplorerQuery.DefaultTop)
+            int top = TeamsExplorerQuery.DefaultTop) => PeopleAsync(days, top, null);
+
+        private async Task<IActionResult> PeopleAsync(int days, int top, PortalLanguage? workbook)
         {
             var seePii = PortalAccess.Evaluate(Request, User).SeePii;
             // As for adoption, departments are folded before the cut to top (TeamsPeople.WithFirstDepartments), over every
@@ -252,7 +273,53 @@ namespace Web.AnalyticsWeb.Controllers
                 var shown = TeamsExplorerQuery.NormaliseTop(top);
                 forReader = p => p.WithoutIndividualData(ReportScopeResolver.MinimumPeopleWithoutSeePii).WithFirstDepartments(shown);
             }
-            return await CachedAsync("people", query, () => _store.GetPeopleAsync(query), forReader).ConfigureAwait(false);
+            return await CachedAsync("people", query, () => _store.GetPeopleAsync(query), forReader, workbook).ConfigureAwait(false);
+        }
+
+        [HttpGet, Route("workbook/{tab}")]
+        public Task<IActionResult> Workbook(string tab, int days = TeamsExplorerQuery.DefaultWindowDays,
+            string groupBy = TeamsExplorerQuery.DefaultGrouping, string language = null)
+        {
+            // Match the tab's display limit, not the CSV row limit. Never fetch the other five tabs.
+            var lang = PortalLanguages.Parse(language);
+            const int top = TeamsExplorerQuery.DefaultTop;
+            switch (tab.ToLowerInvariant())
+            {
+                case "overview": return OverviewAsync(days, lang);
+                case "adoption": return AdoptionAsync(days, groupBy, top, lang);
+                case "meetings": return MeetingsAsync(days, top, lang);
+                case "collaboration": return CollaborationAsync(days, top, lang);
+                case "conversations": return ConversationsAsync(days, top, lang);
+                case "people": return PeopleAsync(days, top, lang);
+                default: return Task.FromResult<IActionResult>(NotFound());
+            }
+        }
+
+        private IActionResult WorkbookResponse(string tab, TeamsExplorerSection visible, TeamsExplorerQuery query,
+            PortalLanguage language, bool seePii)
+        {
+            var failed = visible.Queries.FirstOrDefault(q => !string.IsNullOrEmpty(q.Error));
+            if (failed != null)
+            {
+                LogExportFailure(tab, failed.Key, failed);
+                return StatusCode((int)HttpStatusCode.ServiceUnavailable, new TeamsExplorerExportFailure
+                {
+                    Code = TeamsExplorerExportFailure.QueryFailedCode,
+                    QueryKey = failed.Key,
+                });
+            }
+            var sources = ReadSources();
+            if (!(sources.UsageReports || sources.Calls || sources.TeamsAnalytics)
+                || (visible is TeamsMeetings calls && (!sources.Calls || calls.DistributionsWithheld))
+                || (visible is TeamsCollaboration && !sources.TeamsAnalytics)
+                || (visible is TeamsPeople && !sources.UsageReports)
+                || (visible is TeamsConversations conversations && (!sources.Cognitive || !conversations.CognitiveAvailable)))
+                return StatusCode((int)HttpStatusCode.PreconditionFailed);
+
+            Response.Headers.CacheControl = "no-store, private";
+            return File(TeamsExplorerWorkbook.Build(visible, query, language, seePii),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                PortalCatalog.For("teamsExplorer", language).Text("teamsExplorer.excel.fileName"));
         }
 
         /// <summary>
@@ -279,7 +346,8 @@ namespace Web.AnalyticsWeb.Controllers
             string section,
             int days = TeamsExplorerQuery.DefaultWindowDays,
             string groupBy = TeamsExplorerQuery.DefaultGrouping,
-            int top = TeamsExplorerQuery.MaximumTop)
+            int top = TeamsExplorerQuery.MaximumTop,
+            string excelLocale = null)
         {
             if (!TeamsExplorerExports.IsKnownSection(section))
             {
@@ -302,6 +370,7 @@ namespace Web.AnalyticsWeb.Controllers
             var query = await BuildQueryAsync(days, groupBy, top).ConfigureAwait(false);
             if (foldsGroups) query = query.WithEveryRow();
             if (floorsList) query = query.WithListProbe();
+            var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
             byte[] csv;
             string failedQuery;
             TeamsExplorerQueryInfo failedInfo;
@@ -311,7 +380,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var people = await _store.GetPeopleAsync(query).ConfigureAwait(false);
                     failedQuery = FailedQuery(people, "people-dormant", out failedInfo);
-                    csv = CsvSerialiser.ToBytes(people.Dormant, TeamsExplorerExports.PersonColumns());
+                    csv = CsvSerialiser.ToBytes(people.Dormant, TeamsExplorerExports.PersonColumns(), excelCulture);
                     break;
                 }
 
@@ -323,7 +392,7 @@ namespace Web.AnalyticsWeb.Controllers
                     if (floorsList)
                         collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
                             .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
-                    csv = CsvSerialiser.ToBytes(collaboration.Teams, TeamsExplorerExports.TeamColumns());
+                    csv = CsvSerialiser.ToBytes(collaboration.Teams, TeamsExplorerExports.TeamColumns(), excelCulture);
                     break;
                 }
 
@@ -334,7 +403,7 @@ namespace Web.AnalyticsWeb.Controllers
                     if (floorsList)
                         collaboration = collaboration.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii)
                             .WithFirstRows(TeamsExplorerQuery.NormaliseTop(top));
-                    csv = CsvSerialiser.ToBytes(collaboration.Channels, TeamsExplorerExports.ChannelColumns());
+                    csv = CsvSerialiser.ToBytes(collaboration.Channels, TeamsExplorerExports.ChannelColumns(), excelCulture);
                     break;
                 }
 
@@ -348,7 +417,8 @@ namespace Web.AnalyticsWeb.Controllers
                             .WithFirstGroups(TeamsExplorerQuery.NormaliseTop(top));
                     csv = CsvSerialiser.ToBytes(
                         adoption.Breakdown,
-                        TeamsExplorerExports.DemographicColumns(query.GroupBy));
+                        TeamsExplorerExports.DemographicColumns(query.GroupBy),
+                        excelCulture);
                     break;
                 }
 
@@ -356,7 +426,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var people = await _store.GetPeopleAsync(query).ConfigureAwait(false);
                     failedQuery = FailedQuery(people, "people-champions", out failedInfo);
-                    csv = CsvSerialiser.ToBytes(people.Champions, TeamsExplorerExports.PersonColumns());
+                    csv = CsvSerialiser.ToBytes(people.Champions, TeamsExplorerExports.PersonColumns(), excelCulture);
                     break;
                 }
             }
@@ -373,7 +443,8 @@ namespace Web.AnalyticsWeb.Controllers
 
             // A file narrowed by the administrator's global filter says so in its name: it outlives the page.
             return CsvResponse(csv, CsvSerialiser.FileName(
-                TeamsExplorerExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty),
+                TeamsExplorerExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty)
+                    + (excelCulture == null ? string.Empty : "-excel"),
                 DateTime.UtcNow));
         }
 
@@ -456,11 +527,16 @@ namespace Web.AnalyticsWeb.Controllers
             string section,
             TeamsExplorerQuery query,
             Func<Task<T>> build,
-            Func<T, T> forReader = null)
-            where T : class
+            Func<T, T> forReader,
+            PortalLanguage? workbook,
+            bool privateResponse = false)
+            where T : TeamsExplorerSection
         {
             var model = await SharedBuild(_cache, query.CacheKey(section), build, TimeSpan.FromSeconds(CacheSeconds)).ConfigureAwait(false);
-            return Ok(forReader == null ? model : forReader(model));
+            var visible = forReader == null ? model : forReader(model);
+            if (workbook.HasValue) return WorkbookResponse(section, visible, query, workbook.Value, PortalAccess.Evaluate(Request, User).SeePii);
+            if (privateResponse) Response.Headers.CacheControl = "no-store, private";
+            return Ok(visible);
         }
 
         /// <summary>

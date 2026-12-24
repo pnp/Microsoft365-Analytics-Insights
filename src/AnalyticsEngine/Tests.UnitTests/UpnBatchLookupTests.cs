@@ -157,34 +157,13 @@ SELECT TOP(3000) 'duplicate@contoso.com', 1 FROM digits a CROSS JOIN digits b CR
 
         internal sealed class Fixture : IDisposable
         {
-            private readonly string _master;
-            private readonly string _catalog;
-            public string ConnectionString { get; }
-            private Fixture(string master, string catalog, string connectionString)
-            {
-                _master = master;
-                _catalog = catalog;
-                ConnectionString = connectionString;
-            }
+            private readonly ScratchDatabase _database;
+            public string ConnectionString => _database.ConnectionString;
+            private Fixture(ScratchDatabase database) => _database = database;
+
             public static async Task<Fixture> CreateAsync(string collation, bool benchmark = false)
             {
-                var builder = new SqlConnectionStringBuilder
-                {
-                    DataSource = @"(localdb)\MSSQLLocalDB",
-                    IntegratedSecurity = true,
-                    TrustServerCertificate = true
-                };
-                var catalog = "SyntheticUpn713_" + Guid.NewGuid().ToString("N");
-                builder.InitialCatalog = "master";
-                var master = builder.ConnectionString;
-                using (var connection = new SqlConnection(master))
-                {
-                    await connection.OpenAsync();
-                    using (var command = new SqlCommand(ScratchDatabase.CreateDatabaseSql(catalog, "SQL_Latin1_General_CP1_CI_AS"), connection))
-                        await command.ExecuteNonQueryAsync();
-                }
-                builder.InitialCatalog = catalog;
-                var fixture = new Fixture(master, catalog, builder.ConnectionString);
+                var fixture = new Fixture(ScratchDatabase.Create("UpnBatchLookup", "SQL_Latin1_General_CP1_CI_AS"));
                 try
                 {
                     using (var connection = new SqlConnection(fixture.ConnectionString))
@@ -220,15 +199,7 @@ INSERT dbo.user_license_type_lookups(user_id,license_type_id) VALUES(1,999);
                 }
                 catch { fixture.Dispose(); throw; }
             }
-            public void Dispose()
-            {
-                using (var connection = new SqlConnection(_master))
-                {
-                    connection.Open();
-                    using (var command = new SqlCommand("ALTER DATABASE [" + _catalog + "] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [" + _catalog + "]", connection))
-                        command.ExecuteNonQuery();
-                }
-            }
+            public void Dispose() => _database.Dispose();
         }
     }
 }

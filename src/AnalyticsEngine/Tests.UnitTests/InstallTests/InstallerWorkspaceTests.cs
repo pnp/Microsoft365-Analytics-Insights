@@ -51,7 +51,7 @@ namespace Tests.UnitTests.InstallTests
                     var state = typeof(MainForm).GetNestedType("MainVisualState", BindingFlags.NonPublic);
                     typeof(MainForm).GetMethod("SetMenu", BindingFlags.NonPublic | BindingFlags.Instance)
                         .Invoke(form, new[] { Enum.Parse(state, "MainMenu") });
-                    form.Show();
+                    InstallerTestWindow.ShowAtClientSize(form, InstallerTestWindow.MainClientSize);
                     Find<CheckBox>(Find<GroupBox>(form, "grpStart"), "chkDisclaimer").Checked = true;
                     Find<Button>(form, "btnStartInstall").PerformClick();
                     typeof(MainForm).GetMethod("SetFormLoadingState", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -86,7 +86,7 @@ namespace Tests.UnitTests.InstallTests
                         if (name != "tabInstall")
                         {
                             var previousSize = form.Size;
-                            form.Size = form.MinimumSize;
+                            InstallerTestWindow.Resize(form, InstallerTestWindow.MainMinimumSize, clientSize: false);
                             Capture(form, directory, prefix + "-" + name + "-minimum");
                             if (name == "tabNetworking")
                             {
@@ -102,7 +102,7 @@ namespace Tests.UnitTests.InstallTests
                                 Capture(form, directory, prefix + "-" + name + "-minimum-details");
                                 storage.AutoScrollPosition = Point.Empty;
                             }
-                            form.Size = previousSize;
+                            InstallerTestWindow.Resize(form, previousSize, clientSize: false);
                         }
                     }
                     Find<InstallSPOSitesControl>(form, "installSPOSitesControl").ConfigureUI(SyntheticConfig());
@@ -152,14 +152,15 @@ namespace Tests.UnitTests.InstallTests
                     reviewConfig.SolutionConfig.ImportTaskSettings.GraphUsageReports = true;
                     using (var review = new DeploymentReviewForm(reviewConfig, new[] { "Copilot interactions", "Usage reports" }))
                     {
-                        review.Show(form);
+                        review.Owner = form;
+                        InstallerTestWindow.ShowAtClientSize(review, InstallerTestWindow.ReviewClientSize);
                         Capture(review, directory, prefix + "-confirmation");
                         Find<CheckBox>(review, "acknowledgeDeployment").Checked = true;
                         Assert.IsTrue(Find<Button>(review, "confirmDeployment").Enabled);
                         Find<Button>(review, "cancelReview").PerformClick();
                         Assert.AreEqual(DialogResult.Cancel, review.DialogResult);
                     }
-                    form.Size = form.MinimumSize;
+                    InstallerTestWindow.Resize(form, InstallerTestWindow.MainMinimumSize, clientSize: false);
                     Capture(form, directory, prefix + "-minimum-window");
                 }
             });
@@ -171,10 +172,10 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var overview = new ConfigurationOverviewControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(740, 540) })
+                using (var host = new Form())
                 {
                     host.Controls.Add(overview);
-                    host.Show();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(740, 540));
                     overview.RefreshConfiguration(SyntheticConfig(), 1);
                     var icon = Find<Label>(overview, "configurationValidationIcon");
                     Assert.IsTrue(icon.Visible);
@@ -207,7 +208,7 @@ namespace Tests.UnitTests.InstallTests
                 using (var hosting = new AzurePaaSConfigControl())
                 using (var storage = new AzureStorageConfigControl())
                 using (var ai = new AzureAIConfigControl())
-                using (var host = new Form { ClientSize = new Size(width, height) })
+                using (var host = new Form())
                 {
                     storage.SqlAuthMode = SqlServerAuthMode.EntraId;
                     Assert.AreEqual("Endpoint suffix: .cognitiveservices.azure.com", Find<Label>(ai, "lblCognitiveName").Text);
@@ -218,7 +219,8 @@ namespace Tests.UnitTests.InstallTests
                         host.Controls.Clear();
                         page.Dock = DockStyle.Fill;
                         host.Controls.Add(page);
-                        host.Show();
+                        if (!host.Visible) InstallerTestWindow.ShowAtClientSize(host, new Size(width, height));
+                        else InstallerTestWindow.AssertSize(host, new Size(width, height), clientSize: true);
                         Application.DoEvents();
                         var layout = Find<TableLayoutPanel>(page, "servicePageLayout");
                         Assert.IsTrue(layout.Width >= page.ClientSize.Width - 20, page.Name + " must fill the page width.");
@@ -387,11 +389,11 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var page = new ConversationContentConfigControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) })
+                using (var host = new Form())
                 {
                     host.Controls.Add(page);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     page.SetSharedOpenAIConfiguration(true, "contoso-shared-ai", "shared-model");
                     Find<CheckBox>(page, "chkConversationSharedModel").Checked = sharedModel;
                     if (scale != 1)
@@ -403,6 +405,7 @@ namespace Tests.UnitTests.InstallTests
                     }
                     Find<CheckBox>(page, "chkConversationSummaries").Checked = true;
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     Assert.IsFalse(page.HorizontalScroll.Visible, "The page must wrap rather than require sideways scrolling.");
                     foreach (var label in Descendants(page).OfType<Label>())
                         Assert.IsTrue(label.Height >= label.GetPreferredSize(new Size(label.Width, 0)).Height,
@@ -483,12 +486,12 @@ namespace Tests.UnitTests.InstallTests
             {
                 using (var log = new ListView { View = View.Details, Dock = DockStyle.Fill })
                 using (var operations = new OperationCentreControl(log) { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(740, 530) })
+                using (var host = new Form())
                 using (var timer = new System.Windows.Forms.Timer { Interval = 100 })
                 {
                     log.Columns.Add("Message", 600);
                     host.Controls.Add(operations);
-                    host.Show();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(740, 530));
                     operations.Append(new InstallSolutionControl.InstallLogLVI(new InstallLogEventArgs { Text = "Synthetic log detail - no deployment." }));
                     log.Items[0].Selected = true;
                     Exception failure = null;
@@ -523,11 +526,10 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var azure = new App.ControlPanel.Frames.InstallWizardPages.AzureBaseConfigControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(730, 520) })
+                using (var host = new Form())
                 {
                     host.Controls.Add(azure);
-                    host.Show();
-                    Application.DoEvents();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(730, 520));
                     Assert.IsTrue(Find<Label>(azure, "lblGUIAzureConfigDesc").Top > Find<Label>(azure, "lblGUIAzureConfigHeader").Bottom);
                     foreach (var tier in new[] { "Testing", "Production", "Testing" })
                     {
@@ -556,11 +558,10 @@ namespace Tests.UnitTests.InstallTests
                 using (var host = new Form())
                 {
                     host.Controls.Add(networking);
-                    host.Show();
+                    InstallerTestWindow.Show(host);
                     foreach (var size in new[] { new Size(730, 520), new Size(940, 650), new Size(730, 520) })
                     {
-                        host.ClientSize = size;
-                        Application.DoEvents();
+                        InstallerTestWindow.Resize(host, size, clientSize: true);
                         foreach (var names in new[]
                         {
                             new[] { "txtPeSql", "txtPeStorage", "txtPeKeyVault", "txtPeCognitive" },
@@ -589,11 +590,10 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var networking = new NetworkingConfigControl { Dock = DockStyle.Fill, VNetEnabled = true })
-                using (var host = new Form { ClientSize = new Size(730, 520) })
+                using (var host = new Form())
                 {
                     host.Controls.Add(networking);
-                    host.Show();
-                    Application.DoEvents();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(730, 520));
                     var help = Find<Label>(networking, "lblAllowPublicAccessHelp");
                     var endpoints = Find<GroupBox>(networking, "grpEndpointNames");
                     Assert.IsTrue(help.Height >= help.GetPreferredSize(help.Size).Height);
@@ -615,19 +615,18 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var storage = new AzureStorageConfigControl { Dock = DockStyle.Fill, SqlAuthMode = SqlServerAuthMode.EntraId })
-                using (var host = new Form { ClientSize = new Size(730, 520) })
+                using (var host = new Form())
                 {
                     host.Controls.Add(storage);
-                    host.Show();
-                    Application.DoEvents();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(730, 520));
                     var layout = Find<TableLayoutPanel>(storage, "servicePageLayout");
                     var originalHeight = layout.Height;
                     for (var i = 0; i < 3; i++)
                     {
-                        host.ClientSize = new Size(940, 850);
+                        InstallerTestWindow.Resize(host, new Size(940, 850), clientSize: true);
                         storage.SqlAuthMode = SqlServerAuthMode.SqlLogin;
                         Application.DoEvents();
-                        host.ClientSize = new Size(730, 520);
+                        InstallerTestWindow.Resize(host, new Size(730, 520), clientSize: true);
                         storage.SqlAuthMode = SqlServerAuthMode.EntraId;
                         storage.AutoScrollPosition = Point.Empty;
                         Application.DoEvents();
@@ -645,10 +644,10 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var wizard = new InstallSPOSitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(980, 580) })
+                using (var host = new Form())
                 {
                     host.Controls.Add(wizard);
-                    host.Show();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(980, 580));
                     wizard.ConfigureUI(SyntheticConfig());
                     Find<TreeView>(wizard, "navigator").SelectedNode =
                         Find<TreeView>(wizard, "navigator").Nodes.Find("tabSources", true).Single();
@@ -672,11 +671,11 @@ namespace Tests.UnitTests.InstallTests
             {
                 using (var log = new CountingLogListView { Dock = DockStyle.Fill, View = View.Details })
                 using (var operations = new OperationCentreControl(log) { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(740, 530) })
+                using (var host = new Form())
                 {
                     log.Columns.Add("Message", 300);
                     host.Controls.Add(operations);
-                    host.Show();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(740, 530));
                     operations.BeginRun("Synthetic append replay");
                     Find<CheckBox>(operations, "followLog").Checked = false;
                     for (var i = 0; i < 60; i++)
@@ -791,11 +790,14 @@ namespace Tests.UnitTests.InstallTests
                     string.Join("; ", config.ValidatInputAndGetErrors()));
                 using (var review = new DeploymentReviewForm(config, new[] { "Copilot interactions" }))
                 {
-                    review.Show();
+                    var size = InstallerTestWindow.ReviewClientSize;
+                    InstallerTestWindow.ShowAtClientSize(review, size);
                     if (scale != 1.0f)
                     {
                         review.Scale(new SizeF(scale, scale));
                         review.Font = new Font(review.Font.FontFamily, review.Font.Size * scale);
+                        var scaled = Size.Round(new SizeF(size.Width * scale, size.Height * scale));
+                        InstallerTestWindow.Resize(review, scaled, clientSize: true);
                     }
                     Application.DoEvents();
                     Assert.IsFalse(Find<Button>(review, "confirmDeployment").Enabled);
@@ -855,7 +857,7 @@ namespace Tests.UnitTests.InstallTests
                     {
                         UseProxy = true, Host = "proxy.contoso.com", Port = 8080, IntegratedAuth = true
                     };
-                    form.Show();
+                    InstallerTestWindow.ShowAtClientSize(form, new Size(548, 491));
                     if (scale != 1.0f) form.Font = new Font(form.Font.FontFamily, form.Font.Size * scale);
                     Application.DoEvents();
                     var hint = Find<Label>(form, "proxyAddressHint");
@@ -992,13 +994,15 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var targets = new App.ControlPanel.Controls.TargetSolutionConfigControl())
-                using (var host = new Form { ClientSize = new Size(width, height) })
+                using (var host = new Form())
                 {
                     targets.Dock = DockStyle.Fill;
                     host.Controls.Add(targets);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     if (scale != 1.0f) targets.Scale(new SizeF(scale, scale));
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     var caption = Find<Label>(targets, "lblGUITargetsHeader");
                     var scroller = Find<Panel>(targets, "pnlSolutionSelectionContainer");
                     Assert.IsFalse(caption.Bounds.IntersectsWith(scroller.Bounds), "The page heading must remain above its content.");

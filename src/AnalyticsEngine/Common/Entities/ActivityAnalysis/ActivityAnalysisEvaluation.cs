@@ -1,3 +1,4 @@
+using Common.Entities.CopilotInvestment;
 using Common.Entities.UserFilters;
 using System;
 using System.Collections.Generic;
@@ -313,6 +314,8 @@ namespace Common.Entities.ActivityAnalysis
 
             report.ActivePeople = active;
             report.Total.Values = Values(metrics, totalSums, totalUnique, 0);
+            foreach (var value in report.Total.Values)
+                if (IsFew(value.Unique)) value.Sum = null;
             report.Series = BuildSeries(matchingWeeks);
             report.ByCompany = BuildChart(companies, companyPeople, companyActive);
             report.ByDepartment = BuildChart(departments, departmentPeople, departmentActive);
@@ -418,15 +421,18 @@ namespace Common.Entities.ActivityAnalysis
 
             return Query.Metrics.Select(metric =>
             {
-                var series = new ActivityAnalysisSeries { Metric = metric.Key, Sum = new long[weeks], ActivePeople = new int[weeks] };
-                if (source != null)
+                var series = new ActivityAnalysisSeries { Metric = metric.Key, Sum = new long?[weeks], ActivePeople = new int[weeks] };
+                for (var week = 0; week < weeks; week++)
                 {
-                    for (var week = 0; week < weeks; week++)
-                    {
-                        series.Sum[week] = source.SumOf(week, metric.Index);
-                        series.ActivePeople[week] = source.ActivePeopleOf(week, metric.Index);
-                    }
+                    series.Sum[week] = source?.SumOf(week, metric.Index) ?? 0;
+                    series.ActivePeople[week] = source?.ActivePeopleOf(week, metric.Index) ?? 0;
                 }
+
+                // Somebody can be active in several weeks, so the weeks' counts of people do not add up.
+                var withheld = series.ActivePeople.Select(IsFew).ToArray();
+                SmallPopulations.WithholdOverlappingComplement(series.ActivePeople, withheld, Audience.MinimumPeopleWithoutSeePii);
+                for (var week = 0; week < weeks; week++)
+                    if (withheld[week]) series.Sum[week] = null;
 
                 return series;
             }).ToList();
@@ -559,7 +565,27 @@ namespace Common.Entities.ActivityAnalysis
                 });
             }
 
+            WithholdSmallSums(rows, s);
             return rows;
+        }
+
+        /// <summary>
+        /// Folding departments counts everyone in them, but in a department of any size only a few people may have any of
+        /// one metric, and its sum is then theirs. Withheld metric by metric, with the next smallest department when the
+        /// withheld ones are themselves 1-4 people: the total less the departments shown would give their sum back.
+        /// </summary>
+        private void WithholdSmallSums(List<ActivityAnalysisDepartmentRow> rows, int metricCount)
+        {
+            for (var i = 0; i < metricCount; i++)
+            {
+                var withheld = rows.Select(row => IsFew(row.Values[i].Unique)).ToArray();
+                if (!withheld.Contains(true)) continue;
+
+                SmallPopulations.WithholdComplements(
+                    rows.Select(row => new[] { row.Values[i].Unique }).ToList(), withheld, Audience.MinimumPeopleWithoutSeePii);
+                for (var row = 0; row < rows.Count; row++)
+                    if (withheld[row]) rows[row].Values[i].Sum = null;
+            }
         }
 
         /// <summary>
@@ -599,6 +625,13 @@ namespace Common.Entities.ActivityAnalysis
 
         /// <summary>A group a reader without See PII may not see by name - fewer people than the floor.</summary>
         private bool IsSmall(int people) => !Audience.SeesIndividuals && people < Audience.MinimumPeopleWithoutSeePii;
+
+        /// <summary>
+        /// So few people behind a sum that a reader without See PII may not have it. Unlike <see cref="IsSmall"/>, nobody is
+        /// not few: a sum nobody contributed to is a true zero.
+        /// </summary>
+        private bool IsFew(int activePeople) =>
+            !Audience.SeesIndividuals && SmallPopulations.IsSmall(activePeople, Audience.MinimumPeopleWithoutSeePii);
 
         /// <summary>
         /// The shown groups to fold as well, smallest first, so that what is folded is not itself a handful of people.

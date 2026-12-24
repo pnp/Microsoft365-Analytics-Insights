@@ -27,14 +27,19 @@ namespace DataUtils.Health
     {
         public DateTime NowUtc { get; set; } = DateTime.UtcNow;
         public string DataError { get; set; }
-        /// <summary>Null = not checked; true = at latest migration; false = DB behind this build.</summary>
+        /// <summary>Null = not checked; false = pending, unfinished or newer schema.</summary>
         public bool? SchemaUpToDate { get; set; }
+        public string SchemaIssueKey { get; set; }
         public int PendingMigrationCount { get; set; }
         public List<ComponentStatusInput> Components { get; set; } = new List<ComponentStatusInput>();
         public List<JobLivenessInput> Jobs { get; set; } = new List<JobLivenessInput>();
         public long SqlCapacityExceptions24h { get; set; }
+        public bool CopilotInteractionIdCapacityWarning { get; set; }
+        public bool CopilotInteractionIdCapacityExhausted { get; set; }
         public bool CallsImportEnabled { get; set; }
         public string WebhookState { get; set; }
+        public bool TeamsChannelContentNeedsRuntimeSecret { get; set; }
+        public bool CallsNeedRuntimeSecret { get; set; }
         public bool AppInsightsConfigured { get; set; }
         /// <summary>Any of the App Insights cards failed to load (liveness / exceptions / component health).</summary>
         public bool AnyTelemetryQueryError { get; set; }
@@ -64,8 +69,15 @@ namespace DataUtils.Health
             if (!string.IsNullOrEmpty(input.DataError))
                 Raise(HealthStatus.Unhealthy, "Database query failed: " + input.DataError);
 
-            if (input.SchemaUpToDate == false)
+            if (!string.IsNullOrEmpty(input.SchemaIssueKey))
+                Raise(HealthStatus.Unhealthy, input.SchemaIssueKey);
+            else if (input.SchemaUpToDate == false)
                 Raise(HealthStatus.Unhealthy, $"Database schema is behind this build ({input.PendingMigrationCount} migration(s) pending) - run the upgrader.");
+
+            if (input.CopilotInteractionIdCapacityExhausted)
+                Raise(HealthStatus.Unhealthy, "copilotInteractionId.capacityExhausted");
+            else if (input.CopilotInteractionIdCapacityWarning)
+                Raise(HealthStatus.Degraded, "copilotInteractionId.capacityWarning");
 
             foreach (var c in input.Components ?? new List<ComponentStatusInput>())
             {
@@ -92,10 +104,14 @@ namespace DataUtils.Health
             if (input.SqlCapacityExceptions24h > 0)
                 Raise(HealthStatus.Degraded, $"{input.SqlCapacityExceptions24h} SQL capacity / read-only exception(s) in the last 24h - check database storage.");
 
-            // Missing is usually transient - the importer's subscription timer re-creates it within minutes (and logs the gap as
-            // "[Calls Webhook] Subscription lapsed") - so treat it as Degraded, not Unhealthy.
-            if (input.CallsImportEnabled && (string.Equals(input.WebhookState, "Missing", StringComparison.OrdinalIgnoreCase)
-                                             || string.Equals(input.WebhookState, "Error", StringComparison.OrdinalIgnoreCase)))
+            if (input.TeamsChannelContentNeedsRuntimeSecret)
+                Raise(HealthStatus.Degraded, "health.reason.teamsChannelContentNeedsRuntimeSecret");
+
+            if (input.CallsNeedRuntimeSecret)
+                Raise(HealthStatus.Degraded, "health.reason.teamsCallRecordsNeedRuntimeSecret");
+            // A missing subscription is usually transient - the importer's timer re-creates it within minutes.
+            else if (input.CallsImportEnabled && (string.Equals(input.WebhookState, "Missing", StringComparison.OrdinalIgnoreCase)
+                                                  || string.Equals(input.WebhookState, "Error", StringComparison.OrdinalIgnoreCase)))
                 Raise(HealthStatus.Degraded, $"Teams calls webhook subscription is '{input.WebhookState}'.");
 
             if (input.AppInsightsConfigured && input.AnyTelemetryQueryError)

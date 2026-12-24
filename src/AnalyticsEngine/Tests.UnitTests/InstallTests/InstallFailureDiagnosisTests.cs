@@ -183,6 +183,32 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(advice, MigrationFailureAdvice.For(new AggregateException(new Exception(InteractionsLockTimeoutText))));
         }
 
+        /// <summary>The usual failure is a full log or a size limit, whose text never names the upgrade.</summary>
+        [TestMethod]
+        public void WideInteractionIdsFailure_GetsRunAgainAdvice_ButItsSuccessDoesNot()
+        {
+            const string line = "[2000-01-01T00:00:00.0000000Z] MigrationOutcome: migration=202612221200001_WidenCopilotInteractionIds stage=apply outcome=";
+
+            var advice = SqlInstallerTasks.KnownUpgradeFailureAdvice(
+                line + "Failed elapsedMs=1000 exceptionType=SqlException sqlError=9002.\r\nThe transaction log for database 'contoso' is full.", null);
+
+            StringAssert.Contains(advice, "run the upgrade again: it carries on from where it stopped");
+            StringAssert.Contains(advice, "full transaction log");
+            Assert.AreEqual(string.Empty, SqlInstallerTasks.KnownUpgradeFailureAdvice(line + "Succeeded elapsedMs=1000.", null));
+        }
+
+        [TestMethod]
+        public void WideInteractionIdsPermissionDenied_ExplainsTheDeploymentIdentityAndKeepsTheGuards()
+        {
+            const string failed = "MigrationOutcome: migration=202612221200001_WidenCopilotInteractionIds stage=apply outcome=Failed elapsedMs=100 exceptionType=SqlException ";
+            var advice = SqlInstallerTasks.KnownUpgradeFailureAdvice(failed + "sqlError=229.\r\n   at Contoso.Upgrade()", null);
+            StringAssert.Contains(advice, "deployment identity");
+            StringAssert.Contains(advice, "Leave the DENY and any write guards in place");
+            Assert.IsFalse(advice.Contains("full transaction log"));
+            Assert.AreEqual(advice, SqlInstallerTasks.KnownUpgradeFailureAdvice(null, failed + "sqlState=5 sqlClass=14 sqlError=229."));
+            Assert.AreNotEqual(advice, SqlInstallerTasks.KnownUpgradeFailureAdvice(failed + "sqlError=2290.\r\nOther: sqlError=229.", null));
+        }
+
         [TestMethod]
         public void OtherUpgradeFailures_GetNoAdvice()
         {

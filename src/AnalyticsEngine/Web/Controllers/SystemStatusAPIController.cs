@@ -350,12 +350,11 @@ namespace Web.AnalyticsWeb.Controllers
                 s => s.Copilot)
                 .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.CopilotChats), nameof(CopilotChat.TimeStampUtc))),
 
-            // Not RefreshedBy its import's stamp: that stamp also advances on a cycle in which every user failed (#956),
-            // so as "last refreshed" it could date a refresh that read nothing.
             new DataCountDefinition("copilotAiInteractions", "Copilot AI interactions", "From Graph AI interaction history",
                 TableOf(nameof(AnalyticsEntitiesContext.CopilotInteractions)),
                 s => s.CopilotInteractionHistory)
-                .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.CopilotInteractions), nameof(CopilotInteraction.CreatedUtc))),
+                .RetainedActivity(ColumnOf(nameof(AnalyticsEntitiesContext.CopilotInteractions), nameof(CopilotInteraction.CreatedUtc)))
+                .RefreshedBy(ImportScheduleKeys.CopilotInteractionHistory, s => s.CopilotInteractionHistory),
 
             new DataCountDefinition("webHits", "Web page hits", "Page views from the SharePoint tracker",
                 TableOf(nameof(AnalyticsEntitiesContext.hits)),

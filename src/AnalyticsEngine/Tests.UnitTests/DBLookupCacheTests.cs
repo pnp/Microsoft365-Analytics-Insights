@@ -14,13 +14,21 @@ namespace Tests.UnitTests
     [TestClass]
     public class DBLookupCacheTests
     {
+        private static ScratchDatabase _database;
+
+        [ClassInitialize]
+        public static void CreateDatabase(TestContext context) => _database = ScratchDatabase.CreateMigrated("LookupCache");
+
+        [ClassCleanup]
+        public static void DropDatabase() => _database?.Dispose();
+
         [TestMethod]
         public async Task UserDepartmentCache_NormalOperation_CreatesNewDepartment()
         {
             // Arrange
             string randomDeptName = $"TestDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -48,7 +56,7 @@ namespace Tests.UnitTests
             // Arrange
             string randomDeptName = $"TestDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -80,7 +88,7 @@ namespace Tests.UnitTests
             // Arrange
             string randomLocationName = $"TestLocation_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new OfficeLocationCache(db);
 
@@ -103,7 +111,7 @@ namespace Tests.UnitTests
             // Arrange
             string randomJobTitle = $"TestJobTitle_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserJobTitleCache(db);
 
@@ -126,7 +134,7 @@ namespace Tests.UnitTests
             // Arrange
             string randomLocation = $"TestUsageLocation_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UsageLocationCache(db);
 
@@ -149,7 +157,7 @@ namespace Tests.UnitTests
             // Arrange - Create duplicates directly in database
             string duplicateName = $"DuplicateDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 // Manually insert duplicates (bypassing cache to simulate existing issue)
                 var dept1 = new UserDepartment { Name = duplicateName };
@@ -193,7 +201,7 @@ namespace Tests.UnitTests
             // Arrange
             string nonExistentName = $"NonExistent_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -212,7 +220,7 @@ namespace Tests.UnitTests
             string baseName = $"TestDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
             string nameWithSpaces = $"  {baseName}  ";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -237,7 +245,7 @@ namespace Tests.UnitTests
         public async Task GetOrCreateNewResource_WithNullKey_ThrowsException()
         {
             // Arrange
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -253,7 +261,7 @@ namespace Tests.UnitTests
         public async Task GetOrCreateNewResource_WithEmptyKey_ThrowsException()
         {
             // Arrange
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -271,7 +279,7 @@ namespace Tests.UnitTests
             string deptName = $"SharedDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
             string locationName = $"SharedLocation_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var deptCache = new UserDepartmentCache(db);
                 var locationCache = new OfficeLocationCache(db);
@@ -307,7 +315,7 @@ namespace Tests.UnitTests
             // Arrange
             string baseName = $"Test_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 // Act & Assert - Test all lookup cache types
                 var deptCache = new UserDepartmentCache(db);
@@ -367,7 +375,7 @@ namespace Tests.UnitTests
             // Arrange
             string deptName = $"UncommittedDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 
@@ -394,7 +402,7 @@ namespace Tests.UnitTests
             // through the cache mechanism
             string sharedName = $"ConcurrentDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache1 = new UserDepartmentCache(db);
                 var cache2 = new UserDepartmentCache(db);
@@ -426,7 +434,7 @@ namespace Tests.UnitTests
             // Arrange
             string testName = $"OrderTest_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var cache = new UserDepartmentCache(db);
 

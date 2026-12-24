@@ -17,6 +17,14 @@ namespace Tests.UnitTests
     [TestClass]
     public class LookupCacheBatchProcessingTests
     {
+        private static ScratchDatabase _database;
+
+        [ClassInitialize]
+        public static void CreateDatabase(TestContext context) => _database = ScratchDatabase.CreateMigrated("LookupCacheBatch");
+
+        [ClassCleanup]
+        public static void DropDatabase() => _database?.Dispose();
+
         [TestMethod]
         public async Task BatchProcessing_WithRepeatedLookups_NoFKViolations()
         {
@@ -27,7 +35,7 @@ namespace Tests.UnitTests
             int batchSize = 50;
             int totalUsers = 200; // Simulate 4 batches
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 db.Configuration.AutoDetectChangesEnabled = false;
 
@@ -122,7 +130,7 @@ namespace Tests.UnitTests
             // Arrange
             string deptName = $"TestDept_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var logger = AnalyticsLogger.ConsoleOnlyTracer();
                 var batchProcessor = new UserBatchProcessor(logger);
@@ -166,7 +174,7 @@ namespace Tests.UnitTests
             // Arrange - Create one of each lookup type
             string baseName = $"Test_{DateTime.Now.Ticks}_{Guid.NewGuid()}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var logger = AnalyticsLogger.ConsoleOnlyTracer();
                 var batchProcessor = new UserBatchProcessor(logger);
@@ -235,7 +243,7 @@ namespace Tests.UnitTests
             var commonLocations = new[] { "Seattle", "New York", "London", "Tokyo", "Sydney" };
             string testRun = DateTime.Now.Ticks.ToString();
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 db.Configuration.AutoDetectChangesEnabled = false;
 
@@ -310,7 +318,7 @@ namespace Tests.UnitTests
             // Arrange
             string deptName = $"ConsistencyTest_{DateTime.Now.Ticks}";
 
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 db.Configuration.AutoDetectChangesEnabled = false;
 

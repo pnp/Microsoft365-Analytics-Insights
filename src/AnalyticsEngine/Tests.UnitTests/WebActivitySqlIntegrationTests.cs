@@ -363,11 +363,17 @@ namespace Tests.UnitTests
 
         #region Tests
 
-        [TestMethod]
-        public async Task EverySectionRunsAgainstTheRealSchemaWithoutError()
+        /// <summary>
+        /// Once for the rows a reader asks for, and once for the section a reader without See PII is floored from, which also
+        /// counts the people behind its figures (#844) - those counts run for nobody else.
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task EverySectionRunsAgainstTheRealSchemaWithoutError(bool forFloor)
         {
             var store = NewStore();
-            var query = NewQuery();
+            var query = forFloor ? NewQuery().ForFloor() : NewQuery();
             var sources = new WebActivitySources { WebTraffic = true, UserMetadata = true, AppInsightsConfigured = true };
 
             var sections = new List<Common.Entities.SpoWebActivity.WebActivitySection>
@@ -388,6 +394,8 @@ namespace Tests.UnitTests
                 .ToList();
 
             Assert.AreEqual(0, failures.Count, string.Join(Environment.NewLine, failures));
+
+            Assert.AreEqual(forFloor ? sections.Count : 0, sections.SelectMany(s => s.Queries).Count(q => q.Key.EndsWith("-people", StringComparison.Ordinal)));
 
             // Every section must also publish its SQL, or the "show me the query" popover the page
             // relies on to be checkable is empty.
@@ -422,7 +430,7 @@ namespace Tests.UnitTests
 
             // Three of six visits saw exactly one page.
             Assert.AreEqual(3, overview.VisitDepth.Single(b => b.Key == "1 page").Count);
-            Assert.AreEqual(50.0, kpis.BouncePct, 0.01);
+            Assert.AreEqual(50.0, kpis.BouncePct.Value, 0.01);
             Assert.AreEqual(11.0 / 6, kpis.PagesPerVisit, 0.01);
 
             Assert.IsTrue(kpis.AverageLoadSeconds > 0);
@@ -705,6 +713,108 @@ namespace Tests.UnitTests
             Assert.AreEqual(2, click.People);
         }
 
+        /// <summary>
+        /// The people behind each week, hour, day and visit depth a reader without See PII is floored on (#844): a person who
+        /// visits twice is one person, a visit belongs to where it started and a page view to where it happened, a page view
+        /// with no visit adds no one, and the global filter narrows the count as it narrows the figures.
+        /// </summary>
+        /// <remarks>
+        /// Seeded in June 2021 and read through a window that covers only those weeks. On Monday 7 June Ada visits at 09:30
+        /// (two pages) and 10:30 (one page), and Grace at 09:50 (one page), each searching once at nine. Alan's visit runs
+        /// from 23:55 on Sunday 13 June into Monday 14 June, the next week.
+        /// </remarks>
+        [TestMethod]
+        public async Task PeopleBehindEachFigure_AreCountedOnce_WhereTheirVisitStartedAndTheirPagesWereViewed()
+        {
+            var monday = new DateTime(2021, 6, 7, 0, 0, 0, DateTimeKind.Utc);
+            int ada;
+            using (var db = new AnalyticsEntitiesContext(ConnectionString, true, false))
+            {
+                var people = db.users.Where(u => new[] { "ada@contoso.com", "grace@contoso.com", "alan@contoso.com" }.Contains(u.UserPrincipalName))
+                    .ToDictionary(u => u.UserPrincipalName);
+                ada = people["ada@contoso.com"].ID;
+                var home = db.urls.Single(u => u.ID == _homeUrlId);
+                var term = new SearchTerm { search_term = "contoso shuttle bus" };
+
+                void View(UserSession session, DateTime when) =>
+                    db.hits.Add(new Hit { url = home, session = session, hit_timestamp = when, page_request_id = Guid.NewGuid() });
+
+                UserSession Visit(string user, string id, params DateTime[] views)
+                {
+                    var session = NewSession(db, people[user], id);
+                    foreach (var when in views) View(session, when);
+                    return session;
+                }
+
+                var first = Visit("ada@contoso.com", "s-2021-ada-1", monday.AddHours(9.5), monday.AddHours(9.6));
+                Visit("ada@contoso.com", "s-2021-ada-2", monday.AddHours(10.5));
+                var second = Visit("grace@contoso.com", "s-2021-grace", monday.AddMinutes(9 * 60 + 50));
+                Visit("alan@contoso.com", "s-2021-alan", monday.AddDays(7).AddMinutes(-5), monday.AddDays(7).AddMinutes(5));
+                View(null, monday.AddHours(15));
+                foreach (var session in new[] { first, second })
+                    db.searches.Add(new Search { session = session, search_term = term, DateTime = monday.AddMinutes(9 * 60 + 55) });
+                db.SaveChanges();
+            }
+
+            var store = NewStore();
+            var query = WebActivityQuery.Create(28, new DateTime(2021, 6, 20, 12, 0, 0, DateTimeKind.Utc)).ForFloor();
+            var week = WebActivityPeopleCounts.WeekKey(monday);
+
+            async Task Check(WebActivityQuery q, string who, Func<int, int, int> expected)
+            {
+                var overview = await store.GetOverviewAsync(q, new WebActivitySources { WebTraffic = true });
+                var visits = await store.GetVisitsAsync(q);
+                var pages = await store.GetPagesAsync(q);
+                var journeys = await store.GetJourneysAsync(q);
+                var geography = await store.GetGeographyAsync(q);
+                var search = await store.GetSearchAsync(q);
+                var technology = await store.GetTechnologyAsync(q);
+
+                // Everyone, then Ada alone.
+                foreach (var (section, kind, key, all, adaOnly) in new (WebActivitySection, string, int, int, int)[]
+                {
+                    (overview, WebActivityPeopleCounts.All, 0, 3, 1),
+                    (overview, WebActivityPeopleCounts.Week, week, 3, 1),
+                    (overview, WebActivityPeopleCounts.Week, week + 1, 1, 0),
+                    (overview, WebActivityPeopleCounts.VisitWeek, week, 3, 1),
+                    (overview, WebActivityPeopleCounts.VisitWeek, week + 1, 0, 0),
+                    (overview, WebActivityPeopleCounts.BounceWeek, week, 2, 1),
+                    (overview, WebActivityPeopleCounts.Cell, 9, 2, 1),
+                    (overview, WebActivityPeopleCounts.Cell, 15, 0, 0),
+                    (overview, WebActivityPeopleCounts.Cell, 6 * 24 + 23, 1, 0),
+                    (overview, WebActivityPeopleCounts.Cell, 0, 1, 0),
+                    (overview, WebActivityPeopleCounts.Depth, 0, 2, 1),
+                    (overview, WebActivityPeopleCounts.Depth, 1, 2, 1),
+                    (visits, WebActivityPeopleCounts.VisitDay, 0, 2, 1),
+                    (visits, WebActivityPeopleCounts.VisitDay, 6, 1, 0),
+                    (visits, WebActivityPeopleCounts.VisitHour, 9, 2, 1),
+                    (visits, WebActivityPeopleCounts.VisitHour, 10, 1, 1),
+                    (visits, WebActivityPeopleCounts.VisitHour, 23, 1, 0),
+                    (visits, WebActivityPeopleCounts.VisitHour, 0, 0, 0),
+                    (visits, WebActivityPeopleCounts.VisitPeriod, 2, 2, 1),
+                    (visits, WebActivityPeopleCounts.VisitPeriod, 5, 1, 0),
+                    (visits, WebActivityPeopleCounts.VisitOutOfHours, 0, 2, 1),
+                    (visits, WebActivityPeopleCounts.VisitOutOfHours, 1, 1, 0),
+                    (pages, WebActivityPeopleCounts.WeekPeriod, week * 10 + 2, 2, 1),
+                    (pages, WebActivityPeopleCounts.WeekPeriod, (week + 1) * 10, 1, 0),
+                    (journeys, WebActivityPeopleCounts.Depth, 0, 2, 1),
+                    (geography, WebActivityPeopleCounts.Week, week, 3, 1),
+                    (technology, WebActivityPeopleCounts.VisitWeek, week, 3, 1),
+                    (search, WebActivityPeopleCounts.Searchers, 0, 2, 1),
+                    (search, WebActivityPeopleCounts.SearchWeek, week, 2, 1),
+                    (search, WebActivityPeopleCounts.SearchDay, 0, 2, 1),
+                    (search, WebActivityPeopleCounts.SearchPeriod, 2, 2, 1),
+                })
+                {
+                    Assert.AreEqual(0, section.Queries.Count(i => i.Error != null), string.Join(" | ", section.Queries.Select(i => i.Key + ": " + i.Error)));
+                    Assert.AreEqual(expected(all, adaOnly), section.People.Counted(kind, key), who + ": " + section.GetType().Name + " " + kind + " " + key);
+                }
+            }
+
+            await Check(query, "everyone", (all, adaOnly) => all);
+            await Check(query.WithUserScope(ReportUserScope.ForUsers(new[] { ada })), "Ada", (all, adaOnly) => adaOnly);
+        }
+
         [TestMethod]
         public async Task Search_CountsADeadEndOnlyWhenNothingFollowedOutsideTheGraceWindow()
         {
@@ -837,7 +947,7 @@ namespace Tests.UnitTests
 
             Assert.AreEqual(0, overview.Kpis.PageViews);
             Assert.AreEqual(0, overview.Kpis.Visits);
-            Assert.AreEqual(0, overview.Kpis.BouncePct, 1e-9);
+            Assert.AreEqual(0, overview.Kpis.BouncePct.Value, 1e-9);
             Assert.AreEqual(0, overview.Kpis.PagesPerVisit, 1e-9);
             Assert.IsNull(overview.Kpis.AverageLoadSeconds, "No data is not a zero-second page load.");
             Assert.IsNull(overview.Kpis.AverageSecondsOnPage);

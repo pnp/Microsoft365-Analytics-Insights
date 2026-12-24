@@ -60,6 +60,7 @@ import OpportunitiesPanel from '../components/copilotAdoption/OpportunitiesPanel
 import HabitStrip from '../components/copilotAdoption/HabitStrip';
 import IntensityScatter from '../components/copilotAdoption/IntensityScatter';
 import ActionPlan from '../components/copilotAdoption/ActionPlan';
+import MeetingWorkload from '../components/copilotAdoption/MeetingWorkload';
 import AgentsPanel from '../components/copilotAdoption/AgentsPanel';
 import UnlicensedPanel from '../components/copilotAdoption/UnlicensedPanel';
 import ResourceTypesPanel from '../components/copilotAdoption/ResourceTypesPanel';
@@ -77,7 +78,7 @@ import WorkloadCoverageNotice from '../components/copilotAdoption/WorkloadCovera
 import AdoptionPeriodControl, { periodLabel, type FixedPeriod } from '../components/copilotAdoption/AdoptionPeriodControl';
 import SeatHolderTimeSavedModel from '../components/copilotAdoption/SeatHolderTimeSavedModel';
 import PiiHiddenNote from '../components/shared/PiiHiddenNote';
-import { SegmentTable, BAND_COLOUR_LIST, SmallestGroupWithheldNote } from '../components/copilotAdoption/adoptionShared';
+import { SegmentTable, BAND_COLOUR_LIST, PRIVACY_FLOOR, SmallestGroupWithheldNote } from '../components/copilotAdoption/adoptionShared';
 import { ManagerModellingLine, hasManagerModelling } from '../components/copilotAdoption/ManagerModelling';
 import { KpiGrid, formatCount, formatDate, formatPct, weightSharePct } from '../components/shared/KpiGrid';
 import type { KpiDefinition } from '../components/shared/KpiGrid';
@@ -249,8 +250,10 @@ function hasTrendGaps(series: { points: { value: number | null }[] }[]): boolean
   return series.some((s) => s.points.some((p) => p.value === null));
 }
 
-/** The server's floor for a reader without See PII (`ReportScopeResolver.MinimumPeopleWithoutSeePii`, #844). */
-const CANDIDATES_WITHHELD_FLOOR = 5;
+/** Whether the server left out a week because fewer than five people are behind it (#844). */
+function hasWithheldPoints(series: { points: { withheld?: boolean }[] }[]): boolean {
+  return series.some((s) => s.points.some((p) => p.withheld));
+}
 
 const MICROSOFT_COPILOT_USAGE_REPORT_FAQ_URL =
   'https://learn.microsoft.com/en-us/microsoft-365/admin/activity-reports/microsoft-365-copilot-usage?view=o365-worldwide#whats-the-difference-between-the-user-activity-table-and-audit-log';
@@ -1053,6 +1056,7 @@ function CopilotAdoptionView({
                   topUsers={summary.topAgentUsers}
                   topUsersCapped={summary.topAgentUsersCapped}
                   canSeePii={canSeePii}
+                  smallestGroupsWithheld={summary.smallestGroupsWithheld}
                 />
               ))}
 
@@ -1248,6 +1252,22 @@ function FirstRunState({ summary }: { summary: CopilotAdoptionSummary }) {
 }
 
 
+/**
+ * Says once why the cards about what licensed people did are missing: fewer than five of them used
+ * Copilot in the period, and the reader does not hold the See PII permission (#844).
+ */
+function LicensedActivityWithheldNote({ summary }: { summary: CopilotAdoptionSummary }) {
+  const t = useT();
+  if (!summary.licensedActivityWithheld) return null;
+  return (
+    <MessageBar intent="info">
+      <MessageBarBody>
+        {t('copilotAdoption.page.licensedActivityWithheld', { min: formatNumber(PRIVACY_FLOOR) })}
+      </MessageBarBody>
+    </MessageBar>
+  );
+}
+
 /** The executive view: a board-pack summary in three acts, with detail one click away. */
 function ExecutiveTab({
   summary,
@@ -1277,6 +1297,7 @@ function ExecutiveTab({
   return (
     <>
       <KpiGrid items={kpis} />
+      <LicensedActivityWithheldNote summary={summary} />
       <MicrosoftReportFigures summary={summary} />
 
       <SectionHead
@@ -1308,11 +1329,13 @@ function ExecutiveTab({
               label={t('copilotAdoption.page.adoptionRate')}
               sublabel={t('copilotAdoption.page.gauge.activeOfLicensed', { active: formatCount(summary.activeUsers), total: formatCount(summary.scoredUsers) })}
             />
-            <GaugeRing
-              value={summary.habitRatePct}
-              label={t('copilotAdoption.page.habitRate')}
-              sublabel={t('copilotAdoption.page.gauge.establishedOrChampion', { count: formatCount(summary.habitualUsers) })}
-            />
+            {summary.habitRatePct !== null && (
+              <GaugeRing
+                value={summary.habitRatePct}
+                label={t('copilotAdoption.page.habitRate')}
+                sublabel={t('copilotAdoption.page.gauge.establishedOrChampion', { count: formatCount(summary.habitualUsers ?? 0) })}
+              />
+            )}
           </div>
           {/* Drill-through into another tab. On paper there is no other tab to drill into. Both lists
               name people, so a reader without the See PII permission has nothing to drill into. */}
@@ -1365,50 +1388,52 @@ function ExecutiveTab({
         blurb={t('copilotAdoption.page.executive.workingFailingBlurb')}
       />
 
-      <div className={styles.twoUp}>
-        <Card>
-          <div className={styles.cardHead}>
-            <div>
-              <Text weight="semibold" size={400}>{t('copilotAdoption.page.departmentLeagueTable')}</Text>
-              <Text size={200} block className={styles.muted}>
-                {t('copilotAdoption.page.lowestHabitRateDepartmentsCappedTopDepartmentsAboveSeat', { v0: formatNumber(o.topSegments) })}
-              </Text>
+      {!summary.licensedActivityWithheld && (
+        <div className={styles.twoUp}>
+          <Card>
+            <div className={styles.cardHead}>
+              <div>
+                <Text weight="semibold" size={400}>{t('copilotAdoption.page.departmentLeagueTable')}</Text>
+                <Text size={200} block className={styles.muted}>
+                  {t('copilotAdoption.page.lowestHabitRateDepartmentsCappedTopDepartmentsAboveSeat', { v0: formatNumber(o.topSegments) })}
+                </Text>
+              </div>
+              <InfoTip
+                title={t('copilotAdoption.page.departmentLeagueTable2')}
+                content={{
+                  what: t('copilotAdoption.page.departmentsRankedShareLicensedUsersFormedCopilotHabit'),
+                  how: t('copilotAdoption.page.habitualUsersEstablishedChampionDepartmentsLicencesOmittedExecutiveTable', { v0: formatNumber(o.minSeatsPerSegment), v1: formatNumber(o.topSegments) }),
+                  source:
+                    t('copilotAdoption.page.theAnalystViewKeepsFullAdoptionOpportunityBreakdownsDetail'),
+                }}
+              />
             </div>
-            <InfoTip
-              title={t('copilotAdoption.page.departmentLeagueTable2')}
-              content={{
-                what: t('copilotAdoption.page.departmentsRankedShareLicensedUsersFormedCopilotHabit'),
-                how: t('copilotAdoption.page.habitualUsersEstablishedChampionDepartmentsLicencesOmittedExecutiveTable', { v0: formatNumber(o.minSeatsPerSegment), v1: formatNumber(o.topSegments) }),
-                source:
-                  t('copilotAdoption.page.theAnalystViewKeepsFullAdoptionOpportunityBreakdownsDetail'),
-              }}
-            />
-          </div>
-          <div className={styles.cardBody}>
-            <ExecutiveDepartmentTable summary={summary} />
-          </div>
-        </Card>
+            <div className={styles.cardBody}>
+              <ExecutiveDepartmentTable summary={summary} />
+            </div>
+          </Card>
 
-        <Card>
-          <div className={styles.cardHead}>
-            <div>
-              <Text weight="semibold" size={400}>{t('copilotAdoption.page.adoptionFunnel')}</Text>
-              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyStageSubsetOneAboveLargestDropExecutiveDiagnosis')}</Text>
+          <Card>
+            <div className={styles.cardHead}>
+              <div>
+                <Text weight="semibold" size={400}>{t('copilotAdoption.page.adoptionFunnel')}</Text>
+                <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyStageSubsetOneAboveLargestDropExecutiveDiagnosis')}</Text>
+              </div>
+              <InfoTip
+                title={t('copilotAdoption.page.adoptionFunnel2')}
+                content={{
+                  what: t('copilotAdoption.page.theLicensedPopulationNarrowedOneStageTimeSingleBiggest'),
+                  how: t('copilotAdoption.page.licensedCopilotSeatHoldersEverUsedIncludesActiveDormant', { v0: formatNumber(o.windowDays), v1: formatNumber(o.establishedScore), v2: formatNumber(o.championScore) }),
+                  source: t('copilotAdoption.page.theSameFunnelAppearsAnalystViewSqlUsedReproduce'),
+                }}
+              />
             </div>
-            <InfoTip
-              title={t('copilotAdoption.page.adoptionFunnel2')}
-              content={{
-                what: t('copilotAdoption.page.theLicensedPopulationNarrowedOneStageTimeSingleBiggest'),
-                how: t('copilotAdoption.page.licensedCopilotSeatHoldersEverUsedIncludesActiveDormant', { v0: formatNumber(o.windowDays), v1: formatNumber(o.establishedScore), v2: formatNumber(o.championScore) }),
-                source: t('copilotAdoption.page.theSameFunnelAppearsAnalystViewSqlUsedReproduce'),
-              }}
-            />
-          </div>
-          <div className={styles.cardBody}>
-            <AdoptionFunnel stages={summary.funnel} options={o} />
-          </div>
-        </Card>
-      </div>
+            <div className={styles.cardBody}>
+              <AdoptionFunnel stages={summary.funnel} options={o} />
+            </div>
+          </Card>
+        </div>
+      )}
 
       {/* Do people managers use Copilot themselves, and how do their teams compare (#641)? One line
           with its caveat; the analyst view's department table carries the same figures per department. */}
@@ -1456,25 +1481,30 @@ function ExecutiveTab({
         blurb={t('copilotAdoption.page.executive.enablementBlurb')}
       />
 
-      <Card>
-        <div className={styles.cardHead}>
-          <div>
-            <Text weight="semibold" size={400}>{t('copilotAdoption.page.enablementPlan')}</Text>
-            <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyLicensedUserNeedsExactlyOneNextStepClick')}</Text>
+      <MeetingWorkload evidence={summary.meetingWorkload}
+        onCoach={onDrillToAction && !o.usesExplicitDates ? () => onDrillToAction('coach') : undefined} />
+
+      {!summary.licensedActivityWithheld && (
+        <Card>
+          <div className={styles.cardHead}>
+            <div>
+              <Text weight="semibold" size={400}>{t('copilotAdoption.page.enablementPlan')}</Text>
+              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyLicensedUserNeedsExactlyOneNextStepClick')}</Text>
+            </div>
+            <InfoTip
+              title={t('copilotAdoption.page.enablementPlan2')}
+              content={{
+                what: t('copilotAdoption.page.thePerUserRecommendedActionsAggregatedWorkProgrammeRun'),
+                how: t('copilotAdoption.page.derivedEngagementBandMiddleBandsBreadthCopilotUseClick'),
+                source: t('copilotAdoption.page.countsSumLicensedUsersAnalysisScoredOwnerOutcomeFields', { v0: formatCount(summary.scoredUsers) }),
+              }}
+            />
           </div>
-          <InfoTip
-            title={t('copilotAdoption.page.enablementPlan2')}
-            content={{
-              what: t('copilotAdoption.page.thePerUserRecommendedActionsAggregatedWorkProgrammeRun'),
-              how: t('copilotAdoption.page.derivedEngagementBandMiddleBandsBreadthCopilotUseClick'),
-              source: t('copilotAdoption.page.countsSumLicensedUsersAnalysisScoredOwnerOutcomeFields', { v0: formatCount(summary.scoredUsers) }),
-            }}
-          />
-        </div>
-        <div className={styles.cardBody}>
-          <ActionPlan actions={summary.actionPlan} options={o} onSelect={onDrillToAction} />
-        </div>
-      </Card>
+          <div className={styles.cardBody}>
+            <ActionPlan actions={summary.actionPlan} options={o} onSelect={onDrillToAction} />
+          </div>
+        </Card>
+      )}
     </>
   );
 }
@@ -1512,7 +1542,7 @@ function ExecutiveDepartmentTable({ summary }: { summary: CopilotAdoptionSummary
     );
   }
 
-  const floor = formatCount(CANDIDATES_WITHHELD_FLOOR);
+  const floor = formatCount(PRIVACY_FLOOR);
   const complementText = t('copilotAdoption.page.candidatesWithheld.revealsSmallerGroup', { count: floor });
   const complement = rows.some((row) => row.candidates === undefined && row.recommendedCandidatesWithheld);
 
@@ -1658,6 +1688,7 @@ function AnalystTab({
   return (
     <>
       <KpiGrid items={kpis} />
+      <LicensedActivityWithheldNote summary={summary} />
       <MicrosoftReportFigures summary={summary} sql={sql?.microsoftReportFigures} />
 
 
@@ -1689,11 +1720,13 @@ function AnalystTab({
             label={t('copilotAdoption.page.adoptionRate2')}
             sublabel={t('copilotAdoption.page.gauge.usersTouchedCopilot', { active: formatCount(summary.activeUsers), total: formatCount(summary.scoredUsers), population: t(populationWordKey) })}
           />
-          <GaugeRing
-            value={summary.habitRatePct}
-            label={t('copilotAdoption.page.habitRate3')}
-            sublabel={t('copilotAdoption.page.gauge.madePartWorkingWeek', { count: formatCount(summary.habitualUsers) })}
-          />
+          {summary.habitRatePct !== null && (
+            <GaugeRing
+              value={summary.habitRatePct}
+              label={t('copilotAdoption.page.habitRate3')}
+              sublabel={t('copilotAdoption.page.gauge.madePartWorkingWeek', { count: formatCount(summary.habitualUsers ?? 0) })}
+            />
+          )}
           {summary.coworkDetected && summary.coworkUsers !== null && summary.coworkAdoptionPct !== null && (
             <GaugeRing
               value={summary.coworkAdoptionPct}
@@ -1714,29 +1747,31 @@ function AnalystTab({
         </div>
       </Card>
 
-      <Card>
-        <div className={styles.cardHead}>
-          <div>
-            <Text weight="semibold" size={400}>{t('copilotAdoption.page.adoptionFunnel3')}</Text>
-            <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyStageSubsetOneAboveBiggestDropEffortShould')}</Text>
+      {!summary.licensedActivityWithheld && (
+        <Card>
+          <div className={styles.cardHead}>
+            <div>
+              <Text weight="semibold" size={400}>{t('copilotAdoption.page.adoptionFunnel3')}</Text>
+              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyStageSubsetOneAboveBiggestDropEffortShould')}</Text>
+            </div>
+            <div className={styles.cardTools}>
+              <InfoTip
+                title={t('copilotAdoption.page.adoptionFunnel4')}
+                content={{
+                  what: t('copilotAdoption.page.theLicensedPopulationNarrowedOneStageTimeSingleBiggest2'),
+                  how: t('copilotAdoption.page.licensedHoldersCopilotLicenceSkuEverUsedCountedActive', { v0: formatNumber(o.establishedScore), v1: formatNumber(o.championScore) }),
+                  source:
+                    t('copilotAdoption.page.licensedCountsComeImportedLicenceAssignmentsEveryActivityStage'),
+                }}
+              />
+              {sql?.licensedUsers && <SqlPopover sql={sql.licensedUsers} title={t('copilotAdoption.page.sqlBehindTheseFigures')} />}
+            </div>
           </div>
-          <div className={styles.cardTools}>
-            <InfoTip
-              title={t('copilotAdoption.page.adoptionFunnel4')}
-              content={{
-                what: t('copilotAdoption.page.theLicensedPopulationNarrowedOneStageTimeSingleBiggest2'),
-                how: t('copilotAdoption.page.licensedHoldersCopilotLicenceSkuEverUsedCountedActive', { v0: formatNumber(o.establishedScore), v1: formatNumber(o.championScore) }),
-                source:
-                  t('copilotAdoption.page.licensedCountsComeImportedLicenceAssignmentsEveryActivityStage'),
-              }}
-            />
-            {sql?.licensedUsers && <SqlPopover sql={sql.licensedUsers} title={t('copilotAdoption.page.sqlBehindTheseFigures')} />}
+          <div className={styles.cardBody}>
+            <AdoptionFunnel stages={summary.funnel} options={o} />
           </div>
-        </div>
-        <div className={styles.cardBody}>
-          <AdoptionFunnel stages={summary.funnel} options={o} />
-        </div>
-      </Card>
+        </Card>
+      )}
 
       <SectionHead
         index={2}
@@ -1744,125 +1779,136 @@ function AnalystTab({
         blurb={t('copilotAdoption.page.analyst.whatNextBlurb')}
       />
 
-      <Card>
-        <div className={styles.cardHead}>
-          <div>
-            <Text weight="semibold" size={400}>{t('copilotAdoption.page.departmentLeagueTable4')}</Text>
-            <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.theExecutiveDepartmentSummaryRepeatedHereHabitRateUnused')}</Text>
+      {!summary.licensedActivityWithheld && (
+        <Card>
+          <div className={styles.cardHead}>
+            <div>
+              <Text weight="semibold" size={400}>{t('copilotAdoption.page.departmentLeagueTable4')}</Text>
+              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.theExecutiveDepartmentSummaryRepeatedHereHabitRateUnused')}</Text>
+            </div>
+            <InfoTip
+              title={t('copilotAdoption.page.departmentLeagueTable5')}
+              content={{
+                what: t('copilotAdoption.page.departmentsRankedHabitRateReassignmentSignalShownCountsColour'),
+                how: t('copilotAdoption.page.habitRateHabitualUsersDividedLicensedUsersNeverUsed'),
+                source: t('copilotAdoption.page.thisRepeatsExecutiveViewFigureNoExecutiveOnlyNumber'),
+              }}
+            />
           </div>
-          <InfoTip
-            title={t('copilotAdoption.page.departmentLeagueTable5')}
-            content={{
-              what: t('copilotAdoption.page.departmentsRankedHabitRateReassignmentSignalShownCountsColour'),
-              how: t('copilotAdoption.page.habitRateHabitualUsersDividedLicensedUsersNeverUsed'),
-              source: t('copilotAdoption.page.thisRepeatsExecutiveViewFigureNoExecutiveOnlyNumber'),
-            }}
-          />
-        </div>
-        <div className={styles.cardBody}>
-          <ExecutiveDepartmentTable summary={summary} />
-        </div>
-      </Card>
+          <div className={styles.cardBody}>
+            <ExecutiveDepartmentTable summary={summary} />
+          </div>
+        </Card>
+      )}
 
-      <Card>
-        <div className={styles.cardHead}>
-          <div>
-            <Text weight="semibold" size={400}>{t('copilotAdoption.page.enablementPlan3')}</Text>
-            <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyLicensedUserNeedsExactlyOneTheseNextSteps')}</Text>
+      {!summary.licensedActivityWithheld && (
+        <Card>
+          <div className={styles.cardHead}>
+            <div>
+              <Text weight="semibold" size={400}>{t('copilotAdoption.page.enablementPlan3')}</Text>
+              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyLicensedUserNeedsExactlyOneTheseNextSteps')}</Text>
+            </div>
+            <InfoTip
+              title={t('copilotAdoption.page.enablementPlan4')}
+              content={{
+                what: t('copilotAdoption.page.thePerUserRecommendedActionsAggregatedEachActionStated'),
+                how: t('copilotAdoption.page.derivedEngagementBandMiddleBandsBreadthScoreWellUser'),
+                source: t('copilotAdoption.page.orderedSizeEveryUserGetsExactlyOneActionCounts', { v0: formatCount(
+                  analysedUsers,
+                ) }),
+              }}
+            />
           </div>
-          <InfoTip
-            title={t('copilotAdoption.page.enablementPlan4')}
-            content={{
-              what: t('copilotAdoption.page.thePerUserRecommendedActionsAggregatedEachActionStated'),
-              how: t('copilotAdoption.page.derivedEngagementBandMiddleBandsBreadthScoreWellUser'),
-              source: t('copilotAdoption.page.orderedSizeEveryUserGetsExactlyOneActionCounts', { v0: formatCount(
-                analysedUsers,
-              ) }),
-            }}
-          />
-        </div>
-        <div className={styles.cardBody}>
-          <ActionPlan actions={summary.actionPlan} options={o} onSelect={onDrillToAction} />
-        </div>
-      </Card>
+          <div className={styles.cardBody}>
+            <ActionPlan actions={summary.actionPlan} options={o} onSelect={onDrillToAction} />
+          </div>
+        </Card>
+      )}
 
-      <Card>
-        <div className={styles.cardHead}>
-          <div>
-            <Text weight="semibold" size={400}>{t('copilotAdoption.page.accountabilityRollUp')}</Text>
-            <Text size={200} block className={styles.muted}>
-              {accountabilityCopy.aggregateView}
-            </Text>
+      <MeetingWorkload evidence={summary.meetingWorkload} showProfile
+        onCoach={onDrillToAction && !o.usesExplicitDates ? () => onDrillToAction('coach') : undefined} />
+
+      {!summary.licensedActivityWithheld && (
+        <Card>
+          <div className={styles.cardHead}>
+            <div>
+              <Text weight="semibold" size={400}>{t('copilotAdoption.page.accountabilityRollUp')}</Text>
+              <Text size={200} block className={styles.muted}>
+                {accountabilityCopy.aggregateView}
+              </Text>
+            </div>
+            <InfoTip
+              title={t('copilotAdoption.page.accountabilityRollUp2')}
+              content={{
+                what: accountabilityCopy.safeView,
+                how: t('copilotAdoption.page.theDimensionDefaultsDirectManagerUsersManagerGroupedExplicitly', { v0: formatNumber(o.minSeatsPerSegment) }),
+                source:
+                  t('copilotAdoption.page.thisDeliberatelyAddNamedPerUserLeaderViewDrill'),
+              }}
+            />
           </div>
-          <InfoTip
-            title={t('copilotAdoption.page.accountabilityRollUp2')}
-            content={{
-              what: accountabilityCopy.safeView,
-              how: t('copilotAdoption.page.theDimensionDefaultsDirectManagerUsersManagerGroupedExplicitly', { v0: formatNumber(o.minSeatsPerSegment) }),
-              source:
-                t('copilotAdoption.page.thisDeliberatelyAddNamedPerUserLeaderViewDrill'),
-            }}
-          />
-        </div>
-        <div className={styles.cardBody}>
-          {summary.accountabilityDimension !== 'directManager' || (canSeePii && !o.usesExplicitDates) ? (
-            <>
-              <AccountabilityRollupTable
-                rows={summary.accountabilityRollup}
-                segmentLabel={accountabilityCopy.label}
-              />
-              <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['accountability']} />
-            </>
-          ) : !canSeePii ? (
-            // Grouped by direct manager, every row is labelled with a manager's sign-in name. The server
-            // sends none of them to a reader without the See PII permission; say so rather than showing
-            // an empty table that reads as "no groups".
-            <PiiHiddenNote />
-          ) : (
-            // Nor to anyone for a period that does not end today. That is not a shortage of licensed users,
-            // which is what the empty table would say.
-            <MessageBar intent="info">
-              <MessageBarBody>{t('copilotAdoption.page.pastRangeManagerRollupHidden')}</MessageBarBody>
-            </MessageBar>
-          )}
-        </div>
-      </Card>
+          <div className={styles.cardBody}>
+            {summary.accountabilityDimension !== 'directManager' || (canSeePii && !o.usesExplicitDates) ? (
+              <>
+                <AccountabilityRollupTable
+                  rows={summary.accountabilityRollup}
+                  segmentLabel={accountabilityCopy.label}
+                />
+                <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['accountability']} />
+              </>
+            ) : !canSeePii ? (
+              // Grouped by direct manager, every row is labelled with a manager's sign-in name. The server
+              // sends none of them to a reader without the See PII permission; say so rather than showing
+              // an empty table that reads as "no groups".
+              <PiiHiddenNote />
+            ) : (
+              // Nor to anyone for a period that does not end today. That is not a shortage of licensed users,
+              // which is what the empty table would say.
+              <MessageBar intent="info">
+                <MessageBarBody>{t('copilotAdoption.page.pastRangeManagerRollupHidden')}</MessageBarBody>
+              </MessageBar>
+            )}
+          </div>
+        </Card>
+      )}
 
       <LeadershipComparisonCard comparison={summary.leadershipComparison} />
 
-      <Card>
-        <div className={styles.cardHead}>
-          <div>
-            <Text weight="semibold" size={400}>{t('copilotAdoption.page.adoptionDepartment')}</Text>
-            <Text size={200} block className={styles.muted}>
-              {t('copilotAdoption.page.lowestAdoptionFirstRunningOrderEnablementPlanDepartmentsFewer', { v0: formatNumber(o.minSeatsPerSegment) })}
-            </Text>
-          </div>
-          <InfoTip
-            title={t('copilotAdoption.page.adoptionDepartment2')}
-            content={{
-              what: t('copilotAdoption.page.copilotAdoptionEachDepartmentWorstFirstRawLicenceCounts'),
-              how: t('copilotAdoption.page.departmentComesImportedUserMetadataUsersNoneGroupedNo', { v0: formatNumber(o.minSeatsPerSegment) }),
-              source:
-                t('copilotAdoption.page.theCountsShownNextRateDeliberatelyAcrossSixLicences'),
-            }}
-          />
-        </div>
-        <div className={styles.cardBody}>
-          {hasManagerModelling(summary) && (
-            <div style={{ marginBottom: '16px' }}>
-              <ManagerModellingLine summary={summary} detail />
+      {!summary.licensedActivityWithheld && (
+        <Card>
+          <div className={styles.cardHead}>
+            <div>
+              <Text weight="semibold" size={400}>{t('copilotAdoption.page.adoptionDepartment')}</Text>
+              <Text size={200} block className={styles.muted}>
+                {t('copilotAdoption.page.lowestAdoptionFirstRunningOrderEnablementPlanDepartmentsFewer', { v0: formatNumber(o.minSeatsPerSegment) })}
+              </Text>
             </div>
-          )}
-          <SegmentTable
-            rows={summary.adoptionByDepartment}
-            segmentLabel={t('copilotAdoption.page.department')}
-            bands={bandThresholds}
-            managerModelling={summary.managerModellingByDepartment}
-          />
-          <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments']} />
-        </div>
-      </Card>
+            <InfoTip
+              title={t('copilotAdoption.page.adoptionDepartment2')}
+              content={{
+                what: t('copilotAdoption.page.copilotAdoptionEachDepartmentWorstFirstRawLicenceCounts'),
+                how: t('copilotAdoption.page.departmentComesImportedUserMetadataUsersNoneGroupedNo', { v0: formatNumber(o.minSeatsPerSegment) }),
+                source:
+                  t('copilotAdoption.page.theCountsShownNextRateDeliberatelyAcrossSixLicences'),
+              }}
+            />
+          </div>
+          <div className={styles.cardBody}>
+            {hasManagerModelling(summary) && (
+              <div style={{ marginBottom: '16px' }}>
+                <ManagerModellingLine summary={summary} detail />
+              </div>
+            )}
+            <SegmentTable
+              rows={summary.adoptionByDepartment}
+              segmentLabel={t('copilotAdoption.page.department')}
+              bands={bandThresholds}
+              managerModelling={summary.managerModellingByDepartment}
+            />
+            <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments']} />
+          </div>
+        </Card>
+      )}
 
       {(summary.emailDomains?.length ?? 0) > 1 && (
         <Card>
@@ -1917,7 +1963,7 @@ function AnalystTab({
             <CategoryBarChart categories={summary.opportunityByDepartment} valueLabel={t('copilotAdoption.page.candidates2')} />
             {summary.opportunityByDepartmentWithheld && (
               <Text size={200} block className={styles.muted}>
-                {t('copilotAdoption.page.opportunityByDepartmentWithheldNote', { count: formatCount(CANDIDATES_WITHHELD_FLOOR) })}
+                {t('copilotAdoption.page.opportunityByDepartmentWithheldNote', { count: formatCount(PRIVACY_FLOOR) })}
               </Text>
             )}
           </div>
@@ -1930,93 +1976,99 @@ function AnalystTab({
         blurb={t('copilotAdoption.page.analyst.evidenceBlurb')}
       />
 
-      <Card>
-        <div className={styles.cardHead}>
-          <div>
-            <Text weight="semibold" size={400}>{t('copilotAdoption.page.howOftenPeopleOpenCopilot')}</Text>
-            <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.ofLicensedUsersUsedCopilotAllManyDaysMonth')}</Text>
-          </div>
-          <InfoTip
-            title={t('copilotAdoption.page.howOftenPeopleOpenCopilot2')}
-            content={{
-              what: t('copilotAdoption.page.activeLicensedUsersSplitOftenUseCopilotNoWeighting'),
-              how: t('copilotAdoption.page.activeDaysSelectedPeriodRestatedDaysPerDayMonth', {
-                v0: formatNumber(o.habitBucketNormalisationDays),
-                v1: formatNumber(o.habitModerateMinDays - 1),
-                v2: formatNumber(o.habitModerateMinDays),
-                v3: formatNumber(o.habitFrequentMinDays - 1),
-                v4: formatNumber(o.habitFrequentMinDays),
-                v5: formatNumber(o.habitDailyMinDays - 1),
-                v6: formatNumber(o.habitDailyMinDays),
-              }),
-              formula: t('copilotAdoption.page.dayspermonthRoundActivedays', { v0: formatNumber(o.habitBucketNormalisationDays), v1: formatNumber(o.windowDays) }),
-              source:
-                t('copilotAdoption.page.thisDeliberatelySameMeasureHabitRateTopPageOne'),
-            }}
-          />
-        </div>
-        <div className={styles.cardBody}>
-          <HabitStrip buckets={summary.habitBuckets} options={o} />
-        </div>
-      </Card>
-
-      <div className={styles.twoUp}>
+      {!summary.licensedActivityWithheld && (
         <Card>
           <div className={styles.cardHead}>
             <div>
-              <Text weight="semibold" size={400}>{t('copilotAdoption.page.engagementMix')}</Text>
-              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyLicensedUserExactlyOneBandNeverUsedDormant')}</Text>
+              <Text weight="semibold" size={400}>{t('copilotAdoption.page.howOftenPeopleOpenCopilot')}</Text>
+              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.ofLicensedUsersUsedCopilotAllManyDaysMonth')}</Text>
             </div>
             <InfoTip
-              title={t('copilotAdoption.page.engagementMix2')}
+              title={t('copilotAdoption.page.howOftenPeopleOpenCopilot2')}
               content={{
-                what: t('copilotAdoption.page.theWholeLicensedPopulationSplitSixMutuallyExclusiveEngagement'),
-                how: t('copilotAdoption.page.championEstablishedDevelopingTriallingAnyoneNoActivityPeriodScored', { v0: formatNumber(o.championScore), v1: formatNumber(o.establishedScore), v2: formatNumber(o.developingScore), v3: formatNumber(o.historyDays) }),
+                what: t('copilotAdoption.page.activeLicensedUsersSplitOftenUseCopilotNoWeighting'),
+                how: t('copilotAdoption.page.activeDaysSelectedPeriodRestatedDaysPerDayMonth', {
+                  v0: formatNumber(o.habitBucketNormalisationDays),
+                  v1: formatNumber(o.habitModerateMinDays - 1),
+                  v2: formatNumber(o.habitModerateMinDays),
+                  v3: formatNumber(o.habitFrequentMinDays - 1),
+                  v4: formatNumber(o.habitFrequentMinDays),
+                  v5: formatNumber(o.habitDailyMinDays - 1),
+                  v6: formatNumber(o.habitDailyMinDays),
+                }),
+                formula: t('copilotAdoption.page.dayspermonthRoundActivedays', { v0: formatNumber(o.habitBucketNormalisationDays), v1: formatNumber(o.windowDays) }),
                 source:
-                  t('copilotAdoption.page.theTwoZeroActivityBandsSeparatedNeedOppositeResponses'),
+                  t('copilotAdoption.page.thisDeliberatelySameMeasureHabitRateTopPageOne'),
               }}
             />
           </div>
           <div className={styles.cardBody}>
-            <DonutChart
-              categories={summary.bandBreakdown.map((b) => ({ ...b, label: adoptionBandLabel(t, b.label, b.label) }))}
-              colours={BAND_COLOUR_LIST}
-              centreValue={formatCount(analysedUsers)}
-              centreLabel={t('copilotAdoption.page.licensedUsersCentreLabel')}
-            />
+            <HabitStrip buckets={summary.habitBuckets} options={o} />
           </div>
         </Card>
+      )}
 
-        <Card>
-          <div className={styles.cardHead}>
-            <div>
-              <Text weight="semibold" size={400}>{t('copilotAdoption.page.whereCopilotUsed')}</Text>
-              <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.interactionsAppAcrossLicensedUsersOftenFastestWaySpot')}</Text>
-            </div>
-            <div className={styles.cardTools}>
+      {!summary.licensedActivityWithheld && (
+        <div className={styles.twoUp}>
+          <Card>
+            <div className={styles.cardHead}>
+              <div>
+                <Text weight="semibold" size={400}>{t('copilotAdoption.page.engagementMix')}</Text>
+                <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.everyLicensedUserExactlyOneBandNeverUsedDormant')}</Text>
+              </div>
               <InfoTip
-                title={t('copilotAdoption.page.whereCopilotUsed2')}
+                title={t('copilotAdoption.page.engagementMix2')}
                 content={{
-                  what: t('copilotAdoption.page.totalCopilotInteractionsPeriodAppHappenedSizedArea'),
-                  how: t('copilotAdoption.page.everyInteractionCopilotAuditLogLicensedUserAttributedApp', { v0: formatNumber(o.topSegments) }),
+                  what: t('copilotAdoption.page.theWholeLicensedPopulationSplitSixMutuallyExclusiveEngagement'),
+                  how: t('copilotAdoption.page.championEstablishedDevelopingTriallingAnyoneNoActivityPeriodScored', { v0: formatNumber(o.championScore), v1: formatNumber(o.establishedScore), v2: formatNumber(o.developingScore), v3: formatNumber(o.historyDays) }),
                   source:
-                    t('copilotAdoption.page.needsCopilotAuditImportMicrosoftOwnUsageReportBreak'),
+                    t('copilotAdoption.page.theTwoZeroActivityBandsSeparatedNeedOppositeResponses'),
                 }}
               />
-              {sql?.usageByApp && <SqlPopover sql={sql.usageByApp} title={t('copilotAdoption.page.sqlBehindChart2')} />}
             </div>
-          </div>
-          <div className={styles.cardBody}>
-            {summary.usageByApp.length > 0 ? (
-              <TreemapChart categories={summary.usageByApp} valueLabel={t('copilotAdoption.page.interactions')} />
-            ) : isWithheld(summary, UNSCOPED_SECTIONS.usageByApp) ? (
-              <Text className={styles.muted}>{t('copilotAdoption.page.withheldByReportFilter')}</Text>
-            ) : (
-              <Text className={styles.muted}>{t('copilotAdoption.page.noPerAppBreakdownAvailableNeedsCopilotAuditImport')}</Text>
-            )}
-          </div>
-        </Card>
-      </div>
+            <div className={styles.cardBody}>
+              <DonutChart
+                categories={summary.bandBreakdown.map((b) => ({ ...b, label: adoptionBandLabel(t, b.label, b.label) }))}
+                colours={BAND_COLOUR_LIST}
+                centreValue={formatCount(analysedUsers)}
+                centreLabel={t('copilotAdoption.page.licensedUsersCentreLabel')}
+              />
+            </div>
+          </Card>
+
+          <Card>
+            <div className={styles.cardHead}>
+              <div>
+                <Text weight="semibold" size={400}>{t('copilotAdoption.page.whereCopilotUsed')}</Text>
+                <Text size={200} block className={styles.muted}>{t('copilotAdoption.page.interactionsAppAcrossLicensedUsersOftenFastestWaySpot')}</Text>
+              </div>
+              <div className={styles.cardTools}>
+                <InfoTip
+                  title={t('copilotAdoption.page.whereCopilotUsed2')}
+                  content={{
+                    what: t('copilotAdoption.page.totalCopilotInteractionsPeriodAppHappenedSizedArea'),
+                    how: t('copilotAdoption.page.everyInteractionCopilotAuditLogLicensedUserAttributedApp', { v0: formatNumber(o.topSegments) }),
+                    source:
+                      t('copilotAdoption.page.needsCopilotAuditImportMicrosoftOwnUsageReportBreak'),
+                  }}
+                />
+                {sql?.usageByApp && <SqlPopover sql={sql.usageByApp} title={t('copilotAdoption.page.sqlBehindChart2')} />}
+              </div>
+            </div>
+            <div className={styles.cardBody}>
+              {summary.usageByApp.length > 0 ? (
+                <TreemapChart categories={summary.usageByApp} valueLabel={t('copilotAdoption.page.interactions')} />
+              ) : isWithheld(summary, UNSCOPED_SECTIONS.usageByApp) ? (
+                <Text className={styles.muted}>{t('copilotAdoption.page.withheldByReportFilter')}</Text>
+              ) : summary.interactionTotalsWithheld ? (
+                <Text className={styles.muted}>{t('copilotAdoption.shared.fewPeople', { min: formatNumber(PRIVACY_FLOOR) })}</Text>
+              ) : (
+                <Text className={styles.muted}>{t('copilotAdoption.page.noPerAppBreakdownAvailableNeedsCopilotAuditImport')}</Text>
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
 
       {summary.scoreProfiles.length > 0 && (
         <Card>
@@ -2048,11 +2100,16 @@ function AnalystTab({
                 values: [p.frequencyScore, p.depthScore, p.breadthScore],
               }))}
             />
+            {summary.championProfileWithheld && (
+              <Text size={200} block className={styles.muted}>
+                {t('copilotAdoption.page.championProfileWithheld', { min: formatNumber(PRIVACY_FLOOR) })}
+              </Text>
+            )}
           </div>
         </Card>
       )}
 
-      {summary.intensityByDepartment.length > 0 && (
+      {(summary.intensityByDepartment.length > 0 || summary.smallestGroupsWithheld?.includes('fewActiveDepartments')) && (
         <Card>
           <div className={styles.cardHead}>
             <div>
@@ -2072,13 +2129,13 @@ function AnalystTab({
             />
           </div>
           <div className={styles.cardBody}>
-            <IntensityScatter points={summary.intensityByDepartment} options={o} />
-            <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments']} />
+            {summary.intensityByDepartment.length > 0 && <IntensityScatter points={summary.intensityByDepartment} options={o} />}
+            <SmallestGroupWithheldNote withheld={summary.smallestGroupsWithheld} breakdowns={['departments', 'fewActiveDepartments']} />
           </div>
         </Card>
       )}
 
-      {summary.concentration.length > 0 && (
+      {(summary.concentrationWithheld || summary.concentration.length > 0) && (
         <Card>
           <div className={styles.cardHead}>
             <div>
@@ -2096,7 +2153,9 @@ function AnalystTab({
             />
           </div>
           <div className={styles.cardBody}>
-            <ConcentrationBar bands={summary.concentration} />
+            {summary.concentrationWithheld
+              ? <Text size={200} className={styles.muted}>{t('copilotAdoption.page.concentrationWithheld')}</Text>
+              : <ConcentrationBar bands={summary.concentration} />}
           </div>
         </Card>
       )}
@@ -2119,7 +2178,11 @@ function AnalystTab({
             />
           </div>
           <div className={styles.cardBody}>
-            {hasTrendGaps(summary.weeklyVolumeTrend) ? (
+            {hasWithheldPoints(summary.weeklyVolumeTrend) ? (
+              <MessageBar intent="info">
+                <MessageBarBody>{t('copilotAdoption.page.compositionHiddenFewPeople', { min: formatNumber(PRIVACY_FLOOR) })}</MessageBarBody>
+              </MessageBar>
+            ) : hasTrendGaps(summary.weeklyVolumeTrend) ? (
               <MessageBar intent="warning">
                 <MessageBarBody>{t('copilotAdoption.page.compositionHiddenLeastOneCompletedWeekUnverifiableImportCoverage')}</MessageBarBody>
               </MessageBar>
@@ -2130,7 +2193,7 @@ function AnalystTab({
         </Card>
       )}
 
-      {(summary.topResourceTypes.length > 0 || resourceTypesFailed(summary)) && (
+      {(summary.topResourceTypes.length > 0 || resourceTypesFailed(summary) || summary.resourceTypesWithheld) && (
         <Card>
           <div className={styles.cardHead}>
             <div>
@@ -2153,7 +2216,9 @@ function AnalystTab({
           <div className={styles.cardBody}>
             {resourceTypesFailed(summary)
               ? <MessageBar intent="error"><MessageBarBody>{t('copilotAdoption.loading.resourcesFailed')}</MessageBarBody></MessageBar>
-              : <ResourceTypesPanel rows={summary.topResourceTypes} />}
+              : summary.resourceTypesWithheld
+                ? <Text className={styles.muted}>{t('copilotAdoption.shared.fewPeople', { min: formatNumber(PRIVACY_FLOOR) })}</Text>
+                : <ResourceTypesPanel rows={summary.topResourceTypes} />}
           </div>
         </Card>
       )}
@@ -2944,7 +3009,9 @@ function buildTimeSavedKpis(
             { users: formatCount(licence.cohortUsers) },
           ),
       tone: 'opportunity',
-      modelledBadge: t('copilotAdoption.page.kpi.modelledBadge'),
+      modelledBadge: t(licence.partialData
+        ? 'copilotAdoptionTimeSaved.licence.partialBadge'
+        : 'copilotAdoption.page.kpi.modelledBadge'),
       action: onOpenTab
         ? { label: t('copilotAdoption.page.kpi.licenceTimeSaved.open'), onClick: () => onOpenTab('opportunities') }
         : undefined,
@@ -2954,7 +3021,8 @@ function buildTimeSavedKpis(
             ? t('copilotAdoption.page.kpi.licenceTimeSaved.whatAllCapped', { users: formatCount(licence.cohortUsers) })
             : t('copilotAdoption.page.kpi.licenceTimeSaved.whatAll')
           : t('copilotAdoption.page.kpi.licenceTimeSaved.what'),
-        how: t('copilotAdoption.page.kpi.licenceTimeSaved.how'),
+        how: t('copilotAdoption.page.kpi.licenceTimeSaved.how')
+          + (licence.partialData ? ' ' + t('copilotAdoptionTimeSaved.licence.assumption.partialData') : ''),
         formula: t('copilotAdoption.page.kpi.licenceTimeSaved.formula', {
           meeting: minutes(assumptions.meetingMinutes),
           email: minutes(assumptions.emailMinutes),
@@ -2967,7 +3035,15 @@ function buildTimeSavedKpis(
   }
 
   const seatTime = projectSeatHolderTimeSaved(summary.seatHolderTimeSavedEstimate, assumptions);
-  if (seatTime && seatTime.cohortUsers > 0) {
+  if (summary.seatHolderTimeSavedWithheld) {
+    items.push({
+      key: 'seatHolderTimeSaved',
+      label: t('copilotAdoption.page.kpi.seatHolderTimeSaved.label'),
+      value: '\u2014',
+      hint: t('copilotAdoption.page.kpi.seatHolderTimeSaved.withheld'),
+      info: { what: t('copilotAdoption.page.kpi.seatHolderTimeSaved.what') },
+    });
+  } else if (seatTime && seatTime.cohortUsers > 0) {
     items.push({
       key: 'seatHolderTimeSaved',
       label: t('copilotAdoption.page.kpi.seatHolderTimeSaved.label'),
@@ -3065,6 +3141,7 @@ function buildKpis(
   const seatSkus = (summary.seatLicenceTypes ?? []).filter((l) => l.isCopilotSeat);
   const scoreWeights = [o.frequencyWeight, o.depthWeight, o.breadthWeight];
   const purchasesWithheld = isWithheld(summary, UNSCOPED_SECTIONS.purchasedSeats);
+  const fewPeople = t('copilotAdoption.shared.fewPeople', { min: formatNumber(PRIVACY_FLOOR) });
 
   // Identical unless the detail query hit its row cap. When they differ, every rate below describes
   // the scored subset, and saying so is the difference between a caveat and a wrong number.
@@ -3131,13 +3208,15 @@ function buildKpis(
     {
       key: 'habit',
       label: t('copilotAdoption.page.habitualUsers'),
-      value: formatPct(summary.habitRatePct),
-      hint: t('copilotAdoption.page.haveMadeCopilotPartWorkingWeek', { v0: formatCount(summary.habitualUsers) }),
-      tone: summary.habitRatePct >= 50 ? 'good' : summary.habitRatePct >= 25 ? 'warning' : 'critical',
+      value: summary.habitRatePct === null ? '\u2014' : formatPct(summary.habitRatePct),
+      hint: summary.habitualUsers === null
+        ? fewPeople
+        : t('copilotAdoption.page.haveMadeCopilotPartWorkingWeek', { v0: formatCount(summary.habitualUsers) }),
+      tone: summary.habitRatePct === null ? undefined : summary.habitRatePct >= 50 ? 'good' : summary.habitRatePct >= 25 ? 'warning' : 'critical',
       info: {
         what: t('copilotAdoption.page.licensedUsersWhomCopilotRoutinePartWorkingWeekSomething'),
         how: t('copilotAdoption.page.userHabitualWhenEngagementScoreReachesOutEstablishedChampion', { v0: formatNumber(o.establishedScore) }),
-        formula: t('copilotAdoption.page.usersScoring', { v0: formatCount(summary.habitualUsers), v1: formatNumber(o.establishedScore), v2: formatCount(
+        formula: summary.habitualUsers === null || summary.habitRatePct === null ? undefined : t('copilotAdoption.page.usersScoring', { v0: formatCount(summary.habitualUsers), v1: formatNumber(o.establishedScore), v2: formatCount(
           summary.scoredUsers,
         ), v3: t(capped ? 'copilotAdoption.page.population.analysed' : 'copilotAdoption.page.population.licensed'), v4: formatPct(summary.habitRatePct) }),
         source: t('copilotAdoption.page.thisFigureTracksRealisedValueAdoptionRateSitWhile', { v0: denominatorNote }),
@@ -3208,8 +3287,10 @@ function buildKpis(
     {
       key: 'score',
       label: t('copilotAdoption.page.averageEngagement'),
-      value: Math.round(summary.averageAdoptionScore),
-      hint: t('copilotAdoption.page.median', { v0: formatNumber(Math.round(summary.medianAdoptionScore)) }),
+      value: summary.averageAdoptionScore === null ? '\u2014' : Math.round(summary.averageAdoptionScore),
+      hint: summary.medianAdoptionScore === null
+        ? fewPeople
+        : t('copilotAdoption.page.median', { v0: formatNumber(Math.round(summary.medianAdoptionScore)) }),
       info: {
         what: t('copilotAdoption.page.theMeanEngagementScoreAcrossAllLicensedUsersIncluding'),
         how: t('copilotAdoption.page.eachUserScoreOutCombinesFrequencyDepthBreadthUnused', { v0: formatPct(
@@ -3217,7 +3298,7 @@ function buildKpis(
         ), v1: formatPct(weightSharePct(o.depthWeight, scoreWeights)), v2: formatPct(
           weightSharePct(o.breadthWeight, scoreWeights),
         ) }),
-        formula: t('copilotAdoption.page.meanMedian', { v0: formatNumber(Math.round(summary.averageAdoptionScore)), v1: formatNumber(Math.round(
+        formula: summary.averageAdoptionScore === null || summary.medianAdoptionScore === null ? undefined : t('copilotAdoption.page.meanMedian', { v0: formatNumber(Math.round(summary.averageAdoptionScore)), v1: formatNumber(Math.round(
           summary.medianAdoptionScore,
         )) }),
         source:

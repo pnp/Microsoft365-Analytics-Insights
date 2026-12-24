@@ -2,6 +2,77 @@
 # Run with: Invoke-Pester .\Deploy-AppServiceContent.Tests.ps1 -EnableExit
 . "$PSScriptRoot\Deploy-AppServiceContent.ps1" -WebAppName contoso-analytics
 
+Describe 'Database upgrade before content deployment' {
+    BeforeEach {
+        $script:calls = New-Object 'System.Collections.Generic.List[string]'
+        $script:auth = [pscustomobject]@{ ScmHost = 'contoso-analytics.scm.azurewebsites.net'; Headers = @{} }
+        $RunDbUpgrade = $true
+        $script:packages = Get-Components
+        foreach ($package in $script:packages) { $package | Add-Member -NotePropertyName NormalizedZip -NotePropertyValue $package.ZipFile }
+        Mock Resolve-AppServiceControl { $script:calls.Add('preflight') }
+        Mock Invoke-DbUpgrade { $script:calls.Add('schema') }
+        Mock Invoke-WebsiteDeployment { $script:calls.Add('website') }
+        Mock Invoke-KuduZipDeploy { $script:calls.Add('webjob') }
+    }
+
+    It 'does not deploy either kind of content on upgrade failure' {
+        Mock Invoke-DbUpgrade { throw 'SQL upgrade failed' }
+        { Invoke-PreparedDeployment -Auth $script:auth -Components $script:packages -RunDbUpgrade } | Should Throw 'SQL upgrade failed'
+        ($script:calls -join ',') | Should Be 'preflight'
+    }
+
+    It 'checks management access before SQL and uploads the website before the jobs' {
+        Invoke-PreparedDeployment -Auth $script:auth -Components $script:packages -RunDbUpgrade
+        ($script:calls -join ',') | Should Be 'preflight,schema,website,webjob,webjob'
+    }
+
+    It 'still supports just the database without requiring website management access' {
+        $installer = $script:packages | Where-Object { $_.Kind -eq 'installer' }
+        Invoke-PreparedDeployment -Auth $script:auth -Components $installer -RunDbUpgrade
+        ($script:calls -join ',') | Should Be 'schema'
+    }
+
+    It 'does not change SQL or content in preview mode' {
+        Invoke-PreparedDeployment -Auth $script:auth -Components $script:packages -RunDbUpgrade -WhatIf
+        $script:calls.Count | Should Be 0
+    }
+}
+
+Describe 'Database upgrade history' {
+    BeforeEach {
+        Mock New-DbUpgradeZip {}
+        Mock Invoke-KuduZipDeploy {}
+        Mock Remove-DbUpgradeWebJob {}
+        Mock Start-Sleep {}
+        Mock Invoke-WebRequest { [pscustomobject]@{ Headers = @{ Location = @('https://contoso.scm.azurewebsites.net/api/triggeredwebjobs/DbUpgrade/history/123') } } }
+        $script:upgrade = @{ ScmHost = 'contoso.scm.azurewebsites.net'; Headers = @{}; InstallerZip = 'ControlPanelApp.zip'; WorkDir = $TestDrive; TimeoutMinutes = 1 }
+    }
+
+    It 'does not mistake another successful run for this failed upgrade' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ runs = @(
+            [pscustomobject]@{ id = '124'; status = 'Success' }
+            [pscustomobject]@{ id = '123'; status = 'Failed' }
+        ) } }
+        { Invoke-DbUpgrade @upgrade } | Should Throw "finished with status 'Failed'"
+        Assert-MockCalled Remove-DbUpgradeWebJob -Times 0 -Exactly -Scope It
+    }
+
+    It 'can complete a first run without any prior history' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ runs = @([pscustomobject]@{ id = '123'; status = 'Success' }) } }
+        Invoke-DbUpgrade @upgrade
+        Assert-MockCalled Invoke-RestMethod -Times 1 -Exactly -Scope It
+        Assert-MockCalled Remove-DbUpgradeWebJob -Times 1 -Exactly -Scope It
+    }
+
+    It 'leaves the triggered job for inspection if Kudu did not return a run ID' {
+        Mock Invoke-WebRequest { [pscustomobject]@{ Headers = @{} } }
+        Mock Invoke-RestMethod {}
+        { Invoke-DbUpgrade @upgrade } | Should Throw 'Check Kudu before retrying'
+        Assert-MockCalled Invoke-RestMethod -Times 0 -Exactly -Scope It
+        Assert-MockCalled Remove-DbUpgradeWebJob -Times 0 -Exactly -Scope It
+    }
+}
+
 Describe 'Website deployment lifecycle' {
     BeforeEach {
         $script:calls = New-Object 'System.Collections.Generic.List[string]'

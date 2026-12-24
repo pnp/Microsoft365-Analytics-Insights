@@ -6,7 +6,8 @@ namespace Common.Entities.CopilotAdoption
 {
     /// <summary>
     /// Publication boundary for workload evidence. Positive retained observations survive, labelled partial;
-    /// only verified whole-window outcomes support zero, weighted scores or prospective estimates.
+    /// only verified whole-window outcomes support zero, weighted scores or Cowork forecasts.
+    /// Licence estimates can model available activity with an explicit partial-data caveat.
     /// No missing component is reweighted into the remaining components.
     /// </summary>
     public static class CopilotAdoptionWorkloadEvidence
@@ -43,8 +44,8 @@ namespace Common.Entities.CopilotAdoption
                 row.QualificationTierLabel = "Workload assessment unavailable";
             }
             row.Rationale = row.Recommended
-                ? "Proven Copilot demand; workload coverage is unverified. Workload score and prospective hours are withheld."
-                : "Workload coverage is unverified. No workload-fit classification or prospective hours are available.";
+                ? "Proven Copilot demand; workload coverage is unverified. Workload score is withheld; licence estimates can use available activity with a partial-data caveat."
+                : "Workload coverage is unverified. No workload-fit classification is available; licence estimates can use available activity with a partial-data caveat.";
             return row;
         }
 

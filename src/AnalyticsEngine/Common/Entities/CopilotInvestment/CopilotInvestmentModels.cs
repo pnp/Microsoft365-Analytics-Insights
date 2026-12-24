@@ -124,6 +124,28 @@ namespace Common.Entities.CopilotInvestment
         public List<CopilotInvestmentPersonRow> People { get; set; } = new List<CopilotInvestmentPersonRow>();
 
         /// <summary>
+        /// A count-only view for a reader without See PII when a seat population behind the report is below the floor.
+        /// The costs, evidence and recommended actions share a population; removing only an action leaves the same
+        /// small cohort's figures in the evidence and value model. Report only the scoped total.
+        /// </summary>
+        public CopilotInvestmentSuppressedSummary SuppressSmallView(int minimumPeople)
+        {
+            var seats = Investment.Seats;
+            bool IsSmall(int people) => SmallPopulations.IsSmall(people, minimumPeople);
+            if (IsSmall(seats.Holders) || IsSmall(seats.AnalysedHolders))
+                return new CopilotInvestmentSuppressedSummary(this, seats.Holders, minimumPeople);
+
+            var reclaim = Actions?.FirstOrDefault(a => a.Code == CopilotInvestmentActionCodes.ReclaimIdle)?.People ?? 0;
+            var review = Actions?.FirstOrDefault(a => a.Code == CopilotInvestmentActionCodes.ReviewIdle)?.People ?? 0;
+            var tooNew = Evidence.IdleTooNewToJudge;
+            var otherIdle = Evidence.IdleHolders - reclaim - review - tooNew;
+            return IsSmall(Evidence.ActiveHolders) || IsSmall(Evidence.IdleHolders)
+                || IsSmall(reclaim) || IsSmall(review) || IsSmall(tooNew) || IsSmall(otherIdle)
+                    ? new CopilotInvestmentSuppressedSummary(this, seats.Holders, minimumPeople)
+                    : null;
+        }
+
+        /// <summary>
         /// A copy without anything that names or isolates a person, for a reader without See PII: no people, no grouping that
         /// names one, and no figure that one to four people are behind, or that a figure shown beside it would give back
         /// (<see cref="CopilotInvestmentWithholding"/>). The cached summary is never edited.
@@ -160,6 +182,9 @@ namespace Common.Entities.CopilotInvestment
                         && !(creditsGone && f.Code == CopilotInvestmentFindingCodes.CreditConcentration)).ToList();
             }
             copy.Services = CopilotInvestmentServiceRow.WithoutSmallPopulations(Services, minPeople);
+            copy.Trajectory = Trajectory?.WithoutSmallWeeks(minPeople);
+            if (copy.Trajectory?.QuotesWithheld == true && copy.Findings != null)
+                copy.Findings = copy.Findings.Where(f => f.Code != CopilotInvestmentFindingCodes.Trajectory).ToList();
 
             // One to four unmatched objects' balances, or unmatched makers' Studio charges, are theirs (#844), so they are
             // withheld; the totals beside them are already held to the floor above. The confidence reason that quotes the
@@ -175,6 +200,9 @@ namespace Common.Entities.CopilotInvestment
             }
             if (unresolvedBalances && Trust != null)
                 copy.Trust = Trust.WithValueWithheld(CopilotInvestmentTrustCodes.CreditsUnresolved, "credits");
+            // Unfiltered, the pools' consumption is the credits total under another name.
+            copy.TenantBalances = CopilotInvestmentTenantBalanceRow.WithoutFewPeoplesUse(TenantBalances,
+                !Filtered && (unresolvedBalances || copy.Investment?.Credits?.CreditsWithheld == true), minPeople);
             return copy;
         }
 
@@ -193,6 +221,38 @@ namespace Common.Entities.CopilotInvestment
             copy.GlobalFilterDescription = globalFilterDescription;
             return copy;
         }
+    }
+
+    /// <summary>Whole-view withholding: the seat-holder count and period, without any other report figures.</summary>
+    public sealed class CopilotInvestmentSuppressedSummary
+    {
+        internal CopilotInvestmentSuppressedSummary(CopilotInvestmentSummary summary, int seatHolders, int minimumPeople)
+        {
+            SeatHolders = seatHolders;
+            MinimumPeople = minimumPeople;
+            GeneratedUtc = summary.GeneratedUtc;
+            FromUtc = summary.FromUtc;
+            ToUtc = summary.ToUtc;
+            WindowDays = summary.WindowDays;
+            Filtered = summary.Filtered;
+        }
+
+        [JsonProperty("suppressed")]
+        public bool Suppressed => true;
+        [JsonProperty("seatHolders")]
+        public int SeatHolders { get; }
+        [JsonProperty("minimumPeople")]
+        public int MinimumPeople { get; }
+        [JsonProperty("generatedUtc")]
+        public DateTime GeneratedUtc { get; }
+        [JsonProperty("fromUtc")]
+        public DateTime FromUtc { get; }
+        [JsonProperty("toUtc")]
+        public DateTime ToUtc { get; }
+        [JsonProperty("windowDays")]
+        public int WindowDays { get; }
+        [JsonProperty("filtered")]
+        public bool Filtered { get; }
     }
 
     /// <summary>The org dimensions a breakdown may use, and which of them name people.</summary>
@@ -1019,10 +1079,38 @@ namespace Common.Entities.CopilotInvestment
 
         [JsonProperty("weeks")]
         public List<CopilotInvestmentTrajectoryWeek> Weeks { get; set; } = new List<CopilotInvestmentTrajectoryWeek>();
+
+        /// <summary>True when the first or the last measured week, which the finding about this trend quotes, is withheld.</summary>
+        [JsonIgnore]
+        internal bool QuotesWithheld
+        {
+            get
+            {
+                var measured = Weeks.Where(w => w.Withheld || w.ActiveHolders.HasValue).ToList();
+                return measured.Count > 0 && (measured.First().Withheld || measured.Last().Withheld);
+            }
+        }
+
+        /// <summary>
+        /// A copy without the weeks in which one to <paramref name="minPeople"/> - 1 seat holders were active, as Copilot
+        /// adoption leaves them out of the same series. The weeks add up to nothing, so none gives another back.
+        /// </summary>
+        internal CopilotInvestmentTrajectory WithoutSmallWeeks(int minPeople)
+        {
+            var copy = (CopilotInvestmentTrajectory)MemberwiseClone();
+            copy.Weeks = Weeks.Select(w => w.ActiveHolders > 0 && w.ActiveHolders < minPeople
+                ? new CopilotInvestmentTrajectoryWeek { WeekStart = w.WeekStart, Withheld = true }
+                : w).ToList();
+            return copy;
+        }
     }
 
     public sealed class CopilotInvestmentTrajectoryWeek
     {
+        /// <summary>True when, for a reader without See PII, too few people were active in the week for its figures to be given.</summary>
+        [JsonProperty("withheld", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Withheld { get; set; }
+
         [JsonProperty("weekStart")]
         public DateTime WeekStart { get; set; }
 
@@ -1619,6 +1707,34 @@ namespace Common.Entities.CopilotInvestment
 
     public sealed class CopilotInvestmentTenantBalanceRow
     {
+        /// <summary>
+        /// True when, for a reader without See PII, <see cref="Consumed"/> could single out too few people. It and
+        /// <see cref="Remaining"/>, which gives it back beside <see cref="Purchased"/>, are then not given.
+        /// </summary>
+        [JsonProperty("withheld", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Withheld { get; set; }
+
+        /// <summary>Every account in the tenant with credits consumed, stated or not: who the pools' consumption describes.</summary>
+        [JsonIgnore]
+        internal int Contributors { get; set; }
+
+        /// <summary>
+        /// Copies of the pools for a reader without See PII. A pool counts the credits the accounts' own balances add up to, in
+        /// the whole tenant whatever the view covers, so its consumption is withheld when one to <paramref name="minPeople"/> - 1
+        /// accounts consumed any, or when that total is itself withheld. A pool nobody consumed from says so.
+        /// </summary>
+        internal static List<CopilotInvestmentTenantBalanceRow> WithoutFewPeoplesUse(
+            List<CopilotInvestmentTenantBalanceRow> rows, bool totalWithheld, int minPeople) =>
+            rows?.Select(r =>
+            {
+                if (r.Consumed == 0 || !(totalWithheld || SmallPopulations.IsSmall(r.Contributors, minPeople))) return r;
+                var copy = (CopilotInvestmentTenantBalanceRow)r.MemberwiseClone();
+                copy.Consumed = null;
+                copy.Remaining = null;
+                copy.Withheld = true;
+                return copy;
+            }).ToList();
+
         [JsonProperty("billingMethod")]
         public string BillingMethod { get; set; }
 

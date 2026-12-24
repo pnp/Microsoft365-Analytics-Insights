@@ -188,8 +188,8 @@ namespace Web.AnalyticsWeb.Controllers
             int top = WebActivityQuery.DefaultTop)
         {
             var query = await BuildQueryAsync(days, top).ConfigureAwait(false);
-            return await CachedAsync("search", query, () => _store.GetSearchAsync(query),
-                ForReader<WebActivitySearch>(s => s.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii))).ConfigureAwait(false);
+            return await ForReaderAsync("search", query, q => _store.GetSearchAsync(q),
+                (s, rows) => s.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii, rows)).ConfigureAwait(false);
         }
 
         // GET: api/WebActivity/technology?days=28
@@ -202,7 +202,7 @@ namespace Web.AnalyticsWeb.Controllers
             var query = await BuildQueryAsync(days, top).ConfigureAwait(false);
             if (PortalAccess.Evaluate(Request, User).SeePii)
             {
-                return await CachedAsync("technology", query, () => _store.GetTechnologyAsync(query)).ConfigureAwait(false);
+                return Ok(await CachedModelAsync("technology", query, () => _store.GetTechnologyAsync(query)).ConfigureAwait(false));
             }
 
             // A detail row names a city, so it may name only one Geography shows this reader (#844).
@@ -229,7 +229,8 @@ namespace Web.AnalyticsWeb.Controllers
         /// <para>
         /// A file is never less redacted than its screen (#844). For a reader without See PII, the search
         /// terms, which the screen withholds, are refused with the permission they need, for the same
-        /// reason a failure is not an empty file; every other file carries the screen's floored rows, from
+        /// reason a failure is not an empty file, and so is any file when the screen withholds the whole
+        /// section; every other file carries the screen's floored rows, from
         /// the same section and floored the same way, cut to <paramref name="top"/> - so a file of <c>top</c>
         /// rows is the first rows of the file of every row - and the page files carry no figure counted in
         /// visits, as the Pages tab does not.
@@ -241,7 +242,8 @@ namespace Web.AnalyticsWeb.Controllers
         public async Task<IActionResult> Export(
             string section,
             int days = WebActivityQuery.DefaultWindowDays,
-            int top = WebActivityQuery.MaximumTop)
+            int top = WebActivityQuery.MaximumTop,
+            string excelLocale = null)
         {
             if (!WebActivityExports.IsKnownSection(section))
             {
@@ -258,16 +260,19 @@ namespace Web.AnalyticsWeb.Controllers
 
             var query = await BuildQueryAsync(days, top).ConfigureAwait(false);
             var normalised = section.ToLowerInvariant();
+            var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
 
             // A file narrowed by the administrator's global filter says so in its name, because a file
             // outlives the page it was downloaded from and is forwarded without it.
-            var fileNamePrefix = WebActivityExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty);
+            var fileNamePrefix = WebActivityExports.FileNamePrefix(normalised) + (query.UserScope.IsRestricted ? "-filtered" : string.Empty)
+                + (excelCulture == null ? string.Empty : "-excel");
 
             // Exports rebuild a whole tab, so a repeated click - or a script - would re-run every
             // query behind it. Cached on its own key (the display cache is capped at a different row
             // count, so the two can never be confused), and per kind of reader, because a reader
-            // without See PII is sent fewer rows.
-            var cacheKey = query.CacheKey("export::" + normalised + (seePii ? string.Empty : "::without-see-pii"));
+            // without See PII is sent fewer rows. Only share bytes with requests for the same CSV dialect.
+            var cacheKey = query.CacheKey("export::" + normalised + (seePii ? string.Empty : "::without-see-pii")
+                + (excelCulture == null ? string.Empty : "::excel-" + excelCulture.Name));
             if (MemoryCache.Default.Get(cacheKey) is byte[] cachedCsv)
             {
                 return CsvResponse(cachedCsv, CsvSerialiser.FileName(fileNamePrefix, DateTime.UtcNow));
@@ -275,6 +280,7 @@ namespace Web.AnalyticsWeb.Controllers
 
             byte[] csv;
             string failure;
+            WebActivitySection shown = null;
 
             // Never less redacted than the page: for a reader without See PII, every file carries the rows the page shows
             // them - from the same section, floored the same way, then cut to the rows asked for - with the same rows of too
@@ -291,7 +297,8 @@ namespace Web.AnalyticsWeb.Controllers
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-quiet");
                     if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(pages.QuietPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii));
+                    shown = pages;
+                    csv = CsvSerialiser.ToBytes(pages.QuietPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii), excelCulture);
                     break;
                 }
 
@@ -300,7 +307,8 @@ namespace Web.AnalyticsWeb.Controllers
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-slowest");
                     if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(pages.SlowestPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii));
+                    shown = pages;
+                    csv = CsvSerialiser.ToBytes(pages.SlowestPages, WebActivityExports.PageTrafficColumns(includeVisitFigures: seePii), excelCulture);
                     break;
                 }
 
@@ -309,9 +317,11 @@ namespace Web.AnalyticsWeb.Controllers
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-entry");
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
+                    shown = journeys;
                     csv = CsvSerialiser.ToBytes(
                         journeys.EntryPages,
-                        WebActivityExports.EndpointPageColumns("Visits entering here", includeBounce: true));
+                        WebActivityExports.EndpointPageColumns("Visits entering here", includeBounce: true),
+                        excelCulture);
                     break;
                 }
 
@@ -320,9 +330,11 @@ namespace Web.AnalyticsWeb.Controllers
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-exit");
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
+                    shown = journeys;
                     csv = CsvSerialiser.ToBytes(
                         journeys.ExitPages,
-                        WebActivityExports.EndpointPageColumns("Visits ending here", includeBounce: false));
+                        WebActivityExports.EndpointPageColumns("Visits ending here", includeBounce: false),
+                        excelCulture);
                     break;
                 }
 
@@ -331,7 +343,8 @@ namespace Web.AnalyticsWeb.Controllers
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-transitions");
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(journeys.Transitions, WebActivityExports.TransitionColumns());
+                    shown = journeys;
+                    csv = CsvSerialiser.ToBytes(journeys.Transitions, WebActivityExports.TransitionColumns(), excelCulture);
                     break;
                 }
 
@@ -340,7 +353,8 @@ namespace Web.AnalyticsWeb.Controllers
                     var journeys = await SectionAsync("journeys", q => _store.GetJourneysAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(journeys, "journeys-flows");
                     if (!seePii) journeys = journeys.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(journeys.Flows, WebActivityExports.FlowColumns());
+                    shown = journeys;
+                    csv = CsvSerialiser.ToBytes(journeys.Flows, WebActivityExports.FlowColumns(), excelCulture);
                     break;
                 }
 
@@ -348,7 +362,7 @@ namespace Web.AnalyticsWeb.Controllers
                 {
                     var search = await _store.GetSearchAsync(query).ConfigureAwait(false);
                     failure = ErrorFor(search, "search-terms");
-                    csv = CsvSerialiser.ToBytes(search.TopTerms, WebActivityExports.SearchTermColumns());
+                    csv = CsvSerialiser.ToBytes(search.TopTerms, WebActivityExports.SearchTermColumns(), excelCulture);
                     break;
                 }
 
@@ -360,9 +374,10 @@ namespace Web.AnalyticsWeb.Controllers
                     {
                         var cities = await CitiesShownWithoutSeePiiAsync(query).ConfigureAwait(false);
                         technology = technology.WithoutSmallGroups(minimum, cities, query.Top);
+                        shown = technology;
                     }
 
-                    csv = CsvSerialiser.ToBytes(technology.Detail, WebActivityExports.TechnologyColumns());
+                    csv = CsvSerialiser.ToBytes(technology.Detail, WebActivityExports.TechnologyColumns(), excelCulture);
                     break;
                 }
 
@@ -371,11 +386,14 @@ namespace Web.AnalyticsWeb.Controllers
                     var pages = await SectionAsync("pages", q => _store.GetPagesAsync(q)).ConfigureAwait(false);
                     failure = ErrorFor(pages, "pages-top");
                     if (!seePii) pages = pages.WithoutSmallGroups(minimum, query.Top);
-                    csv = CsvSerialiser.ToBytes(pages.TopPages, WebActivityExports.PageColumns(includeVisitFigures: seePii));
+                    shown = pages;
+                    csv = CsvSerialiser.ToBytes(pages.TopPages, WebActivityExports.PageColumns(includeVisitFigures: seePii), excelCulture);
                     break;
                 }
             }
 
+            var withheld = shown?.Withheld == true;
+            if (withheld) failure = failure ?? shown.Queries.FirstOrDefault(q => q.Key.EndsWith("-people", StringComparison.Ordinal))?.Error;
             if (failure != null)
             {
                 return StatusCode(
@@ -383,6 +401,9 @@ namespace Web.AnalyticsWeb.Controllers
                     "The query behind this export could not be completed, so the file would have been "
                     + "empty rather than genuinely empty: " + failure);
             }
+
+            // Too few people are behind the whole section (#844): refused, like the search terms, not an empty file.
+            if (withheld) return PortalPermissionDenied.Result(Request, PortalPermission.SeePii);
 
             MemoryCache.Default.Set(cacheKey, csv, DateTimeOffset.UtcNow.AddSeconds(CacheSeconds));
 
@@ -436,13 +457,9 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>
-        /// Serves a section from the short-lived cache, or builds and caches it.
+        /// The complete section from the short-lived cache, or built, cached and returned - the section every reader's answer
+        /// is trimmed from, and so also what another section may be floored against.
         /// </summary>
-        /// <param name="forReader">
-        /// Applied to what this reader is sent, never to what is cached: the cache holds the complete
-        /// section, and <paramref name="forReader"/> returns a trimmed copy for a reader who may not see
-        /// all of it. Null sends the section as it is.
-        /// </param>
         /// <remarks>
         /// Single-flight: concurrent callers that miss the same key share ONE build rather than each
         /// starting their own batch of section queries. Without this, five admins opening the same
@@ -454,21 +471,6 @@ namespace Web.AnalyticsWeb.Controllers
         /// not cancel it out from under the others.
         /// </para>
         /// </remarks>
-        private async Task<IActionResult> CachedAsync<T>(
-            string section,
-            WebActivityQuery query,
-            Func<Task<T>> build,
-            Func<T, T> forReader = null)
-            where T : class
-        {
-            var model = await CachedModelAsync(section, query, build).ConfigureAwait(false);
-            return Ok(forReader == null ? model : forReader(model));
-        }
-
-        /// <summary>
-        /// The complete section from the short-lived cache, or built, cached and returned - the section every reader's answer
-        /// is trimmed from, and so also what another section may be floored against.
-        /// </summary>
         private static async Task<T> CachedModelAsync<T>(string section, WebActivityQuery query, Func<Task<T>> build)
             where T : class
         {
@@ -540,15 +542,6 @@ namespace Web.AnalyticsWeb.Controllers
             var forFloor = query.ForFloor();
             var model = await CachedModelAsync(section, forFloor, () => build(forFloor)).ConfigureAwait(false);
             return Ok(withoutSmallGroups(model, query.Top));
-        }
-
-        /// <summary>
-        /// What a section is trimmed with for this reader: nothing when they hold See PII, otherwise
-        /// <paramref name="trim"/>, which returns a copy (#844).
-        /// </summary>
-        private Func<T, T> ForReader<T>(Func<T, T> trim) where T : class
-        {
-            return PortalAccess.Evaluate(Request, User).SeePii ? null : trim;
         }
 
         private static IActionResult CsvResponse(byte[] csv, string fileName)

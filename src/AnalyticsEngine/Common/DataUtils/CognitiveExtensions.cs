@@ -283,10 +283,15 @@ namespace DataUtils
 
         public static async Task<List<TextAnalysisResult<T>>> GetCognitiveDataStats<T>(this IEnumerable<TextAnalysisSample<T>> inputData,
             CognitiveServicesClient client, ILogger logger, CancellationToken cancellationToken) where T : class
+            => (await inputData.GetCognitiveDataStatsWithAnalysisInputs(client, logger, cancellationToken)).Results;
+
+        /// <summary>Returns the normalized documents sent for sentiment so other analyses can reuse detection.</summary>
+        public static async Task<(List<TextAnalysisResult<T>> Results, IReadOnlyList<TextDocumentInput> AnalysisInputs)> GetCognitiveDataStatsWithAnalysisInputs<T>(
+            this IEnumerable<TextAnalysisSample<T>> inputData, CognitiveServicesClient client, ILogger logger, CancellationToken cancellationToken = default) where T : class
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (inputData == null || inputData.Count() == 0) return null;
-            if (client == null) return null;
+            if (inputData == null || inputData.Count() == 0) return (null, null);
+            if (client == null) return (null, null);
 
             var validInput = new ConcurrentBag<TextAnalysisSample<T>>();
 
@@ -336,14 +341,14 @@ namespace DataUtils
             catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
             {
                 logger.LogError($"Couldn't detect languages: cognitive services error - {CognitiveFailure.Describe(ex)}");
-                return null;
+                return (null, null);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is CognitiveCallFailedException) && !cancellationToken.IsCancellationRequested)
             {
                 // Still fails the caller, which logs the exception it catches: say what failed, not what its message says.
                 throw new CognitiveCallFailedException("language detection", ex);
             }
-            if (validInput.Count == 0) return null;
+            if (validInput.Count == 0) return (null, null);
             if (success)
             {
                 // Remove for now, too much noise
@@ -417,7 +422,7 @@ namespace DataUtils
                 catch (RequestFailedException ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     logger.LogError($"Cognitive services error {CognitiveFailure.Describe(ex)}");
-                    return null;
+                    return (null, sentimentBatchInput);
                 }
                 catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is CognitiveCallFailedException) && !cancellationToken.IsCancellationRequested)
                 {
@@ -480,7 +485,7 @@ namespace DataUtils
                 }
             }
 
-            return analysisResults;
+            return (analysisResults, sentimentBatchInput);
         }
 
         private static string DescribeAnalysisFailure(AnalyzeSentimentResult sentiment, DetectLanguageResult language)

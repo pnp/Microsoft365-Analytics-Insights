@@ -3,10 +3,10 @@ using System.Collections.Generic;
 namespace Common.Entities.CopilotInvestment
 {
     /// <summary>
-    /// Withholding figures that describe too few people from a reader without See PII, shared by the Copilot Spend and Copilot
-    /// Investment reports. The callers pass the portal's floor (<c>ReportScopeResolver.MinimumPeopleWithoutSeePii</c>, 5).
+    /// Withholding figures that describe too few people from a reader without See PII, shared by the Copilot Spend, Copilot
+    /// Investment and Reports pages. The callers pass the portal's floor (<c>ReportScopeResolver.MinimumPeopleWithoutSeePii</c>, 5).
     /// </summary>
-    internal static class SmallPopulations
+    public static class SmallPopulations
     {
         /// <summary>The portal's floor for a reader without See PII, as <c>ReportScopeResolver.MinimumPeopleWithoutSeePii</c>.</summary>
         public const int MinPeopleWithoutSeePii = 5;
@@ -77,6 +77,78 @@ namespace Common.Entities.CopilotInvestment
             for (var i = 0; i < people.Count; i++)
                 if (!withheld[i] && people[i] >= minPeople && (next < 0 || people[i] <= people[next])) next = i;
             if (next >= 0) withheld[next] = true;
+        }
+
+        /// <summary>
+        /// <see cref="WithholdOverlappingComplement"/> for figures that add up along several lines at once - the hours of a
+        /// day by period as well as over the whole day, say - where a figure withheld on one line can be worked out from
+        /// another. On every line whose withheld figures have someone behind them, at least two of them are withheld and one
+        /// has at least <paramref name="minPeople"/> people, more shown figures being withheld until that holds, each time the
+        /// one with the fewest people (the last of them on a tie). A figure that is the only one with anyone behind it on some
+        /// line is that line's total, which the reader has: it is neither withheld to protect another nor counted as protecting one.
+        /// </summary>
+        /// <param name="people">For each figure, the different people behind it.</param>
+        /// <param name="withheld">For each figure, whether it is withheld; one withheld to protect another is set here.</param>
+        /// <param name="lines">The figures, by index, that each total the reader can get adds up.</param>
+        /// <returns>
+        /// The lines, by index, with nothing left to withhold though part of their total is given by another: what is left of
+        /// the total is not known to be of <paramref name="minPeople"/> people, so the total itself must not be given. A line
+        /// withheld whole is not one of them: what is left is its total, which its own people decide.
+        /// </returns>
+        public static IReadOnlyList<int> WithholdAcrossTotals(IReadOnlyList<int> people, bool[] withheld, IReadOnlyList<IReadOnlyList<int>> lines, int minPeople)
+        {
+            var uncovered = new List<int>();
+            var given = new bool[people.Count];
+            foreach (var line in lines)
+            {
+                var only = -1;
+                var count = 0;
+                foreach (var i in line)
+                {
+                    if (people[i] <= 0) continue;
+                    only = i;
+                    count++;
+                }
+                if (count == 1 && people[only] >= minPeople) given[only] = true;
+            }
+
+            bool added;
+            do
+            {
+                added = false;
+                uncovered.Clear();
+                for (var at = 0; at < lines.Count; at++)
+                {
+                    var line = lines[at];
+                    var exposed = 0;
+                    var enough = false;
+                    var partGiven = false;
+                    var next = -1;
+                    foreach (var i in line)
+                    {
+                        partGiven |= given[i];
+                        if (people[i] <= 0 || given[i]) continue;
+                        if (withheld[i])
+                        {
+                            exposed++;
+                            enough |= people[i] >= minPeople;
+                        }
+                        else if (people[i] >= minPeople && (next < 0 || people[i] <= people[next]))
+                        {
+                            next = i;
+                        }
+                    }
+                    if (exposed == 0 || (exposed > 1 && enough)) continue;
+                    if (next < 0)
+                    {
+                        if (partGiven) uncovered.Add(at);
+                        continue;
+                    }
+                    withheld[next] = true;
+                    added = true;
+                }
+            } while (added);
+            return uncovered;
         }
 
         /// <summary>

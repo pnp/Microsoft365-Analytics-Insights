@@ -41,11 +41,8 @@ namespace Tests.UnitTests
     [TestCategory("SqlIntegration")]
     public class OfficeAppsReportSqlIntegrationTests
     {
-        private static string _database;
+        private static ScratchDatabase _database;
         private static string _connectionString;
-
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
 
         /// <summary>Monday starting the first seeded week.</summary>
         private static readonly DateTime WeekA = new DateTime(2026, 3, 2);
@@ -62,30 +59,30 @@ namespace Tests.UnitTests
             Assert.AreEqual(DayOfWeek.Monday, WeekA.DayOfWeek, "The seeded weeks must start on Mondays to match the week spine.");
             Assert.AreEqual(DayOfWeek.Monday, WeekB.DayOfWeek);
 
-            _database = "OfficeAppsReport_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
-
-            // The full migration chain, so the queries run against the schema customers actually get.
-            var migrationConfig = new Configuration
+            _database = ScratchDatabase.Create("OfficeAppsReport");
+            try
             {
-                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient")
-            };
-            new DbMigrator(migrationConfig).Update();
-
-            Seed();
+                _connectionString = new SqlConnectionStringBuilder(_database.ConnectionString) { MultipleActiveResultSets = true }.ConnectionString;
+                // The full migration chain, so the queries run against the schema customers actually get.
+                var migrationConfig = new Configuration
+                {
+                    TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient")
+                };
+                new DbMigrator(migrationConfig).Update();
+                Seed();
+            }
+            catch
+            {
+                DropDatabase();
+                throw;
+            }
         }
 
         [ClassCleanup]
         public static void DropDatabase()
         {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
+            _database?.Dispose();
+            _database = null;
         }
 
         /// <summary>

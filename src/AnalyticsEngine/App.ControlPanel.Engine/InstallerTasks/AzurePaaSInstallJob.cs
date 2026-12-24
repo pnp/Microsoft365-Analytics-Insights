@@ -169,7 +169,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
             if (allowPublicAccess)
             {
                 _sqlServerFirewallConfigTask = new SqlServerFirewallConfigTask(TaskConfig.GetConfigForName(FIREWALL_RULE_NAME), logger, Location, config.KeyVaultName,
-                    config.AppServiceWebAppName, () => !_sqlServerTask.ServerAlreadyExisted);
+                    config.AppServiceWebAppName, () => !_sqlServerTask.ServerAlreadyExisted,
+                    deploysMaintenanceRunbooks: config.SolutionConfig.ImportTaskSettings.GraphUsageReports);
                 this.AddTask(_sqlServerTask, _sqlServerFirewallConfigTask, _sqlDatabaseTask);
             }
             else
@@ -468,17 +469,20 @@ namespace App.ControlPanel.Engine.InstallerTasks
             {
                 if (group != null)
                 {
-                    var targets = NetworkingTargets(_config, _networking.Manifest.ResourceGroupId);
-                    var cleanup = new PrivateNetworkCleanupClient(group, _networking.Manifest,
-                        targets.Select(t => t.Item1), targets.Select(t => t.Item2),
-                        string.IsNullOrWhiteSpace(_config.NetworkConfig?.VNetName) ? null :
-                            _networking.Manifest.ResourceGroupId + "/providers/Microsoft.Network/virtualNetworks/" + _config.NetworkConfig.VNetName)
+                    var cleanup = PrivateNetworkCleanupClient.FromConfig(group, _networking.Manifest, _config);
+                    cleanup.ConfirmedMissingSiteId = hosting.Site == null && !string.IsNullOrWhiteSpace(_config.AppServiceWebAppName)
+                        ? WebSiteResource.CreateResourceIdentifier(group.Id.SubscriptionId, group.Id.Name, _config.AppServiceWebAppName) : null;
+                    cleanup.SiteNetworkChangeVerified = hosting.ObserveSiteAfterTeardown;
+                    try
                     {
-                        ConfirmedMissingSiteId = hosting.Site == null && !string.IsNullOrWhiteSpace(_config.AppServiceWebAppName)
-                            ? WebSiteResource.CreateResourceIdentifier(group.Id.SubscriptionId, group.Id.Name, _config.AppServiceWebAppName) : null,
-                        SiteNetworkChangeVerified = hosting.ObserveSiteAfterTeardown
-                    };
-                    await new PrivateNetworkTeardown(_networking, cleanup, Logger).Run(false, CancellationToken);
+                        await new PrivateNetworkTeardown(_networking, cleanup, Logger).Run(false, CancellationToken);
+                    }
+                    catch (Exception) when (!CancellationToken.IsCancellationRequested)
+                    {
+                        await ReportManualNetworkCleanup(cleanup);
+                        throw;
+                    }
+                    await ReportManualNetworkCleanup(cleanup);
                 }
                 else
                     _networking.ObserveMissingResourceGroup();
@@ -500,6 +504,12 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 _networking.Manifest.AppliedTopology = _config.NetworkConfig.AllowPublicAccess ? "Hybrid" : "Private";
                 _networking.Save();
             }
+        }
+
+        private async Task ReportManualNetworkCleanup(PrivateNetworkCleanupClient cleanup)
+        {
+            ManualNetworkCleanup = await cleanup.CheckManualCleanup(CancellationToken);
+            ManualNetworkCleanup.LogHeadline(Logger, "at the end of this log");
         }
 
         protected override Task<object> ProcessTask(BaseInstallTask task, object previousRunResult)
@@ -768,6 +778,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
         public KeyVaultResource KeyVault => GetTaskResult<KeyVaultResource>(_keyVaultTask);
         public VirtualNetworkResource VNet => _vnetInstallTask != null ? GetTaskResult<VirtualNetworkResource>(_vnetInstallTask) : null;
         public string HybridWorkerGroupName => _hybridWorkerGroupName;
+        /// <summary>Private networking left for the operator to remove. Null when the run never got as far as checking.</summary>
+        internal PrivateNetworkCleanupAdvice ManualNetworkCleanup { get; private set; }
     }
 
     public class LeftoverRedisResourceWarningTask : BaseInstallTask

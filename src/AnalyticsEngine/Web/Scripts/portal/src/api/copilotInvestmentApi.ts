@@ -4,7 +4,7 @@ import type { TranslationKey } from '../i18n/catalog';
 import type { Language } from '../i18n/languages';
 import type {
   CopilotInvestmentAvailability,
-  CopilotInvestmentSummary,
+  CopilotInvestmentView,
   InvestmentAssumptions,
   InvestmentAssumptionsChange,
   InvestmentPeopleFilters,
@@ -124,7 +124,7 @@ export function fetchInvestmentAvailability(signal?: AbortSignal): Promise<Copil
   return getJson(`${BASE}/availability`, 'copilotInvestment.error.availabilityFailed', signal);
 }
 
-export function fetchInvestmentSummary(query: InvestmentQuery, signal?: AbortSignal): Promise<CopilotInvestmentSummary> {
+export function fetchInvestmentSummary(query: InvestmentQuery, signal?: AbortSignal): Promise<CopilotInvestmentView> {
   return getJson(`${BASE}/summary?${queryParams(query)}`, 'copilotInvestment.error.summaryFailed', signal);
 }
 

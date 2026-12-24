@@ -195,7 +195,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 return false;
             }
 
-            var roleList = roles == null ? new List<string>() : roles.ToList();
+            bool appService = owner == ManagedIdentityOwner.AppService;
+            var roleList = appService ? SqlContainedUserScript.AppServiceRoles.ToList() : roles?.ToList() ?? new List<string>();
             var userName = string.IsNullOrWhiteSpace(databaseUserName) ? principalName : databaseUserName;
             var namedApart = !string.Equals(userName, principalName, StringComparison.Ordinal);
 
@@ -215,7 +216,9 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 return false;
             }
 
-            string sql = BuildGrantScript(userName, applicationId, roleList);
+            string sql = appService
+                ? SqlContainedUserScript.CreateAppServiceUserAndGrantPermissions(userName, applicationId, principalObjectId)
+                : BuildGrantScript(userName, applicationId, roleList);
             if (applicationId == null)
             {
                 _logger.LogInformation(
@@ -228,9 +231,10 @@ namespace App.ControlPanel.Engine.InstallerTasks
             }
 
             var asUser = namedApart ? $" as database user '{userName}'" : string.Empty;
+            var grantDescription = string.Join(", ", roleList) +
+                (appService ? $", {SqlContainedUserScript.AppServiceDdlGrants}" : string.Empty);
             _logger.LogInformation(
-                $"Granting the {ownerName} managed identity '{principalName}' access to the database{asUser} " +
-                $"({string.Join(", ", roleList)})...");
+                $"Granting the {ownerName} managed identity '{principalName}' access to the database{asUser} ({grantDescription})...");
 
             try
             {
@@ -248,10 +252,14 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     ? $"CREATE USER {quotedUser} FROM EXTERNAL PROVIDER;"
                     : $"CREATE USER {quotedUser} WITH SID = {SqlContainedUserScript.ToSqlSid(applicationId.Value)}, TYPE = E;";
 
+                var remedy = appService
+                    ? $" If a correctly mapped user already exists, do not recreate it. Grant {SqlContainedUserScript.AppServiceDdlGrants} " +
+                        "before removing any direct db_ddladmin membership. Verify the contained user's SID and ensure the installer can read the App Service identity in ARM before rerunning."
+                    : string.Empty;
                 _logger.LogError(
                     $"Could not grant the {ownerName} managed identity '{principalName}' access to the database{asUser}: {ex.Message}. " +
                     $"{DescribeImpact(owner)} Sign in to the database as its Microsoft Entra administrator and run: " +
-                    $"{createUser} then add it to {string.Join(", ", roleList)}.");
+                    $"{createUser} then add it to {string.Join(", ", roleList)}.{remedy}");
                 return false;
             }
             catch (Exception ex) when (!CancellationToken.IsCancellationRequested)

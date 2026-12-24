@@ -2,7 +2,6 @@ using Common.Entities.Config;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Collections.Generic;
-using System.Configuration;
 
 namespace Tests.UnitTests
 {
@@ -29,6 +28,8 @@ namespace Tests.UnitTests
         private const string ImportAggressiveness = "ImportAggressiveness";
         private const string MaxAuditReportLoadConcurrency = "MaxAuditReportLoadConcurrency";
         private const string MaxSqlCommitConcurrency = "MaxSqlCommitConcurrency";
+        private const string HttpResponseHeadersTimeoutSeconds = nameof(AppConfig.HttpResponseHeadersTimeoutSeconds);
+        private const string HttpResponseStallTimeoutSeconds = nameof(AppConfig.HttpResponseStallTimeoutSeconds);
         private const string ImportCyclePauseMinutes = "ImportCyclePauseMinutes";
         private const string GraphMetadataImportIntervalHours = "GraphMetadataImportIntervalHours";
         private const string GraphTeamsImportIntervalHours = "GraphTeamsImportIntervalHours";
@@ -40,6 +41,8 @@ namespace Tests.UnitTests
         private const string MessageTraceMaxPerHour = "MessageTraceMaxPerHour";
         private const string UsageReportsDaysBack = "UsageReportsDaysBack";
         private const string CleanUpConcealedIdentityUsers = AppConfig.CleanUpConcealedIdentityUsersSettingName;
+        private const string SentEmailSentimentLanguage = nameof(AppConfig.SentEmailSentimentLanguage);
+        private const string SentEmailMaxMinutesPerCycle = nameof(AppConfig.SentEmailMaxMinutesPerCycle);
         private const string CopilotInteractionSentimentEnabled = nameof(AppConfig.CopilotInteractionSentimentEnabled);
         private const string CopilotInteractionKeyPhrasesEnabled = nameof(AppConfig.CopilotInteractionKeyPhrasesEnabled);
         private const string CopilotInteractionLanguageDetectionEnabled = nameof(AppConfig.CopilotInteractionLanguageDetectionEnabled);
@@ -63,6 +66,8 @@ namespace Tests.UnitTests
             ImportAggressiveness,
             MaxAuditReportLoadConcurrency,
             MaxSqlCommitConcurrency,
+            HttpResponseHeadersTimeoutSeconds,
+            HttpResponseStallTimeoutSeconds,
             ImportCyclePauseMinutes,
             GraphMetadataImportIntervalHours,
             GraphTeamsImportIntervalHours,
@@ -74,6 +79,8 @@ namespace Tests.UnitTests
             MessageTraceMaxPerHour,
             UsageReportsDaysBack,
             CleanUpConcealedIdentityUsers,
+            SentEmailSentimentLanguage,
+            SentEmailMaxMinutesPerCycle,
             CopilotInteractionSentimentEnabled,
             CopilotInteractionKeyPhrasesEnabled,
             CopilotInteractionLanguageDetectionEnabled,
@@ -117,6 +124,22 @@ namespace Tests.UnitTests
             }
         }
 
+        [DataTestMethod]
+        [DataRow("900", "45", 900, 45)]
+        [DataRow("", "", 600, 300)]
+        [DataRow("-1", "0", 600, 300)]
+        [DataRow("ten minutes", "garbage", 600, 300)]
+        public void HttpTimeLimits_ReadAsSet_AndKeepTheirDefaultsForUnusableValues(string headers, string stall, int expectedHeaders, int expectedStall)
+        {
+            AnalyticsConfig.AppSettings.Set(HttpResponseHeadersTimeoutSeconds, headers);
+            AnalyticsConfig.AppSettings.Set(HttpResponseStallTimeoutSeconds, stall);
+
+            var cfg = new AppConfig();
+
+            Assert.AreEqual(expectedHeaders, cfg.HttpResponseHeadersTimeoutSeconds);
+            Assert.AreEqual(expectedStall, cfg.HttpResponseStallTimeoutSeconds);
+        }
+
         [TestMethod]
         public void CopilotInteractionCognitiveSettings_ReadAsSet_AndKeepTheirDefaultsForUnusableValues()
         {
@@ -144,6 +167,25 @@ namespace Tests.UnitTests
             Assert.AreEqual(0, cfg.CopilotInteractionCognitiveMaxPromptsPerCycle, "A negative budget is not a budget: unlimited.");
             Assert.AreEqual("Contoso History", cfg.CopilotInteractionHistoryGroupsFilter);
             Assert.IsTrue(cfg.CopilotInteractionHistoryCopilotLicensedOnly);
+        }
+
+        [TestMethod]
+        public void SentEmailSentimentLanguage_ReadsTheOptionalRuntimeSetting()
+        {
+            AnalyticsConfig.AppSettings.Set(SentEmailSentimentLanguage, " es ");
+            Assert.AreEqual("es", new AppConfig().SentEmailSentimentLanguage);
+        }
+
+        [DataTestMethod]
+        [DataRow("15", 15)]
+        [DataRow("0", 0, DisplayName = "0 is an answer: no limit")]
+        [DataRow("-5", AppConfig.DefaultSentEmailMaxMinutesPerCycle)]
+        [DataRow("an hour", AppConfig.DefaultSentEmailMaxMinutesPerCycle)]
+        [DataRow("", AppConfig.DefaultSentEmailMaxMinutesPerCycle)]
+        public void SentEmailMaxMinutesPerCycle_IsReadAsSet_AndIsTheDefaultForUnusableValues(string value, int expected)
+        {
+            AnalyticsConfig.AppSettings.Set(SentEmailMaxMinutesPerCycle, value);
+            Assert.AreEqual(expected, new AppConfig().SentEmailMaxMinutesPerCycle);
         }
 
         [TestMethod]

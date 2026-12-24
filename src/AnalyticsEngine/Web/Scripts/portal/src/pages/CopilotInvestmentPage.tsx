@@ -6,6 +6,7 @@ import {
   MessageBar,
   MessageBarActions,
   MessageBarBody,
+  MessageBarTitle,
   Select,
   Tab,
   TabList,
@@ -38,7 +39,7 @@ import {
 } from '../api/copilotInvestmentApi';
 import type {
   CopilotInvestmentAvailability,
-  CopilotInvestmentSummary,
+  CopilotInvestmentView,
   InvestmentAssumptions,
   InvestmentPeopleFilters,
   InvestmentScenarioOverrides,
@@ -155,9 +156,9 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
     () => ({ windowDays, userFilter: userFilterParam, dimension: effectiveDimension, scenario }),
     [windowDays, userFilterParam, effectiveDimension, scenario],
   );
-  const queryKey = JSON.stringify(query);
+  const queryKey = JSON.stringify([query, reloadKey]);
 
-  const [summary, setSummary] = useState<CopilotInvestmentSummary | null>(null);
+  const [summary, setSummary] = useState<CopilotInvestmentView | null>(null);
   const [summaryKey, setSummaryKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +170,12 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
   const [trendKey, setTrendKey] = useState<string | null>(null);
   const [trendLoading, setTrendLoading] = useState(false);
   const [trendError, setTrendError] = useState<string | null>(null);
+
+  // A scope may have changed on the server even when Refresh asks the same question.
+  const currentView = summaryKey === queryKey ? summary : null;
+  const withheld = currentView && 'suppressed' in currentView ? currentView : null;
+  const current = currentView && !('suppressed' in currentView) ? currentView : null;
+  const canLoadTrend = current !== null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -186,9 +193,15 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
     setError(null);
     fetchInvestmentSummary(query, controller.signal)
       .then((result) => {
+        if (controller.signal.aborted) return;
         setSummary(result);
         setSummaryKey(queryKey);
-        if (!result.assumptions.scenarioApplied && result.assumptions.values) setTenantDefaults(result.assumptions.values);
+        if ('suppressed' in result) {
+          setWhatIfOpen(false);
+          setTenantDefaults(null);
+        } else if (!result.assumptions.scenarioApplied && result.assumptions.values) {
+          setTenantDefaults(result.assumptions.values);
+        }
       })
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
@@ -200,17 +213,18 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
     return () => controller.abort();
     // The key stands for the query: a new object with the same content must not refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queryKey, reloadKey]);
+  }, [queryKey]);
 
   // The balance history is only read when someone opens the tab that shows it.
   const trendScope = `${windowDays}|${userFilterParam ?? ''}|${reloadKey}`;
   useEffect(() => {
-    if (tab !== 'credits' || trendKey === trendScope) return undefined;
+    if (!canLoadTrend || tab !== 'credits' || trendKey === trendScope) return undefined;
     const controller = new AbortController();
     setTrendLoading(true);
     setTrendError(null);
     fetchInvestmentTrend({ windowDays, userFilter: userFilterParam }, controller.signal)
       .then((result) => {
+        if (controller.signal.aborted) return;
         setTrend(result);
         setTrendKey(trendScope);
       })
@@ -221,13 +235,11 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
         if (!controller.signal.aborted) setTrendLoading(false);
       });
     return () => controller.abort();
-  }, [tab, trendScope, trendKey, windowDays, userFilterParam]);
+  }, [canLoadTrend, tab, trendScope, trendKey, windowDays, userFilterParam]);
 
   const visibleTabs = (Object.keys(TAB_LABEL_KEYS) as InvestmentTab[]).filter((value) => canSeePii || value !== 'people');
   const activeTab: InvestmentTab = visibleTabs.includes(tab) ? tab : 'executive';
   const onTabSelect: SelectTabEventHandler = (_e, data) => setTab(data.value as InvestmentTab);
-  // Only the figures for the scope on screen are shown: a stale report under a new filter would be read as the new one.
-  const current = summary && summaryKey === queryKey ? summary : null;
   const overrides = countOverrides(scenario);
 
   return (
@@ -249,6 +261,7 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
           appearance={overrides > 0 ? 'primary' : 'secondary'}
           icon={<Beaker20Regular />}
           onClick={() => setWhatIfOpen(true)}
+          disabled={!!withheld}
         >
           {overrides > 0 ? t('copilotInvestment.controls.whatIfActive', { count: formatNumber(overrides) }) : t('copilotInvestment.controls.whatIf')}
         </Button>
@@ -260,34 +273,36 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
         <Tooltip
           relationship="description"
           content={
-            current
-              ? t(canSeePii ? 'copilotInvestment.controls.excelReady' : 'copilotInvestment.controls.excelReadyNoPii')
-              : t('copilotInvestment.controls.excelLoading')
+            withheld
+              ? t('copilotInvestment.controls.excelSuppressed')
+              : current
+                ? t(canSeePii ? 'copilotInvestment.controls.excelReady' : 'copilotInvestment.controls.excelReadyNoPii')
+                : t('copilotInvestment.controls.excelLoading')
           }
         >
           <Button
             appearance="primary"
             icon={<ArrowDownload16Regular />}
             as="a"
-            href={current ? investmentWorkbookUrl(query, language) : undefined}
-            disabled={!current}
+            href={currentView ? investmentWorkbookUrl(query, language) : undefined}
+            disabled={!currentView}
           >
             {t('copilotInvestment.controls.excel')}
           </Button>
         </Tooltip>
       </div>
 
-      {current && (
+      {currentView && (
         <div className={styles.scope}>
           <Text size={200}>
             {t('copilotInvestment.page.range', {
-              from: formatShortDate(current.fromUtc),
-              to: formatShortDate(current.toUtc),
-              days: formatNumber(current.windowDays),
+              from: formatShortDate(currentView.fromUtc),
+              to: formatShortDate(currentView.toUtc),
+              days: formatNumber(currentView.windowDays),
             })}
           </Text>
-          <Text size={200}>{t('copilotInvestment.page.generated', { when: formatShortDate(current.generatedUtc) })}</Text>
-          {current.filtered && <Text size={200}>{t('copilotInvestment.page.filtered')}</Text>}
+          <Text size={200}>{t('copilotInvestment.page.generated', { when: formatShortDate(currentView.generatedUtc) })}</Text>
+          {currentView.filtered && <Text size={200}>{t('copilotInvestment.page.filtered')}</Text>}
         </div>
       )}
 
@@ -308,7 +323,7 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
       )}
 
       <div className={styles.notes}>
-        {exampleInUse && scenario && (
+        {exampleInUse && scenario && !withheld && (
           <MessageBar intent="warning">
             <MessageBarBody>{t('copilotInvestment.whatIf.example.active')}</MessageBarBody>
             <MessageBarActions>
@@ -341,19 +356,30 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
             <MessageBarBody>{error}</MessageBarBody>
           </MessageBar>
         )}
+        {withheld && (
+          <MessageBar intent="info">
+            <MessageBarBody>
+              <MessageBarTitle>{t('copilotInvestment.suppressed.title')}</MessageBarTitle>
+              {t('copilotInvestment.suppressed.body', { minimum: formatNumber(withheld.minimumPeople) })}
+              <Text block>{t('copilotInvestment.workbook.exec.holders')}: {formatNumber(withheld.seatHolders)}</Text>
+            </MessageBarBody>
+          </MessageBar>
+        )}
       </div>
 
-      <div className={styles.tabs} data-print="hide">
-        <TabList selectedValue={activeTab} onTabSelect={onTabSelect}>
-          {visibleTabs.map((value) => (
-            <Tab key={value} value={value}>
-              {t(TAB_LABEL_KEYS[value])}
-            </Tab>
-          ))}
-        </TabList>
-      </div>
+      {!withheld && (
+        <div className={styles.tabs} data-print="hide">
+          <TabList selectedValue={activeTab} onTabSelect={onTabSelect}>
+            {visibleTabs.map((value) => (
+              <Tab key={value} value={value}>
+                {t(TAB_LABEL_KEYS[value])}
+              </Tab>
+            ))}
+          </TabList>
+        </div>
+      )}
 
-      {loading && !current && (
+      {loading && !currentView && (
         <div style={{ textAlign: 'center', padding: '32px' }}>
           <Spinner size={64} label={t('copilotInvestment.page.loading')} />
         </div>
@@ -403,12 +429,12 @@ function InvestmentView({ userFilter: controlledFilter, onUserFilterChange }: {
         </div>
       )}
 
-      {whatIfOpen && (
+      {whatIfOpen && !withheld && (
         <WhatIfDialog
           open
           scenario={scenario}
-          defaults={tenantDefaults}
-          missing={(summary?.assumptions.scenarioApplied ? [] : summary?.assumptions.missingForValue ?? []).map((f) =>
+          defaults={current ? tenantDefaults : null}
+          missing={(current?.assumptions.scenarioApplied ? [] : current?.assumptions.missingForValue ?? []).map((f) =>
             FIELD_LABEL_KEYS[f] ? t(FIELD_LABEL_KEYS[f]) : f,
           )}
           settingsHref={isAdmin ? ASSUMPTIONS_SETTINGS_HREF : undefined}

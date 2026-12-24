@@ -105,6 +105,7 @@ namespace Common.Entities.Config
 
             this.CognitiveEndpoint = AnalyticsConfig.AppSettings.Get("CognitiveEndpoint");
             this.CognitiveKey = AnalyticsConfig.AppSettings.Get("CognitiveKey");
+            this.SentEmailSentimentLanguage = ReadRuntimeSetting(nameof(SentEmailSentimentLanguage))?.Trim();
             FoundryPromptCategorisationEndpoint = ReadRuntimeSetting(nameof(FoundryPromptCategorisationEndpoint));
             FoundryPromptCategorisationDeployment = ReadRuntimeSetting(nameof(FoundryPromptCategorisationDeployment));
             FoundryPromptCategorisationKey = ReadRuntimeSetting(nameof(FoundryPromptCategorisationKey));
@@ -201,6 +202,11 @@ namespace Common.Entities.Config
                 ? maxSqlCommitConcurrency
                 : preset.MaxSqlCommitConcurrency;
 
+            // Time limits on the importer's own HTTP calls: the wait for a response to begin, and the longest gap while its body
+            // arrives. Not preset-derived: how long Microsoft's services take doesn't depend on how hard we import.
+            this.HttpResponseHeadersTimeoutSeconds = ReadIntSetting(nameof(HttpResponseHeadersTimeoutSeconds), DataUtils.Http.HttpResponseTimeLimits.DefaultHeadersTimeoutSeconds, minimum: 1);
+            this.HttpResponseStallTimeoutSeconds = ReadIntSetting(nameof(HttpResponseStallTimeoutSeconds), DataUtils.Http.HttpResponseTimeLimits.DefaultStallTimeoutSeconds, minimum: 1);
+
             // Minutes the WebJob waits between import cycles (was a hardcoded 10). Preset-derived unless
             // explicitly set & > 0.
             this.ImportCyclePauseMinutes = int.TryParse(AnalyticsConfig.AppSettings.Get("ImportCyclePauseMinutes"), out var importCyclePauseMinutes)
@@ -234,6 +240,13 @@ namespace Common.Entities.Config
                 && sentEmailNoMailboxRetryHours >= 0
                 ? sentEmailNoMailboxRetryHours
                 : 24;
+
+            // How long one import cycle may spend reading sent emails (#847); see the property.
+            this.SentEmailMaxMinutesPerCycle = int.TryParse(AnalyticsConfig.AppSettings.Get("SentEmailMaxMinutesPerCycle"), out var sentEmailMaxMinutesPerCycle)
+                && sentEmailMaxMinutesPerCycle >= 0
+                ? sentEmailMaxMinutesPerCycle
+                : DefaultSentEmailMaxMinutesPerCycle;
+
             // Minimum hours between Copilot usage-report imports. Deliberately NOT preset-derived: the High
             // preset sets NonFreshGraphIntervalHours = 0 (every cycle) to preserve legacy behaviour for the
             // imports that already worked that way, and a 10-minute cycle would re-download and re-process
@@ -500,6 +513,12 @@ namespace Common.Entities.Config
         public string CognitiveKey { get; set; }
 
         /// <summary>
+        /// Optional Azure AI Language code for sent-email sentiment. Unset keeps the service's English default;
+        /// no per-email detection call is made.
+        /// </summary>
+        public string SentEmailSentimentLanguage { get; set; }
+
+        /// <summary>
         /// True when we have enough configuration to talk to Azure AI Language. Valid if the
         /// endpoint is set AND we have either a key (legacy auth) OR the runtime service
         /// principal credentials (used for RBAC/Entra ID auth when the resource has key auth
@@ -628,6 +647,19 @@ namespace Common.Entities.Config
         public int MaxSqlCommitConcurrency { get; set; } = 20;
 
         /// <summary>
+        /// Longest wait, in seconds, for one attempt of an importer HTTP call to begin answering. Default 600, unless the
+        /// <c>HttpResponseHeadersTimeoutSeconds</c> AppSetting is set &amp; &gt; 0. Applied at WebJob startup via
+        /// <c>HttpResponseTimeLimits</c>; <c>AutoThrottleHttpClient</c> says how the limits work together.
+        /// </summary>
+        public int HttpResponseHeadersTimeoutSeconds { get; set; } = DataUtils.Http.HttpResponseTimeLimits.DefaultHeadersTimeoutSeconds;
+
+        /// <summary>
+        /// Longest gap, in seconds, with no data arriving while a response is downloaded, however long the whole download takes.
+        /// Default 300, unless the <c>HttpResponseStallTimeoutSeconds</c> AppSetting is set &amp; &gt; 0.
+        /// </summary>
+        public int HttpResponseStallTimeoutSeconds { get; set; } = DataUtils.Http.HttpResponseTimeLimits.DefaultStallTimeoutSeconds;
+
+        /// <summary>
         /// Minutes the WebJob waits between import cycles. Preset-derived (High/Balanced=10, Gentle=20)
         /// unless the <c>ImportCyclePauseMinutes</c> AppSetting is set &amp; &gt; 0.
         /// </summary>
@@ -676,6 +708,21 @@ namespace Common.Entities.Config
         /// Overridable with the <c>SentEmailNoMailboxRetryHours</c> AppSetting.
         /// </summary>
         public int SentEmailNoMailboxRetryHours { get; set; } = 24;
+
+        /// <summary>
+        /// An hour. The rest of the cycle is due again 10 to 20 minutes after sent email finishes (<see cref="ImportCyclePauseMinutes"/>),
+        /// so this is about the longest that reading mailboxes can hold back the near-real-time audit import, while a tenant whose
+        /// mailboxes are all read within the hour still has every one read on every cycle.
+        /// </summary>
+        public const int DefaultSentEmailMaxMinutesPerCycle = 60;
+
+        /// <summary>
+        /// Minutes one import cycle may spend reading sent emails, which it does after every other import (#847). When they are
+        /// up, no further mailbox is started, and the next cycle carries on with the ones not reached. 0 means no limit: every
+        /// mailbox is read on every cycle, however long that takes. A missing, negative or non-numeric value means the default,
+        /// <see cref="DefaultSentEmailMaxMinutesPerCycle"/>. Overridable with the <c>SentEmailMaxMinutesPerCycle</c> AppSetting.
+        /// </summary>
+        public int SentEmailMaxMinutesPerCycle { get; set; } = DefaultSentEmailMaxMinutesPerCycle;
 
         /// <summary>
         /// One-off start offset (minutes) applied before the first import cycle, used to stagger the

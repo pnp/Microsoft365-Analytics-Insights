@@ -45,6 +45,18 @@ const copilotAdoptionAgents: Record<keyof typeof en, string> = {
   'copilotAdoptionAgents.agents.department.sqlTitle': 'SQL de este gráfico',
 
   // Tabla de inventario
+  // Lo que se dice a un lector sin See PII cuando un agente usado por una a cuatro personas no muestra cifras (#844)
+  'copilotAdoptionAgents.agents.withheld.cell': 'Oculto',
+  'copilotAdoptionAgents.agents.withheld.licensedUsers': 'Usuarios con licencia ocultos',
+  'copilotAdoptionAgents.agents.withheld.effort':
+    'Se omiten algunos agentes: los usaron menos de {min} personas, o sus cifras revelarían las de un agente así.',
+  'copilotAdoptionAgents.agents.withheld.effortEmpty':
+    'No se puede mostrar ningún agente aquí: cada uno lo usaron menos de {min} personas, o sus cifras revelarían las de un agente así.',
+  'copilotAdoptionAgents.agents.withheld.inventory':
+    'Un guion marcado como oculto no es un cero. Se ocultan las cifras de los agentes usados por menos de {min} personas, y también las que las revelarían. Los agentes con todas las cifras ocultas aparecen al final, por orden alfabético.',
+  'copilotAdoptionAgents.agents.withheld.healthReason': 'El motivo está oculto porque cita cifras ocultas de este agente.',
+  'copilotAdoptionAgents.agents.withheld.growth':
+    'Un guion aquí es una cifra oculta, no un cero: menos de {min} personas usaron agentes en ese periodo, o la cifra revelaría una así.',
   'copilotAdoptionAgents.agents.inventory.title': 'Inventario de agentes',
   'copilotAdoptionAgents.agents.inventory.description': 'Cada agente visto en los últimos {days} días, primero los de más actividad.',
   'copilotAdoptionAgents.agents.inventory.what': 'Cada agente de Copilot que se ha usado al menos una vez en la ventana de historial, con cuántas personas lo usan, cuánto, con qué amplitud y su veredicto.',

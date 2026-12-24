@@ -20,6 +20,16 @@ namespace Tests.UnitTests
     public class DemoGeneratorSqlTests
     {
         [TestMethod]
+        public void NewDemoDatabase_UsesTheConfiguredTestServer()
+        {
+            var options = DemoOptions.Parse(new[] { "--database", "ContosoDemo_Routing" }, new DateTime(2026, 9, 1));
+            var configured = new SqlConnectionStringBuilder(LocalDbTestSql.LocalDbConnectionStringOrInconclusive());
+            using (var database = DemoSqlTestDatabase.Create(options))
+                Assert.AreEqual(configured.DataSource, new SqlConnectionStringBuilder(database.ConnectionString).DataSource,
+                    "The demo fixture must use the SQL test runner's configured server.");
+        }
+
+        [TestMethod]
         public void RealSchema_GenerationReportingRerunsAndRefusalsAreSafe()
         {
             string name = "ContosoDemo_Test_" + Guid.NewGuid().ToString("N");
@@ -27,7 +37,7 @@ namespace Tests.UnitTests
                 "--as-of", "2026-09-01", "--batch-size", "1000" }, DateTime.UtcNow);
             try
             {
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     var summary = DemoCommand.NewSummary(options);
@@ -37,7 +47,7 @@ namespace Tests.UnitTests
                     Assert.IsTrue(summary.CompletedProfileWeeks > 0);
                     Assert.ThrowsException<InvalidOperationException>(() => database.CreateSink());
                 }
-                using (var connection = new SqlConnection(SqlDemoDatabase.LocalConnection(name)))
+                using (var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString(name)))
                 {
                     connection.Open();
                     Assert.AreEqual(30L, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.users;"));
@@ -90,7 +100,7 @@ WHERE t.name <> 'userPrompt' OR i.language_id IS NULL;"));
                     Assert.AreEqual(0L, Scalar(connection, @"SELECT COUNT_BIG(*) FROM dbo.copilot_chats
 WHERE copilot_credit_estimate_total IS NULL OR (agent_id IS NULL AND copilot_credit_estimate_total <> 0);"));
                 }
-                using (var raw = new RawContext(SqlDemoDatabase.LocalConnection(name)))
+                using (var raw = new RawContext(DemoSqlTestDatabase.ConnectionString(name)))
                 {
                     var rows = raw.Database.SqlQuery<LicensedUserUsageRow>(
                         CopilotAdoptionSql.LicensedUsersSql(new[] { 2 }, new[] { 5 }, includeCopilotReport: true),
@@ -103,7 +113,7 @@ WHERE copilot_credit_estimate_total IS NULL OR (agent_id IS NULL AND copilot_cre
                     Assert.AreEqual(18, rows.Count);
                     Assert.AreEqual(rows.Count, rows.Select(r => r.UserId).Distinct().Count());
                 }
-                using (var rerun = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var rerun = DemoSqlTestDatabase.Create(options))
                 {
                     rerun.Open(null);
                     Assert.IsTrue(rerun.AlreadyComplete);
@@ -111,12 +121,12 @@ WHERE copilot_credit_estimate_total IS NULL OR (agent_id IS NULL AND copilot_cre
                 }
                 var changed = DemoOptions.Parse(new[] { "--database", name, "--users", "30", "--days", "35",
                     "--as-of", "2026-09-01", "--seed", "43" }, DateTime.UtcNow);
-                using (var refused = new SqlDemoDatabase(changed, CancellationToken.None))
+                using (var refused = DemoSqlTestDatabase.Create(changed))
                 {
                     Assert.ThrowsException<InvalidOperationException>(() => refused.Open(null));
                     Assert.ThrowsException<InvalidOperationException>(() => refused.CreateSink());
                 }
-                using (var connection = new SqlConnection(SqlDemoDatabase.LocalConnection(name)))
+                using (var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString(name)))
                 {
                     connection.Open();
                     using (var command = connection.CreateCommand())
@@ -125,9 +135,9 @@ WHERE copilot_credit_estimate_total IS NULL OR (agent_id IS NULL AND copilot_cre
                         command.ExecuteNonQuery();
                     }
                 }
-                using (var refused = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var refused = DemoSqlTestDatabase.Create(options))
                     Assert.ThrowsException<InvalidOperationException>(() => refused.Open(null));
-                using (var connection = new SqlConnection(SqlDemoDatabase.LocalConnection(name)))
+                using (var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString(name)))
                 {
                     connection.Open();
                     Assert.AreEqual(30L, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.users;"));
@@ -146,19 +156,19 @@ WHERE copilot_credit_estimate_total IS NULL OR (agent_id IS NULL AND copilot_cre
                 "--as-of", "2026-09-01", "--areas", "copilot-history", "--no-profiles" }, DateTime.UtcNow);
             try
             {
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     if (dedicatedHistoryGenerator)
                     {
-                        using (var users = new RawContext(SqlDemoDatabase.LocalConnection(name)))
+                        using (var users = new RawContext(DemoSqlTestDatabase.ConnectionString(name)))
                             users.Database.ExecuteSqlCommand(@"DECLARE @n int=1;
                                 WHILE @n<=200 BEGIN
                                     INSERT dbo.users(user_name,account_enabled)
                                     VALUES(CONCAT('category-fixture-',@n,'@contoso.example'),1);
                                     SET @n+=1;
                                 END;");
-                        new CopilotInteractionHistoryGenerator(SqlDemoDatabase.LocalConnection(name))
+                        new CopilotInteractionHistoryGenerator(DemoSqlTestDatabase.ConnectionString(name))
                             .GenerateInteractionHistory(userCount: 200, sessionsPerUser: 4, turnsPerSession: 8,
                                 daysBack: 28, cognitivePercentage: 0, sharedThreadPercentage: 0,
                                 windowEndUtc: options.AsOf.AddDays(-1));
@@ -171,7 +181,7 @@ WHERE copilot_credit_estimate_total IS NULL OR (agent_id IS NULL AND copilot_cre
                         database.ValidateAndComplete(summary, null);
                     }
                 }
-                using (var raw = new RawContext(SqlDemoDatabase.LocalConnection(name)))
+                using (var raw = new RawContext(DemoSqlTestDatabase.ConnectionString(name)))
                 {
                     var taxonomy = PromptCategoryConfiguration.Defaults();
                     taxonomy.ValidateAndVersion();
@@ -210,7 +220,7 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
             string name = "ContosoDemo_Refusal_" + Guid.NewGuid().ToString("N");
             try
             {
-                using (var connection = new SqlConnection(SqlDemoDatabase.LocalConnection("master")))
+                using (var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString("master")))
                 {
                     connection.Open();
                     using (var command = connection.CreateCommand())
@@ -219,7 +229,7 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
                         command.ExecuteNonQuery();
                     }
                 }
-                using (var connection = new SqlConnection(SqlDemoDatabase.LocalConnection(name)))
+                using (var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString(name)))
                 {
                     connection.Open();
                     using (var command = connection.CreateCommand())
@@ -229,12 +239,12 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
                     }
                 }
                 var options = DemoOptions.Parse(new[] { "--database", name }, new DateTime(2026, 9, 1));
-                using (var refused = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var refused = DemoSqlTestDatabase.Create(options))
                 {
                     Assert.ThrowsException<InvalidOperationException>(() => refused.Open(null));
                     Assert.ThrowsException<InvalidOperationException>(() => refused.CreateSink());
                 }
-                using (var connection = new SqlConnection(SqlDemoDatabase.LocalConnection(name)))
+                using (var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString(name)))
                 {
                     connection.Open();
                     Assert.AreEqual(1L, Scalar(connection, "SELECT COUNT_BIG(*) FROM dbo.ContosoSentinel;"));
@@ -255,10 +265,10 @@ WHERE (i.interaction_type_id=1 AND c.interaction_id IS NULL)
             var args = new[] { "--users", "30", "--days", "35", "--as-of", asOf, "--areas", "copilot-history",
                 "--full-content", "--response-summaries", "--no-profiles", "--batch-size", "40" };
             var options = DemoOptions.Parse(new[] { "--database", name }.Concat(args).ToArray(), DateTime.UtcNow);
-            string connectionString = SqlDemoDatabase.LocalConnection(name);
+            string connectionString = DemoSqlTestDatabase.ConnectionString(name);
             try
             {
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     if (dedicatedHistoryGenerator)
@@ -401,7 +411,7 @@ JOIN dbo.copilot_interactions i ON i.id=b.interaction_id WHERE i.user_id>30;") >
 
         private static void DropOwnedScratch(string name)
         {
-            using (var connection = new SqlConnection(SqlDemoDatabase.LocalConnection("master")))
+            using (var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString("master")))
             {
                 connection.Open();
                 using (var command = connection.CreateCommand())

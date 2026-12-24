@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Data.Entity;
 using Microsoft.Data.SqlClient;
 using System.Linq;
+using System.Net;
 using System.Runtime.Caching;
 using System.Threading;
 using System.Threading.Tasks;
@@ -122,14 +123,21 @@ namespace Web.AnalyticsWeb.Controllers
             ReportScopeSql.WithScope(parameters, CurrentScope);
 
         private readonly ReportScopeResolver _scopes;
+        private readonly Func<bool> _isCognitiveEnabled;
+        private readonly IAnalyticsDbContextFactory _contexts;
+        private readonly ObjectCache _cache;
 
         public ReportsAPIController() : this(ReportScopeResolver.Default)
         {
         }
 
-        internal ReportsAPIController(ReportScopeResolver scopes)
+        internal ReportsAPIController(ReportScopeResolver scopes, Func<bool> isCognitiveEnabled = null,
+            IAnalyticsDbContextFactory contexts = null, ObjectCache cache = null)
         {
             _scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
+            _isCognitiveEnabled = isCognitiveEnabled ?? IsCognitiveEnabled;
+            _contexts = contexts ?? DefaultAnalyticsDbContextFactory.Instance;
+            _cache = cache ?? MemoryCache.Default;
         }
 
         // GET: api/Reports/areas
@@ -246,9 +254,21 @@ namespace Web.AnalyticsWeb.Controllers
                     : $"::top={topAgents}::agent={normalizedAgentName}";
             }
 
-            if (MemoryCache.Default.Get(cacheKey) is ReportAreaData cached)
+            var seePii = PortalAccess.Evaluate(Request, User).SeePii;
+            var cognitiveConfigured = _isCognitiveEnabled();
+            var includePromptBreakdowns = area == "copilot" && cognitiveConfigured && seePii;
+            // Only the privileged cache variant is allowed to contain the phrase and language queries' results.
+            if (area == "copilot")
+                cacheKey += $"::cognitive={cognitiveConfigured}::promptBreakdowns={includePromptBreakdowns}";
+
+            // Counting the people behind each week of an amount of activity is a query of its own, run only for a reader who
+            // is held to the small-group floor (#844): everyone else's charts cost what they always did.
+            var countPeople = !seePii && (area == "copilot" || area == "spo-audit" || area == "calls" || area == "emails");
+            if (countPeople) cacheKey += "::people";
+
+            if (_cache.Get(cacheKey) is ReportAreaData cached)
             {
-                return Ok(ForReader(cached));
+                return AreaResponse(cached, seePii);
             }
 
             // Every chart task below inherits this, and every query runner reads it.
@@ -273,14 +293,15 @@ namespace Web.AnalyticsWeb.Controllers
                 FromWeek = firstMonday,
                 // Read once here rather than inside CopilotCharts, so the flag the UI receives and the
                 // decision that actually omitted the charts can never disagree.
-                CognitiveConfigured = IsCognitiveEnabled(),
+                CognitiveConfigured = cognitiveConfigured,
+                PromptBreakdownsWithheld = area == "copilot" && cognitiveConfigured && !seePii,
             };
 
             List<Task<ReportChart>> chartTasks;
             switch (area)
             {
                 case "copilot":
-                    chartTasks = CopilotCharts(firstMonday, weekSpine, model.CognitiveConfigured);
+                    chartTasks = CopilotCharts(firstMonday, weekSpine, cognitiveConfigured, includePromptBreakdowns, countPeople);
                     break;
                 case "copilot-agents":
                     chartTasks = CopilotAgentCharts(firstMonday, weekSpine, topAgents, normalizedAgentName);
@@ -289,16 +310,16 @@ namespace Web.AnalyticsWeb.Controllers
                     chartTasks = UsageCharts(firstMonday, weekSpine, cancellationToken: cancellationToken);
                     break;
                 case "spo-audit":
-                    chartTasks = SpoAuditCharts(firstMonday, weekSpine);
+                    chartTasks = SpoAuditCharts(firstMonday, weekSpine, countPeople);
                     break;
                 case "web-traffic":
                     chartTasks = WebTrafficCharts(firstMonday, weekSpine);
                     break;
                 case "calls":
-                    chartTasks = CallsCharts(firstMonday, weekSpine);
+                    chartTasks = CallsCharts(firstMonday, weekSpine, countPeople);
                     break;
                 case "emails":
-                    chartTasks = EmailsCharts(firstMonday, weekSpine);
+                    chartTasks = EmailsCharts(firstMonday, weekSpine, countPeople);
                     break;
                 case "office-apps":
                     chartTasks = OfficeAppsCharts(firstMonday, weekSpine);
@@ -312,27 +333,31 @@ namespace Web.AnalyticsWeb.Controllers
 
             // Cache even when some charts errored so reloads are instant rather than re-running the
             // heavy scans; the per-chart error is itself the diagnostic.
-            MemoryCache.Default.Set(cacheKey, model, DateTimeOffset.UtcNow.AddSeconds(60));
-            return Ok(ForReader(model));
+            _cache.Set(cacheKey, model, DateTimeOffset.UtcNow.AddSeconds(60));
+            return AreaResponse(model, seePii);
         }
 
         /// <summary>
-        /// The area as this reader may see it. The cache holds it complete and shares it between readers; a reader without
-        /// the portal's See PII permission gets a copy in which no chart that counts the people behind its parts shows a
-        /// part of fewer than <see cref="ReportScopeResolver.MinimumPeopleWithoutSeePii"/> people (#844).
+        /// Applies the small-group floor for readers without See PII. An area whose people are counted for them
+        /// (<c>countPeople</c>) has its own cache entry, and so has Copilot by access to prompt breakdowns. Copilot and
+        /// Office apps responses must not be stored in HTTP caches.
         /// </summary>
-        private ReportAreaData ForReader(ReportAreaData model)
+        private IActionResult AreaResponse(ReportAreaData model, bool seePii)
         {
-            return PortalAccess.Evaluate(Request, User).SeePii
+            var visible = seePii
                 ? model
                 : model.WithoutSmallGroups(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+            if (model.Area == "copilot" || model.Area == "office-apps")
+                Response.Headers.CacheControl = "no-store, private";
+            return Ok(visible);
         }
 
         #region Per-area chart definitions
 
         // Copilot interactions are dated via the joined audit event's time_stamp (copilot_chats has
         // no date column of its own), mirroring the profiling compile.
-        private static List<Task<ReportChart>> CopilotCharts(DateTime from, List<DateTime> weekSpine, bool cognitiveConfigured)
+        private List<Task<ReportChart>> CopilotCharts(DateTime from, List<DateTime> weekSpine,
+            bool cognitiveConfigured, bool includePromptBreakdowns, bool countPeople)
         {
             var join = "FROM dbo.copilot_chats AS c "
                 + SelectCopilotAuditJoin(from, hasAgentFilter: false)
@@ -359,14 +384,19 @@ namespace Web.AnalyticsWeb.Controllers
                 "GROUP BY ISNULL(c.app_host, '(unknown)') ORDER BY Value DESC\r\n" +
                 "OPTION (RECOMPILE);";
 
+            var people = countPeople
+                ? CountPeopleAsync("copilot-interactions", BuildWeeklyPeopleQuery(wb, "au.user_id", join + countedTurns, recompile: true), from, _contexts)
+                : null;
+
             var charts = new List<Task<ReportChart>>
             {
-                RunTimeSeriesAsync("copilot-interactions", "Copilot interactions per week",
-                    "Total Microsoft 365 Copilot interactions each week.", "Interactions", "Interactions", interactions, from, weekSpine),
-                RunTimeSeriesAsync("copilot-users", "Active Copilot users per week",
-                    "Distinct users with at least one Copilot interaction each week.", "Users", "Active users", users, from, weekSpine),
-                RunCategoryAsync("copilot-hosts", "Interactions by app",
-                    "Where Copilot is being used across the window (top apps).", "Interactions", hosts, from),
+                WithWeekPeople(RunTimeSeriesAsync("copilot-interactions", "Copilot interactions per week",
+                    "Total Microsoft 365 Copilot interactions each week.", "Interactions", "Interactions", interactions, from, weekSpine, contexts: _contexts),
+                    people, addUpToAShownTotal: true),
+                WeeksOfPeople(RunTimeSeriesAsync("copilot-users", "Active Copilot users per week",
+                    "Distinct users with at least one Copilot interaction each week.", "Users", "Active users", users, from, weekSpine, contexts: _contexts)),
+                WithPeriodPeople(RunCategoryAsync("copilot-hosts", "Interactions by app",
+                    "Where Copilot is being used across the window (top apps).", "Interactions", hosts, from, contexts: _contexts), people),
             };
 
             // The prompt-insight charts are driven by Azure AI Language enrichment of the Copilot
@@ -375,7 +405,7 @@ namespace Web.AnalyticsWeb.Controllers
             // ReportAreaData.CognitiveConfigured carries the same decision to the UI, which explains the
             // absence rather than letting three charts silently vanish (issue #312).
             if (cognitiveConfigured)
-                charts.AddRange(CopilotPromptInsightCharts(from, weekSpine));
+                charts.AddRange(CopilotPromptInsightCharts(from, weekSpine, includePromptBreakdowns, countPeople));
 
             return charts;
         }
@@ -445,32 +475,35 @@ namespace Web.AnalyticsWeb.Controllers
         /// guards. The optimiser's unhinted choice is right at every window, so no hint and no extra
         /// index are shipped.
         /// </remarks>
-        private static List<Task<ReportChart>> CopilotPromptInsightCharts(DateTime from, List<DateTime> weekSpine)
+        private IEnumerable<Task<ReportChart>> CopilotPromptInsightCharts(DateTime from, List<DateTime> weekSpine,
+            bool includePromptBreakdowns, bool countPeople)
         {
             const string NoDataWarning =
                 "No cognitive data in this period. This needs the Copilot AI interaction-history import "
                 + "enabled with cognitive enrichment turned on, and at least one import cycle to have run.";
 
-            var phrases = BuildCopilotKeyPhrasesQuery();
-            var sentiment = BuildCopilotSentimentQuery();
-            var languages = BuildCopilotLanguagesQuery();
-
-            return new List<Task<ReportChart>>
-            {
-                RunCategoryAsync("copilot-key-phrases", "Most common prompt phrases",
+            // Gate the whole pair by permission, not by the contents of the ranking or by its window.
+            // An unprivileged request never runs either query and returns no chart-level metadata about them.
+            if (includePromptBreakdowns)
+                yield return RunCategoryAsync("copilot-key-phrases", "Most common prompt phrases",
                     "Key phrases extracted from Copilot prompts by Azure AI Language, sized by how often they appear.",
-                    "Mentions", phrases, from, chartType: "wordcloud", emptyWarning: NoDataWarning, countsPeople: true),
-                CopilotSentimentChartAsync(sentiment, from, weekSpine),
-                RunCategoryAsync("copilot-languages", "Prompt languages",
+                    "Mentions", BuildCopilotKeyPhrasesQuery(), from, chartType: "wordcloud", emptyWarning: NoDataWarning,
+                    countsPeople: true, contexts: _contexts);
+
+            var sentiment = CopilotSentimentChartAsync(BuildCopilotSentimentQuery(), from, weekSpine);
+            yield return countPeople
+                ? WithSentimentPeople(sentiment, CountPeopleAsync("copilot-sentiment", BuildCopilotSentimentPeopleQuery(), from, _contexts))
+                : sentiment;
+
+            if (includePromptBreakdowns)
+                yield return RunCategoryAsync("copilot-languages", "Prompt languages",
                     "Languages detected in Copilot prompts across the window.",
-                    "Prompts", languages, from, emptyWarning: NoDataWarning, countsPeople: true),
-            };
+                    "Prompts", BuildCopilotLanguagesQuery(), from, emptyWarning: NoDataWarning, countsPeople: true, contexts: _contexts);
         }
 
         /// <summary>
-        /// Top extracted key phrases in the window, with the distinct people whose prompts each came from - a phrase is text
-        /// taken from what people asked, so a reader without See PII is shown only those five or more people used (#844).
-        /// TOP N in SQL - the link table is large.
+        /// Top extracted key phrases in the window. Only run for readers with See PII: the labels can contain text
+        /// from what people asked (#844). TOP N in SQL - the link table is large.
         /// </summary>
         internal static string BuildCopilotKeyPhrasesQuery(int top = 40)
         {
@@ -531,6 +564,36 @@ namespace Web.AnalyticsWeb.Controllers
                 "FROM dbo.copilot_interactions AS i\r\n" +
                 "WHERE i.created_utc >= @from AND i.interaction_type_id = @promptType" + InteractionUserScope + "\r\n" +
                 $"GROUP BY {wb} ORDER BY WeekStart\r\n" +
+                "OPTION (RECOMPILE);";
+        }
+
+        /// <summary>
+        /// The people behind <see cref="BuildCopilotSentimentQuery"/>'s weeks: those with a scored prompt, and those with any
+        /// prompt at all. Run only for a reader without See PII (see <see cref="BuildWeeklyPeopleQuery"/>), over the same rows.
+        /// </summary>
+        internal static string BuildCopilotSentimentPeopleQuery()
+        {
+            var wb = WeekBucket("i.created_utc");
+            return
+                "DECLARE @promptType int = (SELECT t.id FROM dbo.copilot_interaction_types AS t WHERE t.[name] = N'"
+                    + Common.Entities.CopilotSpend.CopilotSpendSql.PromptInteractionType + "');\r\n" +
+                "WITH PersonWeeks AS (\r\n" +
+                $"    SELECT {wb} AS WeekStart, i.user_id AS PersonId, COUNT(i.sentiment_score) AS Scored\r\n" +
+                "    FROM dbo.copilot_interactions AS i\r\n" +
+                "    WHERE i.created_utc >= @from AND i.interaction_type_id = @promptType" + InteractionUserScope + "\r\n" +
+                $"    GROUP BY {wb}, i.user_id\r\n" +
+                "),\r\n" +
+                "Ranked AS (\r\n" +
+                "    SELECT WeekStart, PersonId, Scored,\r\n" +
+                "           ROW_NUMBER() OVER (PARTITION BY PersonId ORDER BY CASE WHEN Scored > 0 THEN 0 ELSE 1 END, WeekStart) AS PersonWeek\r\n" +
+                "    FROM PersonWeeks\r\n" +
+                ")\r\n" +
+                "SELECT WeekStart,\r\n" +
+                "       COUNT(CASE WHEN Scored > 0 THEN PersonId END) AS People,\r\n" +
+                "       COUNT(CASE WHEN Scored > 0 AND PersonWeek = 1 THEN PersonId END) AS FirstTimePeople,\r\n" +
+                "       COUNT(CASE WHEN PersonWeek = 1 THEN PersonId END) AS FirstTimePeopleOfAnyRecord\r\n" +
+                "FROM Ranked\r\n" +
+                "GROUP BY WeekStart\r\n" +
                 "OPTION (RECOMPILE);";
         }
 
@@ -604,7 +667,8 @@ namespace Web.AnalyticsWeb.Controllers
         /// <para>People are counted in the same pass: the rows are grouped by agent, week and person, and a person's first
         /// week with the agent in the window counts them once (<c>ROW_NUMBER() ... = 1</c>), so the weeks' sum is the
         /// distinct people. An audit event with no user adds executions but nobody. A second aggregate over the join
-        /// would read <c>audit_events</c> twice.</para>
+        /// would read <c>audit_events</c> twice. The same groups give each week's own people (<c>WeekPeople</c>), which
+        /// decide whether that reader is given the week.</para>
         /// <para>MEASURED at the 200k-user design point (synthetic: 200,000 people, 3,000 agents of which 1,500 personal
         /// and 500 team agents, 4,000,000 <c>copilot_chats</c> a year of which 1,600,000 agent turns, 6,000,000
         /// <c>audit_events</c>; production indexes; medians of 9 warm runs after a discarded cold one, before -> after):</para>
@@ -634,6 +698,7 @@ namespace Web.AnalyticsWeb.Controllers
                 "    SELECT c.agent_id AS AgentKey,\r\n" +
                 $"           {wb} AS WeekStart,\r\n" +
                 "           COUNT_BIG(*) AS InteractionCount,\r\n" +
+                "           CASE WHEN au.user_id IS NOT NULL THEN 1 ELSE 0 END AS IsPerson,\r\n" +
                 "           CASE WHEN au.user_id IS NOT NULL\r\n" +
                 $"                 AND ROW_NUMBER() OVER (PARTITION BY c.agent_id, au.user_id ORDER BY {wb}) = 1\r\n" +
                 "                THEN 1 ELSE 0 END AS FirstWeekOfPerson\r\n" +
@@ -649,18 +714,19 @@ namespace Web.AnalyticsWeb.Controllers
                 "AgentWeeks AS (\r\n" +
                 "    SELECT AgentKey, WeekStart,\r\n" +
                 "           SUM(InteractionCount) AS InteractionCount,\r\n" +
+                "           SUM(IsPerson) AS WeekPeople,\r\n" +
                 "           SUM(FirstWeekOfPerson) AS FirstTimePeople\r\n" +
                 "    FROM AgentPersonWeeks\r\n" +
                 "    GROUP BY AgentKey, WeekStart\r\n" +
                 "),\r\n" +
                 "AgentWeeksWithTotals AS (\r\n" +
-                "    SELECT AgentKey, WeekStart, InteractionCount,\r\n" +
+                "    SELECT AgentKey, WeekStart, InteractionCount, WeekPeople,\r\n" +
                 "           SUM(InteractionCount) OVER (PARTITION BY AgentKey) AS TotalInteractions,\r\n" +
                 "           SUM(FirstTimePeople) OVER (PARTITION BY AgentKey) AS People\r\n" +
                 "    FROM AgentWeeks\r\n" +
                 "),\r\n" +
                 "RankedAgentWeeks AS (\r\n" +
-                "    SELECT AgentKey, WeekStart, InteractionCount, People,\r\n" +
+                "    SELECT AgentKey, WeekStart, InteractionCount, WeekPeople, People,\r\n" +
                 "           DENSE_RANK() OVER (ORDER BY TotalInteractions DESC, AgentKey) AS PopularityRank,\r\n" +
                 "           DENSE_RANK() OVER (PARTITION BY CASE WHEN People >= @minimumPeople THEN 1 ELSE 0 END\r\n" +
                 "                              ORDER BY TotalInteractions DESC, AgentKey) AS RankAmongItsSize\r\n" +
@@ -670,6 +736,7 @@ namespace Web.AnalyticsWeb.Controllers
                 "       COALESCE(NULLIF(LTRIM(RTRIM(agent.name)), ''), NULLIF(LTRIM(RTRIM(agent.agent_id)), ''), '(unnamed agent)') AS SeriesName,\r\n" +
                 "       ranked.WeekStart,\r\n" +
                 "       CAST(ranked.InteractionCount AS float) AS Value,\r\n" +
+                "       CAST(ranked.WeekPeople AS int) AS WeekPeople,\r\n" +
                 "       CAST(ranked.People AS int) AS People,\r\n" +
                 $"       CAST(CASE WHEN ranked.PopularityRank <= {topAgents} THEN 1 ELSE 0 END AS bit) AS InTop\r\n" +
                 "FROM RankedAgentWeeks AS ranked\r\n" +
@@ -719,9 +786,9 @@ namespace Web.AnalyticsWeb.Controllers
 
             return new List<Task<ReportChart>>
             {
-                RunMultiTimeSeriesAsync("usage-active-users", "Weekly active users by workload",
+                WeeksOfPeople(RunMultiTimeSeriesAsync("usage-active-users", "Weekly active users by workload",
                     "Distinct users active in each completed week. Weeks with no usage report yet are left blank rather than shown as zero.",
-                    "Active users", series, from, settledWeeks, settled, coverage, queryWeeks, cancellationToken),
+                    "Active users", series, from, settledWeeks, settled, coverage, queryWeeks, cancellationToken)),
             };
         }
 
@@ -799,7 +866,7 @@ namespace Web.AnalyticsWeb.Controllers
 
         // SharePoint / OneDrive audit events = audit_events joined to event_meta_sharepoint (which is
         // what makes an audit event a SharePoint one; audit_events also holds other workloads).
-        private static List<Task<ReportChart>> SpoAuditCharts(DateTime from, List<DateTime> weekSpine)
+        private List<Task<ReportChart>> SpoAuditCharts(DateTime from, List<DateTime> weekSpine, bool countPeople)
         {
             const string join = "FROM dbo.audit_events AS au JOIN dbo.event_meta_sharepoint AS sp ON au.id = sp.event_id WHERE au.time_stamp >= @from" + AuditUserScope;
 
@@ -826,18 +893,21 @@ namespace Web.AnalyticsWeb.Controllers
                 "LEFT JOIN dbo.event_operations AS eo ON totals.operation_id = eo.id\r\n" +
                 "ORDER BY Value DESC;";
 
+            var people = countPeople ? CountPeopleAsync("spo-operations", BuildWeeklyPeopleQuery(wb, "au.user_id", join), from, _contexts) : null;
+
             return new List<Task<ReportChart>>
             {
-                RunTimeSeriesAsync("spo-operations", "File activity per week",
-                    "SharePoint & OneDrive audit operations each week.", "Operations", "Operations", ops, from, weekSpine),
-                RunCategoryAsync("spo-by-type", "Activity by operation",
-                    "The most common SharePoint & OneDrive operations across the window.", "Operations", byType, from),
+                WithWeekPeople(RunTimeSeriesAsync("spo-operations", "File activity per week",
+                    "SharePoint & OneDrive audit operations each week.", "Operations", "Operations", ops, from, weekSpine, contexts: _contexts),
+                    people, addUpToAShownTotal: true),
+                WithPeriodPeople(RunCategoryAsync("spo-by-type", "Activity by operation",
+                    "The most common SharePoint & OneDrive operations across the window.", "Operations", byType, from, contexts: _contexts), people),
             };
         }
 
         // Web traffic captured by the page tracker: hits (page views), joined to sessions -> users
         // for distinct visitors.
-        private static List<Task<ReportChart>> WebTrafficCharts(DateTime from, List<DateTime> weekSpine)
+        private List<Task<ReportChart>> WebTrafficCharts(DateTime from, List<DateTime> weekSpine)
         {
             var wbHits = WeekBucket("hit_timestamp");
             var views =
@@ -851,16 +921,20 @@ namespace Web.AnalyticsWeb.Controllers
                 "FROM dbo.hits AS h JOIN dbo.sessions AS s ON h.session_id = s.id WHERE h.hit_timestamp >= @from" + VisitorSessionScope + "\r\n" +
                 $"GROUP BY {wbH} ORDER BY WeekStart;";
 
+            var visitorsChart = WeeksOfPeople(RunTimeSeriesAsync("web-visitors", "Unique visitors per week",
+                "Distinct users seen on tracked pages each week.", "Visitors", "Unique visitors", visitors, from, weekSpine, contexts: _contexts));
+
             return new List<Task<ReportChart>>
             {
-                RunTimeSeriesAsync("web-page-views", "Page views per week",
-                    "Total tracked page views each week.", "Page views", "Page views", views, from, weekSpine),
-                RunTimeSeriesAsync("web-visitors", "Unique visitors per week",
-                    "Distinct users seen on tracked pages each week.", "Visitors", "Unique visitors", visitors, from, weekSpine),
+                // The visitors of a week are the people behind its page views, so they are not counted again.
+                WithWeekPeople(RunTimeSeriesAsync("web-page-views", "Page views per week",
+                    "Total tracked page views each week.", "Page views", "Page views", views, from, weekSpine, contexts: _contexts),
+                    PeopleOfChartAsync(visitorsChart), addUpToAShownTotal: false),
+                visitorsChart,
             };
         }
 
-        private static List<Task<ReportChart>> CallsCharts(DateTime from, List<DateTime> weekSpine)
+        private List<Task<ReportChart>> CallsCharts(DateTime from, List<DateTime> weekSpine, bool countPeople)
         {
             var wb = WeekBucket("[start]");
             var calls =
@@ -873,16 +947,22 @@ namespace Web.AnalyticsWeb.Controllers
                 "FROM dbo.call_records WHERE [start] >= @from" + CallOrganiserScope + "\r\n" +
                 $"GROUP BY {wb} ORDER BY WeekStart;";
 
+            // A call is counted by its organiser, the person the import and the global filter attribute it to.
+            var people = countPeople
+                ? CountPeopleAsync("calls-count", BuildWeeklyPeopleQuery(wb, "organizer_id",
+                    "FROM dbo.call_records WHERE [start] >= @from" + CallOrganiserScope), from, _contexts)
+                : null;
+
             return new List<Task<ReportChart>>
             {
-                RunTimeSeriesAsync("calls-count", "Teams calls per week",
-                    "Number of Teams calls started each week.", "Calls", "Calls", calls, from, weekSpine),
-                RunTimeSeriesAsync("calls-minutes", "Call minutes per week",
-                    "Total Teams call duration each week (minutes).", "Minutes", "Minutes", minutes, from, weekSpine),
+                WithWeekPeople(RunTimeSeriesAsync("calls-count", "Teams calls per week",
+                    "Number of Teams calls started each week.", "Calls", "Calls", calls, from, weekSpine, contexts: _contexts), people, addUpToAShownTotal: false),
+                WithWeekPeople(RunTimeSeriesAsync("calls-minutes", "Call minutes per week",
+                    "Total Teams call duration each week (minutes).", "Minutes", "Minutes", minutes, from, weekSpine, contexts: _contexts), people, addUpToAShownTotal: false),
             };
         }
 
-        private static List<Task<ReportChart>> EmailsCharts(DateTime from, List<DateTime> weekSpine)
+        private List<Task<ReportChart>> EmailsCharts(DateTime from, List<DateTime> weekSpine, bool countPeople)
         {
             var wb = WeekBucket("sent_date");
             var emails =
@@ -890,11 +970,133 @@ namespace Web.AnalyticsWeb.Controllers
                 "FROM dbo.sent_emails WHERE sent_date >= @from" + MailboxScope + "\r\n" +
                 $"GROUP BY {wb} ORDER BY WeekStart;";
 
+            var people = countPeople
+                ? CountPeopleAsync("emails-sent", BuildWeeklyPeopleQuery(wb, "user_id",
+                    "FROM dbo.sent_emails WHERE sent_date >= @from" + MailboxScope), from, _contexts)
+                : null;
+
             return new List<Task<ReportChart>>
             {
-                RunTimeSeriesAsync("emails-sent", "Emails sent per week",
-                    "Sent emails imported from mailboxes each week.", "Emails", "Emails sent", emails, from, weekSpine),
+                WithWeekPeople(RunTimeSeriesAsync("emails-sent", "Emails sent per week",
+                    "Sent emails imported from mailboxes each week.", "Emails", "Emails sent", emails, from, weekSpine, contexts: _contexts), people, addUpToAShownTotal: false),
             };
+        }
+
+        #endregion
+
+        #region People behind the figures, for a reader without See PII
+
+        /// <summary>
+        /// The distinct people behind each week of an activity count, and - added up over the weeks - behind the whole
+        /// period (#844). Run beside a chart only for a reader without See PII, over the same rows and the same scope.
+        /// </summary>
+        /// <remarks>
+        /// One pass collapses the rows to one per (week, person), and only those are counted: a person's first week counts
+        /// them for the period, so nothing is read twice. Activity by nobody the import could identify keeps its week in the
+        /// answer with no people, which is how it is told apart from a week that wasn't counted.
+        /// </remarks>
+        /// <param name="week">The week expression, over a compile-time column name (<see cref="WeekBucket"/>).</param>
+        /// <param name="person">The compile-time name of the column holding the person.</param>
+        /// <param name="source">The chart's own <c>FROM ... WHERE</c>, scope marker included.</param>
+        internal static string BuildWeeklyPeopleQuery(string week, string person, string source, bool recompile = false)
+        {
+            return
+                "WITH PersonWeeks AS (\r\n" +
+                $"    SELECT {week} AS WeekStart, {person} AS PersonId,\r\n" +
+                $"           ROW_NUMBER() OVER (PARTITION BY {person} ORDER BY {week}) AS PersonWeek\r\n" +
+                "    " + source + "\r\n" +
+                $"    GROUP BY {week}, {person}\r\n" +
+                ")\r\n" +
+                "SELECT WeekStart, COUNT(PersonId) AS People,\r\n" +
+                "       COUNT(CASE WHEN PersonWeek = 1 THEN PersonId END) AS FirstTimePeople\r\n" +
+                "FROM PersonWeeks\r\n" +
+                "GROUP BY WeekStart" + (recompile ? "\r\nOPTION (RECOMPILE);" : ";");
+        }
+
+        /// <summary>Runs a people query. Null when it failed: the chart then withholds what it could not check.</summary>
+        private static async Task<List<WeekPeopleRow>> CountPeopleAsync(string chartKey, string body, DateTime from,
+            IAnalyticsDbContextFactory contexts = null)
+        {
+            try
+            {
+                using (var db = (contexts ?? DefaultAnalyticsDbContextFactory.Instance).Create())
+                {
+                    db.Database.CommandTimeout = QueryTimeoutSecs;
+                    return await db.Database
+                        .SqlQuery<WeekPeopleRow>(Scoped(body), ScopedParameters(new SqlParameter("@from", from)))
+                        .ToListAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                LogQueryFailure(ReportQueryFailure.From(ex), chartKey + "/people");
+                return null;
+            }
+        }
+
+        /// <summary>The weekly people a headcount chart has already counted; null when it failed.</summary>
+        private static async Task<List<WeekPeopleRow>> PeopleOfChartAsync(Task<ReportChart> headcount)
+        {
+            var points = (await headcount).Series?.FirstOrDefault()?.Points;
+            return points?.Select(p => new WeekPeopleRow { WeekStart = p.WeekStart, People = (int)(p.Value ?? 0) }).ToList();
+        }
+
+        /// <summary>A chart whose weeks each count people, so a week of one to four is withheld from a reader without See PII.</summary>
+        private static async Task<ReportChart> WeeksOfPeople(Task<ReportChart> task)
+        {
+            var chart = await task;
+            chart.WeekPeople = ReportWeekPeople.IsTheValue;
+            return chart;
+        }
+
+        /// <summary>Gives an activity chart the people behind each of its weeks. A null task leaves the chart as it is.</summary>
+        private static async Task<ReportChart> WithWeekPeople(Task<ReportChart> task, Task<List<WeekPeopleRow>> peopleTask,
+            bool addUpToAShownTotal)
+        {
+            var chart = await task;
+            if (peopleTask != null) SetWeekPeople(chart, await peopleTask, addUpToAShownTotal);
+            return chart;
+        }
+
+        internal static void SetWeekPeople(ReportChart chart, List<WeekPeopleRow> people, bool addUpToAShownTotal)
+        {
+            chart.WeekPeople = ReportWeekPeople.Counted;
+            chart.WeeksAddUpToAShownTotal = addUpToAShownTotal;
+            foreach (var point in (chart.Series ?? new List<ReportSeries>()).SelectMany(line => line.Points))
+            {
+                // No activity needs nobody. Otherwise a week that is missing from the count was not checked.
+                point.People = people?.Find(row => row.WeekStart.Date == point.WeekStart)?.People ?? (point.Value == 0 ? 0 : (int?)null);
+            }
+        }
+
+        /// <summary>Holds a chart of the whole period to the people behind it. A null task leaves the chart as it is.</summary>
+        private static async Task<ReportChart> WithPeriodPeople(Task<ReportChart> task, Task<List<WeekPeopleRow>> peopleTask)
+        {
+            var chart = await task;
+            if (peopleTask == null) return chart;
+            chart.FlooredOnPeriodPeople = true;
+            chart.PeriodPeople = (await peopleTask)?.Sum(row => row.FirstTimePeople);
+            return chart;
+        }
+
+        private static async Task<ReportChart> WithSentimentPeople(Task<ReportChart> task, Task<List<WeekPeopleRow>> peopleTask)
+        {
+            var chart = await task;
+            SetSentimentPeople(chart, await peopleTask);
+            return chart;
+        }
+
+        internal static void SetSentimentPeople(ReportChart chart, List<WeekPeopleRow> people)
+        {
+            // Every week with a mean is one with people behind it, even when the mean is zero.
+            chart.WeekPeople = ReportWeekPeople.Counted;
+            foreach (var point in (chart.Series ?? new List<ReportSeries>()).SelectMany(line => line.Points))
+                point.People = people?.Find(row => row.WeekStart.Date == point.WeekStart)?.People;
+
+            // The coverage counts scored prompts and all prompts: when somebody's were scored, theirs is the smaller group.
+            chart.FlooredOnPeriodPeople = true;
+            var scored = people?.Sum(row => row.FirstTimePeople);
+            chart.PeriodPeople = scored > 0 ? scored : people?.Sum(row => row.FirstTimePeopleOfAnyRecord ?? 0);
         }
 
         #endregion
@@ -910,7 +1112,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// </summary>
         private static async Task<ReportChart> RunTimeSeriesAsync(string key, string title, string description,
             string valueLabel, string seriesName, string body, DateTime from, List<DateTime> weekSpine,
-            double? missingValue = 0)
+            double? missingValue = 0, IAnalyticsDbContextFactory contexts = null)
         {
             var chart = new ReportChart
             {
@@ -924,7 +1126,7 @@ namespace Web.AnalyticsWeb.Controllers
 
             try
             {
-                var rows = await QueryWeeksAsync(body, from);
+                var rows = await QueryWeeksAsync(body, from, contexts);
                 chart.Series = new List<ReportSeries>
                 {
                     new ReportSeries { Name = seriesName, Points = FillWeeks(weekSpine, rows, missingValue) },
@@ -944,7 +1146,7 @@ namespace Web.AnalyticsWeb.Controllers
         /// old, deferred or unsupported-language prompts are never scored - so the chart carries the
         /// <see cref="ReportChart.Coverage"/> the SPA states beside it. Both come from the one query.
         /// </summary>
-        private static async Task<ReportChart> CopilotSentimentChartAsync(string body, DateTime from, List<DateTime> weekSpine)
+        private async Task<ReportChart> CopilotSentimentChartAsync(string body, DateTime from, List<DateTime> weekSpine)
         {
             const string key = "copilot-sentiment";
             var chart = new ReportChart
@@ -962,7 +1164,7 @@ namespace Web.AnalyticsWeb.Controllers
             try
             {
                 List<SentimentWeekRow> rows;
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = _contexts.Create())
                 {
                     db.Database.CommandTimeout = QueryTimeoutSecs;
                     rows = await db.Database
@@ -1307,7 +1509,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>Runs one query that returns multiple named weekly series.</summary>
         private static async Task<ReportChart> RunGroupedTimeSeriesAsync(string key, string title, string description,
-            string valueLabel, Task<List<NamedWeekValueRow>> rowsTask, string sql, List<DateTime> weekSpine)
+            string valueLabel, Task<List<NamedWeekValueRow>> rowsTask, string sql, List<DateTime> weekSpine,
+            Action<ReportChart, IEnumerable<NamedWeekValueRow>, List<DateTime>> setSeries = null)
         {
             var chart = new ReportChart
             {
@@ -1321,7 +1524,7 @@ namespace Web.AnalyticsWeb.Controllers
 
             try
             {
-                SetAgentSeries(chart, await rowsTask, weekSpine);
+                (setSeries ?? SetAgentSeries)(chart, await rowsTask, weekSpine);
             }
             catch (Exception ex)
             {
@@ -1370,18 +1573,32 @@ namespace Web.AnalyticsWeb.Controllers
                 .Select(g => new
                 {
                     g.First().InTop,
-                    Series = new ReportSeries
-                    {
-                        Name = g.Key.SeriesName,
-                        Points = FillWeeks(
-                            weekSpine,
-                            g.Select(r => new WeekValueRow { WeekStart = r.WeekStart, Value = r.Value }).ToList()),
-                        People = g.First().People,
-                    },
+                    Series = NamedSeries(g.Key.SeriesName, g.ToList(), weekSpine, g.First().People),
                 })
                 .ToList();
+            chart.WeekPeople = ReportWeekPeople.Counted;
+            chart.WeeksAddUpToAShownTotal = true;
             chart.Series = agents.Where(a => a.InTop).Select(a => a.Series).ToList();
             chart.SeriesBelowTheTop = agents.Where(a => !a.InTop).Select(a => a.Series).ToList();
+        }
+
+        /// <summary>One line per app or platform, largest first, each week a number of people.</summary>
+        internal static void SetHeadcountSeries(ReportChart chart, IEnumerable<NamedWeekValueRow> rows, List<DateTime> weekSpine)
+        {
+            chart.WeekPeople = ReportWeekPeople.IsTheValue;
+            chart.Series = rows
+                .GroupBy(r => new { r.SeriesKey, r.SeriesName })
+                .OrderByDescending(g => g.Sum(r => r.Value))
+                .Select(g => NamedSeries(g.Key.SeriesName, g.ToList(), weekSpine, people: null))
+                .ToList();
+        }
+
+        private static ReportSeries NamedSeries(string name, List<NamedWeekValueRow> rows, List<DateTime> weekSpine, int? people)
+        {
+            var points = FillWeeks(weekSpine, rows.Select(r => new WeekValueRow { WeekStart = r.WeekStart, Value = r.Value }).ToList());
+            foreach (var point in points)
+                point.People = rows.Find(r => r.WeekStart.Date == point.WeekStart)?.WeekPeople ?? 0;
+            return new ReportSeries { Name = name, Points = points, People = people };
         }
 
         /// <summary>One bar per agent: the executions across the window, as <see cref="SetAgentSeries"/> does lines.</summary>
@@ -1439,9 +1656,10 @@ namespace Web.AnalyticsWeb.Controllers
         /// The query also returns a <c>People</c> column - the distinct people behind each bar - which decides what a reader
         /// without See PII is shown (<see cref="ReportChart.WithoutSmallGroups"/>). It is never sent.
         /// </param>
+        /// <param name="barsCountPeople">Each bar's value is itself a number of people, and decides the same.</param>
         private static async Task<ReportChart> RunCategoryAsync(string key, string title, string description,
             string valueLabel, string body, DateTime from, string chartType = "bar", string emptyWarning = null,
-            bool countsPeople = false)
+            bool countsPeople = false, IAnalyticsDbContextFactory contexts = null, bool barsCountPeople = false)
         {
             var chart = new ReportChart
             {
@@ -1455,7 +1673,7 @@ namespace Web.AnalyticsWeb.Controllers
 
             try
             {
-                using (var db = new AnalyticsEntitiesContext())
+                using (var db = (contexts ?? DefaultAnalyticsDbContextFactory.Instance).Create())
                 {
                     db.Database.CommandTimeout = QueryTimeoutSecs;
                     if (countsPeople)
@@ -1473,7 +1691,7 @@ namespace Web.AnalyticsWeb.Controllers
                             .SqlQuery<CategoryRow>(Scoped(body), ScopedParameters(new SqlParameter("@from", from)))
                             .ToListAsync();
                         chart.Categories = rows
-                            .Select(r => new ReportCategory { Label = r.Label, Value = r.Value })
+                            .Select(r => new ReportCategory { Label = r.Label, Value = r.Value, People = barsCountPeople ? (int?)r.Value : null })
                             .ToList();
                     }
 
@@ -1492,9 +1710,9 @@ namespace Web.AnalyticsWeb.Controllers
         }
 
         /// <summary>Executes a weekly (WeekStart, Value) query on its own short-timeout context.</summary>
-        private static async Task<List<WeekValueRow>> QueryWeeksAsync(string body, DateTime from)
+        private static async Task<List<WeekValueRow>> QueryWeeksAsync(string body, DateTime from, IAnalyticsDbContextFactory contexts = null)
         {
-            using (var db = new AnalyticsEntitiesContext())
+            using (var db = (contexts ?? DefaultAnalyticsDbContextFactory.Instance).Create())
             {
                 db.Database.CommandTimeout = QueryTimeoutSecs;
                 return await db.Database
@@ -1764,7 +1982,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>
         /// One row of <see cref="BuildCopilotAgentsQuery"/>: an agent's executions in a week, the distinct people who used
-        /// the agent across the window, and whether it is one of the top agents or ranks below them.
+        /// the agent that week and across the window, and whether it is one of the top agents or ranks below them. The Office
+        /// apps trends return the first four columns only.
         /// </summary>
         internal sealed class NamedWeekValueRow
         {
@@ -1772,8 +1991,21 @@ namespace Web.AnalyticsWeb.Controllers
             public string SeriesName { get; set; }
             public DateTime WeekStart { get; set; }
             public double Value { get; set; }
+            public int WeekPeople { get; set; }
             public int People { get; set; }
             public bool InTop { get; set; }
+        }
+
+        /// <summary>
+        /// One week of <see cref="BuildWeeklyPeopleQuery"/>: its distinct people, and those of them not seen in an earlier
+        /// week, which add up to the period's. <see cref="FirstTimePeopleOfAnyRecord"/> is the sentiment query's alone.
+        /// </summary>
+        internal sealed class WeekPeopleRow
+        {
+            public DateTime WeekStart { get; set; }
+            public int People { get; set; }
+            public int FirstTimePeople { get; set; }
+            public int? FirstTimePeopleOfAnyRecord { get; set; }
         }
 
         /// <summary>Shape for a categorical (Label, Value) raw SQL result.</summary>

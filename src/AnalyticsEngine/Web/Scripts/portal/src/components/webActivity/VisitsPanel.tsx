@@ -11,7 +11,8 @@ import {
   SectionCard,
   WindowNote,
   bucketsToCategories,
-  translatedBucketsToCategories,
+  distributionCategories,
+  figureWithheldHint,
   formatCount,
   formatDecimal,
   formatHour,
@@ -21,7 +22,10 @@ import {
   queryFor,
   toCategories,
   toStackedSeries,
+  toTimeSeries,
   useWebActivityStyles,
+  weeksLeftOutNote,
+  withNote,
   withRemainder,
 } from './webActivityShared';
 
@@ -46,6 +50,10 @@ export default function VisitsPanel({ data }: { data: WebActivityVisits }) {
   // shown. Each card says so.
   const sitesLeftOut = leftOutNote(t, data.minimumGroupSize, data.withheldSites);
   const pages = flooredCard(t, data.minimumGroupSize, data.withheldPages, data.byPage.length);
+  const weeksLeftOut = weeksLeftOutNote(t, data.minimumGroupSize, data.withheldWeeks);
+  // The first or last hour with a visit is missing only when there were no visits, unless its hour is withheld.
+  const hourHint = (hour: number | null) =>
+    hour === null && data.withheldHours ? figureWithheldHint(t, data.minimumGroupSize) : 'UTC';
 
   const items: KpiDefinition[] = [
     {
@@ -80,7 +88,7 @@ export default function VisitsPanel({ data }: { data: WebActivityVisits }) {
       key: 'earliest',
       label: t('webActivity.visits.kpi.earliestVisit'),
       value: formatHour(kpis.earliestVisitHour),
-      hint: 'UTC',
+      hint: hourHint(kpis.earliestVisitHour),
       info: {
         what: t('webActivity.visits.kpi.earliestVisitWhat'),
         how: t('webActivity.visits.kpi.earliestVisitHow'),
@@ -90,7 +98,7 @@ export default function VisitsPanel({ data }: { data: WebActivityVisits }) {
       key: 'latest',
       label: t('webActivity.visits.kpi.latestVisit'),
       value: formatHour(kpis.latestVisitHour),
-      hint: 'UTC',
+      hint: hourHint(kpis.latestVisitHour),
       info: {
         what: t('webActivity.visits.kpi.latestVisitWhat'),
         how: t('webActivity.visits.kpi.latestVisitHow'),
@@ -100,7 +108,9 @@ export default function VisitsPanel({ data }: { data: WebActivityVisits }) {
       key: 'out-of-hours',
       label: t('webActivity.visits.kpi.outOfHours'),
       value: formatPct(kpis.outOfHoursPct),
-      hint: t('webActivity.common.visitsCount', { count: formatCount(kpis.outOfHoursVisits) }),
+      hint: kpis.outOfHoursVisits === null
+        ? figureWithheldHint(t, data.minimumGroupSize)
+        : t('webActivity.common.visitsCount', { count: formatCount(kpis.outOfHoursVisits) }),
       info: {
         what: t('webActivity.visits.kpi.outOfHoursWhat'),
         how: t('webActivity.visits.kpi.outOfHoursHow'),
@@ -124,14 +134,15 @@ export default function VisitsPanel({ data }: { data: WebActivityVisits }) {
         <SectionCard
           title={t('webActivity.visits.trend.title')}
           description={t('webActivity.visits.trend.description')}
+          note={weeksLeftOut}
           query={queryFor(data.queries, 'visits-trend')}
           isEmpty={data.trend.length === 0}
         >
           <TimeSeriesChart
             valueLabel={t('webActivity.common.count')}
             series={[
-              { name: t('webActivity.common.visits'), points: data.trend.map((p) => ({ weekStart: p.weekStart, value: p.visits })) },
-              { name: t('webActivity.common.visitors'), points: data.trend.map((p) => ({ weekStart: p.weekStart, value: p.visitors })) },
+              toTimeSeries(t('webActivity.common.visits'), data.trend, (p) => p.visits),
+              toTimeSeries(t('webActivity.common.visitors'), data.trend, (p) => p.visitors),
             ]}
           />
         </SectionCard>
@@ -184,29 +195,36 @@ export default function VisitsPanel({ data }: { data: WebActivityVisits }) {
 
         <SectionCard
           title={t('webActivity.visits.byDay.title')}
+          note={leftOutNote(t, data.minimumGroupSize, data.withheldDays)}
           query={queryFor(data.queries, 'visits-heatmap')}
-          isEmpty={data.byDay.every((b) => b.count === 0)}
+          isEmpty={!data.withheldDays && data.byDay.every((b) => b.count === 0)}
         >
-          <CategoryBarChart categories={translatedBucketsToCategories(t, 'day', data.byDay)} valueLabel={t('webActivity.common.visits')} showShare />
+          <CategoryBarChart categories={distributionCategories(t, 'day', data.byDay, data.withheldDays, kpis.visits)} valueLabel={t('webActivity.common.visits')} showShare />
         </SectionCard>
 
         <SectionCard
           title={t('webActivity.visits.byPeriod.title')}
           description={t('webActivity.visits.byPeriod.description')}
+          note={leftOutNote(t, data.minimumGroupSize, data.withheldPeriods)}
           query={queryFor(data.queries, 'visits-heatmap')}
-          isEmpty={data.byPeriodOfDay.every((b) => b.count === 0)}
+          isEmpty={!data.withheldPeriods && data.byPeriodOfDay.every((b) => b.count === 0)}
         >
-          <CategoryBarChart categories={translatedBucketsToCategories(t, 'period', data.byPeriodOfDay)} valueLabel={t('webActivity.common.visits')} showShare />
+          <CategoryBarChart categories={distributionCategories(t, 'period', data.byPeriodOfDay, data.withheldPeriods, kpis.visits)} valueLabel={t('webActivity.common.visits')} showShare />
         </SectionCard>
 
         <SectionCard
           title={t('webActivity.visits.popularHours.title')}
           description={t('webActivity.visits.popularHours.description')}
+          note={leftOutNote(t, data.minimumGroupSize, data.withheldHours)}
           query={queryFor(data.queries, 'visits-heatmap')}
-          isEmpty={data.byHour.every((b) => b.count === 0)}
+          isEmpty={!data.withheldHours && data.byHour.every((b) => b.count === 0)}
         >
           <CategoryBarChart
-            categories={bucketsToCategories(data.byHour).filter((c) => c.value > 0)}
+            categories={withRemainder(
+              bucketsToCategories(data.byHour).filter((c) => c.value > 0),
+              data.withheldHours ? kpis.visits : 0,
+              t('webActivity.privacy.leftOutSlice'),
+            )}
             valueLabel={t('webActivity.common.visits')}
           />
         </SectionCard>
@@ -216,11 +234,15 @@ export default function VisitsPanel({ data }: { data: WebActivityVisits }) {
         <SectionCard
           title={t('webActivity.visits.siteMix.title')}
           description={t('webActivity.visits.siteMix.description')}
-          note={sitesLeftOut}
+          note={withNote(sitesLeftOut, weeksLeftOut)}
           query={queryFor(data.queries, 'visits-site-over-time')}
           isEmpty={data.siteOverTime.length === 0}
         >
-          <StackedAreaChart series={toStackedSeries(data.siteOverTime)} valueLabel={t('webActivity.common.pageViews')} />
+          <StackedAreaChart
+            series={toStackedSeries(data.siteOverTime)}
+            valueLabel={t('webActivity.common.pageViews')}
+            withheldLabel={t('charts.timeSeries.withheld')}
+          />
         </SectionCard>
       </div>
     </div>

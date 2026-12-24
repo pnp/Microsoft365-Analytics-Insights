@@ -23,6 +23,51 @@ namespace Tests.UnitTests
         // Sunday on or before (as-of - 3), which for 2026-09-01 is 2026-07-27..2026-08-23.
         private static readonly DateTime AsOf = new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc);
 
+        [DataTestMethod]
+        [DataRow(false, 7, "weeklySampleOfRolling7DayReport", 4)]
+        [DataRow(true, 28, "singleRollingWindow", 20)]
+        public void DefaultRange_PrefersGeneratedWeeklyReadingsButFallsBackWhenOneIsMissing(
+            bool removeReading, int periodDays, string granularity, int samples)
+        {
+            var options = DemoOptions.Parse(new[] { "--preview", "--users", "30", "--days", "31",
+                "--as-of", "2026-09-01" }, AsOf);
+            var tables = new[] { DemoTables.Users, DemoTables.Licences, DemoTables.Assignments, DemoTables.CopilotUsage };
+            var generated = DemoGeneratorTests.Generate(options, tables.Contains);
+            // Exercise the SQL writer and the report's real selection without upgrading a full demo database.
+            using (var fixture = LicenceActivitySqlFixture.Create("DemoWeeklyCopilot"))
+            {
+                using (var connection = new SqlConnection(fixture.ConnectionString))
+                using (var sink = new SqlDemoSink(connection, options.BatchSize, CancellationToken.None))
+                {
+                    connection.Open();
+                    foreach (var table in tables)
+                        foreach (var row in generated.For(table))
+                            sink.Write(table, row);
+                    sink.Flush();
+                }
+
+                if (removeReading)
+                    fixture.Execute("DELETE dbo.copilot_usage_user_activity_log WHERE report_period_days = 7 AND [date] = '20260809';");
+
+                var query = LicenceActivityQuery.Create(null, null, AsOf);
+                var overview = fixture.Store().LoadOverviewAsync(query, AllSources(), null, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                var copilot = overview.Coverage.Single(c => c.Workload == "copilot");
+                Assert.AreEqual("available", copilot.Status, copilot.Message);
+                Assert.AreEqual("microsoftGraphCopilotUsageReport", copilot.Source);
+                Assert.AreEqual(periodDays, copilot.ReportPeriodDays);
+                Assert.AreEqual(granularity, copilot.Granularity);
+                Assert.AreEqual(samples, copilot.ExpectedSamples);
+                Assert.AreEqual(samples, copilot.ObservedSamples);
+                Assert.AreEqual(new DateTime(2026, 7, 27), copilot.EffectiveFromUtc);
+                Assert.AreEqual(new DateTime(2026, 8, 23), copilot.EffectiveToUtc);
+                var licence = overview.Licences.OrderByDescending(l => l.AssignedUsers).First();
+                var bands = licence.Workloads.Single(w => w.Workload == "copilot");
+                Assert.IsTrue(bands.High + bands.Moderate + bands.Low + bands.Zero > 0);
+                Assert.IsTrue(bands.Unknown > 0, "People outside the licensed reporting population stay Unknown.");
+            }
+        }
+
         [TestMethod]
         public void ShortHistory_StillLetsTheLicenceReportMeasureCopilot()
         {
@@ -35,7 +80,7 @@ namespace Tests.UnitTests
                 "--as-of", "2026-09-01", "--batch-size", "1000", "--no-profiles" }, DateTime.UtcNow);
             try
             {
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     var summary = DemoCommand.NewSummary(options);
@@ -48,7 +93,7 @@ namespace Tests.UnitTests
                 Assert.AreEqual("2026-07-27", query.From);
                 Assert.AreEqual("2026-08-23", query.To);
 
-                var overview = new SqlLicenceActivityStore(SqlDemoDatabase.LocalConnection(name))
+                var overview = new SqlLicenceActivityStore(DemoSqlTestDatabase.ConnectionString(name))
                     .LoadOverviewAsync(query, AllSources(), null, CancellationToken.None)
                     .GetAwaiter().GetResult();
 
@@ -83,7 +128,7 @@ namespace Tests.UnitTests
 
         private static void Drop(string name)
         {
-            using (var master = new SqlConnection(SqlDemoDatabase.LocalConnection("master")))
+            using (var master = new SqlConnection(DemoSqlTestDatabase.ConnectionString("master")))
             {
                 master.Open();
                 using (var command = master.CreateCommand())

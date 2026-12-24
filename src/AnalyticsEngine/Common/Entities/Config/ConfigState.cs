@@ -18,6 +18,10 @@ namespace Common.Entities.Config
         [Column("date_applied")]
         public DateTime DateApplied { get; set; }
 
+        /// <summary>The recorded instant with its installer offset, or null for older snapshots.</summary>
+        [Column("date_applied_with_offset")]
+        public DateTimeOffset? DateAppliedWithOffset { get; set; }
+
         [Column("installed_by_username")]
         public string InstalledByUser { get; set; }
 

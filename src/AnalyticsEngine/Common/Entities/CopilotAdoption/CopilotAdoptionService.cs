@@ -611,7 +611,16 @@ namespace Common.Entities.CopilotAdoption
             CopilotAdoptionFailure scoringFailure = null;
             try
             {
+                var meeting = await ReadMeetingWorkloadAsync(analysis, coverageRead, windowStart.Date, settled,
+                    cancellationToken).ConfigureAwait(false);
                 await ApplyWorkloadCoverageAsync(analysis, coverageRead, windowStart.Date, settled, cancellationToken).ConfigureAwait(false);
+                // A concurrent refresh/purge or a mismatch with stored rows invalidates the observations.
+                if (meeting.Status == CopilotMeetingWorkload.Available && !meeting.IsCertified(summary.DataSources.WorkloadCoverage))
+                {
+                    meeting.Status = CopilotMeetingWorkload.TeamsUnverified;
+                    meeting.Rows = null;
+                }
+                analysis.MeetingWorkload = meeting;
                 FinaliseSummary(analysis);
             }
             catch (Exception ex)
@@ -1035,7 +1044,7 @@ namespace Common.Entities.CopilotAdoption
             output.Sql["agentsByDepartment"] = CopilotAdoptionSql.ForDisplay(byDeptSql, byDeptParameters);
 
             var byDept = await SafeAsync(
-                () => QueryAsync<CategoryQueryRow>(byDeptSql, cancellationToken, ToSqlParameters(byDeptParameters)),
+                () => QueryAsync<AgentDepartmentQueryRow>(byDeptSql, cancellationToken, ToSqlParameters(byDeptParameters)),
                 CopilotAdoptionSteps.AgentEstate,
                 CopilotAdoptionQueries.AgentUsageByDepartment,
                 output,
@@ -1044,7 +1053,7 @@ namespace Common.Entities.CopilotAdoption
             if (byDept != null)
             {
                 summary.Agents.UsageByDepartment = byDept
-                    .Select(r => new AdoptionCategory { Label = r.Label, Value = r.Value })
+                    .Select(r => new AdoptionCategory { Label = r.Label, Value = r.Value, People = r.People })
                     .ToList();
             }
 
@@ -2201,6 +2210,7 @@ namespace Common.Entities.CopilotAdoption
             // tenant scored 50,000 deep could never report adoption above 25%, however healthy it
             // really was, and the funnel would open with a 75% drop that is pure measurement artefact.
             summary.ScoredUsers = users.Count;
+            summary.MeetingWorkload = CopilotMeetingWorkload.Build(analysis.MeetingWorkload, users);
             var denominator = summary.ScoredUsers;
             var reportSourcedUsers = users
                 .Where(IsUsageReportSourced)
@@ -2317,9 +2327,10 @@ namespace Common.Entities.CopilotAdoption
             // that adds prompts to audit-log interactions; they are different units over potentially
             // different windows.
             summary.TotalInteractions = auditInteractionUsers.Sum(u => u.Interactions);
+            summary.AuditActiveUsers = auditInteractionUsers.Count(CopilotAdoptionScoring.IsActive);
 
             summary.AdoptionRatePct = CopilotAdoptionScoring.Percentage(summary.ActiveUsers, denominator);
-            summary.HabitRatePct = CopilotAdoptionScoring.Percentage(summary.HabitualUsers, denominator);
+            summary.HabitRatePct = CopilotAdoptionScoring.Percentage(summary.HabitualUsers ?? 0, denominator);
             summary.AverageAdoptionScore = users.Count == 0
                 ? 0
                 : Math.Round(users.Average(u => u.AdoptionScore), 1, MidpointRounding.AwayFromZero);
@@ -2398,9 +2409,8 @@ namespace Common.Entities.CopilotAdoption
 
             // The licence estimate: what Microsoft 365 Copilot could give back to the people recommended
             // for a seat - the figure a licence purchase is justified with, and the only place the Copilot
-            // minutes are applied. Modelled only when the Microsoft 365 usage reports supplied the volumes
-            // it multiplies: without them every candidate has zero meetings, emails and documents, and
-            // "0 hours" would read as a finding about the candidates rather than as a missing import. The
+            // minutes are applied. Partial coverage still supports a labelled model of available activity,
+            // without filling gaps. With no activity to model, "0 hours" would misstate a missing import. The
             // candidate cap is kept either way: it is a fact about the list, not about the figure, and this
             // estimate is where the portal reads it - without it a tenant with no usage reports, and every
             // filtered view of it, said nothing about the cap, and a view whose candidates all ranked below
@@ -2411,9 +2421,8 @@ namespace Common.Entities.CopilotAdoption
                 LicenceEstimateCohort kind = LicenceEstimateCohort.Recommended)
             {
                 if (!cap.HasValue) return null;
-                return volumesObserved
-                    ? CopilotAdoptionScoring.EstimateLicenceValue(cohort, _options, cap.Value, kind)
-                    : new LicenceValueEstimate { CandidatesCapped = cap.Value };
+                return CopilotAdoptionScoring.EstimateLicenceValue(cohort, _options, cap.Value, kind,
+                    workloadCoverageComplete: volumesObserved);
             }
             summary.LicenceOpportunityEstimate = LicenceEstimate(recommended);
 
@@ -2458,6 +2467,17 @@ namespace Common.Entities.CopilotAdoption
             double Office(LicensedUserAdoptionRow u) { return rows.TryGetValue(u.UserId, out var r) ? r.OfficeActions * scale : 0d; }
             double Meetings(LicensedUserAdoptionRow u) { return rows.TryGetValue(u.UserId, out var r) ? r.TeamsMeetingActions * scale : 0d; }
             double Other(LicensedUserAdoptionRow u) { return rows.TryGetValue(u.UserId, out var r) ? r.UncreditedActions * scale : 0d; }
+            int[] Contributors(List<LicensedUserAdoptionRow> people) => new[]
+            {
+                people.Count(u => Outlook(u) > 0), people.Count(u => Office(u) > 0), people.Count(u => Meetings(u) > 0), people.Count(u => Other(u) > 0),
+            };
+            SeatHolderTimeSavedSegment Segment(string name, List<LicensedUserAdoptionRow> people)
+            {
+                var segment = CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(
+                    name, people.Count, people.Sum(Outlook), people.Sum(Office), people.Sum(Meetings), people.Sum(Other), _options);
+                segment.Contributors = Contributors(people);
+                return segment;
+            }
 
             summary.SeatHolderTimeSavedEstimate = CopilotAdoptionScoring.ModelSeatHolderTimeSaved(
                 modelledUsers.Count,
@@ -2467,17 +2487,11 @@ namespace Common.Entities.CopilotAdoption
                 modelledUsers.Sum(Meetings),
                 modelledUsers.Sum(Other),
                 _options);
+            summary.SeatHolderTimeSavedEstimate.Contributors = Contributors(modelledUsers);
 
             summary.SeatHolderTimeSavedEstimate.ByBand = modelledUsers
                 .GroupBy(u => u.BandName ?? u.Band.ToString())
-                .Select(g => CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(
-                    g.Key,
-                    g.Count(),
-                    g.Sum(Outlook),
-                    g.Sum(Office),
-                    g.Sum(Meetings),
-                    g.Sum(Other),
-                    _options))
+                .Select(g => Segment(g.Key, g.ToList()))
                 .OrderByDescending(s => s.HoursPerMonthHigh)
                 .ThenBy(s => s.Segment, StringComparer.OrdinalIgnoreCase)
                 .ToList();
@@ -2485,14 +2499,7 @@ namespace Common.Entities.CopilotAdoption
             summary.SeatHolderTimeSavedEstimate.ByDepartment = modelledUsers
                 .GroupBy(u => string.IsNullOrWhiteSpace(u.Department) ? "(no department)" : u.Department.Trim())
                 .Where(g => g.Count() >= _options.MinSeatsPerSegment)
-                .Select(g => CopilotAdoptionScoring.ModelSeatHolderTimeSavedSegment(
-                    g.Key,
-                    g.Count(),
-                    g.Sum(Outlook),
-                    g.Sum(Office),
-                    g.Sum(Meetings),
-                    g.Sum(Other),
-                    _options))
+                .Select(g => Segment(g.Key, g.ToList()))
                 .OrderByDescending(s => s.HoursPerMonthHigh)
                 .ThenBy(s => s.Segment, StringComparer.OrdinalIgnoreCase)
                 .Take(_options.TopSegments)
@@ -2580,6 +2587,7 @@ namespace Common.Entities.CopilotAdoption
                     InteractionsPerLicensedUser = PerUserPerMonth(
                         seats.Where(u => !IsUsageReportSourced(u)).Sum(u => (double)u.Interactions),
                         seats.Count),
+                    LicensedAuditActivePeople = seats.Count(u => !IsUsageReportSourced(u) && CopilotAdoptionScoring.IsActive(u)),
 
                     UnlicensedActiveUsers = chat.Count,
                     RecommendedForLicence = recommended,
@@ -2751,7 +2759,7 @@ namespace Common.Entities.CopilotAdoption
                 new AdoptionCategory { Label = "Licensed", Value = summary.ScoredUsers },
                 new AdoptionCategory { Label = "Ever used Copilot", Value = everUsed },
                 new AdoptionCategory { Label = "Active this period", Value = summary.ActiveUsers },
-                new AdoptionCategory { Label = "Habitual users", Value = summary.HabitualUsers },
+                new AdoptionCategory { Label = "Habitual users", Value = summary.HabitualUsers ?? 0 },
                 new AdoptionCategory { Label = "Champions", Value = champions },
             };
         }
@@ -2845,19 +2853,8 @@ namespace Common.Entities.CopilotAdoption
                 CopilotAdoptionWarnings.Add(summary, CopilotAdoptionWarningKeys.AgentPeriodFiguresUnavailable);
             }
 
-            estate.MostPopularAgent = agents
-                .OrderByDescending(a => a.Users)
-                .ThenByDescending(a => a.Interactions)
-                .Select(a => a.Name)
-                .FirstOrDefault();
-
-            // Versatility is breadth of surface, not volume - an agent used everywhere by a few people
-            // is doing a broader job than one used constantly in a single host.
-            estate.MostVersatileAgent = agents
-                .OrderByDescending(a => a.AppsUsed)
-                .ThenByDescending(a => a.Users)
-                .Select(a => a.Name)
-                .FirstOrDefault();
+            estate.MostPopularAgent = MostPopularAgent(agents)?.Name;
+            estate.MostVersatileAgent = MostVersatileAgent(agents)?.Name;
 
             estate.HealthBreakdown = CopilotAdoptionScoring.AllAgentHealthStates
                 .Select(health => new AdoptionCategory
@@ -2872,7 +2869,7 @@ namespace Common.Entities.CopilotAdoption
                 .Where(a => a.Interactions > 0)
                 .OrderByDescending(a => a.Interactions)
                 .Take(_options.TopSegments)
-                .Select(a => new AdoptionCategory { Label = a.Name, Value = a.Interactions })
+                .Select(a => new AdoptionCategory { Label = a.Name, Value = a.Interactions ?? 0 })
                 .ToList();
 
             estate.Agents = agents;
@@ -2887,10 +2884,8 @@ namespace Common.Entities.CopilotAdoption
                     analysis.AgentInventoryReachRows,
                     analysis.AgentReachDepartments,
                     _options.MinSeatsPerSegment);
-                summary.AgentsInThreeOrMoreDepartments = agents.Count(a =>
-                    CopilotAgentFigureScope.Includes(a.Origin) && (a.Departments ?? 0) >= AgentReachDepartmentThreshold);
-                summary.AgentsInThreeOrMoreDepartmentsUnknownOrigin = agents.Count(a =>
-                    IsUnknownOrigin(a.Origin) && (a.Departments ?? 0) >= AgentReachDepartmentThreshold);
+                summary.AgentsInThreeOrMoreDepartments = AgentsAcrossDepartments(agents);
+                summary.AgentsInThreeOrMoreDepartmentsUnknownOrigin = UnknownOriginAgentsAcrossDepartments(agents);
             }
 
             // On the summary itself rather than on the estate: the estate is tenant-level and a filtered
@@ -2902,6 +2897,26 @@ namespace Common.Entities.CopilotAdoption
                 .ToList();
             summary.TopAgentUsersCapped = analysis.AgentUsersCapped;
         }
+
+        internal static AgentUsageRow MostPopularAgent(IEnumerable<AgentUsageRow> agents) => agents
+            .OrderByDescending(a => a.Users)
+            .ThenByDescending(a => a.Interactions)
+            .FirstOrDefault();
+
+        /// <summary>
+        /// Versatility is breadth of surface, not volume - an agent used everywhere by a few people is doing a broader job
+        /// than one used constantly in a single host.
+        /// </summary>
+        internal static AgentUsageRow MostVersatileAgent(IEnumerable<AgentUsageRow> agents) => agents
+            .OrderByDescending(a => a.AppsUsed)
+            .ThenByDescending(a => a.Users)
+            .FirstOrDefault();
+
+        internal static int AgentsAcrossDepartments(IEnumerable<AgentUsageRow> agents) => agents.Count(a =>
+            CopilotAgentFigureScope.Includes(a.Origin) && (a.Departments ?? 0) >= AgentReachDepartmentThreshold);
+
+        internal static int UnknownOriginAgentsAcrossDepartments(IEnumerable<AgentUsageRow> agents) => agents.Count(a =>
+            IsUnknownOrigin(a.Origin) && (a.Departments ?? 0) >= AgentReachDepartmentThreshold);
 
         /// <summary>
         /// Writes each inventory agent's reach across departments onto its row (#647): how many departments
@@ -3154,6 +3169,8 @@ namespace Common.Entities.CopilotAdoption
                 summary.AgentBreadthDepartments = null;
                 summary.AgentBreadthDepartmentsWithAgentUsers = null;
                 summary.AgentBreadthDepartmentPct = null;
+                summary.AgentBreadthReportableDepartments = null;
+                summary.AgentBreadthReportableDepartmentsWithAgentUsers = null;
                 summary.AgentDepthDistinctAgents = null;
                 summary.AgentDepthAgentsPer100ActiveUsers = null;
                 summary.AgentDepthInteractions = null;
@@ -3174,6 +3191,15 @@ namespace Common.Entities.CopilotAdoption
             summary.AgentBreadthDepartments = departments.Count;
             summary.AgentBreadthDepartmentsWithAgentUsers = withAgentUsers;
             summary.AgentBreadthDepartmentPct = PercentageOrNull(withAgentUsers, departments.Count);
+
+            // Without the departments whose active people are too few to say anything about, for a reader without See PII.
+            var reportable = departments
+                .Where(d => !figures.ByDepartment.TryGetValue(d, out var f)
+                    || !CopilotInvestment.SmallPopulations.IsSmall(f.ActiveUsers, CopilotInvestment.SmallPopulations.MinPeopleWithoutSeePii))
+                .ToList();
+            summary.AgentBreadthReportableDepartments = reportable.Count;
+            summary.AgentBreadthReportableDepartmentsWithAgentUsers =
+                reportable.Count(d => figures.ByDepartment.TryGetValue(d, out var f) && f.AgentUsers > 0);
             summary.AgentDepthDistinctAgents = figures.Agents.Count;
             summary.AgentDepthAgentsPer100ActiveUsers = PerHundredOrNull(figures.Agents.Count, figures.ActiveUsers);
             summary.AgentDepthInteractions = figures.Interactions;
@@ -3389,6 +3415,8 @@ namespace Common.Entities.CopilotAdoption
                 ? (double?)Math.Round(averageLoad.Value, 1, MidpointRounding.AwayFromZero) : null;
             summary.CoworkAverageFluency = Math.Round(
                 rows.Average(r => r.FluencyScore), 1, MidpointRounding.AwayFromZero);
+            summary.CoworkFluentPeople = rows.Count(r => r.FluencyScore > 0);
+            summary.CoworkAgentUplifts = rows.Count(r => r.AgentsUsed > 0);
 
             summary.CoworkTiers = BuildCoworkTiers(rows, summary.DataSources.M365UsageReportsAvailable);
             summary.CoworkByDepartment = BuildCoworkSegments(rows);
@@ -3504,6 +3532,8 @@ namespace Common.Entities.CopilotAdoption
                             : null,
                         AverageFluency = Math.Round(
                             g.Average(r => r.FluencyScore), 1, MidpointRounding.AwayFromZero),
+                        FluentPeople = g.Count(r => r.FluencyScore > 0),
+                        AgentUplifts = g.Count(r => r.AgentsUsed > 0),
                     };
                 })
                 .OrderByDescending(s => s.PrimeCandidates)
@@ -3526,7 +3556,7 @@ namespace Common.Entities.CopilotAdoption
                     Segment = s.Segment,
                     LicensedUsers = s.LicensedUsers,
                     CoordinationLoadScore = s.AverageCoordinationLoad.Value,
-                    FluencyScore = s.AverageFluency,
+                    FluencyScore = s.AverageFluency.GetValueOrDefault(),
                     RegularCoworkUsers = s.RegularCoworkUsers,
                     PrimeCandidates = s.PrimeCandidates.Value,
                 })
@@ -3550,7 +3580,7 @@ namespace Common.Entities.CopilotAdoption
                 ? 0
                 : Math.Round(
                     CopilotAdoptionScoring.NormaliseToMonth(
-                        unlicensed.Interactions / (double)rows.Count, _options.WindowDays, _options),
+                        rows.Sum(r => (long)r.Interactions) / (double)rows.Count, _options.WindowDays, _options),
                     1,
                     MidpointRounding.AwayFromZero);
 
@@ -3654,6 +3684,8 @@ namespace Common.Entities.CopilotAdoption
                     LicensedAgentUserPct = licensedShown
                         ? CopilotAdoptionScoring.Percentage(seats.Count(u => u.AgentsUsed > 0), seats.Count)
                         : (double?)null,
+                    LicensedAgentPeople = seats.Count(u => u.AgentsUsed > 0),
+                    LicensedAuditActivePeople = seats.Count(u => !IsUsageReportSourced(u) && CopilotAdoptionScoring.IsActive(u)),
                     UnlicensedActiveUsers = unlicensedShown ? chat.Count : (int?)null,
                     InteractionsPerUnlicensedUser = unlicensedShown
                         ? PerUserPerMonth(chat.Sum(u => (double)u.Interactions), chat.Count)
@@ -3661,6 +3693,7 @@ namespace Common.Entities.CopilotAdoption
                     UnlicensedAgentUserPct = unlicensedShown
                         ? CopilotAdoptionScoring.Percentage(chat.Count(u => u.AgentsUsed > 0), chat.Count)
                         : (double?)null,
+                    UnlicensedAgentPeople = chat.Count(u => u.AgentsUsed > 0),
                     AgentFiguresWithheld = agentsWithheld,
                     AgentActiveUsers = agentsShown ? agents.ActiveUsers : (int?)null,
                     AgentUsers = agentsShown ? agents.AgentUsers : (int?)null,
@@ -4005,6 +4038,43 @@ namespace Common.Entities.CopilotAdoption
         #endregion
 
         #region Query plumbing
+
+        private async Task<MeetingWorkloadSnapshot> ReadMeetingWorkloadAsync(CopilotAdoptionAnalysis analysis,
+            UsageReportCoverageStore.PublicationRead coverageRead, DateTime from, DateTime through, CancellationToken token)
+        {
+            var snapshot = new MeetingWorkloadSnapshot(from, through);
+            var summary = analysis.Summary;
+            if (snapshot.Days <= 0) snapshot.Status = CopilotMeetingWorkload.NoSettledDays;
+            else if (analysis.LicensedUsersCapped) snapshot.Status = CopilotMeetingWorkload.PopulationCapped;
+            else if (summary.LicensedUsers != analysis.LicensedUsers.Count || summary.WarningDetails.Any(detail =>
+                detail.Key == CopilotAdoptionWarningKeys.CouldNotLoad
+                && detail.Values.TryGetValue("query", out var query)
+                && (Equals(query, CopilotAdoptionQueries.SeatAssignments) || Equals(query, CopilotAdoptionQueries.LicensedUserDetail))))
+                snapshot.Status = CopilotMeetingWorkload.PopulationUnknown;
+            else
+            {
+                var outcomes = coverageRead.InitialOutcomes()["teams"];
+                if (outcomes.Count != snapshot.Days || outcomes.Values.Any(outcome =>
+                    outcome != UsageReportCoverageStore.Complete && outcome != UsageReportCoverageStore.Empty))
+                    snapshot.Status = CopilotMeetingWorkload.TeamsUnverified;
+                else
+                {
+                    // This is a separate SQL read inside the Teams certificate's before/after bracket.
+                    // It is repeated on a stage retry rather than recertifying previously cached rows.
+                    snapshot.Rows = analysis.LicensedUsers.Count == 0 ? new List<MeetingWorkloadRow>() : await SafeAsync(
+                        () => QueryAsync<MeetingWorkloadRow>(CopilotMeetingWorkloadSql.Select, token,
+                            new SqlParameter("@from", from),
+                            new SqlParameter("@toExclusive", through.AddDays(1)),
+                            new SqlParameter("@attendedMinimum", snapshot.AttendedMinimum),
+                            new SqlParameter("@organisedMinimum", snapshot.OrganisedMinimum)),
+                        CopilotAdoptionSteps.Scoring, CopilotAdoptionQueries.MeetingWorkload, summary.Warnings,
+                        summary.WarningDetails, "meeting workload evidence", token).ConfigureAwait(false);
+                    snapshot.Status = snapshot.Rows == null ? CopilotMeetingWorkload.QueryFailed : CopilotMeetingWorkload.Available;
+                    if (snapshot.Rows == null) summary.MarkFiguresIncomplete("meeting workload evidence");
+                }
+            }
+            return snapshot;
+        }
 
         private async Task ApplyWorkloadCoverageAsync(CopilotAdoptionAnalysis analysis, UsageReportCoverageStore.PublicationRead coverageRead,
             DateTime from, DateTime through, CancellationToken token)
@@ -4424,6 +4494,16 @@ namespace Common.Entities.CopilotAdoption
             public string Label { get; set; }
 
             public double Value { get; set; }
+        }
+
+        /// <summary>One department of <see cref="CopilotAdoptionSql.AgentUsageByDepartmentSql"/>, with the people behind its bar.</summary>
+        public class AgentDepartmentQueryRow
+        {
+            public string Label { get; set; }
+
+            public double Value { get; set; }
+
+            public int People { get; set; }
         }
 
         /// <summary>A point of a named weekly series.</summary>

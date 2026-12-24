@@ -389,6 +389,18 @@ export const webActivity = {
   'webActivity.privacy.leftOut.other':
     '{count} rows are left out to protect privacy, so that no group of fewer than {minimum} people can be seen or worked out from the totals.',
   'webActivity.privacy.leftOutSlice': 'Left out to protect privacy',
+  'webActivity.privacy.weeksLeftOut.one': 'One week is left out to protect privacy, so that no week of fewer than {minimum} people can be seen or worked out from the totals.',
+  'webActivity.privacy.weeksLeftOut.other':
+    '{count} weeks are left out to protect privacy, so that no week of fewer than {minimum} people can be seen or worked out from the totals.',
+  'webActivity.privacy.cellsLeftOut.one':
+    'One hour is left blank to protect privacy, so that no hour of fewer than {minimum} people can be seen or worked out from the totals.',
+  'webActivity.privacy.cellsLeftOut.other':
+    '{count} hours are left blank to protect privacy, so that no hour of fewer than {minimum} people can be seen or worked out from the totals.',
+  'webActivity.privacy.figureWithheld': 'Hidden to protect privacy: it is about fewer than {minimum} people, or would reveal a figure that is.',
+  'webActivity.privacy.sectionWithheld':
+    'Hidden to protect privacy: fewer than {minimum} people are behind this section in this period. A longer period may include enough people.',
+  'webActivity.privacy.sectionNotCounted':
+    'Hidden to protect privacy: the number of people behind this section could not be counted this time. Refresh to try again.',
   'webActivity.shared.failedQuery.one': 'One query on this tab could not be loaded, so some figures below may read as zero when they are in fact unknown. The affected sections show the error.',
   'webActivity.shared.failedQuery.other': '{count} queries on this tab could not be loaded, so some figures below may read as zero when they are in fact unknown. The affected sections show the error.',
   'webActivity.overview.kpi.visitsHow': 'One visit is one Application Insights session that had at least one page view in the window, measured from its first page view inside that window. Visits are therefore window-local: a session straddling the boundary is counted in both periods, so visit totals from adjacent periods are not additive.',

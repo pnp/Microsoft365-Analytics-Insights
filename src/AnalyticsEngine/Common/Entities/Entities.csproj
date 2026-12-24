@@ -39,6 +39,10 @@
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\copilotSpend.ts" LogicalName="Common.Entities.PortalCatalog.es.copilotSpend.ts" />
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\en\licenceActivity.ts" LogicalName="Common.Entities.PortalCatalog.en.licenceActivity.ts" />
     <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\licenceActivity.ts" LogicalName="Common.Entities.PortalCatalog.es.licenceActivity.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\en\activityAnalysis.ts" LogicalName="Common.Entities.PortalCatalog.en.activityAnalysis.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\activityAnalysis.ts" LogicalName="Common.Entities.PortalCatalog.es.activityAnalysis.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\en\teamsExplorer.ts" LogicalName="Common.Entities.PortalCatalog.en.teamsExplorer.ts" />
+    <EmbeddedResource Include="..\..\Web\Scripts\portal\src\i18n\catalog\es\teamsExplorer.ts" LogicalName="Common.Entities.PortalCatalog.es.teamsExplorer.ts" />
   </ItemGroup>
 
   <ItemGroup>

@@ -13,7 +13,7 @@ namespace UnitTests.FakeLoaderClasses
     /// Lets the <c>GraphImporter</c> orchestration loop be driven with zero SQL Server, Graph, Azure Storage or
     /// Service Bus (issue #376).
     /// </summary>
-    public class FakeGraphImportSection : IGraphImportSection
+    public class FakeGraphImportSection : IGraphImportSection, IEndOfCycleSection
     {
         private FakeGraphImportSection(string name, string cadenceKey, int intervalHours)
         {
@@ -38,6 +38,9 @@ namespace UnitTests.FakeLoaderClasses
 
         /// <summary>Whether the section belongs to the deferred pass (issue #706). Defaults to the main pass.</summary>
         public bool IsDeferred { get; set; }
+
+        /// <summary>Whether the section belongs to the end-of-cycle pass (#847). Defaults to the main pass.</summary>
+        public bool RunsAtEndOfCycle { get; set; }
 
         /// <summary>Whether the tenant has this import switched on. Defaults to on.</summary>
         public bool Enabled { get; set; } = true;

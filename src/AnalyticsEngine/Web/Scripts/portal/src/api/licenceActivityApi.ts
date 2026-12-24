@@ -227,12 +227,12 @@ export function fetchUsers(params: UsersParams, signal?: AbortSignal): Promise<L
 export function fetchLicenceView(params: LicenceViewParams, signal?: AbortSignal): Promise<LicenceActivityView> {
   const qs = new URLSearchParams({
     overviewId: params.overviewId,
-    search: params.search,
     hideUnassigned: String(params.hideUnassigned),
     sort: params.sort,
     direction: params.direction,
     language: params.language,
   });
+  if (params.search && params.search.trim()) qs.set('search', params.search.trim());
   if (params.licenceTypeId != null) qs.set('licenceTypeId', String(params.licenceTypeId));
   if (params.compareWithId != null) qs.set('compareWithId', String(params.compareWithId));
   return getJson<LicenceActivityView>(`/view?${qs}`, OVERVIEW_FAILURE_KEYS, signal);

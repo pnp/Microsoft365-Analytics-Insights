@@ -100,7 +100,10 @@ function judgementFiguresWithheld(judgement: TeamsJudgement, kpis: TeamsOverview
     case 'open-collaboration':
       return kpis.openCollaborationPct == null;
     case 'meeting-load':
-      return kpis.meetingsPerActiveUser == null;
+      return kpis.meetingsPerActiveUser == null || kpis.calls == null;
+    case 'after-hours':
+    case 'organiser-concentration':
+      return kpis.calls == null;
     default:
       return false;
   }
@@ -221,6 +224,9 @@ export default function OverviewPanel({ data }: { data: TeamsOverview }) {
   const withheld = withheldReason(t, minimumGroupSize);
   const withheldHint = t('teamsExplorer.privacy.withheldHint');
   const usageWithheldText = t('teamsExplorer.overview.usageWithheld', { count: minimumText });
+  const callsMissingText = minimumGroupSize == null
+    ? t('teamsExplorer.shared.callFiguresUnavailable')
+    : t('teamsExplorer.privacy.callsWithheld', { count: minimumText });
 
   const kpiItems: KpiDefinition[] = [
     {
@@ -298,8 +304,8 @@ export default function OverviewPanel({ data }: { data: TeamsOverview }) {
     {
       key: 'calls',
       label: t('teamsExplorer.overview.kpi.callsRecorded.label'),
-      value: formatCount(kpis.calls),
-      hint: t('teamsExplorer.overview.kpi.callsRecorded.hint'),
+      value: figureOrWithheld(kpis.calls, formatCount, callsMissingText),
+      hint: kpis.calls == null ? callsMissingText : t('teamsExplorer.overview.kpi.callsRecorded.hint'),
       info: {
         what: t('teamsExplorer.overview.kpi.callsRecorded.what'),
         how:

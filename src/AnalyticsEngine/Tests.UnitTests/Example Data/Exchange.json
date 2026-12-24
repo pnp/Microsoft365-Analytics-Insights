@@ -1,21 +1,21 @@
 ﻿[
   {
     "CreationTime": "2018-07-10T12:06:50",
-    "Id": "09a84061-2c80-4850-b709-08d5e65d9e73",
+    "Id": "00000000-0000-0000-0000-00000000000b",
     "Operation": "New-MigrationBatch",
-    "OrganizationId": "d38e0d78-3edc-4124-8483-6f8aad3bc32a",
+    "OrganizationId": "00000000-0000-0000-0000-000000000002",
     "RecordType": 1,
     "ResultStatus": "True",
-    "UserKey": "1003BFFD9A7D3BD6",
+    "UserKey": "0000000000000007",
     "UserType": 2,
     "Version": 1,
     "Workload": "Exchange",
     "ClientIP": "127.0.137.131:40927",
     "ObjectId": "",
-    "UserId": "tamaraa@testtenant.local",
+    "UserId": "user02@contoso01.example",
     "ExternalAccess": false,
-    "OrganizationName": "testtenant.onmicrosoft.com",
-    "OriginatingServer": "HE1PR0601MB2587 (15.20.0930.000)",
+    "OrganizationName": "contoso001.onmicrosoft.com",
+    "OriginatingServer": "000000000000001 (15.20.0930.000)",
     "Parameters": [
       {
         "Name": "Name",
@@ -23,7 +23,7 @@
       },
       {
         "Name": "NotificationEmails",
-        "Value": "tamara@testtenant.local"
+        "Value": "user03@contoso01.example"
       },
       {
         "Name": "LargeItemLimit",
@@ -31,7 +31,7 @@
       },
       {
         "Name": "TargetDeliveryDomain",
-        "Value": "testtenant.mail.onmicrosoft.com"
+        "Value": "testtenant.contoso002.onmicrosoft.com"
       },
       {
         "Name": "AutoStart",
@@ -51,7 +51,7 @@
       },
       {
         "Name": "SourceEndpoint",
-        "Value": "Hybrid Migration Endpoint - doar.testtenant.local"
+        "Value": "Hybrid Migration Endpoint - doar.contoso01.example"
       },
       {
         "Name": "AutoComplete",

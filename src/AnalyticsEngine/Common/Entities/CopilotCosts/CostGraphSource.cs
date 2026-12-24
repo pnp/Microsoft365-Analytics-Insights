@@ -109,33 +109,56 @@ namespace Common.Entities.CopilotCosts
                         if (response.StatusCode == HttpStatusCode.Unauthorized) throw new CostConnectionException("reconnectRequired");
                         if (response.StatusCode == HttpStatusCode.Forbidden) throw new CostConnectionException("permissionDenied");
                         if (response.StatusCode == HttpStatusCode.NotFound) throw new CostConnectionException("notFound");
-                        if (!response.IsSuccessStatusCode) throw new CostConnectionException("sourceFailure");
-                        if (response.Content.Headers.ContentLength > 2 * 1024 * 1024) throw new CostConnectionException("invalidResponse");
-                        using (var stream = await response.Content.ReadAsStreamAsync())
-                        using (var buffer = new System.IO.MemoryStream())
+                        if (response.StatusCode == HttpStatusCode.BadRequest)
                         {
-                            var bytes = new byte[8192];
-                            int count;
-                            while ((count = await stream.ReadAsync(bytes, 0, bytes.Length, ct)) > 0)
-                            {
-                                if (buffer.Length + count > 2 * 1024 * 1024) throw new CostConnectionException("invalidResponse");
-                                buffer.Write(bytes, 0, count);
-                            }
-                            try
-                            {
-                                using (var reader = new JsonTextReader(new System.IO.StringReader(new System.Text.UTF8Encoding(false, true).GetString(buffer.ToArray())))
-                                { DateParseHandling = DateParseHandling.None, MaxDepth = 32 })
-                                {
-                                    var result = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-                                    if (reader.Read()) throw new CostConnectionException("invalidResponse");
-                                    return result;
-                                }
-                            }
-                            catch (JsonException) { throw new CostConnectionException("invalidResponse"); }
-                            catch (System.Text.DecoderFallbackException) { throw new CostConnectionException("invalidResponse"); }
+                            var mismatch = await IsSchemaMismatchAsync(response.Content, ct);
+                            throw new CostConnectionException(mismatch ? "schemaMismatch" : "sourceFailure");
                         }
+                        if (!response.IsSuccessStatusCode) throw new CostConnectionException("sourceFailure");
+                        return await ReadBodyAsync(response.Content, 2 * 1024 * 1024, ct);
                     }
                 }
+            }
+        }
+
+        private static async Task<bool> IsSchemaMismatchAsync(HttpContent content, CancellationToken ct)
+        {
+            try
+            {
+                var body = await ReadBodyAsync(content, 16 * 1024, ct);
+                var error = body["error"] as JObject;
+                // Graph rejects an unknown path segment before checking tenant permissions.
+                return Text(error?["code"]) == "BadRequest"
+                    && Text(error?["message"])?.StartsWith("Resource not found for the segment '", StringComparison.Ordinal) == true;
+            }
+            catch (CostConnectionException ex) when (ex.Status == "invalidResponse") { return false; }
+        }
+
+        private static async Task<JObject> ReadBodyAsync(HttpContent content, int maxBytes, CancellationToken ct)
+        {
+            if (content == null || content.Headers.ContentLength > maxBytes) throw new CostConnectionException("invalidResponse");
+            using (var stream = await content.ReadAsStreamAsync())
+            using (var buffer = new System.IO.MemoryStream())
+            {
+                var bytes = new byte[8192];
+                int count;
+                while ((count = await stream.ReadAsync(bytes, 0, bytes.Length, ct)) > 0)
+                {
+                    if (buffer.Length + count > maxBytes) throw new CostConnectionException("invalidResponse");
+                    buffer.Write(bytes, 0, count);
+                }
+                try
+                {
+                    using (var reader = new JsonTextReader(new System.IO.StringReader(new System.Text.UTF8Encoding(false, true).GetString(buffer.ToArray())))
+                    { DateParseHandling = DateParseHandling.None, MaxDepth = 32 })
+                    {
+                        var result = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                        if (reader.Read()) throw new CostConnectionException("invalidResponse");
+                        return result;
+                    }
+                }
+                catch (JsonException) { throw new CostConnectionException("invalidResponse"); }
+                catch (System.Text.DecoderFallbackException) { throw new CostConnectionException("invalidResponse"); }
             }
         }
 

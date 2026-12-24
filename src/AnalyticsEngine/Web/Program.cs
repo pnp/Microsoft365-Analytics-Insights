@@ -33,7 +33,7 @@ builder.Services.AddAuthentication(options =>
     options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
     options.DefaultChallengeScheme = OpenIdConnectDefaults.AuthenticationScheme;
 })
-.AddCookie()
+.AddCookie(options => PortalBrowserSecurity.ConfigureSessionCookie(options, appConfig.WebAppURL))
 .AddOpenIdConnect(options =>
 {
     options.ClientId = appConfig.ClientID;
@@ -126,6 +126,8 @@ builder.Services.AddControllersWithViews(options => options.AddCrossSiteRequestD
 
 var app = builder.Build();
 
+app.UsePortalResponseHeaders();
+
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Home/Error");
@@ -152,6 +154,7 @@ app.MapPortalRoutes();
 Web.AnalyticsWeb.Models.UserScope.UserScopePurgeRunner.ConfigureHostStopping(app.Lifetime.ApplicationStopping);
 app.Lifetime.ApplicationStarted.Register(Web.AnalyticsWeb.Controllers.UserOrgAPIController.ResumeInterruptedImportsAfterStartup);
 app.Lifetime.ApplicationStarted.Register(Web.AnalyticsWeb.Models.UserScope.UserScopePurgeRunner.Instance.ResumeInterrupted);
+app.Lifetime.ApplicationStarted.Register(() => _ = CheckStartupSchemaAsync());
 app.Lifetime.ApplicationStopping.Register(() =>
 {
     Web.AnalyticsWeb.Models.LicenceActivity.LicenceActivityTelemetry.Shutdown();
@@ -168,3 +171,19 @@ app.Lifetime.ApplicationStopping.Register(() =>
 });
 
 app.Run();
+
+async Task CheckStartupSchemaAsync()
+{
+    var token = app.Lifetime.ApplicationStopping;
+    try
+    {
+        var logger = new DataUtils.AnalyticsLogger(appConfig.AppInsightsConnectionString, "Web startup");
+        await Common.Entities.Health.DefaultRuntimeHealth.CheckRuntimeSchemaAsync(
+            appConfig.ConnectionStrings.DatabaseConnectionString, logger, token);
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    catch (Exception ex)
+    {
+        System.Diagnostics.Trace.TraceError("STARTUP-SCHEMA-CHECK: outcome=Unknown exceptionType={0}", ex.GetType().Name);
+    }
+}

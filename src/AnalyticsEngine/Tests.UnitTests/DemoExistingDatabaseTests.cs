@@ -34,7 +34,7 @@ namespace Tests.UnitTests
         {
             WithDatabase((name, options) =>
             {
-                using (var database = new SqlDemoDatabase(options, CancellationToken.None))
+                using (var database = DemoSqlTestDatabase.Create(options))
                 {
                     database.Open(null);
                     var summary = DemoCommand.NewSummary(options);
@@ -192,7 +192,7 @@ WHERE id='00000000-0000-0000-0000-000000000000' AND time_stamp='20020101' AND us
                         {
                             Assert.AreEqual(1L, Scalar(connection, @"SELECT COUNT_BIG(*) FROM sys.extended_properties
 WHERE class=0 AND name=N'M365AnalyticsSyntheticDemoState' AND CONVERT(nvarchar(4000),value)=N'modified-by-append';"));
-                            using (var rerun = new SqlDemoDatabase(options, CancellationToken.None))
+                            using (var rerun = DemoSqlTestDatabase.Create(options))
                                 Assert.ThrowsException<InvalidOperationException>(() => rerun.Open(null));
                             // An ordinary current-schema application DB has no new-demo markers.
                             // The second identical append must also support that state, without claiming it.
@@ -349,11 +349,11 @@ REFERENCES dbo.ContosoUnusedLookup(id);");
             var options = Options(name);
             foreach (var catalog in new[] { "master", "model", "msdb", "tempdb", "mssqlsystemresource", "" })
                 Assert.ThrowsException<ArgumentException>(() =>
-                    new SqlExistingDemoDatabase(SqlDemoDatabase.LocalConnection(catalog), options, CancellationToken.None));
-            var attached = new SqlConnectionStringBuilder(SqlDemoDatabase.LocalConnection(name)) { AttachDBFilename = "Contoso.mdf" };
+                    new SqlExistingDemoDatabase(DemoSqlTestDatabase.ConnectionString(catalog), options, CancellationToken.None));
+            var attached = new SqlConnectionStringBuilder(DemoSqlTestDatabase.ConnectionString(name)) { AttachDBFilename = "Contoso.mdf" };
             Assert.ThrowsException<ArgumentException>(() =>
                 new SqlExistingDemoDatabase(attached.ConnectionString, options, CancellationToken.None));
-            using (var absent = new SqlExistingDemoDatabase(SqlDemoDatabase.LocalConnection(name), options, CancellationToken.None))
+            using (var absent = new SqlExistingDemoDatabase(DemoSqlTestDatabase.ConnectionString(name), options, CancellationToken.None))
             {
                 Assert.ThrowsException<SqlException>(() => absent.Open(null));
                 Assert.ThrowsException<InvalidOperationException>(() => absent.CreateSink());
@@ -492,12 +492,12 @@ WHERE class=0 AND name=N'M365AnalyticsSyntheticDemoState' AND CONVERT(nvarchar(4
 
         private static void CreateSchema(DemoOptions options)
         {
-            using (var database = new SqlDemoDatabase(options, CancellationToken.None)) database.Open(null);
+            using (var database = DemoSqlTestDatabase.Create(options)) database.Open(null);
         }
 
         private static SqlConnection Connect(string name)
         {
-            var connection = new SqlConnection(SqlDemoDatabase.LocalConnection(name));
+            var connection = new SqlConnection(DemoSqlTestDatabase.ConnectionString(name));
             connection.Open();
             return connection;
         }

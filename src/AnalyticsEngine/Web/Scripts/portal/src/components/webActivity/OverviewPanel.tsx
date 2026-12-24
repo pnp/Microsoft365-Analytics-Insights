@@ -5,7 +5,7 @@ import TimeSeriesChart from '../charts/TimeSeriesChart';
 import { KpiGrid, type KpiDefinition } from '../shared/KpiGrid';
 import { seriesColor } from '../charts/chartCommon';
 import type { WebActivityOverview } from '../../types/webActivity';
-import { useT } from '../../i18n';
+import { plural, useT } from '../../i18n';
 import {
   dwellCaveatLower,
   FailedQueryNote,
@@ -13,7 +13,8 @@ import {
   SectionCard,
   WindowNote,
   bounceTone,
-  bucketsToCategories,
+  distributionCategories,
+  figureWithheldHint,
   translatedBucketsToCategories,
   formatCount,
   formatDecimal,
@@ -25,7 +26,9 @@ import {
   queryFor,
   reachToneOrNeutral,
   toCategories,
+  toTimeSeries,
   useWebActivityStyles,
+  weeksLeftOutNote,
   withNote,
   withRemainder,
 } from './webActivityShared';
@@ -88,8 +91,10 @@ export default function OverviewPanel({
       key: 'bounce',
       label: t('webActivity.common.singlePageVisits'),
       value: kpis.visits > 0 ? formatPct(kpis.bouncePct) : '-',
-      hint: kpis.visits > 0 ? t('webActivity.overview.kpi.bounceHint') : t('webActivity.common.noVisitsRecorded'),
-      tone: kpis.visits > 0 ? bounceTone(kpis.bouncePct) : 'neutral',
+      hint: kpis.bouncePct === null
+        ? figureWithheldHint(t, data.minimumGroupSize)
+        : kpis.visits > 0 ? t('webActivity.overview.kpi.bounceHint') : t('webActivity.common.noVisitsRecorded'),
+      tone: kpis.visits > 0 && kpis.bouncePct !== null ? bounceTone(kpis.bouncePct) : 'neutral',
       info: {
         what: t('webActivity.overview.kpi.bounceWhat'),
         how: t('webActivity.overview.kpi.bounceHow'),
@@ -110,7 +115,9 @@ export default function OverviewPanel({
       key: 'returning',
       label: t('webActivity.overview.kpi.seenBothHalves'),
       value: formatCount(kpis.returningVisitors),
-      hint: t('webActivity.overview.kpi.firstSeenSecondHalfHint', { count: formatCount(kpis.newVisitors) }),
+      hint: kpis.returningVisitors === null
+        ? figureWithheldHint(t, data.minimumGroupSize)
+        : t('webActivity.overview.kpi.firstSeenSecondHalfHint', { count: formatCount(kpis.newVisitors) }),
       info: {
         what: t('webActivity.overview.kpi.seenBothHalvesWhat'),
         how: t('webActivity.overview.kpi.seenBothHalvesHow'),
@@ -121,6 +128,13 @@ export default function OverviewPanel({
   // Without See PII, a segment of too few visitors is left out with the smallest segment shown. The ring keeps the visitors
   // it does not show as one slice, so the segments shown are not drawn as all of them.
   const segmentsLeftOut = leftOutNote(t, data.minimumGroupSize, data.withheldSegments);
+  const cellsLeftOut =
+    data.minimumGroupSize != null && data.withheldCells
+      ? t(plural(data.withheldCells, 'webActivity.privacy.cellsLeftOut.one', 'webActivity.privacy.cellsLeftOut.other'), {
+          count: formatCount(data.withheldCells),
+          minimum: formatCount(data.minimumGroupSize),
+        })
+      : undefined;
   const segmentCategories = withRemainder(
     translatedBucketsToCategories(t, 'visitorSegment', data.visitorSegments).filter((c) => c.value > 0),
     segmentsLeftOut ? kpis.visitors : 0,
@@ -145,20 +159,17 @@ export default function OverviewPanel({
         <SectionCard
           title={t('webActivity.overview.trafficOverTime.title')}
           description={t('webActivity.overview.trafficOverTime.description')}
-          note={t('webActivity.overview.trend.note')}
+          note={withNote(t('webActivity.overview.trend.note'), weeksLeftOutNote(t, data.minimumGroupSize, data.withheldWeeks))}
           query={queryFor(data.queries, 'overview-trend')}
           isEmpty={data.trend.length === 0}
         >
           <TimeSeriesChart
             valueLabel={t('webActivity.common.count')}
             series={[
-              { name: t('webActivity.common.pageViews'), points: data.trend.map((p) => ({ weekStart: p.weekStart, value: p.pageViews })) },
-              { name: t('webActivity.common.visits'), points: data.trend.map((p) => ({ weekStart: p.weekStart, value: p.visits })) },
-              { name: t('webActivity.common.visitors'), points: data.trend.map((p) => ({ weekStart: p.weekStart, value: p.visitors })) },
-              {
-                name: t('webActivity.common.singlePageVisits'),
-                points: data.trend.map((p) => ({ weekStart: p.weekStart, value: p.bounces })),
-              },
+              toTimeSeries(t('webActivity.common.pageViews'), data.trend, (p) => p.pageViews),
+              toTimeSeries(t('webActivity.common.visits'), data.trend, (p) => p.visits),
+              toTimeSeries(t('webActivity.common.visitors'), data.trend, (p) => p.visitors),
+              toTimeSeries(t('webActivity.common.singlePageVisits'), data.trend, (p) => p.bounces),
             ]}
           />
         </SectionCard>
@@ -188,11 +199,12 @@ export default function OverviewPanel({
         <SectionCard
           title={t('webActivity.overview.depth.title')}
           description={t('webActivity.common.visitDepthDescription')}
+          note={leftOutNote(t, data.minimumGroupSize, data.withheldDepths)}
           query={queryFor(data.queries, 'overview-depth')}
-          isEmpty={data.visitDepth.every((b) => b.count === 0)}
+          isEmpty={!data.withheldDepths && data.visitDepth.every((b) => b.count === 0)}
         >
           <CategoryBarChart
-            categories={translatedBucketsToCategories(t, 'visitDepth', data.visitDepth)}
+            categories={distributionCategories(t, 'visitDepth', data.visitDepth, data.withheldDepths, kpis.visits)}
             valueLabel={t('webActivity.common.visits')}
             showShare
           />
@@ -214,8 +226,10 @@ export default function OverviewPanel({
         <SectionCard
           title={t('webActivity.overview.heatmap.title')}
           description={t('webActivity.overview.heatmap.description')}
+          note={data.heatmap.length > 0 ? cellsLeftOut : undefined}
           query={queryFor(data.queries, 'overview-heatmap')}
           isEmpty={data.heatmap.length === 0}
+          emptyMessage={cellsLeftOut}
         >
           <HeatmapChart
             cells={data.heatmap.map((cell) => ({

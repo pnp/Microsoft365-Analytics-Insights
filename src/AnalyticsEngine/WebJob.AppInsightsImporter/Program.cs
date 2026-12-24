@@ -102,6 +102,10 @@ namespace WebJob.AppInsightsImporter
             // ease the SQL Server CPU/DTU burst (issue #161 / PR #162).
             DataUtils.Sql.Inserts.InsertBatchConcurrency.MaxConcurrentThreads = config.MaxSqlCommitConcurrency;
 
+            // Likewise the HTTP time limits, for the Graph calls that resolve UserGroupsFilter.
+            DataUtils.Http.HttpResponseTimeLimits.HeadersTimeoutSeconds = config.HttpResponseHeadersTimeoutSeconds;
+            DataUtils.Http.HttpResponseTimeLimits.StallTimeoutSeconds = config.HttpResponseStallTimeoutSeconds;
+
             // If no command line override was supplied, fall back to the config/app-setting value (if any).
             // The command line argument takes precedence over the config value.
             if (daysBeforeReadOverride == 0 && config.ReadHitsDaysBeforeToday.HasValue && config.ReadHitsDaysBeforeToday.Value > 0)
@@ -120,6 +124,8 @@ namespace WebJob.AppInsightsImporter
                 logger.LogCritical("Check settings & restart app. The Application Insights import is not running.");
                 return HostRuntime.FatalExitCode;
             }
+            Common.Entities.Health.DefaultRuntimeHealth.CheckRuntimeSchemaAsync(config.ConnectionStrings.DatabaseConnectionString,
+                logger, HostRuntime.ShutdownToken).GetAwaiter().GetResult();
             Console.WriteLine();
             logger.LogInformation("Starting Application Insights import.");
 

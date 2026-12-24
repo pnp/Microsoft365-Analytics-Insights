@@ -48,8 +48,8 @@ export interface ActivityAnalysisAvailability {
 /** One selected metric's weekly figures, aligned with `weekStarts`. */
 export interface ActivityAnalysisSeries {
   metric: string;
-  /** Total activity per week (raw seconds for a duration). */
-  sum: number[];
+  /** Total activity per week (raw seconds for a duration); null for a week withheld from a reader without See PII. */
+  sum: (number | null)[];
   /** People with activity in the metric that week. */
   activePeople: number[];
 }
@@ -73,7 +73,8 @@ export interface ActivityAnalysisGroupBreakdown {
 /** A metric's figures for a group: its total, and how many people have any of it. */
 export interface ActivityAnalysisMetricValue {
   metric: string;
-  sum: number;
+  /** Null when withheld from a reader without See PII. */
+  sum: number | null;
   unique: number;
 }
 

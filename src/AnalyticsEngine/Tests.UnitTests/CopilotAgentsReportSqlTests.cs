@@ -96,7 +96,12 @@ namespace Tests.UnitTests
                     "One person's agent is left out, and the next agent five people used takes its place.");
                 CollectionAssert.AreEqual(new[] { "Contoso Helpdesk", "Contoso Five" }, trimmed.Charts[1].Series.Select(s => s.Name).ToArray(),
                     "Its weekly line goes with it.");
-                CollectionAssert.AreEqual(new double?[] { 13, 1, 0, 0 }, trimmed.Charts[1].Series[0].Points.Select(p => p.Value).ToArray());
+                CollectionAssert.AreEqual(new double?[] { 13, 1, 0, 0 }, area.Charts[1].Series[1].Points.Select(p => p.Value).ToArray());
+                CollectionAssert.AreEqual(new double?[] { null, null, 0, 0 }, trimmed.Charts[1].Series[0].Points.Select(p => p.Value).ToArray(),
+                    "One person is behind the second week, and its execution is the agent's total less the first week.");
+                CollectionAssert.AreEqual(new double?[] { 10, 0, 0, 0 }, trimmed.Charts[1].Series[1].Points.Select(p => p.Value).ToArray());
+                CollectionAssert.AreEqual(new[] { 6, 1, 0, 0 }, area.Charts[1].Series[1].Points.Select(p => p.People ?? -1).ToArray(),
+                    "An event with no user is nobody's.");
                 Assert.AreEqual(5, trimmed.Charts[0].MinimumGroupSize);
                 Assert.AreEqual(5, trimmed.Charts[1].MinimumGroupSize);
 

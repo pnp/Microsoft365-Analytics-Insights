@@ -289,6 +289,8 @@ namespace Common.Entities.CopilotAdoption
                 ManagerDirectory = CopilotAdoptionManagerModelling.InheritedDirectory(analysis),
                 SeatHolderTimeSavedRows = NarrowSeatTimeRows(analysis.SeatHolderTimeSavedRows, licensedUsers),
                 SeatHolderTimeSavedAssessed = analysis.SeatHolderTimeSavedAssessed,
+                // The aggregate is rebuilt over the scoped licensed-user IDs; raw facts never leave the server.
+                MeetingWorkload = analysis.MeetingWorkload,
             };
         }
 

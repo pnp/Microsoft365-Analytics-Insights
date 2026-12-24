@@ -27,7 +27,7 @@ namespace Tests.FakeDataGen.Demo
         public static readonly DemoTable TeamTabs = T("teams_tabs", true, I("id"), N("url", -1), N("graph_id"), N("name"));
         public static readonly DemoTable TeamTabLogs = T("teams_channel_tabs_log", false, I("tab_id"), D("date"), I("channel_id"));
         public static readonly DemoTable ChannelStats = T("teams_channel_stats_log", true, I("id"),
-            I("chats_count"), F("sentiment_score"), D("date"), I("channel_id"));
+            I("chats_count"), F("sentiment_score"), D("date"), I("channel_id"), I("scored_messages_count"));
         public static readonly DemoTable ChannelKeywords = T("teams_channel_stats_log_keywords", false,
             I("keyword_id"), I("channel_stats_log_id"), I("keyword_count"));
         public static readonly DemoTable ChannelLanguages = T("teams_channel_stats_log_langs", false,

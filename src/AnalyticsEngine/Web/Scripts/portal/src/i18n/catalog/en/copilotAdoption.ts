@@ -5,8 +5,40 @@
  * makes a missing one a build failure.
  */
 export const copilotAdoption = {
+  'copilotAdoption.meetings.title': 'Meeting workflow',
+  'copilotAdoption.meetings.window': 'Settled days compared: {from} to {through} (UTC).',
+  'copilotAdoption.meetings.thresholds': 'Among assessed Copilot seat holders: at least {organised} organised occurrences, or at least {attended} attended occurrences if not already counted as an organiser. These are occurrences, not unique meetings.',
+  'copilotAdoption.meetings.organisers': 'Frequent organisers',
+  'copilotAdoption.meetings.attendees': 'Other frequent attendees',
+  'copilotAdoption.meetings.assessed': 'Assessed seat holders: {people}',
+  'copilotAdoption.meetings.observed': 'At least {people} with meeting-context evidence ({share} of the group)',
+  'copilotAdoption.meetings.noEvidence': 'No retained meeting-context evidence in this group; actual use is unknown.',
+  'copilotAdoption.meetings.contextLimit': 'Teams daily reports show recorded workload. Copilot audit shows interactions in a meeting context, not verified recaps or summaries. Use this evidence to start a coaching discussion, not to judge who did or did not use Copilot.',
+  'copilotAdoption.meetings.seatScope': 'This comparison uses the seat holders assessed in the Adoption report; it does not verify who held a licence on an interaction date.',
+  'copilotAdoption.meetings.coach': 'Open the existing coaching list (not limited to these groups)',
+  'copilotAdoption.meetings.profile': 'Show workload details',
+  'copilotAdoption.meetings.modalities': 'Attended and organised occurrences can overlap. Audio, video and screen-share measure separate Teams activity and can overlap too; they are not unique meeting time or hours saved. A dash means no positive value was retained or the figure was withheld.',
+  'copilotAdoption.meetings.unreported': '—',
+  'copilotAdoption.meetings.adHocAttended': 'Ad-hoc occurrences attended',
+  'copilotAdoption.meetings.adHocOrganised': 'Ad-hoc occurrences organised',
+  'copilotAdoption.meetings.oneTimeAttended': 'Scheduled one-time occurrences attended',
+  'copilotAdoption.meetings.oneTimeOrganised': 'Scheduled one-time occurrences organised',
+  'copilotAdoption.meetings.recurringAttended': 'Scheduled recurring occurrences attended',
+  'copilotAdoption.meetings.recurringOrganised': 'Scheduled recurring occurrences organised',
+  'copilotAdoption.meetings.audioSeconds': 'Audio activity (seconds)',
+  'copilotAdoption.meetings.videoSeconds': 'Video activity (seconds)',
+  'copilotAdoption.meetings.screenShareSeconds': 'Screen-share activity (seconds)',
+  'copilotAdoption.meetings.noSettledDays': 'The selected period has no settled days to compare.',
+  'copilotAdoption.meetings.teamsUnverified': 'The Teams daily report is missing or not verified for every day in this window. Try a different period or wait for the import to complete.',
+  'copilotAdoption.meetings.populationCapped': 'The seat-holder analysis reached its cap. No comparison is published for this subset.',
+  'copilotAdoption.meetings.populationUnknown': 'The assessed seat-holder population could not be verified.',
+  'copilotAdoption.meetings.queryFailed': 'Meeting workflow evidence could not be loaded.',
+  'copilotAdoption.meetings.withheld': 'Figures are withheld to protect small groups.',
+  'copilotAdoption.meetings.noQualifiers': 'No assessed seat holders reached either recorded workload threshold.',
+  'copilotAdoption.server.query.MeetingWorkload': 'meeting workload evidence',
+  'copilotAdoption.server.dataset.meetingWorkload': 'meeting workload evidence',
   'copilotAdoption.workload.title': 'Workload import evidence',
-  'copilotAdoption.workload.warning': 'Workload coverage is incomplete or unverified. Missing values are unknown, not zero. Workload-fit classifications and prospective hours are withheld; positive observations remain partial evidence.',
+  'copilotAdoption.workload.warning': 'Workload coverage is incomplete or unverified. Missing values are unknown, not zero. Workload-fit classifications are withheld. Licence estimates can use available activity with a partial-data caveat; Cowork forecasts remain withheld.',
   'copilotAdoption.workload.window': 'Assessed daily-report window: {from} to {through}. Recent unsettled days are excluded.',
   'copilotAdoption.workload.coverage': '{source}: {status} — {verified} of {expected} days verified',
   'copilotAdoption.workload.complete': 'Complete',
@@ -20,9 +52,9 @@ export const copilotAdoption = {
   'copilotAdoption.workload.details': 'Why coverage may be unverified',
   'copilotAdoption.workload.migration': 'Coverage requires complete daily imports for the whole tenant. A day stays unverified if its stored rows disagree with the import record or a user-scope purge removed activity. Microsoft Graph only serves about the last 28 days. An older gap cannot be downloaded again; a rolling 90- or 180-day window can include unverified pre-upgrade days for up to about 62 or 152 days after the upgrade. Imports limited to a user scope (UserGroupsFilter), and days with concealed or missing identities, are not verified. Check the usage-report importer and runtime Storage access; no durable state means no verified coverage.',
   'copilotAdoption.workload.assessmentUnavailable': 'Workload assessment unavailable',
-  'copilotAdoption.workload.provenDemand': 'Proven Copilot demand is retained. Workload coverage is unverified; workload score and prospective hours are withheld.',
+  'copilotAdoption.workload.provenDemand': 'Proven Copilot demand is retained. Workload coverage is unverified; the workload score is withheld. Licence estimates can use available activity with a partial-data caveat.',
   'copilotAdoption.workload.observedCowork': 'Observed Cowork use is retained. Workload coverage is unverified; coordination load and prospective hours are withheld.',
-  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Daily import outcomes do not verify every workload for the assessed period. Positive retained observations are partial; missing values are unknown, not zero. Workload-fit classifications and prospective hours are withheld. Legacy completion stamps cannot establish this coverage.',
+  'copilotAdoption.server.warning.workloadCoverageUnverified': 'Daily import outcomes do not verify every workload for the assessed period. Missing values are unknown, not zero. Workload-fit classifications are withheld. Licence estimates can use available activity with a partial-data caveat; Cowork forecasts remain withheld. Legacy completion stamps cannot establish this coverage.',
   'copilotAdoption.loading.ready': 'Report ready',
   'copilotAdoption.loading.hideStatus': 'Hide report status',
   'copilotAdoption.loading.attention': 'Report needs attention',
@@ -467,6 +499,10 @@ export const copilotAdoption = {
 
   'copilotAdoption.page.bottomRightFrequentButShallowThoseUsersNeedRicher': 'Bottom-right is frequent but shallow - those users need richer scenarios. Top-left is deep but occasional - those users need a reason to come back tomorrow.',
   'copilotAdoption.page.howConcentratedUsage': 'How concentrated usage is',
+  'copilotAdoption.page.concentrationWithheld': 'This breakdown is hidden to protect small groups.',
+  'copilotAdoption.page.licensedActivityWithheld': 'Fewer than {min} licensed people used Copilot in this period, so what they did is hidden. Licence counts and the adoption rate are still shown.',
+  'copilotAdoption.page.championProfileWithheld': 'Champions are not compared here: there are fewer than {min} of them, or fewer than {min} other active users.',
+  'copilotAdoption.page.compositionHiddenFewPeople': 'Composition is hidden because fewer than {min} people are behind at least one week. Use the line chart below, which leaves those weeks out.',
   'copilotAdoption.page.shareAllCopilotActivityCohortActiveLicensedUsersHeaviest': 'Share of all Copilot activity by cohort of active licensed users, heaviest first.',
   'copilotAdoption.page.howConcentratedUsage2': 'How concentrated usage is',
   'copilotAdoption.page.activeLicensedUsersRankedInteractionCountCutCohortsShowing': 'Active licensed users ranked by interaction count and cut into cohorts, showing what share of all activity each accounts for.',
@@ -816,6 +852,12 @@ export const copilotAdoption = {
   // A side, the agent figures or the builders of a department withheld from a reader without See PII (#844)
   'copilotAdoption.combinedViews.segment.withheld.revealsSmallerGroup':
     'Hidden: with the tenant\u2019s figures, this department\u2019s would reveal those of a department too small to list',
+  'copilotAdoption.combinedViews.segment.agentShares.withheld':
+    'Hidden: fewer than {count} agent users in this department, or its figures would reveal those of a department like that',
+  'copilotAdoption.combinedViews.agents.withheld':
+    'Fewer than {count} people used an agent in this period, so how many did, and what they did, is hidden. A dash is not a zero.',
+  'copilotAdoption.combinedViews.agents.departmentsFloored':
+    'The department figures count only departments with at least {count} active people.',
   'copilotAdoption.combinedViews.segment.builders.fewPeople': 'Hidden: fewer than {count} agent builders in this department',
   'copilotAdoption.combinedViews.segment.builders.revealsSmallerGroup':
     'Hidden: with the tenant\u2019s agent builders, this count would reveal a department with fewer than {count}',
@@ -866,6 +908,13 @@ export const copilotAdoption = {
     'The unlicensed users of one more department, the smallest listed, are hidden too, so that the tenant\u2019s unlicensed users less the departments shown cannot reveal a department too small to list.',
   'copilotAdoption.shared.smallestGroupWithheld.agentDepartments':
     'The agent figures of one more department, the smallest shown, are hidden too, so that the tenant\u2019s active users less the departments shown cannot reveal one too small to list.',
+  'copilotAdoption.shared.smallestGroupWithheld.agentUseDepartments':
+    'One more department, the smallest listed, is left out as well as those with too few agent users to list, so that the tenant\u2019s agent interactions less the departments shown cannot reveal one of those.',
+  // A figure hidden from a reader without See PII because one to four people are behind it (#844)
+  'copilotAdoption.shared.fewPeople': 'Hidden: fewer than {min} people are behind this figure.',
+  'copilotAdoption.shared.smallestGroupWithheld.fewActiveDepartments':
+    'A department is also missing from this chart when too few people used Copilot in it to plot, or when its position would reveal the figures of one of those.',
+  'copilotAdoption.shared.fewPeopleOrReveals': 'Hidden: fewer than {min} people are behind this figure, or it would reveal another figure that is.',
   'copilotAdoption.shared.smallestGroupWithheld.builderDepartments':
     'Agent builders are hidden for a department with too few of them to show, and for one more, the smallest shown, so that the tenant\u2019s builders less the departments shown cannot reveal a smaller count.',
   'copilotAdoption.shared.expandableUser.hideAssessment': 'Hide the full assessment for {user}',
@@ -977,6 +1026,7 @@ export const copilotAdoption = {
   'copilotAdoption.page.kpi.seatHolderTimeSaved.label': 'Time already saved by seat holders',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.one': 'Modelled from observed Copilot actions by {users} seat holder.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.hint.other': 'Modelled from observed Copilot actions by {users} seat holders.',
+  'copilotAdoption.page.kpi.seatHolderTimeSaved.withheld': 'This estimate is withheld to protect a small group.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.open': 'Review on Licensed users',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.what': 'How much time the Copilot seats already paid for may be giving back in the selected period.',
   'copilotAdoption.page.kpi.seatHolderTimeSaved.how': 'Observed Outlook, Office and Teams meeting Copilot actions are multiplied by visible credits. Copilot Chat and other non-agent surfaces default to zero minutes because Microsoft publishes no per-prompt credit, and the value is editable on the Licensed users tab. Agent and Cowork activity is excluded; existing-user Cowork benefit is not estimated.',
@@ -1003,6 +1053,7 @@ export const copilotAdoption = {
   'copilotAdoption.leadership.reason.stateUnavailable': 'its settings storage could not be reached.',
   'copilotAdoption.leadership.reason.membershipChanging': 'the membership is being updated. Reload in a moment.',
   'copilotAdoption.leadership.reason.complementTooSmall': 'Hidden: fewer than {min} licensed people are outside the leadership group, so comparing it with the whole tenant would single them out.',
+  'copilotAdoption.leadership.reason.tooFewActive': 'Hidden: fewer than {min} licensed people used Copilot in this period, in the leadership group or outside it.',
   'copilotAdoption.leadership.points': '{value} pts',
   'copilotAdoption.leadership.cohort': '{licensed} licensed leaders, {active} of them active. Membership read on {date}.',
   'copilotAdoption.leadership.column.measure': 'Measure',

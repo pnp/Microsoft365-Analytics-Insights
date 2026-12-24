@@ -1013,6 +1013,7 @@ const TIME_SAVED_ASSUMPTION_SPECS: TimeSavedAssumptionSpec[] = [
       chatUsers: [],
       // The cap the list reached - rendered only when it did.
       capped: ['maxCandidates'],
+      partialData: [],
       lowerBound: ['conservativePercent'],
       potential: [],
       notMeasured: [],
@@ -1800,16 +1801,13 @@ function teamsSegmentKeysFromScoring(): string[] {
 }
 
 function teamsMeetingBucketKeys(): Record<keyof typeof TEAMS_MEETING_BUCKET_LABEL_KEYS, string[]> {
-  const source = readFileSync(join(process.cwd(), '..', '..', '..', 'Common', 'Entities', 'TeamsExplorer', 'SqlTeamsExplorerStore.cs'), 'utf8');
-  const sizeBlock = source.match(/private static List<TeamsBucketRow> BuildSizeBuckets[\s\S]*?var buckets = new\[\]\s*\{([\s\S]*?)\};/)?.[1] ?? '';
-  const durationBlock = source.match(/private static List<TeamsBucketRow> BuildDurationBuckets[\s\S]*?var buckets = new\[\]\s*\{([\s\S]*?)\};/)?.[1] ?? '';
-  const periodBlock = source.match(/private static List<TeamsBucketRow> BuildPeriodOfDay[\s\S]*?var buckets = new\[\]\s*\{([\s\S]*?)\};/)?.[1] ?? '';
-
-  return {
-    size: sortedUnique([...sizeBlock.matchAll(/Key = "([^"]+)"/g)].map((m) => m[1])),
-    duration: sortedUnique([...durationBlock.matchAll(/Key = "([^"]+)"/g)].map((m) => m[1])),
-    period: sortedUnique([...periodBlock.matchAll(/Key = "([^"]+)"/g)].map((m) => m[1])),
+  const source = readFileSync(join(process.cwd(), '..', '..', '..', 'Common', 'Entities', 'TeamsExplorer', 'TeamsCallBuckets.cs'), 'utf8');
+  const keysOf = (list: string) => {
+    const block = source.match(new RegExp(`IReadOnlyList<TeamsCallBucket> ${list} = new\\[\\]\\s*\\{([\\s\\S]*?)\\};`))?.[1] ?? '';
+    return sortedUnique([...block.matchAll(/Key = "([^"]+)"/g)].map((m) => m[1]));
   };
+
+  return { size: keysOf('Size'), duration: keysOf('Duration'), period: keysOf('Period') };
 }
 
 describe('Teams Explorer segment and meeting bucket labels', () => {
@@ -2196,6 +2194,7 @@ const SERVER_PLACEHOLDER_SOURCES = [
   ['Common', 'Entities', 'CopilotAdoption', 'CopilotAdoptionSql.cs'],
   ['Common', 'Entities', 'Copilot', 'CopilotAccessedResourceTaxonomy.cs'],
   ['Common', 'Entities', 'SpoWebActivity', 'WebActivitySql.cs'],
+  ['Common', 'Entities', 'SpoWebActivity', 'WebActivityWithholding.cs'],
   ['Common', 'Entities', 'TeamsExplorer', 'TeamsExplorerSql.cs'],
   ['Web', 'Controllers', 'ReportsAPIController.cs'],
   ['Web', 'Controllers', 'ReportsAPIController.OfficeApps.cs'],

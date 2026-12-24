@@ -126,7 +126,18 @@ namespace Tests.UnitTests
         // procedures and three NULLable read_audit columns for the conversation browser; also raw-SQL with the
         // predecessor snapshot verbatim. SimplifyConversationReads then replaces the read procedures without
         // changing the model. ExplainConversationAppMatches adds read metadata with the same unchanged snapshot.
-        private const string LatestId = "202612161500001_ExplainConversationAppMatches";
+        // AddTeamsScoredMessageCount adds the nullable Teams channel-day sentiment denominator and a new EF snapshot.
+        // BoundConversationCaptureGapStatus changes only a stored procedure and reuses that snapshot.
+        // PinConversationThreadPages adds nullable metadata outside the EF model and also reuses that snapshot.
+        // RecordInstallLogOffset adds a nullable DateTimeOffset on the mapped install-history entity.
+        // IndexSentEmailRecipientAddresses reuses that snapshot.
+        // DeduplicateConversationKeywordPages alters list_threads without changing that snapshot.
+        // PreserveConversationKeywordCandidates alters list_threads without changing that snapshot.
+        // AddTeamsChannelReplayProtection adds importer-owned tables outside the EF model.
+        // MatchRenderedConversationWords alters list_threads without changing that snapshot.
+        // CheckpointCopilotTurnRepair adds an unmapped repair checkpoint table and reuses that snapshot.
+        // WidenCopilotInteractionIds makes the Copilot interaction ID a bigint, with a new EF snapshot.
+        private const string LatestId = "202612221200001_WidenCopilotInteractionIds";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

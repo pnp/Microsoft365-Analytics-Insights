@@ -17,7 +17,7 @@ import {
   saveInvestmentSettings,
 } from '../api/copilotInvestmentApi';
 import { ILLUSTRATIVE_SCENARIO } from '../components/copilotInvestment/WhatIfDialog';
-import type { CopilotInvestmentSummary, InvestmentPeoplePage } from '../types/copilotInvestment';
+import type { CopilotInvestmentSummary, CopilotInvestmentSuppressedSummary, InvestmentPeoplePage } from '../types/copilotInvestment';
 
 // Whole-page tests that open dialogs several times: under a parallel run the Fluent tree renders slowly, so the async
 // matchers and each test get the same headroom LicenceActivityPage.test.tsx gives its page tests.
@@ -328,6 +328,33 @@ describe('CopilotInvestmentPage', () => {
     expect(await screen.findAllByText(withheld)).toHaveLength(1);
   });
 
+  it('marks a pool few people consumed from, and a week few people used Copilot in, as withheld - not unknown, not missing', async () => {
+    const base = summary();
+    vi.mocked(fetchInvestmentSummary).mockResolvedValue(
+      summary({
+        individualDataHidden: true,
+        tenantBalances: [{ ...base.tenantBalances[0], consumed: null, remaining: null, withheld: true }],
+        trajectory: {
+          ...base.trajectory,
+          weeks: [{ weekStart: '2026-09-28T00:00:00Z', activeHolders: null, share: null, withheld: true }, ...base.trajectory.weeks.slice(1)],
+        },
+        findings: base.findings.filter((f) => f.code !== 'trajectory'),
+      }),
+    );
+    renderWithProvider(<CopilotInvestmentPage />, { access: { administration: false, seePii: false } });
+
+    const weeks = await screen.findByRole('list', { name: 'Is use growing?' });
+    expect(within(weeks).getByRole('listitem', { name: /not shown, because fewer than 5 people used Copilot/ })).toBeInTheDocument();
+    expect(within(weeks).getAllByRole('listitem', { name: /not covered by the audit import/ })).toHaveLength(1);
+    expect(screen.getByText('Weeks in which fewer than 5 licensed users used Copilot are not shown.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Credits & sources' }));
+    const pool = await screen.findByText('150,000');
+    const row = pool.closest('tr')!;
+    expect(within(row).getAllByRole('img', { name: 'Not shown: it could single out fewer than 5 people' })).toHaveLength(2);
+    expect(within(row).queryByText('Unknown')).not.toBeInTheDocument();
+  });
+
   it('says what is withheld in Spanish too', async () => {
     vi.mocked(fetchInvestmentSummary).mockResolvedValue(withheldSummary());
     renderWithProvider(<CopilotInvestmentPage />, { language: 'es', access: { administration: false, seePii: false } });
@@ -341,6 +368,42 @@ describe('CopilotInvestmentPage', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Valor y umbral de rentabilidad' }));
     const bands = await screen.findByRole('table', { name: 'Por nivel de adopción' });
     expect(within(bands).getAllByRole('img', { name: 'No se muestra: podría identificar a menos de 5 personas' })).toHaveLength(8);
+  });
+
+  it('replaces stale figures on refresh with the withheld view and keeps the count-only workbook available', async () => {
+    const fixture = summary();
+    renderWithProvider(<CopilotInvestmentPage />, { language: 'es', access: { administration: false, seePii: false } });
+    fireEvent.click(screen.getByRole('tab', { name: 'Créditos y fuentes' }));
+    expect(await screen.findByRole('table', { name: 'Por servicio' })).toBeInTheDocument();
+    await waitFor(() => expect(fetchInvestmentTrend).toHaveBeenCalledTimes(1));
+    const refresh = screen.getByRole('button', { name: 'Actualizar' });
+    await waitFor(() => expect(refresh).toBeEnabled());
+
+    let resolveRefresh!: (result: CopilotInvestmentSuppressedSummary) => void;
+    vi.mocked(fetchInvestmentSummary).mockReturnValueOnce(new Promise((resolve) => { resolveRefresh = resolve; }));
+    fireEvent.click(refresh);
+    expect(screen.queryByRole('table', { name: 'Por servicio' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Informe de Excel' })).not.toBeInTheDocument();
+
+    await act(async () => resolveRefresh({
+      suppressed: true,
+      seatHolders: 6,
+      minimumPeople: 5,
+      generatedUtc: fixture.generatedUtc,
+      fromUtc: fixture.fromUtc,
+      toUtc: fixture.toUtc,
+      windowDays: fixture.windowDays,
+      filtered: true,
+    }));
+
+    const notice = await screen.findByText(/^Solo se muestra el número de titulares/);
+    expect(notice).toHaveTextContent('Las cifras basadas en menos de 5 titulares podrían identificar a personas.');
+    expect(screen.getByText('Titulares de licencias de Copilot: 6')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Simulación' })).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'Informe de Excel' })).toHaveAttribute('href', expect.stringContaining('language=es'));
+    expect(fetchInvestmentTrend).toHaveBeenCalledTimes(1);
   });
 
   it('shows a quadrant withheld from a reader without See PII by its count alone, never a zero', async () => {

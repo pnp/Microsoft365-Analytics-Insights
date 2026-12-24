@@ -11,7 +11,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { ArrowDown16Regular, ArrowLeft16Regular, BotSparkle16Regular, Person16Regular, Search16Regular } from '@fluentui/react-icons';
-import type { ConversationThreadMessage } from '../../api/conversationContentApi';
+import type { ConversationInteractionId, ConversationThreadMessage } from '../../api/conversationContentApi';
 import { formatDateParts, formatNumber, parseApiDate, plural, useT } from '../../i18n';
 import Spinner from '../Spinner';
 import { copilotAppName } from '../shared/copilotAppName';
@@ -235,7 +235,7 @@ export default function ThreadView({
   const more = Boolean(result?.moreAvailable && result.nextCursor);
   const standing = result ? matchStanding(messages, match, more) : 'none';
   const headingId = `${idPrefix}-heading`;
-  const messageId = (interactionId: number) => `${idPrefix}-message-${interactionId}`;
+  const messageId = (interactionId: ConversationInteractionId) => `${idPrefix}-message-${interactionId}`;
   const revealMatch = () => {
     if (!match) return;
     const element = document.getElementById(messageId(match.interactionId));

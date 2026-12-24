@@ -16,6 +16,9 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.page.range': 'Del {from} al {to} \u00b7 {days} días',
   'copilotInvestment.page.generated': 'Generado el {when}',
   'copilotInvestment.page.filtered': 'Acotado por los filtros de arriba',
+  'copilotInvestment.suppressed.title': 'Cifras ocultas',
+  'copilotInvestment.suppressed.body':
+    'Solo se muestra el número de titulares de licencias. Las cifras basadas en menos de {minimum} titulares podrían identificar a personas.',
 
   'copilotInvestment.period.ariaLabel': 'Periodo del informe',
   'copilotInvestment.period.last7': 'Últimos 7 días',
@@ -28,6 +31,7 @@ const copilotInvestment: Record<keyof typeof en, string> = {
     'Descargue el resumen, el modelo de valor, la vista por organización, las fuentes de créditos, los supuestos y el método en un libro de Excel, con la hoja de personas.',
   'copilotInvestment.controls.excelReadyNoPii':
     'Descargue todas las cifras agregadas, los supuestos y el método en un libro de Excel. Las personas con nombre se omiten: para eso hace falta el permiso Ver PII.',
+  'copilotInvestment.controls.excelSuppressed': 'Descargue el número de titulares de licencias y el motivo por el que se ocultan las demás cifras.',
   'copilotInvestment.controls.excelLoading': 'Disponible cuando se haya cargado el informe.',
   'copilotInvestment.controls.print': 'Imprima esta pestaña o guárdela como PDF.',
   'copilotInvestment.controls.whatIf': 'Simulación',
@@ -194,6 +198,8 @@ const copilotInvestment: Record<keyof typeof en, string> = {
   'copilotInvestment.exec.trajectory.noData': 'Aún no hay suficientes semanas completas para mostrar una tendencia.',
   'copilotInvestment.exec.trajectory.week': 'Semana del {date}: {count} activos ({share})',
   'copilotInvestment.exec.trajectory.notCovered': 'Semana del {date}: sin cobertura de la importación de auditoría',
+  'copilotInvestment.exec.trajectory.withheld': 'Semana del {date}: no se muestra, porque menos de {count} personas usaron Copilot',
+  'copilotInvestment.exec.trajectory.withheldNote': 'No se muestran las semanas en las que menos de {count} titulares usaron Copilot.',
 
   'copilotInvestment.exec.findings.title': 'Lo que dice la evidencia',
   'copilotInvestment.exec.findings.empty': 'Nada destaca en este periodo.',

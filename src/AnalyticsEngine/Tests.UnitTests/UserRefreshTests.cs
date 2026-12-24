@@ -3,6 +3,7 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.CopilotAdoption;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.UserDiagnostics;
 using Common.Entities;
+using Common.Entities.Config;
 using Common.Entities.CopilotAdoption;
 using Common.Entities.Licences;
 using Common.Entities.State;
@@ -17,8 +18,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using UnitTests.FakeLoaderClasses;
 using UserGroupsFilterModel = Common.Entities.Config.UserGroupsFilterModel;
+using WebJob.Office365ActivityImporter.Engine;
 using WebJob.Office365ActivityImporter.Engine.Graph;
+using WebJob.Office365ActivityImporter.Engine.Graph.Sections;
 
 namespace Tests.UnitTests
 {
@@ -177,9 +181,30 @@ namespace Tests.UnitTests
             };
             var desired = new HashSet<UserLicenseAssignment>(Enumerable.Range(1, UserLicenseProcessor.FencedWriteChunk + 10).Select(u => new UserLicenseAssignment(u, 1)));
 
-            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => processor.ReconcileCollectedUserLicenses(null, desired.Select(d => d.UserId).ToList(), desired));
+            var settings = new AppConfig
+            {
+                ForceGraphMetadataImport = false,
+                ImportJobSettings = new ImportTaskSettings { GraphUsersMetadata = true, GraphUsageReports = true },
+            };
+            var schedule = new InMemoryImportLastRunStore();
+            var clock = new FixedClock(Start);
+            var laterSections = 0;
+            var sections = GraphImportSectionCompositionTests.MetadataFactory(settings, schedule, clock,
+                async () =>
+                {
+                    await processor.ReconcileCollectedUserLicenses(null, desired.Select(d => d.UserId).ToList(), desired);
+                    return true;
+                },
+                (days, client, scope) => { laterSections++; return Task.FromResult(true); });
+            var importer = new GraphImporter(AnalyticsLogger.ConsoleOnlyTracer(), settings, sections, schedule, clock);
+
+            await importer.GetAndSaveAllGraphData(settings);
 
             Assert.AreEqual(UserLicenseProcessor.FencedWriteChunk, store.Added, "Exactly one chunk landed; none started after the lock was lost.");
+            Assert.AreEqual(1, laterSections, "A lost writer lock stops the refresh, not the Graph pass.");
+            var key = ProductionGraphImportSectionFactory.GraphUsersMetadataLastImportedKey;
+            Assert.IsNull(await schedule.GetLastRunUtc(key));
+            Assert.AreEqual(1, (await schedule.GetFailureState(key))?.ConsecutiveFailures);
         }
 
         [TestMethod]

@@ -2,7 +2,6 @@ using Common.Entities;
 using Common.Entities.Entities;
 using Common.Entities.Entities.Teams;
 using Common.Entities.TeamsExplorer;
-using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.Data.Entity.Migrations;
@@ -30,14 +29,10 @@ namespace Tests.UnitTests
     [TestCategory("SqlIntegration")]
     public class TeamsExplorerPopulationSqlIntegrationTests
     {
-        private const string MasterConnection =
-            @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=true;TrustServerCertificate=True";
-
         /// <summary>The disabled account's channel messages: its activity, whoever can see it.</summary>
         private const long DisabledChannelMessages = 450;
 
-        private static string _database;
-        private static string _connectionString;
+        private static ScratchDatabase _database;
         private static TeamsExplorerQuery _window;
         private static TeamsExplorerQuery _powerWeek;
         private static DateTime _earlierWeek;
@@ -50,32 +45,21 @@ namespace Tests.UnitTests
             // The Monday (TeamsExplorerSql.WeekBucket) of a week inside a 90-day window and wholly before the 28-day one.
             var earlier = _window.UsageToExclusiveUtc.AddDays(-45);
             _earlierWeek = earlier.AddDays(-((earlier - new DateTime(1900, 1, 1)).Days % 7));
-            _database = "TeamsExplorerPopulation_" + Guid.NewGuid().ToString("N").Substring(0, 12);
-            _connectionString =
-                $@"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog={_database};Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True";
-
-            Execute(MasterConnection, ScratchDatabase.CreateDatabaseSql(_database));
+            _database = ScratchDatabase.Create("TeamsExplorerPopulation");
             new DbMigrator(new Configuration
             {
-                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_connectionString, "Microsoft.Data.SqlClient"),
+                TargetDatabase = new System.Data.Entity.Infrastructure.DbConnectionInfo(_database.ConnectionString, "Microsoft.Data.SqlClient"),
             }).Update();
 
             Seed();
         }
 
         [ClassCleanup]
-        public static void DropDatabase()
-        {
-            if (_database == null) return;
-            SqlConnection.ClearAllPools();
-            Execute(MasterConnection,
-                $"IF DB_ID('{_database}') IS NOT NULL BEGIN " +
-                $"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
-        }
+        public static void DropDatabase() => _database?.Drop(timeoutSeconds: 30);
 
         private static void Seed()
         {
-            using (var db = new AnalyticsEntitiesContext(_connectionString, true, false))
+            using (var db = new AnalyticsEntitiesContext(_database.ConnectionString, true, false))
             {
                 var analysts = new UserDepartment { Name = "Contoso Analysts" };
                 var engineering = new UserDepartment { Name = "Contoso Engineering" };
@@ -244,6 +228,18 @@ namespace Tests.UnitTests
         private static int SegmentsOf(TeamsSegmentTrendPoint week) => (week.Power ?? 0) + (week.Regular ?? 0) + (week.Light ?? 0);
 
         [TestMethod]
+        public async Task People_ChampionsExcludeDisabledAccountsWithoutChangingHistoricalDepartmentCounts()
+        {
+            var people = await NewStore().GetPeopleAsync(_powerWeek);
+            AssertNoQueryFailed(people);
+
+            CollectionAssert.AreEqual(
+                new[] { "person1@contoso.com", "person2@contoso.com", "person3@contoso.com" },
+                people.Champions.Select(p => p.UserPrincipalName).ToArray());
+            Assert.AreEqual(4, people.ChampionsByDepartment.Single(d => d.Name == "Contoso Analysts").Count);
+        }
+
+        [TestMethod]
         public async Task People_OverTheDirectoryPopulation_EveryDepartmentsPowerUsersAddUpToThePowerSegment_AndLeaveTheDisabledAccountOut()
         {
             var store = NewStore();
@@ -282,18 +278,6 @@ namespace Tests.UnitTests
         }
 
         private static SqlTeamsExplorerStore NewStore() =>
-            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_connectionString));
-
-        private static void Execute(string connectionString, string sql)
-        {
-            using (var connection = new SqlConnection(connectionString))
-            using (var command = connection.CreateCommand())
-            {
-                connection.Open();
-                command.CommandText = sql;
-                command.CommandTimeout = 0;
-                command.ExecuteNonQuery();
-            }
-        }
+            new SqlTeamsExplorerStore(new ConnectionStringAnalyticsDbContextFactory(_database.ConnectionString));
     }
 }

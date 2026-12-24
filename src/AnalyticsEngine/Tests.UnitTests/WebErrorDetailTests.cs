@@ -44,6 +44,18 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public void ProductionHost_SetsTheBrowserHeadersBeforeAnythingCanAnswer()
+        {
+            var source = File.ReadAllText(WebProjectFile("Program.cs"));
+            var headers = source.IndexOf("app.UsePortalResponseHeaders()", StringComparison.Ordinal);
+            var firstResponder = new[] { "app.UseExceptionHandler", "app.UseCopilotCostCallback", "app.UsePortalStaticFiles", "app.UseRouting" }
+                .Min(call => source.IndexOf(call, StringComparison.Ordinal));
+
+            Assert.IsTrue(headers >= 0, "Program.cs must register the portal's response headers.");
+            Assert.IsTrue(firstResponder > headers, "Static documents, errors and the billing callback need the headers too.");
+        }
+
+        [TestMethod]
         public async Task AgentCosts_UnexpectedFailure_SendsItsCode_ButNotTheExceptionMessage()
         {
             var store = new ThrowingAgentCostStore("synthetic private detail: Server=contoso-sql.database.windows.net");

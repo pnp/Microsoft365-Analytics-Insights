@@ -208,6 +208,26 @@ describe('ReportsPage', () => {
     expect(mockCategories).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['en', 'Prompt phrase and language charts are not shown. They require the See PII permission.'],
+    ['es', 'No se muestran los gráficos de frases e idiomas de las solicitudes. Requieren el permiso Ver PII.'],
+  ] as const)('explains withheld prompt charts in %s without hiding other insights', async (language, notice) => {
+    await loadCatalog(language);
+    mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true, copilotInteractionHistory: true });
+    mockArea.mockResolvedValue({
+      ...areaData,
+      promptBreakdownsWithheld: true,
+      charts: [baseChart({ key: 'copilot-sentiment', type: 'timeseries' })],
+    });
+    renderReport('/insights/reports/copilot-prompts', language);
+
+    expect(await screen.findByText(notice)).toBeVisible();
+    expect(screen.queryByText(translateStatic(language, 'reports.chart.copilot-key-phrases.title'))).not.toBeInTheDocument();
+    expect(screen.queryByText(translateStatic(language, 'reports.chart.copilot-languages.title'))).not.toBeInTheDocument();
+    expect(screen.getByText(translateStatic(language, 'reports.chart.copilot-sentiment.title'))).toBeVisible();
+    expect(await screen.findByText(translateStatic(language, 'promptCategories.title'))).toBeVisible();
+  });
+
   it('explains the prompt-sentiment line and how much of the period it covers, under that chart only', async () => {
     mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true, copilotInteractionHistory: true });
     mockArea.mockResolvedValue({
@@ -220,6 +240,7 @@ describe('ReportsPage', () => {
     renderReport('/insights/reports/copilot-prompts');
 
     expect(await screen.findByText(/^Scored prompts: 250 of 1,000 imported prompts in this period \(25%\)\./)).toBeVisible();
+    expect(screen.queryByText(/They require the See PII permission/)).not.toBeInTheDocument();
     expect(screen.getAllByText('How to read this chart')).toHaveLength(1);
     expect(screen.getByText(/It is not satisfaction or prompt quality/)).toBeVisible();
   });
@@ -606,6 +627,23 @@ describe('ReportsPage', () => {
     expect(screen.queryByText(/Showing the last/)).not.toBeInTheDocument();
   });
 
+  it.each(['en', 'es'] as const)('explains why no Office apps totals can be shown (%s)', async (language) => {
+    await loadCatalog(language);
+    mockAreas.mockResolvedValue({ ...NO_AREAS, officeApps: true });
+    mockArea.mockResolvedValue({
+      ...areaData,
+      area: 'office-apps',
+      charts: [baseChart({ key: 'office-apps-popularity', categories: [], minimumGroupSize: 5 })],
+    });
+
+    renderReport('/insights/reports/office-apps', language);
+
+    expect(await screen.findByText(translateStatic(language, 'reports.withheld.officeAppsNone'))).toBeInTheDocument();
+    expect(screen.getByText(translateStatic(language, 'reports.withheld.officeApps').replace('{count}', '5'))).toBeInTheDocument();
+    expect(screen.queryByText(translateStatic(language, 'charts.empty.noDataForPeriod'))).not.toBeInTheDocument();
+    expect(screen.queryByText(translateStatic(language, 'reports.chart.noData'))).not.toBeInTheDocument();
+  });
+
   /** For a reader without See PII the server charts only agents five or more people used (#844), and says so. */
   it('says which agents a reader without See PII is shown', async () => {
     mockAreas.mockResolvedValue({ ...NO_AREAS, copilot: true });
@@ -658,4 +696,35 @@ describe('ReportsPage', () => {
     expect(screen.queryByText(translateStatic(language, 'charts.empty.noDataForPeriod'))).not.toBeInTheDocument();
     expect(screen.queryByText(translateStatic(language, 'reports.chart.noData'))).not.toBeInTheDocument();
   });
+
+  const week = (weekStart: string, value: number | null, withheld?: boolean) =>
+    ({ weekStart, value, ...(withheld ? { withheld } : {}) });
+
+  /** #844: the server sends a gap and a fact, and the page must say it is not an absence of activity. */
+  it.each((['en', 'es'] as const).flatMap(language => ([
+    ['some weeks', { key: 'usage-active', type: 'timeseries', minimumGroupSize: 5, series: [{ name: 'Teams', points: [week('2026-01-05T00:00:00Z', 20), week('2026-01-12T00:00:00Z', null, true)] }] },
+      'reports.withheld.weeks'],
+    ['every week', { key: 'usage-active', type: 'timeseries', minimumGroupSize: 5, series: [{ name: 'Teams', points: [week('2026-01-05T00:00:00Z', null, true)] }] },
+      'reports.withheld.weeksNone'],
+    ['a whole period', { key: 'spo-by-type', type: 'bar', minimumGroupSize: 5, categories: [], periodWithheld: true },
+      'reports.withheld.period'],
+    ['an uncounted period', { key: 'spo-by-type', type: 'bar', minimumGroupSize: 5, categories: [], periodWithheld: true, peopleUnchecked: true },
+      'reports.withheld.unchecked'],
+    ['some bars', { key: 'office-apps-platforms', type: 'bar', minimumGroupSize: 5, withheldItems: 1, categories: [{ label: 'Windows', value: 20 }] },
+      'reports.withheld.bars'],
+    ['every bar', { key: 'office-apps-platforms', type: 'bar', minimumGroupSize: 5, withheldItems: 2, categories: [] },
+      'reports.withheld.barsNone'],
+  ] as const).map(([what, chart, key]) => [language, what, chart, key] as const)))(
+    'explains in %s that %s is withheld, once, and never as no data', async (language, _what, chart, key) => {
+      await loadCatalog(language);
+      mockAreas.mockResolvedValue({ ...NO_AREAS, usage: true });
+      mockArea.mockResolvedValue({ ...areaData, area: 'usage', charts: [baseChart(chart as unknown as Partial<ReportChart>)] });
+
+      renderReport('/insights/reports/usage', language);
+
+      expect(await screen.findAllByText(translateStatic(language, key).replaceAll('{count}', '5'))).toHaveLength(1);
+      expect(screen.queryByText(translateStatic(language, 'charts.empty.noDataForPeriod'))).not.toBeInTheDocument();
+      expect(screen.queryByText(translateStatic(language, 'reports.chart.noData'))).not.toBeInTheDocument();
+      expect(screen.queryByText(translateStatic(language, 'reports.withheld.prompts').replaceAll('{count}', '5'))).not.toBeInTheDocument();
+    });
 });

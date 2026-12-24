@@ -24,7 +24,7 @@ namespace Web.AnalyticsWeb.Models.UserImport
 
     /// <summary>
     /// The User import page's keys in the runtime state table: the delta token in the
-    /// <see cref="StatePartitions.UserImport"/> partition, the last-completed stamp in
+    /// <see cref="StatePartitions.UserImport"/> partition, the last-completed stamp and retry backoff in
     /// <see cref="StatePartitions.ImportSchedule"/> - the same partitions the importer writes them to.
     /// </summary>
     internal sealed class StateTableUserImportCheckpointStore : IUserImportCheckpointStore
@@ -45,7 +45,9 @@ namespace Web.AnalyticsWeb.Models.UserImport
         public Task<bool> DeleteKeyAsync(string key) => StoreFor(key).DeleteAsync(key);
 
         private IKeyValueStore StoreFor(string key)
-            => string.Equals(key, UserImportCheckpointKeys.LastCompleted, StringComparison.Ordinal) ? _schedule : _checkpoints;
+            => string.Equals(key, UserImportCheckpointKeys.LastCompleted, StringComparison.Ordinal) ||
+                string.Equals(key, ImportScheduleKeys.FailedAttempts(UserImportCheckpointKeys.LastCompleted), StringComparison.Ordinal)
+                ? _schedule : _checkpoints;
     }
 
     /// <summary>Storage is configured but could not be reached, or failed the request.</summary>
@@ -181,8 +183,8 @@ namespace Web.AnalyticsWeb.Models.UserImport
 
         /// <summary>
         /// Deletes the stored checkpoint, so the next user import reads every user. With
-        /// <paramref name="runOnNextCycle"/>, also deletes the last-completed stamp so that run happens on the next
-        /// import cycle rather than once the interval has passed.
+        /// <paramref name="runOnNextCycle"/>, also deletes the last-completed stamp and any retry backoff
+        /// so that run is due on the next import cycle.
         /// </summary>
         internal async Task<UserImportCheckpointClearResult> ClearAsync(bool runOnNextCycle)
         {
@@ -193,6 +195,7 @@ namespace Web.AnalyticsWeb.Models.UserImport
 
             var keys = await ResolveCheckpointKeysAsync();
             var result = new UserImportCheckpointClearResult();
+            var backoffCleared = false;
             await WithStore("clear", async store =>
             {
                 // Every key, not only until one is found: each is a checkpoint a later run could resume from.
@@ -207,6 +210,7 @@ namespace Web.AnalyticsWeb.Models.UserImport
                 if (runOnNextCycle)
                 {
                     result.LastCompletedCleared = await store.DeleteKeyAsync(UserImportCheckpointKeys.LastCompleted);
+                    backoffCleared = await store.DeleteKeyAsync(ImportScheduleKeys.FailedAttempts(UserImportCheckpointKeys.LastCompleted));
                 }
             });
 
@@ -214,11 +218,12 @@ namespace Web.AnalyticsWeb.Models.UserImport
                 ? "the stored /users/delta checkpoint was deleted"
                 : "there was no stored /users/delta checkpoint to delete";
             var schedule = !runOnNextCycle
-                ? "it runs when its interval next allows"
+                ? "it runs when its schedule next allows"
                 : result.LastCompletedCleared
                     ? "the last-completed stamp was deleted too, so it runs on the next import cycle"
-                    : "no last-completed stamp was recorded, so it is already due on the next import cycle";
-            _logger?.LogWarning($"User import - checkpoint cleared from the web portal (Administration > User import): {checkpoint}. The next user import reads the full user list; {schedule}.");
+                    : "no last-completed stamp was recorded, so it runs on the next import cycle";
+            var backoff = backoffCleared ? " The retry backoff was also cleared." : string.Empty;
+            _logger?.LogWarning($"User import - checkpoint cleared from the web portal (Administration > User import): {checkpoint}. The next user import reads the full user list; {schedule}.{backoff}");
 
             return result;
         }

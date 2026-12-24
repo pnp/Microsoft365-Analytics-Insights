@@ -43,6 +43,18 @@ export const copilotAdoptionAgents = {
   'copilotAdoptionAgents.agents.department.sqlTitle': 'SQL behind this chart',
 
   // Inventory table
+  // What a reader without See PII is told where an agent used by one to four people has no figures (#844)
+  'copilotAdoptionAgents.agents.withheld.cell': 'Hidden',
+  'copilotAdoptionAgents.agents.withheld.licensedUsers': 'Licensed users hidden',
+  'copilotAdoptionAgents.agents.withheld.effort':
+    'Some agents are left out: fewer than {min} people used them, or their figures would reveal those of an agent like that.',
+  'copilotAdoptionAgents.agents.withheld.effortEmpty':
+    'No agent can be shown here: fewer than {min} people used each one, or its figures would reveal those of an agent like that.',
+  'copilotAdoptionAgents.agents.withheld.inventory':
+    'A dash marked hidden is not a zero. The figures of an agent used by fewer than {min} people are hidden, and so are figures that would reveal them. Agents with every figure hidden are listed last, in alphabetical order.',
+  'copilotAdoptionAgents.agents.withheld.healthReason': 'The reason is hidden because it quotes figures that are hidden for this agent.',
+  'copilotAdoptionAgents.agents.withheld.growth':
+    'A dash here is a hidden figure, not a zero: fewer than {min} people used agents in that period, or the figure would reveal one like that.',
   'copilotAdoptionAgents.agents.inventory.title': 'Agent inventory',
   'copilotAdoptionAgents.agents.inventory.description': 'Every agent seen in the last {days} days, busiest first.',
   'copilotAdoptionAgents.agents.inventory.what': 'Every Copilot agent that has been used at least once in the history window, with how many people use it, how much, how broadly, and the verdict on it.',

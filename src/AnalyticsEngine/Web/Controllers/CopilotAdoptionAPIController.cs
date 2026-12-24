@@ -748,7 +748,8 @@ namespace Web.AnalyticsWeb.Controllers
 
         /// <summary>
         /// The distinct email domains, departments and countries present in the analysis, for the
-        /// filter drop-downs. Derived from the already-loaded result rather than from another query.
+        /// filter drop-downs. Readers without See PII cannot use these filters, so they receive only
+        /// the fixed band and tier choices, not directory values from the analysis.
         /// </summary>
         /// <remarks>
         /// Deliberately NOT narrowed by the reader's own scope: this is the list the domain filter itself is
@@ -773,31 +774,41 @@ namespace Web.AnalyticsWeb.Controllers
             var analysis = await TryGetAnalysisAsync(windowDays, from, to, seatLicenceTypeIds, cancellationToken);
             if (analysis == null) return StillBuilding(windowDays, from, to, seatLicenceTypeIds);
 
-            var global = await Scopes.ResolveAsync(Request, User, null, cancellationToken);
-            Func<int, bool> visible = global.IsRestricted ? (Func<int, bool>)global.Includes : _ => true;
-
-            var licensed = analysis.LicensedUsers.Where(u => visible(u.UserId)).ToList();
-            var opportunities = analysis.Opportunities.Where(o => visible(o.UserId)).ToList();
-            var cowork = analysis.CoworkReadiness.Where(c => visible(c.UserId)).ToList();
-            var unlicensed = analysis.UnlicensedUsers.Where(u => visible(u.UserId)).ToList();
-
-            return AnalysisResult(new
+            IReadOnlyList<string> emailDomains = Array.Empty<string>();
+            IReadOnlyList<string> departments = Array.Empty<string>();
+            IReadOnlyList<string> countries = Array.Empty<string>();
+            if (CanSeeIndividuals())
             {
+                var global = await Scopes.ResolveAsync(Request, User, null, cancellationToken);
+                Func<int, bool> visible = global.IsRestricted ? (Func<int, bool>)global.Includes : _ => true;
+
+                var licensed = analysis.LicensedUsers.Where(u => visible(u.UserId)).ToList();
+                var opportunities = analysis.Opportunities.Where(o => visible(o.UserId)).ToList();
+                var cowork = analysis.CoworkReadiness.Where(c => visible(c.UserId)).ToList();
+                var unlicensed = analysis.UnlicensedUsers.Where(u => visible(u.UserId)).ToList();
+
                 // Every population, so a domain that holds no seats at all - an acquired business
                 // using Copilot Chat without ever having been licensed - is still selectable.
                 emailDomains = Distinct(
                     licensed.Select(u => CopilotAdoptionEmailDomain.Label(u.EmailDomain))
                         .Concat(opportunities.Select(o => CopilotAdoptionEmailDomain.Label(o.EmailDomain)))
                         .Concat(cowork.Select(c => CopilotAdoptionEmailDomain.Label(c.EmailDomain)))
-                        .Concat(unlicensed.Select(u => CopilotAdoptionEmailDomain.Label(u.EmailDomain)))),
+                        .Concat(unlicensed.Select(u => CopilotAdoptionEmailDomain.Label(u.EmailDomain))));
                 departments = Distinct(
                     licensed.Select(u => u.Department)
                         .Concat(opportunities.Select(o => o.Department))
-                        .Concat(cowork.Select(c => c.Department))),
+                        .Concat(cowork.Select(c => c.Department)));
                 countries = Distinct(
                     licensed.Select(u => u.Country)
                         .Concat(opportunities.Select(o => o.Country))
-                        .Concat(cowork.Select(c => c.Country))),
+                        .Concat(cowork.Select(c => c.Country)));
+            }
+
+            return AnalysisResult(new
+            {
+                emailDomains,
+                departments,
+                countries,
                 bands = CopilotAdoptionScoring.AllBands
                     .Select(b => new { value = (int)b, name = CopilotAdoptionScoring.BandDisplayName(b) })
                     .ToList(),
@@ -902,7 +913,8 @@ namespace Web.AnalyticsWeb.Controllers
             string sortBy = LicensedUserSortFields.Score,
             bool sortDesc = false,
             string userFilter = null,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            string excelLocale = null)
         {
             if (!TryParseUserFilter(userFilter, out var filter, out var filterError)) return InvalidFilterResponse(filterError);
 
@@ -921,13 +933,8 @@ namespace Web.AnalyticsWeb.Controllers
             var rows = CopilotAdoptionExports.Apply(analysis.LicensedUsers, query).Take(MaxCsvRows).ToList();
 
             return CsvResponse(
-                CsvSerialiser.ToBytes(
-                    rows,
-                    CopilotAdoptionExports.LicensedUserColumns(
-                        analysis.Summary.FiguresIncomplete,
-                        WarningSummary(analysis.Summary))),
-                CsvSerialiser.FileName(ScopedFileNamePrefix("copilot-licensed-users", emailDomain, filter, analysis.Summary), analysis.Summary.GeneratedUtc),
-                analysis.Summary.Diagnostics?.RunId);
+                rows, CopilotAdoptionExports.LicensedUserColumns(analysis.Summary.FiguresIncomplete, WarningSummary(analysis.Summary)),
+                ScopedFileNamePrefix("copilot-licensed-users", emailDomain, filter, analysis.Summary), analysis.Summary, excelLocale);
         }
 
         /// <summary>
@@ -1026,7 +1033,8 @@ namespace Web.AnalyticsWeb.Controllers
             string sortBy = LicenceOpportunitySortFields.Score,
             bool sortDesc = true,
             string userFilter = null,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            string excelLocale = null)
         {
             if (!TryParseUserFilter(userFilter, out var filter, out var filterError)) return InvalidFilterResponse(filterError);
 
@@ -1045,13 +1053,8 @@ namespace Web.AnalyticsWeb.Controllers
             var rows = CopilotAdoptionExports.Apply(analysis.Opportunities, query).Take(MaxCsvRows).ToList();
 
             return CsvResponse(
-                CsvSerialiser.ToBytes(
-                    rows,
-                    CopilotAdoptionExports.LicenceOpportunityColumns(
-                        analysis.Summary.FiguresIncomplete,
-                        WarningSummary(analysis.Summary))),
-                CsvSerialiser.FileName(ScopedFileNamePrefix("copilot-licence-opportunities", emailDomain, filter, analysis.Summary), analysis.Summary.GeneratedUtc),
-                analysis.Summary.Diagnostics?.RunId);
+                rows, CopilotAdoptionExports.LicenceOpportunityColumns(analysis.Summary.FiguresIncomplete, WarningSummary(analysis.Summary)),
+                ScopedFileNamePrefix("copilot-licence-opportunities", emailDomain, filter, analysis.Summary), analysis.Summary, excelLocale);
         }
 
         #endregion
@@ -1141,7 +1144,8 @@ namespace Web.AnalyticsWeb.Controllers
             bool sortDesc = true,
             string userFilter = null,
             bool prospectiveOnly = false,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            string excelLocale = null)
         {
             if (!TryParseUserFilter(userFilter, out var filter, out var filterError)) return InvalidFilterResponse(filterError);
 
@@ -1158,13 +1162,8 @@ namespace Web.AnalyticsWeb.Controllers
             var rows = CopilotAdoptionExports.Apply(analysis.CoworkReadiness, query).Take(MaxCsvRows).ToList();
 
             return CsvResponse(
-                CsvSerialiser.ToBytes(
-                    rows,
-                    CopilotAdoptionExports.CoworkReadinessColumns(
-                        analysis.Summary.FiguresIncomplete,
-                        WarningSummary(analysis.Summary))),
-                CsvSerialiser.FileName(ScopedFileNamePrefix("copilot-cowork-readiness", emailDomain, filter, analysis.Summary), analysis.Summary.GeneratedUtc),
-                analysis.Summary.Diagnostics?.RunId);
+                rows, CopilotAdoptionExports.CoworkReadinessColumns(analysis.Summary.FiguresIncomplete, WarningSummary(analysis.Summary)),
+                ScopedFileNamePrefix("copilot-cowork-readiness", emailDomain, filter, analysis.Summary), analysis.Summary, excelLocale);
         }
 
         #endregion
@@ -1616,12 +1615,15 @@ namespace Web.AnalyticsWeb.Controllers
         /// so Excel renders non-ASCII names correctly, and the charset is declared explicitly for
         /// everything that is not Excel.
         /// </summary>
-        private IActionResult CsvResponse(byte[] csv, string fileName, string runId)
+        private IActionResult CsvResponse<T>(
+            IEnumerable<T> rows, IReadOnlyList<CsvColumn<T>> columns, string prefix, CopilotAdoptionSummary summary, string excelLocale)
         {
-            AddRunIdHeader(Response, runId);
+            var excelCulture = CsvSerialiser.ExcelCulture(excelLocale);
+            var fileName = CsvSerialiser.FileName(excelCulture == null ? prefix : prefix + "-excel", summary.GeneratedUtc);
+            AddRunIdHeader(Response, summary.Diagnostics?.RunId);
 
             // FileContentResult sets Content-Type and an attachment Content-Disposition with the given name.
-            return new FileContentResult(csv, "text/csv; charset=utf-8") { FileDownloadName = fileName };
+            return new FileContentResult(CsvSerialiser.ToBytes(rows, columns, excelCulture), "text/csv; charset=utf-8") { FileDownloadName = fileName };
         }
 
         /// <summary>

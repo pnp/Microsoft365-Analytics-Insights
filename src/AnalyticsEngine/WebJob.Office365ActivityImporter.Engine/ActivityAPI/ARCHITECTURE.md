@@ -416,14 +416,13 @@ From a Developer PowerShell for Visual Studio, in `src/AnalyticsEngine`:
 # Build
 msbuild Tests.UnitTests\Tests.UnitTests.csproj /restore /v:minimal /p:Configuration=Debug
 
-# Run tests (vstest.console)
-vstest.console.exe Tests.UnitTests\bin\Debug\Tests.UnitTests.dll `
-  /TestCaseFilter:"FullyQualifiedName~PowerPlatformAuditEventManagerTests|FullyQualifiedName~OrgURLsFilter"
+# Run tests with a private LocalDB instance
+.\Tests.UnitTests\Run-IsolatedSqlTests.ps1 -Configuration Debug `
+  -Filter 'FullyQualifiedName~PowerPlatformAuditEventManagerTests|FullyQualifiedName~OrgURLsFilter'
 ```
 
-The SQL tests use the LocalDB database `UnitTestingSPOInsights` on `(localdb)\MSSQLLocalDB`. Its
-connection string comes from `Tests.UnitTests/App.Debug.config`, which you copy from
-`deploy/Debug Config Files/Unit tests/` before the first build: `App.config` is generated from
-`App.Template.config` at build time. The test DB auto-migrates on first use (the DEBUG build sets
-`autoUpdate: true`). [CONTRIBUTING](../../../../CONTRIBUTING.md#running-the-tests) covers the
-rest: Azurite, and which tests go Inconclusive without credentials.
+The runner creates a private LocalDB instance and applies migrations in its own catalog before the
+tests run. For Debug, copy the test configuration from `deploy/Debug Config Files/Unit tests/` to
+`Tests.UnitTests/App.Debug.config` before building. `App.config` is generated from
+`App.Template.config` at build time. [CONTRIBUTING](../../../../CONTRIBUTING.md#running-the-tests)
+covers Azurite and which tests go Inconclusive without credentials.

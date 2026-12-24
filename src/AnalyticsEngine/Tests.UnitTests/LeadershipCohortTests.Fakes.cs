@@ -221,50 +221,21 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task Worker_HealthyRefreshMapsAndSavesAgainstItsOwnSyntheticLocalDatabase()
         {
-            var name = "UT_LeadershipPending_" + Guid.NewGuid().ToString("N");
-            const string master = @"Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=True;TrustServerCertificate=True";
-            var connectionString = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(master) { InitialCatalog = name }.ConnectionString;
-            using (var connection = new Microsoft.Data.SqlClient.SqlConnection(master))
+            using (var scratch = ScratchDatabase.Create("LeadershipPending"))
             {
-                await connection.OpenAsync();
-                using (var command = connection.CreateCommand())
-                {
-                    command.CommandText = ScratchDatabase.CreateDatabaseSql(name);
-                    await command.ExecuteNonQueryAsync();
-                }
-                try
-                {
-                    using (var sql = new Microsoft.Data.SqlClient.SqlConnection(connectionString))
-                    {
-                        await sql.OpenAsync();
-                        using (var command = sql.CreateCommand())
-                        {
-                            command.CommandText = @"CREATE TABLE dbo.users (id int NOT NULL PRIMARY KEY, azure_ad_id nvarchar(max) NULL);
-                                INSERT dbo.users (id, azure_ad_id) VALUES (1, '00000000-0000-0000-0000-000000000001'),
-                                (2, '00000000-0000-0000-0000-000000000002');";
-                            await command.ExecuteNonQueryAsync();
-                        }
-                    }
-                    var store = NewStore();
-                    var service = new LeadershipCohortService(store.Store, null, () => Now);
-                    Assert.IsNull((await service.SaveAsync(new LeadershipCohortSaveRequest { GroupId = GroupId.ToString() })).Refresh);
-                    var mapper = new SqlLeadershipCohortUserIdMapper(() => new IsolatedLeadershipContext(connectionString));
-                    var worker = new LeadershipCohortRefresher(store.Store, () => new FakeDirectory(3), mapper,
-                        utcNow: () => Now, gate: new SemaphoreSlim(1, 1));
-                    var result = await worker.RefreshIfDueAsync();
-                    Assert.AreEqual(LeadershipCohortRefreshStatuses.Ready, result.Status);
-                    CollectionAssert.AreEquivalent(new[] { 1, 2 }, (await store.ReadMembersAsync(result)).ToArray());
-                    Assert.AreEqual(2, (await service.GetStatusAsync()).Refresh.MatchedUsers);
-                }
-                finally
-                {
-                    Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
-                    using (var command = connection.CreateCommand())
-                    {
-                        command.CommandText = $"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}]";
-                        await command.ExecuteNonQueryAsync();
-                    }
-                }
+                scratch.Execute(@"CREATE TABLE dbo.users (id int NOT NULL PRIMARY KEY, azure_ad_id nvarchar(max) NULL);
+                    INSERT dbo.users (id, azure_ad_id) VALUES (1, '00000000-0000-0000-0000-000000000001'),
+                    (2, '00000000-0000-0000-0000-000000000002');");
+                var store = NewStore();
+                var service = new LeadershipCohortService(store.Store, null, () => Now);
+                Assert.IsNull((await service.SaveAsync(new LeadershipCohortSaveRequest { GroupId = GroupId.ToString() })).Refresh);
+                var mapper = new SqlLeadershipCohortUserIdMapper(() => new IsolatedLeadershipContext(scratch.ConnectionString));
+                var worker = new LeadershipCohortRefresher(store.Store, () => new FakeDirectory(3), mapper,
+                    utcNow: () => Now, gate: new SemaphoreSlim(1, 1));
+                var result = await worker.RefreshIfDueAsync();
+                Assert.AreEqual(LeadershipCohortRefreshStatuses.Ready, result.Status);
+                CollectionAssert.AreEquivalent(new[] { 1, 2 }, (await store.ReadMembersAsync(result)).ToArray());
+                Assert.AreEqual(2, (await service.GetStatusAsync()).Refresh.MatchedUsers);
             }
         }
 

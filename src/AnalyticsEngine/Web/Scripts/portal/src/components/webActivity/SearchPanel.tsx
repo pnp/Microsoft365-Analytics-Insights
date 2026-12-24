@@ -1,5 +1,4 @@
 import {
-  Button,
   Table,
   TableBody,
   TableCell,
@@ -7,7 +6,7 @@ import {
   TableHeaderCell,
   TableRow,
 } from '@fluentui/react-components';
-import { ArrowDownload16Regular } from '@fluentui/react-icons';
+import ReportCsvExportButton, { type ExportReportCsv } from '../shared/ReportCsvExportButton';
 import CategoryBarChart from '../charts/CategoryBarChart';
 import TimeSeriesChart from '../charts/TimeSeriesChart';
 import WordCloud from '../charts/WordCloud';
@@ -18,15 +17,17 @@ import {
   FailedQueryNote,
   SectionCard,
   WindowNote,
-  bucketsToCategories,
-  translatedBucketsToCategories,
+  distributionCategories,
   formatCount,
   formatDecimal,
   formatPct,
+  leftOutNote,
   queryFor,
   searchRelianceTone,
   toCategories,
+  toTimeSeries,
   useWebActivityStyles,
+  weeksLeftOutNote,
 } from './webActivityShared';
 
 /**
@@ -45,7 +46,7 @@ export default function SearchPanel({
 }: {
   data: WebActivitySearch;
   searchAvailable: boolean;
-  onExportTerms: () => void;
+  onExportTerms: ExportReportCsv;
   exporting: boolean;
 }) {
   const styles = useWebActivityStyles();
@@ -149,15 +150,11 @@ export default function SearchPanel({
           emptyMessage={termsWithheld ? termsWithheldText : undefined}
           actions={
             termsWithheld ? undefined : (
-              <Button
-                appearance="subtle"
-                size="small"
-                icon={<ArrowDownload16Regular />}
-                onClick={onExportTerms}
+              <ReportCsvExportButton
+                label={t('webActivity.common.export')}
+                onExport={onExportTerms}
                 disabled={exporting}
-              >
-                {t('webActivity.common.export')}
-              </Button>
+              />
             )
           }
         >
@@ -177,14 +174,13 @@ export default function SearchPanel({
 
         <SectionCard
           title={t('webActivity.search.trend.title')}
+          note={weeksLeftOutNote(t, data.minimumGroupSize, data.withheldWeeks)}
           query={queryFor(data.queries, 'search-trend')}
           isEmpty={data.trend.length === 0}
         >
           <TimeSeriesChart
             valueLabel={t('webActivity.common.searches')}
-            series={[
-              { name: t('webActivity.common.searches'), points: data.trend.map((p) => ({ weekStart: p.weekStart, value: p.searches })) },
-            ]}
+            series={[toTimeSeries(t('webActivity.common.searches'), data.trend, (p) => p.searches)]}
           />
         </SectionCard>
       </div>
@@ -192,19 +188,21 @@ export default function SearchPanel({
       <div className={styles.grid}>
         <SectionCard
           title={t('webActivity.search.byDay.title')}
+          note={leftOutNote(t, data.minimumGroupSize, data.withheldDays)}
           query={queryFor(data.queries, 'search-day-hour')}
-          isEmpty={data.byDay.every((b) => b.count === 0)}
+          isEmpty={!data.withheldDays && data.byDay.every((b) => b.count === 0)}
         >
-          <CategoryBarChart categories={translatedBucketsToCategories(t, 'day', data.byDay)} valueLabel={t('webActivity.common.searches')} showShare />
+          <CategoryBarChart categories={distributionCategories(t, 'day', data.byDay, data.withheldDays, kpis.searches)} valueLabel={t('webActivity.common.searches')} showShare />
         </SectionCard>
 
         <SectionCard
           title={t('webActivity.search.byPeriod.title')}
           description={t('webActivity.common.utc')}
+          note={leftOutNote(t, data.minimumGroupSize, data.withheldPeriods)}
           query={queryFor(data.queries, 'search-day-hour')}
-          isEmpty={data.byPeriodOfDay.every((b) => b.count === 0)}
+          isEmpty={!data.withheldPeriods && data.byPeriodOfDay.every((b) => b.count === 0)}
         >
-          <CategoryBarChart categories={translatedBucketsToCategories(t, 'period', data.byPeriodOfDay)} valueLabel={t('webActivity.common.searches')} showShare />
+          <CategoryBarChart categories={distributionCategories(t, 'period', data.byPeriodOfDay, data.withheldPeriods, kpis.searches)} valueLabel={t('webActivity.common.searches')} showShare />
         </SectionCard>
 
         <SectionCard

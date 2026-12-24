@@ -308,9 +308,8 @@ namespace Tests.UnitTests.InstallTests
                 {
                     browser.ContextDescription = "Region: synthetic test region. Uses the selected subscription and installer identity.";
                     browser.LoadModelsAsync = ct => Task.FromResult(choices);
-                    browser.Size = browser.MinimumSize;
-                    browser.Show();
-                    Application.DoEvents();
+                    InstallerTestWindow.Show(browser);
+                    InstallerTestWindow.Resize(browser, new Size(730, 560), clientSize: false);
                     var list = Find<ListView>(browser, "models");
                     Assert.IsTrue(list.Height >= 100, $"List should remain usable: {list.Height}px.");
                     foreach (var name in new[] { "applyModel", "refresh", "capacity" })
@@ -339,7 +338,7 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var page = new AzureAIConfigControl())
-                using (var host = new Form { ClientSize = new Size(730, 520), ShowIcon = false, ShowInTaskbar = false, Text = "Synthetic Azure AI settings preview" })
+                using (var host = new Form { ShowIcon = false, Text = "Synthetic Azure AI settings preview" })
                 {
                     page.Dock = DockStyle.Fill;
                     page.FoundryPromptEnabled = true;
@@ -347,8 +346,7 @@ namespace Tests.UnitTests.InstallTests
                     page.FoundryPromptModelName = "gpt-4.1-nano";
                     page.FoundryPromptModelVersion = "2025-04-14";
                     host.Controls.Add(page);
-                    host.Show();
-                    Application.DoEvents();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(730, 520));
                     Assert.IsTrue(Find<Button>(page, "btnBrowseModels").Enabled);
                     var directory = Environment.GetEnvironmentVariable("INSTALLER_PREVIEW_DIR");
                     if (!string.IsNullOrWhiteSpace(directory))

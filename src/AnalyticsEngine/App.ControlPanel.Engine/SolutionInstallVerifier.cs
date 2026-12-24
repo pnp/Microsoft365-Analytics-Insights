@@ -10,12 +10,15 @@ using Azure.ResourceManager.AppService;
 using Azure.ResourceManager.Storage;
 using CloudInstallEngine.Azure;
 using CloudInstallEngine.Azure.InstallTasks;
+using CloudInstallEngine.Models;
 using Azure.ResourceManager.Resources;
 using Azure.ResourceManager.Sql;
 using Common.Entities;
 using Common.Entities.Installer;
 using DataUtils;
 using DataUtils.Http;
+using DataUtils.Sql;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -59,6 +62,8 @@ namespace App.ControlPanel.Engine
             // Validate the configuration itself first (names, accounts, region, etc.) so fundamental
             // mistakes are reported before we make any Azure calls.
             ReportConfigValidationIssues();
+            foreach (var guidance in RuntimeSecretGuidance(Config))
+                _logger.LogInformation(guidance);
 
             // When public access is disabled the data-plane checks below (DNS, Key Vault) only succeed
             // from a host with private-network line-of-sight to the resources - tell the operator up-front.
@@ -107,6 +112,8 @@ namespace App.ControlPanel.Engine
             // the admin's machine, whose network path is not the App Service's network path.
             await VerifyStorageCheckpointFirewall(testRg);
 
+            await VerifyPrivateNetworkLeftovers(testRg);
+
             // Key Vault data-plane reachability with the installer account (the exact call that failed
             // mid-install). Only runs when the vault already exists and installer credentials are present.
             await VerifyKeyVaultDataPlaneAccess(testRg);
@@ -133,6 +140,18 @@ namespace App.ControlPanel.Engine
             _logger.LogInformation("Tests completed.");
         }
 
+        internal static IEnumerable<string> RuntimeSecretGuidance(SolutionInstallConfig config)
+        {
+            if (!string.IsNullOrWhiteSpace(config?.RuntimeAccountOffice365?.Secret)) yield break;
+
+            var settings = config?.SolutionConfig?.ImportTaskSettings;
+            if (settings?.GraphTeams != true && settings?.Calls != true) yield break;
+
+            yield return "Test Configuration does not check the deployed runtime's client secret. If a secret is to be supplied during deployment, verify Service health afterwards.";
+            if (settings.GraphTeams) yield return DeploymentPrerequisites.TeamsChannelContentSecretRequirement;
+            if (settings.Calls) yield return DeploymentPrerequisites.TeamsCallRecordsSecretRequirement;
+        }
+
         /// <summary>
         /// Run the SQL connectivity test, falling back to autodetecting the target from the installer
         /// configuration when no test target has been saved.
@@ -147,7 +166,8 @@ namespace App.ControlPanel.Engine
         /// </remarks>
         async Task VerifySqlConnectivity(ResourceGroupResource testRg)
         {
-            var connectionString = SavedTestTargetWins(_testConfig) ? _testConfig.SQLConnectionString : null;
+            var savedTarget = SavedTestTargetWins(_testConfig);
+            var connectionString = savedTarget ? _testConfig.SQLConnectionString : null;
 
             if (connectionString == null)
             {
@@ -161,7 +181,63 @@ namespace App.ControlPanel.Engine
                 return;
             }
 
-            await ExecuteAndReportFailure("SQL connectivity", () => base.VerifySQL(connectionString));
+            bool reachable = false;
+            await ExecuteAndReportFailure("SQL connectivity", async () => { reachable = await base.VerifySQL(connectionString); });
+            if (reachable && !savedTarget && !string.IsNullOrWhiteSpace(Config.SQLServerDatabaseName))
+                await ExecuteAndReportFailure("SQL upgrade readiness", () => VerifyUpgradeReadinessAsync(connectionString));
+            if (reachable && !savedTarget && AzureSqlTokenAuth.NeedsAccessToken(connectionString)
+                && !string.IsNullOrWhiteSpace(Config.AppServiceWebAppName) && !string.IsNullOrWhiteSpace(Config.SQLServerDatabaseName))
+            {
+                await ExecuteAndReportFailure("App Service SQL staging grants", () => VerifyAppServiceDdlGrantsAsync(connectionString));
+            }
+        }
+
+        private async Task VerifyUpgradeReadinessAsync(string connectionString)
+        {
+            var target = new SqlConnectionStringBuilder(connectionString) { InitialCatalog = Config.SQLServerDatabaseName };
+            try
+            {
+                var estimate = await InteractionIdsUpgradeEstimate.ReadAsync(target.ConnectionString, CancellationToken);
+                if (estimate?.Problem != null)
+                    _logger.LogError("The SQL deployment identity cannot complete the interaction ID upgrade: {Problem}", estimate.Problem);
+                if (estimate?.Resuming == true)
+                    _logger.LogWarning("The interaction ID upgrade is running or was interrupted. Check the installer log before resuming. Leave the write guards in place.");
+            }
+            catch (SqlException ex) when (ex.Number == 4060 || ex.Number == 916 || ex.Number == 911)
+            {
+                _logger.LogInformation("The analytics database is not yet accessible to Test Configuration; SQL upgrade readiness was not checked.");
+            }
+        }
+
+        private async Task VerifyAppServiceDdlGrantsAsync(string connectionString)
+        {
+            var builder = new SqlConnectionStringBuilder(connectionString) { InitialCatalog = Config.SQLServerDatabaseName };
+            using (var connection = AzureSqlTokenAuth.CreateConnection(builder.ConnectionString, CancellationToken))
+            {
+                try
+                {
+                    await connection.OpenAsync(CancellationToken);
+                }
+                catch (SqlException ex) when (ex.Number == 4060 || ex.Number == 916 || ex.Number == 911)
+                {
+                    _logger.LogInformation("The analytics database is not yet accessible to Test Configuration; the App Service SQL grants were not checked.");
+                    return;
+                }
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.CommandText = SqlContainedUserScript.InspectAppServiceDdlGrantsSql;
+                    cmd.Parameters.Add("@appServiceName", System.Data.SqlDbType.NVarChar, 128).Value = Config.AppServiceWebAppName;
+                    var state = await cmd.ExecuteScalarAsync(CancellationToken);
+                    if (state == null)
+                        _logger.LogInformation("No visible Microsoft Entra database user matches the configured App Service. Its SQL grants could not be checked.");
+                    else if ((int)state == -1)
+                        _logger.LogWarning("The App Service SQL user still has a direct db_ddladmin grant. Rerun deployment to scope its runtime DDL to dbo.");
+                    else if ((int)state == 0)
+                        _logger.LogWarning($"The App Service SQL user is missing direct staging grants ({SqlContainedUserScript.AppServiceDdlGrants}). Rerun deployment or ask the database administrator to check the grants.");
+                    else
+                        _logger.LogInformation("The database user matching the App Service name has the expected direct SQL staging grants and no direct db_ddladmin grant. This check does not test sign-in as that identity.");
+                }
+            }
         }
 
         /// <summary>
@@ -732,6 +808,20 @@ namespace App.ControlPanel.Engine
             }
         }
 
+        /// <summary>Lists private networking a public deployment no longer needs. Read-only; doesn't change the configuration.</summary>
+        internal async Task VerifyPrivateNetworkLeftovers(ResourceGroupResource testRg)
+        {
+            if (testRg == null || Config.NetworkConfig?.Enabled == true) return;
+
+            var groupId = testRg.Id.ToString();
+            var manifest = Config.PrivateNetworking ?? new PrivateNetworkManifest();
+            var advice = manifest.ResourceGroupId != null && !PrivateNetworkProvenance.Same(manifest.ResourceGroupId, groupId)
+                ? PrivateNetworkCleanupAdvice.NotChecked(groupId, new InstallException("the saved networking record is for a different resource group"))
+                : await PrivateNetworkCleanupClient.FromConfig(testRg, manifest, Config).CheckManualCleanup(CancellationToken);
+            advice.LogHeadline(_logger, "below");
+            advice.LogDetails(_logger);
+        }
+
         public static StorageCheckpointFirewallEvaluation EvaluateStorageCheckpointFirewall(
             bool privateEndpointInstall, string publicNetworkAccess, string defaultAction)
         {
@@ -954,7 +1044,8 @@ namespace App.ControlPanel.Engine
                 "Graph token roles include CallRecords.Read.All (permission only; subscription and queue are post-install resources)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.SentEmails),
-                "Graph token roles include Mail.ReadBasic.All (or Mail.Read when sentiment scoring is on)"),
+                "Graph token roles include Mail.ReadBasic.All (or Mail.Read when sentiment scoring is on; "
+                + "the optional SentEmailSentimentLanguage setting does not change this permission)"),
 
             new ImportToggleCoverage(nameof(ImportTaskSettings.CopilotStudioCredits), null,
                 "no check exercises the Power Platform licensing API. It needs a token for a different audience "
@@ -1275,15 +1366,12 @@ namespace App.ControlPanel.Engine
 
             if (access != InteractionReadAccess.Granted) return;
 
-            // Scope warning, only worth making once the permission is actually in place. UserGroupsFilter is
-            // an App Service application setting, not part of the installer config, so it cannot be checked
-            // here - but an unscoped run is a per-user Graph call for every enabled user in the tenant, and
-            // where Cognitive Services is configured it also sends their prompt text to Azure AI Language.
-            // Worth saying plainly at install time rather than after the first cycle.
+            // These App Service settings are not part of the installer config, so this is advice, not a scope check.
             _logger.LogWarning(
-                "Copilot AI interaction history is tenant-wide unless scoped. This import makes one Graph call PER USER per cycle, " +
-                "so on a large tenant it should be narrowed to a pilot group with the 'UserGroupsFilter' App Service application " +
-                "setting (it is not exposed in this wizard and must be set by hand on the web app).");
+                "Copilot AI interaction history is tenant-wide unless scoped and makes a Graph read per selected user. " +
+                "Use the 'CopilotInteractionHistoryGroupsFilter' or shared 'UserGroupsFilter' App Service settings to pilot it. " +
+                "If 'CopilotInteractionHistoryCopilotLicensedOnly' is enabled, run the User & licence inventory import first. " +
+                "This check verifies the app role, not the scope settings or imported licence holdings.");
         }
 
         /// <summary>

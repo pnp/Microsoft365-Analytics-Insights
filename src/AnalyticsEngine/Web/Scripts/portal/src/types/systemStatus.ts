@@ -55,7 +55,7 @@ export interface SystemStatus extends SystemStatusInsights {
   hasValidConfig: boolean;
   webhookEndpointUrl: string | null;
   callsImportEnabled: boolean;
-  /** Disabled | Active | Missing | Error */
+  /** Disabled | Active | Missing | Error | MissingRuntimeSecret */
   callWebhookState: string;
   callWebhookExpiry: string | null;
   callWebhookStatusDetail: string | null;

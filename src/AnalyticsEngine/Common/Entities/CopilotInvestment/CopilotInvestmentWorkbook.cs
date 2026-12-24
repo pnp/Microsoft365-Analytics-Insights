@@ -54,6 +54,22 @@ namespace Common.Entities.CopilotInvestment
             }
         }
 
+        public static byte[] BuildSuppressed(CopilotInvestmentSuppressedSummary summary, PortalLanguage language)
+        {
+            var words = new Words(language);
+            using (var workbook = new XlsxWriter())
+            {
+                var sheet = workbook.AddSheet(words.W("sheet.executive")).SetColumnWidths(46, 22, 18, 70);
+                sheet.AddTitle(words.W("exec.title"));
+                sheet.AddRow(words.W("exec.period"), XlsxCell.Date(summary.FromUtc), XlsxCell.Date(summary.ToUtc),
+                    words.W("unit.daysCount", ("days", words.Count(summary.WindowDays))));
+                sheet.AddRow(words.W("exec.generated"), summary.GeneratedUtc);
+                sheet.AddRow(words.W("exec.holders"), XlsxCell.Number(summary.SeatHolders), words.W("unit.people"),
+                    XlsxCell.Wrapped(words.T("copilotInvestment.suppressed.body", ("minimum", words.Count(summary.MinimumPeople)))));
+                return workbook.ToArray();
+            }
+        }
+
         /// <summary>Indents a part of the row above it; layout, not wording.</summary>
         private const string Indent = "   ";
 

@@ -28,6 +28,48 @@ namespace Tests.UnitTests.InstallTests
             HealthMonitoring = new HealthMonitoringConfig { Enabled = false }
         };
 
+        [DataTestMethod]
+        [DataRow(false, false)]
+        [DataRow(true, false)]
+        [DataRow(false, true)]
+        [DataRow(true, true)]
+        public void RuntimeClientSecretGuidance_OnlyCoversTheSelectedTeamsCapabilities(bool teams, bool calls)
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.GraphTeams = teams;
+            config.SolutionConfig.ImportTaskSettings.Calls = calls;
+
+            var items = DeploymentPrerequisites.Build(config).Requirements;
+            var channelContent = items.SingleOrDefault(r => r.Id == "teams-channel-content-credential");
+            var callRecords = items.SingleOrDefault(r => r.Id == "teams-call-records-credential");
+            Assert.AreEqual(teams, channelContent != null);
+            Assert.AreEqual(calls, callRecords != null);
+            if (teams)
+            {
+                StringAssert.Contains(channelContent.Purpose, "delegated channel messages and replies");
+                StringAssert.Contains(channelContent.Purpose, "app-only Team metadata");
+                Assert.AreNotEqual(PrerequisiteStatus.Blocker, channelContent.Status);
+            }
+            if (calls)
+                StringAssert.Contains(callRecords.Purpose, "ingestion and the webhook subscription status check");
+        }
+
+        [TestMethod]
+        public void TestConfiguration_DoesNotMistakeAnUnsuppliedInstallerSecretForMissingRuntimeCredentials()
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.Calls = true;
+
+            var guidance = SolutionInstallVerifier.RuntimeSecretGuidance(config).ToArray();
+            StringAssert.Contains(guidance[0], "does not check the deployed runtime");
+            StringAssert.Contains(guidance[0], "supplied during deployment");
+            StringAssert.Contains(guidance[1], "Teams call-record ingestion");
+            Assert.AreEqual(2, guidance.Length);
+
+            config.RuntimeAccountOffice365.Secret = "contoso-synthetic";
+            Assert.IsFalse(SolutionInstallVerifier.RuntimeSecretGuidance(config).Any());
+        }
+
         [TestMethod]
         public void Catalogue_DecidesPrerequisitesForEveryImportToggle()
         {
@@ -45,6 +87,14 @@ namespace Tests.UnitTests.InstallTests
                 Assert.IsTrue(report.WorkloadPermissions.Any(p => p.Workload == report.Workloads[0]
                     && !string.IsNullOrWhiteSpace(p.Why)), property.Name + " needs a visible per-workload API permission decision.");
             }
+        }
+
+        [TestMethod]
+        public void PortalRoleGuidance_DescribesAccessToCopilotPromptRankings()
+        {
+            var roles = DeploymentPrerequisites.Build(MinimalConfig()).Requirements.Single(r => r.Id == "app-portal-roles");
+            StringAssert.Contains(roles.Name, "Portal.SeePII");
+            StringAssert.Contains(roles.AdminAction, "the Copilot prompt phrase and language rankings do");
         }
 
         [DataTestMethod]
@@ -119,8 +169,15 @@ namespace Tests.UnitTests.InstallTests
             CollectionAssert.Contains(acceptable, "Mail.Read", "A broader existing Mail.Read grant always satisfies the import.");
             Assert.AreEqual(!sentiment, acceptable.Contains("Mail.ReadBasic.All"),
                 "Mail.ReadBasic.All cannot read the message bodies that sentiment scoring needs.");
+            var language = report.Requirements.SingleOrDefault(r => r.Id == "sent-email-sentiment-language");
             if (sentiment)
+            {
                 StringAssert.Contains(report.OptionalComponents.Single(c => c.Id == "language").HowToRemove, "Mail.ReadBasic.All");
+                Assert.AreEqual(PrerequisiteCategory.OptionalEnrichment, language.Category);
+                StringAssert.Contains(language.AdminAction, "SentEmailSentimentLanguage");
+            }
+            else
+                Assert.IsNull(language, "Do not ask metadata-only deployments to configure a sentiment language.");
         }
 
         [TestMethod]
@@ -135,7 +192,9 @@ namespace Tests.UnitTests.InstallTests
             config.SolutionConfig.ImportTaskSettings.GraphUsageReports = true;
             var report = DeploymentPrerequisites.Build(config);
             var filter = report.Requirements.Single(r => r.Id == "check-user-scope-filter");
-            StringAssert.Contains(filter.AdminAction, "GroupMember.Read.All");
+            StringAssert.Contains(filter.AdminAction, "Group.ReadBasic.All");
+            StringAssert.Contains(filter.AdminAction, "GroupMember.ReadBasic.All");
+            StringAssert.Contains(filter.AdminAction, "User.Read.All");
             Assert.IsFalse(report.Requirements.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions
                 && r.Name.StartsWith("Group")), "The optional filter must not turn its group read into a required grant.");
             Assert.IsFalse(report.WorkloadPermissions.Any(p => p.Requirement == filter),
@@ -159,6 +218,21 @@ namespace Tests.UnitTests.InstallTests
             report = DeploymentPrerequisites.Build(config);
             Assert.IsFalse(report.Requirements.Any(r => r.Name == "GroupMember.Read.All"));
             Assert.AreEqual(1, report.Requirements.Single(r => r.Name == "Group.Read.All").Workloads.Count);
+        }
+
+        [TestMethod]
+        public void InteractionHistoryPilot_ExplainsBothFiltersAndTheLicenceInventoryDependency()
+        {
+            var config = MinimalConfig();
+            config.SolutionConfig.ImportTaskSettings.CopilotInteractionHistory = true;
+            var report = DeploymentPrerequisites.Build(config);
+            var pilot = report.Requirements.Single(r => r.Id == "check-interaction-pilot");
+            StringAssert.Contains(pilot.AdminAction, "CopilotInteractionHistoryGroupsFilter");
+            StringAssert.Contains(pilot.AdminAction, "CopilotInteractionHistoryCopilotLicensedOnly");
+            StringAssert.Contains(pilot.AdminAction, "imports nobody");
+            StringAssert.Contains(pilot.AdminAction, "Member.Read.Hidden");
+            Assert.IsFalse(report.Requirements.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions
+                && r.Name.StartsWith("Group")), "Group consent is conditional on using a group filter.");
         }
 
         [TestMethod]
@@ -263,7 +337,10 @@ namespace Tests.UnitTests.InstallTests
                 "resource-health", "resource-private-network", "resource-private-dns", "resource-automation", "resource-hybrid-worker" })
                 Assert.IsTrue(report.Requirements.Any(r => r.Id == id), id);
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-private-dns").AdminAction, "disabled");
-            StringAssert.Contains(report.Requirements.Single(r => r.Id == "sql-runtime").Identity, "App Service");
+            var sqlRuntime = report.Requirements.Single(r => r.Id == "sql-runtime");
+            StringAssert.Contains(sqlRuntime.Identity, "App Service");
+            StringAssert.Contains(sqlRuntime.Name, "CREATE TABLE + ALTER ON SCHEMA::dbo");
+            Assert.IsFalse(sqlRuntime.Name.Contains("db_ddladmin"), "The old DDL role is not a runtime prerequisite.");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "automation-sql").Identity, "Automation");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "sql-additional-users").Purpose, "db_owner, not read-only");
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-sql").AdminAction, "S2");
@@ -294,7 +371,12 @@ namespace Tests.UnitTests.InstallTests
             var report = DeploymentPrerequisites.Build(config);
             var delegated = report.Requirements.Where(r => r.Category == PrerequisiteCategory.DelegatedConnections).ToArray();
             Assert.AreEqual(5, delegated.Length);
-            StringAssert.Contains(delegated.Single(r => r.Id == "studio-connection").AdminAction, "/signin-agent-costs");
+            var studio = delegated.Single(r => r.Id == "studio-connection");
+            StringAssert.Contains(studio.AdminAction, "/signin-agent-costs");
+            Assert.AreEqual("CopilotStudio.Licenses.Read", studio.Name);
+            var environmentNames = report.WorkloadPermissions.Single(r => r.Permission == "EnvironmentManagement.Environments.Read");
+            Assert.AreEqual("Optional extra", environmentNames.Need);
+            StringAssert.Contains(environmentNames.Requirement.AdminAction, "environment IDs");
             StringAssert.Contains(delegated.Single(r => r.Name == "CopilotCostManagement.Read.All").AdminAction, "Global Reader");
             Assert.IsFalse(report.Requirements.Any(r => r.Name == "Licensing.Read"));
             StringAssert.Contains(report.ToMarkdown(), "beta and not supported for production");
@@ -735,7 +817,15 @@ namespace Tests.UnitTests.InstallTests
                 StringAssert.Contains(upgrade.Purpose, "whether or not conversation content is switched on");
                 StringAssert.Contains(upgrade.Purpose, "202612161500001_ExplainConversationAppMatches");
                 StringAssert.Contains(upgrade.AdminAction, "then 202612161500001_ExplainConversationAppMatches.manual.sql");
-                StringAssert.Contains(upgrade.AdminAction, "Pause portal reads");
+                StringAssert.Contains(upgrade.AdminAction,
+                    "before 202612181000001_BoundConversationCaptureGapStatus.manual.sql, then 202612181430001_PinConversationThreadPages.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction, "Pause portal reads and the Office 365 importer WebJob");
+                StringAssert.Contains(upgrade.AdminAction,
+                    "202612190940001_CheckpointCopilotTurnRepair.manual.sql before 202612221200001_WidenCopilotInteractionIds.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction, "202612221200001_WidenCopilotInteractionIds does rebuild them: plan a maintenance window",
+                    "It is the one script in the chain that takes longer the more interactions there are.");
+                StringAssert.Contains(upgrade.AdminAction, "have a DBA run the matching manual script as dbo");
+                StringAssert.Contains(upgrade.AdminAction, "Keep the conversation_content schema DENY");
                 StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
                     "Switching capture off does not delete what was kept: expiry still needs the role.");
                 StringAssert.Contains(service.AdminAction, "Do this even with both capture switches off");
@@ -869,14 +959,16 @@ namespace Tests.UnitTests.InstallTests
                 foreach (var property in ImportTaskSettings.GetImportPropertyInfos())
                     property.SetValue(config.SolutionConfig.ImportTaskSettings, true);
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form { ShowInTaskbar = false })
                 {
                     page.ConfigurationProvider = () => config;
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var category = Find<ComboBox>(page, "prerequisiteCategory");
                     Assert.AreEqual("What to grant", category.SelectedItem.ToString(),
@@ -972,13 +1064,15 @@ namespace Tests.UnitTests.InstallTests
                 config.SolutionConfig.ImportTaskSettings.SentEmails = true;
                 config.SolutionConfig.ImportTaskSettings.Calls = true;
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form { ShowInTaskbar = false })
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     var views = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     Assert.AreEqual("What to grant", views.SelectedItem.ToString());
@@ -1038,13 +1132,15 @@ namespace Tests.UnitTests.InstallTests
                 var config = MinimalConfig();
                 config.SolutionConfig.ImportTaskSettings.Copilot = true;
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(width, height), ShowInTaskbar = false })
+                using (var host = new Form())
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
+                    var size = new Size(width, height);
+                    InstallerTestWindow.ShowAtClientSize(host, size);
                     if (scale != 1.0f) page.Font = new Font(page.Font.FontFamily, page.Font.Size * scale);
                     Application.DoEvents();
+                    InstallerTestWindow.AssertSize(host, size, clientSize: true);
                     var categories = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var optional = categories.Items.Cast<object>().Single(item => item.ToString() == "Optional extras");
@@ -1090,12 +1186,11 @@ namespace Tests.UnitTests.InstallTests
                 config.SolutionConfig.ImportTaskSettings.GraphUsersMetadata = true;
                 config.SolutionConfig.ImportTaskSettings.Calls = true;
                 using (var page = new DeploymentPrerequisitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(900, 750), ShowInTaskbar = false })
+                using (var host = new Form())
                 {
                     page.RefreshConfiguration(config);
                     host.Controls.Add(page);
-                    host.Show();
-                    Application.DoEvents();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(900, 750));
                     var views = Find<ComboBox>(page, "prerequisiteCategory");
                     var grid = Find<DataGridView>(page, "prerequisiteRequirements");
                     var help = Find<Label>(page, "prerequisiteCategoryHelp");
@@ -1131,10 +1226,10 @@ namespace Tests.UnitTests.InstallTests
             RunSta(() =>
             {
                 using (var wizard = new InstallSPOSitesControl { Dock = DockStyle.Fill })
-                using (var host = new Form { ClientSize = new Size(1100, 760), ShowInTaskbar = false })
+                using (var host = new Form())
                 {
                     host.Controls.Add(wizard);
-                    host.Show();
+                    InstallerTestWindow.ShowAtClientSize(host, new Size(1100, 760));
                     var config = MinimalConfig();
                     config.SolutionConfig.ImportTaskSettings.SentEmails = true;
                     wizard.ConfigureUI(config);

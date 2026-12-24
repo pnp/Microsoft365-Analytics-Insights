@@ -42,6 +42,7 @@ const copilotAdoptionTimeSaved: Record<keyof typeof en, string> = {
   // Común: a quién modela un titular
   'copilotAdoptionTimeSaved.cohort.label': 'Personas modeladas',
   'copilotAdoptionTimeSaved.cohort.licence.recommended': 'Recomendadas para una licencia ({users})',
+  'copilotAdoptionTimeSaved.cohort.licence.recommendedWithheld': 'Recomendadas para una licencia (oculto)',
   'copilotAdoptionTimeSaved.cohort.licence.all': 'Todos los candidatos ({users})',
   'copilotAdoptionTimeSaved.table.work': 'Trabajo',
   'copilotAdoptionTimeSaved.table.observed': 'Volumen al mes',
@@ -114,6 +115,10 @@ const copilotAdoptionTimeSaved: Record<keyof typeof en, string> = {
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.label.one': 'al mes de la {users} persona que ya usa Copilot Chat',
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.label.other': 'al mes de las {users} personas que ya usan Copilot Chat',
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.hint': 'La parte más sólida del caso: su demanda se observa, no se infiere. Copilot Chat puede estar dándoles ya parte de esto.',
+  // Oculto para quien no tiene See PII porque la estimación modelaría a entre una y cuatro personas (#844)
+  'copilotAdoptionTimeSaved.licence.hero.withheld': 'El tiempo que podrían ahorrar las licencias está oculto: hay menos de {min} personas detrás de la estimación.',
+  'copilotAdoptionTimeSaved.licence.hero.recommendedWithheld': 'Hay menos de {min} personas recomendadas para una licencia, así que su estimación está oculta y se modela a todos los candidatos a una licencia: el potencial si cada uno la tuviera y la usara plenamente.',
+  'copilotAdoptionTimeSaved.licence.hero.chatUsers.withheld': 'Oculto: menos de {min} de los candidatos recomendados ya usaban Copilot Chat, o menos de {min} no lo usaban.',
   'copilotAdoptionTimeSaved.licence.hero.chatUsers.none': 'Ninguno de los candidatos recomendados usó Copilot Chat en este periodo, así que todas las recomendaciones se basan en la carga de trabajo.',
   'copilotAdoptionTimeSaved.licence.hero.perPerson.label': 'por día laborable, para cada persona recomendada',
   'copilotAdoptionTimeSaved.licence.hero.perPerson.labelAll': 'por día laborable, para cada candidato a una licencia',
@@ -129,6 +134,8 @@ const copilotAdoptionTimeSaved: Record<keyof typeof en, string> = {
   'copilotAdoptionTimeSaved.licence.hero.seeAll.one': 'Ver el {users} candidato',
   'copilotAdoptionTimeSaved.licence.hero.seeAll.other': 'Ver los {users} candidatos',
   'copilotAdoptionTimeSaved.licence.hero.capped': 'La lista de candidatos alcanzó su límite de {cap} candidatos, así que no se cuentan las personas que quedan fuera: trate estas cifras como un mínimo.',
+  'copilotAdoptionTimeSaved.licence.assumption.partialData': 'Estimación con datos parciales: solo utiliza la actividad disponible. No se completan las cargas de trabajo ni los días ausentes, y las personas sin actividad observada no aportan horas. Las cifras mensuales utilizan los promedios observados por día activo, por lo que no constituyen una previsión completa.',
+  'copilotAdoptionTimeSaved.licence.partialBadge': 'Modelado - datos parciales',
 
   // La estimación de licencias: el modelo
   'copilotAdoptionTimeSaved.licence.model.title': 'Cómo funciona la estimación de licencias',
@@ -206,6 +213,11 @@ const copilotAdoptionTimeSaved: Record<keyof typeof en, string> = {
   'copilotAdoptionTimeSaved.seat.model.intro.other': 'Acciones de Copilot observadas en el registro de auditoría de los {users} titulares de licencia con detalle por acción, cada una multiplicada por los minutos que se acreditan a ese tipo de acción. Los recuentos se miden; los minutos son hipótesis: los valores predeterminados del producto o los suyos. Cambie cualquier cifra de abajo y esta tabla y el tiempo ya ahorrado por titulares de licencia de la vista general se actualizarán. Solo horas, nunca dinero, y nunca se suma a las estimaciones de licencias ni de Cowork.',
   'copilotAdoptionTimeSaved.seat.model.excluded.one': '{users} titular de licencia no está en esta cifra: se puntuó a partir del informe de uso de Microsoft, que cuenta prompts pero no el detalle por acción que necesita este modelo.',
   'copilotAdoptionTimeSaved.seat.model.excluded.other': '{users} titulares de licencia no están en esta cifra: se puntuaron a partir del informe de uso de Microsoft, que cuenta prompts pero no el detalle por acción que necesita este modelo.',
+  // Oculto a un lector sin See PII porque hay de una a cuatro personas detrás (#844)
+  'copilotAdoptionTimeSaved.seat.model.actionsWithheld':
+    'Un guion es un tipo de acción que hicieron menos de {min} personas. Su recuento se oculta y sus horas no están en el total.',
+  'copilotAdoptionTimeSaved.seat.departments.withheld':
+    'Un guion significa que menos de {min} personas del departamento hicieron uno de estos tipos de acción, o que sus horas revelarían las de un departamento así.',
   'copilotAdoptionTimeSaved.seat.model.zeroCreditNote': 'Copilot Chat y otras superficies que no son agentes tienen cero minutos de forma predeterminada porque Microsoft no ha publicado un crédito por prompt; asígneles minutos arriba si quiere modelarlas. Se excluye la actividad de agentes y Cowork; no se estima el beneficio de Cowork para usuarios existentes.',
   'copilotAdoptionTimeSaved.seat.model.sharedNote': 'La parte que aplica el extremo conservador es la misma que usan las estimaciones de licencias y Cowork, así que cambiarla aquí también la cambia en esas pestañas. Los minutos por acción solo los usa esta estimación.',
   'copilotAdoptionTimeSaved.seat.table.action': 'Acción de Copilot',

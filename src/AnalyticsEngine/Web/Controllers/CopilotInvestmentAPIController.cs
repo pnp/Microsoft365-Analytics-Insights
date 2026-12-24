@@ -32,7 +32,8 @@ namespace Web.AnalyticsWeb.Controllers
     /// <para><b>Who sees what.</b> Aggregates are for every signed-in reader, narrowed by the administrator's
     /// global filter. A reader's own filter, a breakdown that names managers, the people list, a person's
     /// drill-down and the people sheet of the workbook need See PII; a summary for a reader without it is a
-    /// trimmed copy.</para>
+    /// trimmed copy, or just the scoped seat-holder count when the selected period's seat economics would
+    /// describe a population of one to four seat holders.</para>
     /// </remarks>
     [Authorize]
     [Route("api/CopilotInvestment")]
@@ -93,7 +94,13 @@ namespace Web.AnalyticsWeb.Controllers
                 if (request.Refusal != null) return request.Refusal;
                 var report = await ReportAsync(request.Request, FirstResponseBudget, withPeople: false, cancellationToken);
                 if (report == null) return StillBuilding();
-                return Ok(CanSeeIndividuals() ? report : report.WithoutIndividualData());
+                object body = report;
+                if (!CanSeeIndividuals())
+                    body = (object)report.SuppressSmallView(ReportScopeResolver.MinimumPeopleWithoutSeePii) ?? report.WithoutIndividualData();
+
+                // The shared report stays in the server cache; its visibility is decided separately for each request.
+                Response.Headers.CacheControl = "no-store, private";
+                return Ok(body);
             });
 
         /// <summary>Balances on a bounded set of sample dates: a balance curve, never a running total.</summary>
@@ -192,7 +199,10 @@ namespace Web.AnalyticsWeb.Controllers
                     return notReady;
                 }
 
-                var bytes = CopilotInvestmentWorkbook.Build(includePeople ? report : report.WithoutIndividualData(), includePeople, BuildConstants.BuildLabel, lang);
+                var suppressed = includePeople ? null : report.SuppressSmallView(ReportScopeResolver.MinimumPeopleWithoutSeePii);
+                var bytes = suppressed != null
+                    ? CopilotInvestmentWorkbook.BuildSuppressed(suppressed, lang)
+                    : CopilotInvestmentWorkbook.Build(includePeople ? report : report.WithoutIndividualData(), includePeople, BuildConstants.BuildLabel, lang);
                 Response.Headers.CacheControl = "no-store, private";
                 return File(bytes, CopilotInvestmentWorkbook.ContentType, CopilotInvestmentWorkbook.FileName(report, lang));
             }

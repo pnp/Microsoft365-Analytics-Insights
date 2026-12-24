@@ -58,13 +58,15 @@ VALUES ('00000000-0000-0000-0000-000000000000', 1);");
                     foreach (var statement in new[]
                     {
                         (Name: "Messages", Sql: DlpAPIController.GovernanceMessagesSql,
-                            Columns: new[] { "Interactions", "JailbreakReported", "JailbreakFlagged" }),
+                            Columns: new[] { "Interactions", "JailbreakReported", "JailbreakFlagged",
+                                "People", "JailbreakReportedPeople", "JailbreakFlaggedPeople" }),
                         (Name: "Resources", Sql: DlpAPIController.GovernanceResourcesSql,
-                            Columns: new[] { "InteractionsWithResources", "Resources", "LabelledResources", "XpiaReported", "XpiaFlagged" }),
+                            Columns: new[] { "InteractionsWithResources", "Resources", "LabelledResources", "XpiaReported", "XpiaFlagged",
+                                "People", "LabelledPeople", "XpiaReportedPeople", "XpiaFlaggedPeople" }),
                         (Name: "Models", Sql: DlpAPIController.GovernanceModelsSql,
-                            Columns: new[] { "Name", "IsTotal", "Interactions" }),
+                            Columns: new[] { "Name", "IsTotal", "Interactions", "People" }),
                         (Name: "Plugins", Sql: DlpAPIController.GovernancePluginsSql,
-                            Columns: new[] { "Name", "IsTotal", "Interactions" })
+                            Columns: new[] { "Name", "IsTotal", "Interactions", "People" })
                     })
                     {
                         using (var command = connection.CreateCommand())

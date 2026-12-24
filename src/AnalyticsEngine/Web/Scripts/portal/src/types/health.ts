@@ -74,6 +74,8 @@ export interface HealthSummary {
   appInsightsConfigured: boolean;
   overallStatus: HealthStatusName;
   overallReasons: string[];
+  /** Percent of the positive Copilot interaction ID range reached; null when unknown. */
+  copilotInteractionIdUsedPercent: number | null;
   sections: SectionStatus[];
 }
 
@@ -164,8 +166,9 @@ export interface ConfigSection extends HealthSectionBase {
   webhookExpiryUtc: string | null;
   webhookDetail: string | null;
   configError: string | null;
-  /** Null = couldn't check; true = DB at this build's latest migration; false = migrations pending (DB behind build). */
+  /** Null = couldn't check; false = pending migrations or a specific schemaIssueKey. */
   schemaUpToDate: boolean | null;
+  schemaIssueKey?: string | null;
   pendingMigrations: string[];
   schemaError: string | null;
 }

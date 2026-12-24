@@ -31,7 +31,8 @@ namespace Common.Entities
         public const string ConnectionStringName = "SPOInsightsEntities";
 
 #if DEBUG
-        public AnalyticsEntitiesContext() : this(ConfiguredConnectionString(), false, true) { }     // Dev build auto-updates schema. THIS IS BAD
+        public AnalyticsEntitiesContext() : this(ConfiguredConnectionString(), false,
+            !AzureSqlTokenAuth.NeedsAccessToken(ConfiguredConnectionString())) { }
 #else
 
         public AnalyticsEntitiesContext() : this(ConfiguredConnectionString(), false, false) { }
@@ -167,8 +168,8 @@ namespace Common.Entities
         /// <c>--initdb</c> - applies migrations (<c>new AnalyticsEntitiesContext(cs, true, true)</c> then
         /// <c>Database.Initialize(true)</c>), and the installer's identity can reach <c>master</c>. Wrapping it
         /// as well made every Entra-only upgrade report "Database initialised successfully" having applied no
-        /// migration at all. In DEBUG builds the parameterless constructor passes <c>autoUpdate: true</c> and so
-        /// also takes this path, unchanged; in Release it passes <c>false</c> and gets the runtime check.
+        /// migration at all. In DEBUG builds the parameterless constructor still migrates local and other
+        /// non-token connections, but an Entra runtime uses the installer-managed schema in either build.
         /// </para>
         /// <para>
         /// Initialization now happens at a context's first EF use, not at construction: the constructors set

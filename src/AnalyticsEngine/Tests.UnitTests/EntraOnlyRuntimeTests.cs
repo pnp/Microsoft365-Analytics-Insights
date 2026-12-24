@@ -279,12 +279,8 @@ namespace Tests.UnitTests
             var config = new Configuration();
             new DbMigrator(config).Update();
 
-            using (var db = new AnalyticsEntitiesContext(TestDatabase, true, true))
-            {
-                var pending = await SqlHealthDataSource.GetPendingMigrationsFromHistoryAsync(db, config);
-
-                Assert.AreEqual(0, pending.Count, "The direct __MigrationHistory read must agree with EF on an up-to-date database.");
-            }
+            var schema = await new SqlHealthDataSource().GetSchemaAsync(TestDatabase, CancellationToken.None);
+            Assert.IsTrue(schema.Current, "The direct __MigrationHistory read must agree with EF on an up-to-date database.");
         }
 
         [TestMethod]
@@ -295,7 +291,7 @@ namespace Tests.UnitTests
             Assert.IsTrue(local.Count > 1, "The test needs the real migration list to be non-empty.");
             var missing = local[local.Count - 1];
 
-            var pending = SqlHealthDataSource.CompareMigrations(local, local.Take(local.Count - 1));
+            var pending = new Common.Entities.Health.SqlSchemaState(local, local.Take(local.Count - 1), false).PendingMigrations;
 
             CollectionAssert.AreEqual(new[] { missing }, pending.ToArray());
         }

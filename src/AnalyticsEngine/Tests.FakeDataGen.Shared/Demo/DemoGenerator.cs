@@ -83,7 +83,7 @@ namespace Tests.FakeDataGen.Demo
         private readonly PromptCategoryConfiguration _taxonomy = PromptCategoryConfiguration.Defaults();
         private readonly DemoCopilotPersonas _personas;
         private readonly int[] _keywordBuffer = new int[DemoCopilotPersonas.MaxKeywordsPerPrompt];
-        private int _interactionId;
+        private long _interactionId;
         private DateTime? _newestHistory;
 
         public DemoGenerator(DemoOptions options, CancellationToken cancellation = default(CancellationToken))
@@ -296,6 +296,7 @@ namespace Tests.FakeDataGen.Demo
             var appWindow = new int[9];
             var turnWindow = new int[28];
             var chatWindow = new int[28];
+            bool writeCopilotUsage = user.CopilotLicensed && _options.Includes(DemoArea.Copilot);
             int windowTurns = 0, windowChat = 0;
             int interactions = 0, prior = 0, active = 0;
             DateTime? first = null, last = null;
@@ -384,12 +385,27 @@ namespace Tests.FakeDataGen.Demo
                 int appMask = 0;
                 for (int app = 1; app <= 7; app++) if (appDays[bucket, app] > 0) appMask |= 1 << app;
                 WriteWorkloadRows(user, d, day, lastWorkload, appMask, ref lastOffice, ref lastTeamsDevice);
-                if (user.CopilotLicensed && _options.Includes(DemoArea.Copilot))
-                    _sink.Write(DemoTables.CopilotUsage, user.Id, date, lastApps[0], 28, windowTurns, windowChat, 0,
-                        appWindow[0], lastApps[1], lastApps[2], lastApps[3], lastApps[4], lastApps[5], lastApps[6],
-                        lastApps[7], lastApps[1], lastApps[8], false);
+                if (writeCopilotUsage)
+                {
+                    WriteCopilotUsage(user.Id, date, lastApps, 28, windowTurns, windowChat, appWindow[0]);
+                    // Like the importer, keep D7 only on a Sunday refresh. Use warm-up days if
+                    // the first reporting week starts before the visible window.
+                    if (date.DayOfWeek == DayOfWeek.Sunday)
+                    {
+                        const int weekDays = 7;
+                        int weeklyTurns = 0, weeklyChat = 0, weeklyActive = 0;
+                        for (int lag = 0; lag < weekDays; lag++)
+                        {
+                            int dayBucket = (bucket + turnWindow.Length - lag) % turnWindow.Length;
+                            weeklyTurns += turnWindow[dayBucket];
+                            weeklyChat += chatWindow[dayBucket];
+                            if (turnWindow[dayBucket] > 0) weeklyActive++;
+                        }
+                        WriteCopilotUsage(user.Id, date, lastApps, weekDays, weeklyTurns, weeklyChat, weeklyActive);
+                    }
+                }
             }
-            if (user.CopilotLicensed && _options.Includes(DemoArea.Copilot))
+            if (writeCopilotUsage)
             {
                 var scored = CopilotAdoptionScoring.Score(new LicensedUserUsageRow
                 {
@@ -403,6 +419,14 @@ namespace Tests.FakeDataGen.Demo
                 _sink.Write(DemoTables.InteractionWatermarks, user.Id, _newestHistory, _options.AsOf, 0, null, null);
                 _sink.Write(DemoTables.ConversationUserReads, user.Id, _options.Start, _options.AsOf);
             }
+        }
+
+        private void WriteCopilotUsage(int userId, DateTime date, DateTime?[] lastApps, int periodDays,
+            int turns, int chat, int activeDays)
+        {
+            _sink.Write(DemoTables.CopilotUsage, userId, date, lastApps[0], periodDays, turns, chat, 0,
+                activeDays, lastApps[1], lastApps[2], lastApps[3], lastApps[4], lastApps[5], lastApps[6],
+                lastApps[7], lastApps[1], lastApps[8], false);
         }
 
         private void WriteWorkloadRows(DemoUser user, int d, DemoDay day, DateTime?[] last, int copilotApps,
@@ -497,8 +521,8 @@ namespace Tests.FakeDataGen.Demo
                 var category = _personas.Category(categoryIndex);
                 var prompt = _personas.Prompt(user, dayIndex, slot, host, agent, categoryIndex);
                 var response = _personas.Response(user, dayIndex, slot, agent, categoryIndex);
-                int promptId = checked(++_interactionId);
-                int ordinal = promptId / 2;
+                long promptId = checked(++_interactionId);
+                int ordinal = (int)(promptId / 2 % int.MaxValue);
                 var promptContent = _options.HasConversationContent
                     ? SyntheticConversationMessage.Create(category.Id, sessionId, ordinal, false, prompt.Words, prompt.Attachments) : null;
                 var responseContent = _options.HasConversationContent
@@ -516,7 +540,7 @@ namespace Tests.FakeDataGen.Demo
                     int phrases = _personas.Keywords(user, dayIndex, slot, categoryIndex, _keywordBuffer);
                     for (int i = 0; i < phrases; i++) _sink.Write(DemoTables.InteractionKeywords, promptId, _keywordBuffer[i]);
                 }
-                int responseId = checked(++_interactionId);
+                long responseId = checked(++_interactionId);
                 var responseAt = time.AddMilliseconds(latency);
                 _sink.Write(DemoTables.Interactions, request + "-response", sessionId, user.Id, request, 2,
                     host + 1, host == 0 ? 1 : 2, responseAt, responseContent?.BodyChars ?? response.Chars,
